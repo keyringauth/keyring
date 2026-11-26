@@ -273,10 +273,11 @@ Keyring's answers carry a `redirect`, a URL on Laravel or one from your config. 
 | Answer | `page` | `redirect` |
 |---|---|---|
 | `202` `challenge`, after a correct password when another factor is needed | `challenge`, or `confirm` for step-up | The challenge page. |
-| `200` `authenticated` | | The intended URL, or `home`. |
+| `200` `authenticated` | | The intended URL, or `home`. When it completes a sign in, `alerts` holds its ["was this you?" alerts](security-log-and-emails.md#was-this-you-alerts). |
 | `423`, a route needs [step-up](step-up.md) | `confirm` | The confirm page. |
 | `401` `signed-out`, a session Keyring ended | `login` | The login page. |
-| `401` `{"message": "Unauthenticated."}`, Laravel's own answer to a guest on a signed-in route | None, though the browser package's `destination()` gives `login` for a body with only a `message` | |
+| `401` `sign-in-to-verify`, an email verification link opened while signed out, where registration [hides who has an account](sign-in-flow.md#without-revealing-who-has-an-account) | `login` | The login page. |
+| `401` `{"message": "Unauthenticated."}`, Laravel's own answer to a guest on a signed-in route | | |
 | `403` `enroll-first` | | `enrollment_url` |
 | `403` `change-password` | | `password_change_url` |
 | `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The reason is in `errors`, on the username field or the factor's. |
@@ -526,7 +527,21 @@ onMounted(async () => {
 
 A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added` or `authenticator-updated`, a `422` on `provider`, or the `423` of step-up, after which `useKeyringNavigate()` brings the user back to this same URL to finish it. Only that `423` goes back to the callback: its `state` is spent for every other answer, so a `confirm` named by `sso-cancelled`, or by a confirm that needs one more factor, goes to the page itself, as the example does, as does the `202` `challenge` of a sign in, with the stored `redirect` in its query. A `422` on the username field names no page, so show `errors` here or on your login page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, and the callback answers `authenticated` once confirmed. The browser leaves the frontend for the provider, so the `?redirect=` of the login page and of the confirm page is lost on the trip. Keep it in `sessionStorage` before calling `signInWithProvider()` or `confirmWithProvider()`, and use it on the callback page after `authenticated`, as the example does. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
 
-The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page). The package's `useChallenge()` does all of that, loading the props once the page is mounted, so only in the browser: the challenge belongs to the browser that signed in.
+The answer that completes the sign in, whether it's this one, the challenge's or a passkey's, carries its ["was this you?" alerts](security-log-and-emails.md#was-this-you-alerts). Keep them, in a store or the next route's state, and show them once on the page you go to:
+
+```json
+{
+  "status": "authenticated",
+  "redirect": "https://app.example.com/dashboard",
+  "alerts": [
+    { "type": "second_factor_failed", "factor": "totp", "at": "2026-11-08T09:12:00+00:00", "ip": "198.51.100.4" }
+  ]
+}
+```
+
+They're flashed to the session too, for apps whose next page reads it. Don't read that flash from your own routes as well, or the alerts show twice.
+
+The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page). When the sign in has run out, both the `GET` and the `POST` answer with a `422` that names `login` as its `page`, with the reason on the username field. Show it there.
 
 ```vue
 <!-- pages/auth/login/challenge.vue -->
@@ -611,7 +626,7 @@ Each page posts its secret in the body, to a path without it, as on any Keyring 
 
 - The reset page has the token in its own path and the address in its query, so it needs nothing from Laravel before posting `token`, `email`, `password` and `password_confirmation` to `POST /auth/reset-password`.
 - The email change page posts `token` to `POST /auth/email-changes/{change}/confirm` or `/revert`.
-- The verification and "this wasn't me" pages post `expires` and `signature` to their own path on Laravel. Loading the page as JSON first gets the address being verified or the device's description, and checks the link: a bad or expired signature is a `403`. The verification page needs the user signed in, and answers a `401` when they aren't: send them to sign in, then back to the link. For a user whose address is already verified, it answers with the `email-verified` status instead of the page. Where registration [hides who has an account](sign-in-flow.md#without-revealing-who-has-an-account), Keyring remembers the link in the session, and signing in verifies the address.
+- The verification and "this wasn't me" pages post `expires` and `signature` to their own path on Laravel. Loading the page as JSON first gets the address being verified or the device's description, and checks the link: a bad or expired signature is a `403`. The verification page needs the user signed in, and answers a `401` when they aren't: send them to sign in, then back to the link. For a user whose address is already verified, it answers with the `email-verified` status instead of the page. Where registration [hides who has an account](sign-in-flow.md#without-revealing-who-has-an-account), Keyring remembers the link in the session, and signing in verifies the address. That `401` is the `sign-in-to-verify` status, with its `message` to show on your login page, and `page` set to `login`.
 
 ```vue
 <!-- pages/auth/devices/[device]/report.vue -->

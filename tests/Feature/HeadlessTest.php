@@ -78,9 +78,39 @@ describe('signing in', function () {
 
         $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])
             ->assertOk()
-            ->assertJsonPath('status', 'authenticated');
+            ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []]);
 
         $this->assertAuthenticatedAs($this->user);
+    });
+
+    it('answers a sign in with its "was this you?" alerts, and still flashes them for a page', function () {
+        $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertStatus(202);
+        $device = $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])->assertOk()->getCookie('known_device');
+        $this->postJson('/logout');
+
+        $this->travel(1)->minutes();
+        // JSON requests only send cookies with credentials, as fetch() does.
+        $this->withCredentials()->withCookie('known_device', $device->getValue())->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertStatus(202);
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => '000000'])->assertUnprocessable();
+
+        $alerts = $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonPath('alerts.0.type', 'second_factor_failed')
+            ->assertJsonPath('alerts.0.factor', 'totp')
+            ->assertSessionHas('keyring.alerts', fn (array $flashed) => count($flashed) === 1)
+            ->json('alerts');
+
+        expect($alerts)->toHaveCount(1)
+            ->and(array_keys($alerts[0]))->toBe(['type', 'factor', 'at', 'ip']);
+    });
+
+    it('answers a sign in with a password alone with its alerts too', function () {
+        $this->totp->delete();
+
+        $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+            ->assertOk()
+            ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []]);
     });
 
     it('sends the frontend on to a home of its own', function () {
@@ -160,6 +190,17 @@ describe('step-up', function () {
             ->assertJsonPath('page', 'confirm')
             ->assertJsonPath('props.purpose', 'confirm')
             ->assertJsonPath('props.factor', 'password');
+    });
+
+    it('answers a confirmation without alerts, which only come with a sign in', function () {
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1)->freshAt(now()->subDay())
+            ->postJson(route('keyring.authenticators.store', 'totp'))
+            ->assertStatus(423);
+
+        $this->postJson(route('keyring.confirm.verify', 'password'), ['password' => 'password'])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonMissingPath('alerts');
     });
 
     it('answers a confirmation with nothing to confirm as an error on the confirm page', function () {
@@ -285,7 +326,16 @@ describe('emailed links opened by the frontend', function () {
         $user = User::sole();
         Notification::assertSentTo($user, VerifyEmail::class, fn (VerifyEmail $notice) => (bool) ($this->link = $notice->toMail($user)->actionUrl));
 
-        $this->getJson(parse_url($this->link, PHP_URL_PATH).'?'.parse_url($this->link, PHP_URL_QUERY))->assertUnauthorized();
+        // Told why in the answer, since a request the frontend makes before
+        // its login page loads would use up the flashed status.
+        $this->getJson(parse_url($this->link, PHP_URL_PATH).'?'.parse_url($this->link, PHP_URL_QUERY))
+            ->assertUnauthorized()
+            ->assertExactJson([
+                'status' => 'sign-in-to-verify',
+                'message' => __('keyring::status.sign-in-to-verify'),
+                'page' => 'login',
+                'redirect' => route('login'),
+            ]);
 
         $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'correct horse battery staple'])
             ->assertOk()

@@ -75,7 +75,7 @@ it('signs in the way laravel\'s passkeys client does', function (array $rest) {
 
     postFromLaravelClient(['credential' => credentialFromLaravelClient($this->key, $options), ...$rest])
         ->assertOk()
-        ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard')]);
+        ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []]);
 
     $this->assertAuthenticatedAs($this->user);
 })->with([

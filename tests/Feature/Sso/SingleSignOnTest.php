@@ -512,7 +512,7 @@ describe('a frontend Laravel does not serve', function () {
     it('passes the callback on and gets the answer as json', function () {
         linkFor($this->user);
 
-        $this->getJson(signInAtProvider($this->idp))->assertOk()->assertExactJson(['status' => 'authenticated', 'redirect' => 'http://localhost/dashboard']);
+        $this->getJson(signInAtProvider($this->idp))->assertOk()->assertExactJson(['status' => 'authenticated', 'redirect' => 'http://localhost/dashboard', 'alerts' => []]);
 
         $this->assertAuthenticatedAs($this->user);
     });

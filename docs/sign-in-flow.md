@@ -272,9 +272,9 @@ When the requirement is met, Keyring:
 3. records what they proved, for [step-up](step-up.md),
 4. recognises or registers the [device](devices-and-sessions.md), and registers the session,
 5. dispatches `Keyring\Events\Authenticated`,
-6. flashes `keyring.alerts` for anything suspicious since their last sign in (see ["Was This You?" Alerts](security-log-and-emails.md#was-this-you-alerts)),
+6. flashes `keyring.alerts` for anything suspicious since their last sign in, and puts them in a JSON answer's `alerts` (see ["Was This You?" Alerts](security-log-and-emails.md#was-this-you-alerts)),
 7. dispatches `NewDeviceSignedIn` if the device is new,
-8. redirects to the intended URL, or `home`.
+8. redirects to the intended URL, or `home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
 
 ## Registration
 
@@ -303,7 +303,7 @@ A new user can't sign in until their address is verified. If they could, anyone 
 
 Verifying takes the emailed link and the password together:
 
-1. The user follows the link. Their browser isn't signed in, so Keyring remembers the link in the session and sends them to the login page with the `sign-in-to-verify` status. It gives the session a new ID first, so only the browser that followed the link holds the remembered link, even if someone else knew the old session ID. The new session also comes with a new CSRF token, so a login page already open in another tab of that browser needs reloading before it can post. Opening the link changes nothing by itself, so a mail scanner that fetches it verifies nothing.
+1. The user follows the link. Their browser isn't signed in, so Keyring remembers the link in the session and sends them to the login page with the `sign-in-to-verify` status. A JSON request gets a `401` with `{"status": "sign-in-to-verify", "message": "...", "page": "login", "redirect": "..."}` instead, and the status is flashed for the login page too. It gives the session a new ID first, so only the browser that followed the link holds the remembered link, even if someone else knew the old session ID. The new session also comes with a new CSRF token, so a login page already open in another tab of that browser needs reloading before it can post. Opening the link changes nothing by itself, so a mail scanner that fetches it verifies nothing.
 2. They sign in. From the browser that followed the link, the account may sign in, and doing so verifies the address. Laravel's `Verified` event fires. They're then sent back to the link, which has nothing left to do, and it sends them on to `home`.
 
 From then on, they can sign in anywhere, like anyone else. A link works until it expires (`auth.verification.expire`, 60 minutes). Registering again with the same address sends a new link. A finished [password reset](protected-changes.md#resetting-the-password) verifies the address too, since its link went to the same inbox. A password reset is the way in for the owner of an address that someone else registered first. That owner can't verify an account whose password they don't know, and whoever registered it never sees the link.
@@ -467,7 +467,7 @@ Each outcome is answered by a response class, bound to a contract in `Keyring\Co
 
 | Contract | When | Default |
 |---|---|---|
-| `AuthenticatedResponse` | The login or confirmation is complete. | Redirect to the intended URL or `home`. JSON: `{"status": "authenticated", "redirect": "..."}`. |
+| `AuthenticatedResponse` | The login or confirmation is complete. | Redirect to the intended URL or `home`. JSON: `{"status": "authenticated", "redirect": "...", "alerts": [...]}`, where `alerts` are the sign in's ["was this you?" alerts](security-log-and-emails.md#was-this-you-alerts), and is left out after a confirmation. A response of your own finds them in `$request->attributes->get('keyring.alerts')`, which is only set when the request signed someone in. |
 | `ChallengeResponse` | Another factor is needed. | Redirect to the challenge page. JSON: `202` with `{"status": "challenge", "page": "challenge", "redirect": "..."}`, where `page` is `confirm` for step-up. |
 | `FailedResponse` | The proof was wrong or the user wasn't found. | A validation error: `auth.failed` on the username field when starting a login with a password (a passkey has no username field, so it goes on `credential`), otherwise `keyring::keyring.invalid` on the factor's field. |
 | `LockoutResponse` | Too many attempts. When an account's own limit refuses a typed username, the answer is `FailedResponse` instead (see [Rate Limiting](security.md#rate-limiting)). | A `429` validation error with Laravel's `auth.throttle` message, or `keyring::keyring.locked` when a password reset is the way back in, or `keyring::keyring.factor_locked` for a second factor that has to be set up again. |

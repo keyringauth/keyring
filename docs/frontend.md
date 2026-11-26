@@ -761,6 +761,8 @@ public function share(Request $request): array
 
 The `login`, `forgot-password`, and `verify-email` pages already receive the translated message as their `status` prop.
 
+A JSON request that completes a sign in gets the alerts in its answer as well, as `alerts` on the `200` `authenticated`. They're still flashed, so a page loaded after a JSON sign in, such as one using `@laravel/passkeys`, shows them as before. A frontend that reads `alerts` from the answer shouldn't also share the flash, or the banner shows twice. In the same way, a JSON request that opens an email verification link while signed out gets the `sign-in-to-verify` status in its `401`, as well as on the login page. See [Where Each Answer Goes](headless.md#where-each-answer-goes).
+
 After a user was sent to enroll, `Keyring::result('continue')` holds the page they were going to once they've added a sign-in method that gets them in, for Inertia and Blade pages alike. One that still leaves them short, such as an email code where a second factor is asked for, leaves it out and keeps the page for the next. Like the rest of the result, it's only there on the request right after `authenticator-added`, so read it on the page that response sends the user back to. JSON clients get `continue` in the body of the `authenticator-added` response instead. After a held password change, Inertia and Blade are redirected there, and JSON clients get it as `redirect`. Keyring only remembers pages the browser navigates to. A separate SPA that calls Keyring with JSON keeps track of its own route, and won't get one.
 
 ## Without Inertia

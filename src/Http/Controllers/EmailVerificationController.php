@@ -6,12 +6,14 @@ namespace Keyring\Http\Controllers;
 
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
 use Keyring\Contracts\Responses\VerifiedResponse;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\Http\Requests\VerifyEmailRequest;
+use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\VerificationLink;
 use Keyring\Support\Input;
@@ -19,7 +21,7 @@ use Keyring\Support\Throttle;
 
 class EmailVerificationController
 {
-    use RespondsWithStatus;
+    use ChoosesFormat, RespondsWithStatus;
 
     public function __construct(
         protected KeyringManager $keyring,
@@ -42,7 +44,10 @@ class EmailVerificationController
      * A browser that isn't signed in is sent to sign in and comes back, as
      * the auth middleware would send it. Where registration hides who has
      * an account, having followed the link is what lets an unverified user
-     * sign in at all, and signing in is what verifies their address.
+     * sign in at all, and signing in is what verifies their address. A JSON
+     * request is told so in its 401, as well as by the flashed status: a
+     * frontend Laravel doesn't serve may make another request before it
+     * loads the login page, and that would use the flash up.
      */
     public function page(Request $request, VerificationLink $link, string $id, string $hash): mixed
     {
@@ -50,6 +55,15 @@ class EmailVerificationController
             if ($this->keyring->hidesRegisteredAddresses()) {
                 $link->remember($request, $id, $hash);
                 $request->session()->flash('status', 'sign-in-to-verify');
+
+                if ($this->wantsJson($request)) {
+                    return new JsonResponse([
+                        'status' => 'sign-in-to-verify',
+                        'message' => $this->keyring->statusMessage('sign-in-to-verify'),
+                        'page' => 'login',
+                        'redirect' => route('login'),
+                    ], 401);
+                }
             }
 
             throw new AuthenticationException(guards: [config('keyring.guard')], redirectTo: route('login'));
