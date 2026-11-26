@@ -796,6 +796,16 @@ describe('saying when an address is taken', function () {
             ->and(app(SessionRegistry::class)->forUser($user))->toHaveCount(1);
     });
 
+    // A new account has nothing to be alerted about, but the answer has the
+    // same shape as any other that completes a sign in.
+    it('answers json with the sign in\'s alerts, like any other login', function () {
+        $this->postJson('/register', registrationForm())
+            ->assertOk()
+            ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []]);
+
+        $this->assertAuthenticatedAs(User::sole());
+    });
+
     it('says an address is taken, and creates and mails nothing', function (string $case) {
         $address = addressesToRegister()[$case]();
         $users = User::query()->withoutGlobalScopes()->count();
@@ -876,7 +886,8 @@ describe('saying when an address is taken', function () {
         $url = URL::temporarySignedRoute('verification.verify', now()->addHour(), ['id' => $user->id, 'hash' => sha1($user->email)], absolute: false);
 
         $this->get($url)->assertRedirect(route('login'))->assertSessionMissing('status');
-        $this->getJson($url)->assertUnauthorized();
+        // Laravel's own answer: only hiding who has an account says why.
+        $this->getJson($url)->assertUnauthorized()->assertExactJson(['message' => 'Unauthenticated.'])->assertSessionMissing('status');
         postSignedLink($url)->assertRedirect(route('login'));
 
         // Signing in verifies nothing here: the page's button does.
