@@ -1,6 +1,6 @@
 # @keyringjs/keyring
 
-This package holds the browser side of [Keyring](https://github.com/keyringphp/keyring), the factor-driven authentication package for Laravel. It runs the WebAuthn ceremonies for passkeys and security keys, wraps the enrollment routes, starts sign ins and links with identity providers, and provides Inertia bindings for the challenge page in Vue and React.
+This package holds the browser side of [Keyring](https://github.com/keyringphp/keyring), the factor-driven authentication package for Laravel. It runs the WebAuthn ceremonies for passkeys and security keys, wraps the enrollment routes, starts sign ins and links with identity providers, and provides Vue and React bindings for the login and challenge pages, for Inertia or for a frontend Laravel doesn't serve.
 
 To install it, run:
 
@@ -25,7 +25,7 @@ import { linkProvider } from '@keyringjs/keyring'
 await linkProvider('google')
 ```
 
-The package has four entry points:
+The package has seven entry points:
 
 | Import | Contains |
 |---|---|
@@ -33,8 +33,11 @@ The package has four entry points:
 | `@keyringjs/keyring/inertia` | The challenge helpers, for Inertia with any framework. |
 | `@keyringjs/keyring/vue` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for Vue. |
 | `@keyringjs/keyring/react` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for React. |
+| `@keyringjs/keyring/headless` | The challenge page and passkey sign in posting with `json()`, for a frontend without Inertia. No framework code. |
+| `@keyringjs/keyring/vue-headless` | The main entry point and the headless helpers, plus `useForm()`, `useChallenge()` and `usePasskeyLogin()` for Vue without Inertia. |
+| `@keyringjs/keyring/react-headless` | The same for React without Inertia. |
 
-A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringphp/keyring/blob/main/docs/frontend.md).
+A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`, and uses the headless entry points, which take a `navigate` callback for the app's own router. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringphp/keyring/blob/main/docs/frontend.md).
 
 ## License
 

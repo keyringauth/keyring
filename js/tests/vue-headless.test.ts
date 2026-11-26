@@ -1,0 +1,242 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { createRenderer } from 'vue'
+import type { Destination } from '../src/headless'
+import { useChallenge, useForm, usePasskeyLogin } from '../src/vue-headless'
+import { challengeProps, tick } from './hooks'
+import { fakeServer, page } from './server'
+
+// The headless hooks against the stand-in Laravel in server.ts, mounted
+// with a renderer that draws nothing, as in vue.test.ts.
+let server: ReturnType<typeof fakeServer>
+let mounted: Array<() => void> = []
+
+beforeEach(() => {
+  server = fakeServer()
+})
+
+afterEach(() => {
+  try {
+    mounted.forEach(unmount => unmount())
+  } finally {
+    mounted = []
+    server.restore()
+  }
+})
+
+const { createApp } = createRenderer<object, object>({
+  createElement: () => ({}),
+  createText: () => ({}),
+  createComment: () => ({}),
+  insert: () => {},
+  remove: () => {},
+  setText: () => {},
+  setElementText: () => {},
+  parentNode: () => null,
+  nextSibling: () => null,
+  patchProp: () => {},
+})
+
+function mount<T>(use: () => T) {
+  let result!: T
+  const app = createApp({
+    setup() {
+      result = use()
+
+      return () => null
+    },
+  })
+
+  app.mount({})
+
+  let unmounted = false
+  const unmount = () => {
+    if (!unmounted) {
+      unmounted = true
+      app.unmount()
+    }
+  }
+
+  mounted.push(unmount)
+
+  return { result, unmount }
+}
+
+describe('vue headless useForm', () => {
+  test('puts the fields on the form, and resets them to how they started', () => {
+    const { result: form } = mount(() => useForm({ email: '', remember: false, tags: [] as string[] }))
+
+    form.email = 'taylor@example.com'
+    form.remember = true
+    form.tags.push('work')
+    expect(form.data()).toEqual({ email: 'taylor@example.com', remember: true, tags: ['work'] })
+
+    form.reset('email')
+    expect(form.data()).toEqual({ email: '', remember: true, tags: ['work'] })
+
+    form.reset()
+    expect(form.data()).toEqual({ email: '', remember: false, tags: [] })
+  })
+
+  test('sets and clears errors', () => {
+    const { result: form } = mount(() => useForm({ email: '' }))
+
+    form.setError('email', 'Required.')
+    form.setError({ password: 'Too short.' })
+    expect(form.errors).toEqual({ email: 'Required.', password: 'Too short.' })
+    expect(form.hasErrors).toBe(true)
+
+    form.clearErrors('email')
+    expect(form.errors).toEqual({ password: 'Too short.' })
+
+    form.clearErrors()
+    expect(form.hasErrors).toBe(false)
+  })
+
+  test('posts the fields, keeps a 422 on its fields, and goes where a 202 says', async () => {
+    const went: Destination[] = []
+    server.reply('POST /login',
+      [422, { message: 'Wrong.', errors: { email: ['These credentials do not match.'] } }],
+      [202, { status: 'challenge', page: 'challenge', redirect: '/login/challenge' }],
+    )
+    const { result: form } = mount(() => useForm({ email: '', password: '' }, { navigate: to => went.push(to) }))
+
+    form.email = 'taylor@example.com'
+    const posting = form.post('/login')
+    expect(form.processing).toBe(true)
+    await posting
+
+    expect(server.calls[0].body).toEqual({ email: 'taylor@example.com', password: '' })
+    expect(form.errors).toEqual({ email: 'These credentials do not match.' })
+    expect(form.processing).toBe(false)
+
+    await form.post('/login')
+
+    expect(form.errors).toEqual({})
+    expect(went.map(to => to.page)).toEqual(['challenge'])
+  })
+
+  test('sends every method', async () => {
+    for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+      server.reply(`${method} /user/thing`, [204])
+    }
+
+    const { result: form } = mount(() => useForm({}))
+
+    await form.get('/user/thing')
+    await form.put('/user/thing')
+    await form.patch('/user/thing')
+    await form.delete('/user/thing')
+
+    expect(server.sent()).toEqual(['GET /user/thing', 'PUT /user/thing', 'PATCH /user/thing', 'DELETE /user/thing'])
+  })
+})
+
+describe('vue headless useChallenge', () => {
+  const props = challengeProps({ purpose: 'login', factor: 'totp', authenticator: { factor: 'totp', id: 'a1', name: 'Phone' } })
+
+  test('loads the props once mounted, and picks their component', async () => {
+    const Code = { name: 'Code' }
+    const slow = server.later()
+    server.reply('GET /login/challenge', slow.reply)
+
+    const { result: challenge } = mount(() => useChallenge('login', { totp: Code }))
+
+    expect(challenge.props).toBeNull()
+    expect(challenge.loading).toBe(true)
+    expect(challenge.component).toBeUndefined()
+
+    slow.send(page('challenge', props))
+    await tick()
+
+    expect(challenge.props).toEqual(props)
+    expect(challenge.loading).toBe(false)
+    expect(challenge.error).toBeNull()
+    expect(challenge.component).toBe(Code)
+  })
+
+  test('posts the code and the authenticator, clears it, and navigates', async () => {
+    const went: Destination[] = []
+    server.reply('POST /login/challenge/totp', [200, { status: 'authenticated', redirect: '/dashboard' }])
+    const { result: challenge } = mount(() => useChallenge('login', {}, { props, navigate: to => went.push(to) }))
+
+    challenge.form.code = '123456'
+    await challenge.submit({ remember: true })
+
+    expect(server.calls[0].body).toEqual({ code: '123456', password: '', trust: false, remember: true, authenticator: 'a1' })
+    expect(challenge.form.code).toBe('')
+    expect(went.map(to => to.status)).toEqual(['authenticated'])
+  })
+
+  test('verifies a key, switches, sends and reloads', async () => {
+    const key = challengeProps()
+    server.reply('POST /confirm/security-key', [422, { message: 'Bad key.', errors: { credential: ['Bad key.'] } }])
+    server.reply('GET /confirm/recovery?authenticator=r1', page('confirm', challengeProps({ factor: 'recovery', authenticator: { factor: 'recovery', id: 'r1', name: 'Recovery codes' } })))
+    server.reply('POST /confirm/recovery/send', [500, { message: 'Server Error' }])
+    const { result: challenge } = mount(() => useChallenge('confirm', {}, { props: key }))
+
+    const verifying = challenge.verifyKey()
+    server.browser.prompts[0].resolve({ id: 'key' })
+    await verifying
+    expect(challenge.form.errors).toEqual({ credential: 'Bad key.' })
+
+    await challenge.switchTo(key.alternatives[0])
+    expect(challenge.props?.factor).toBe('recovery')
+    expect(challenge.form.errors).toEqual({})
+
+    await challenge.send()
+    expect(challenge.error).toBe('Server Error')
+
+    await challenge.reload()
+    expect(server.sent().at(-1)).toBe('GET /confirm/recovery?authenticator=r1')
+  })
+
+  test('drops a load still on its way when unmounted', async () => {
+    const slow = server.later()
+    server.reply('GET /login/challenge', slow.reply)
+    const { result: challenge, unmount } = mount(() => useChallenge('login', {}))
+
+    unmount()
+    slow.send(page('challenge', props))
+    await tick()
+
+    expect(challenge.props).toBeNull()
+  })
+})
+
+describe('vue headless usePasskeyLogin', () => {
+  test('offers autofill once mounted, and navigates after a passkey', async () => {
+    const went: Destination[] = []
+    server.reply('POST /login/passkey', [200, { status: 'authenticated', redirect: '/dashboard' }])
+    const { result: login, unmount } = mount(() => usePasskeyLogin({ autofill: true, remember: () => true, navigate: to => went.push(to) }))
+
+    expect(login.supported.value).toBe(true)
+    await tick()
+    expect(server.browser.prompts.map(prompt => prompt.autofill)).toEqual([true])
+
+    server.browser.prompts[0].resolve({ id: 'passkey' })
+    await tick()
+    await tick()
+
+    expect(server.calls.at(-1)?.body).toEqual({ credential: { id: 'passkey' }, remember: true })
+    expect(went.map(to => to.status)).toEqual(['authenticated'])
+    expect(login.processing.value).toBe(false)
+
+    unmount()
+  })
+
+  test('keeps a refused passkey in error', async () => {
+    server.reply('POST /login/passkey', [422, { message: 'Refused.', errors: { credential: ['That passkey is not recognised.'] } }])
+    const { result: login } = mount(() => usePasskeyLogin())
+
+    login.signIn()
+    await tick()
+    expect(login.processing.value).toBe(true)
+
+    server.browser.prompts[0].resolve({ id: 'passkey' })
+    await tick()
+    await tick()
+
+    expect(login.error.value).toBe('That passkey is not recognised.')
+    expect(login.processing.value).toBe(false)
+  })
+})
