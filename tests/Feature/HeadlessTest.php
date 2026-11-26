@@ -326,8 +326,9 @@ describe('emailed links opened by the frontend', function () {
         $user = User::sole();
         Notification::assertSentTo($user, VerifyEmail::class, fn (VerifyEmail $notice) => (bool) ($this->link = $notice->toMail($user)->actionUrl));
 
-        // Told why in the answer, since a request the frontend makes before
-        // its login page loads would use up the flashed status.
+        // Told why in the answer rather than by a flash, which a request the
+        // frontend makes before its login page loads would use up, and which
+        // the login page loaded as JSON would show a second time.
         $this->getJson(parse_url($this->link, PHP_URL_PATH).'?'.parse_url($this->link, PHP_URL_QUERY))
             ->assertUnauthorized()
             ->assertExactJson([
@@ -335,7 +336,10 @@ describe('emailed links opened by the frontend', function () {
                 'message' => __('keyring::status.sign-in-to-verify'),
                 'page' => 'login',
                 'redirect' => route('login'),
-            ]);
+            ])
+            ->assertSessionMissing('status');
+
+        $this->getJson('/login')->assertOk()->assertJsonPath('props.status', null);
 
         $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'correct horse battery staple'])
             ->assertOk()

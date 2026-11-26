@@ -45,16 +45,17 @@ class EmailVerificationController
      * the auth middleware would send it. Where registration hides who has
      * an account, having followed the link is what lets an unverified user
      * sign in at all, and signing in is what verifies their address. A JSON
-     * request is told so in its 401, as well as by the flashed status: a
-     * frontend Laravel doesn't serve may make another request before it
-     * loads the login page, and that would use the flash up.
+     * request is told so in its 401 instead of by a flashed status, as on
+     * a session Keyring ended: a frontend Laravel doesn't serve may make
+     * another request before it loads the login page, which would use the
+     * flash up, or load that page as JSON and show the status twice. Only
+     * a page visit, Inertia's included, flashes it for the login page.
      */
     public function page(Request $request, VerificationLink $link, string $id, string $hash): mixed
     {
         if ($this->keyring->guard()->guest()) {
             if ($this->keyring->hidesRegisteredAddresses()) {
                 $link->remember($request, $id, $hash);
-                $request->session()->flash('status', 'sign-in-to-verify');
 
                 if ($this->wantsJson($request)) {
                     return new JsonResponse([
@@ -64,6 +65,8 @@ class EmailVerificationController
                         'redirect' => route('login'),
                     ], 401);
                 }
+
+                $request->session()->flash('status', 'sign-in-to-verify');
             }
 
             throw new AuthenticationException(guards: [config('keyring.guard')], redirectTo: route('login'));
