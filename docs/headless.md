@@ -428,9 +428,10 @@ export function useKeyringNavigate() {
   }
 }
 
-// Only a path on this site, never another site's URL.
+// Only a path on this site, never another site's URL. Control characters
+// are refused too: browsers strip a tab, so "/\t/evil.example" becomes "//evil.example".
 function localPath(value: unknown): string | undefined {
-  return typeof value === 'string' && /^\/(?![/\\])/.test(value) ? value : undefined
+  return typeof value === 'string' && /^\/(?![/\\])[^\u0000-\u001f\u007f]*$/.test(value) ? value : undefined
 }
 ```
 
