@@ -70,8 +70,23 @@ function copy<T>(value: T, seen = new Map<unknown, unknown>()): T {
   }
 }
 
-/** What the form itself uses, so no field may be named it. */
-const reserved = ['errors', 'hasErrors', 'error', 'processing', 'data', 'setError', 'clearErrors', 'reset', 'submit', 'get', 'post', 'put', 'patch', 'delete']
+/** What the form itself uses, so no field may be named it: every key of FormMethods, which the type checks. */
+const reserved = Object.keys({
+  errors: true,
+  hasErrors: true,
+  error: true,
+  processing: true,
+  data: true,
+  setError: true,
+  clearErrors: true,
+  reset: true,
+  submit: true,
+  get: true,
+  post: true,
+  put: true,
+  patch: true,
+  delete: true,
+} satisfies Record<keyof FormMethods<Fields>, true>)
 
 /**
  * A form that posts with json(), shaped like Inertia's useForm: the fields

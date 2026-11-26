@@ -42,7 +42,9 @@ export type Navigate = (to: Destination) => unknown
  * page nor a redirect: stay put.
  */
 export function destination(value: unknown): Destination | null {
-  const httpStatus = value instanceof KeyringRequestError ? value.status : null
+  // A KeyringRequestError can hold an answer that worked, such as a 200
+  // without the props loadChallenge() wanted.
+  const httpStatus = value instanceof KeyringRequestError && value.status >= 400 ? value.status : null
   const answer = value instanceof KeyringRequestError ? value.data : value
 
   if (typeof answer !== 'object' || answer === null) {
@@ -141,10 +143,20 @@ export interface SubmitOptions {
   navigate?: Navigate
   /** The body to send in place of the form's fields. */
   transform?: (data: Record<string, any>) => unknown
+  /**
+   * Whether a failure goes in the form's `error`. True by default. The
+   * challenge sets it false, as it shows the message as its own `error`.
+   */
+  formError?: boolean
   onSuccess?: (answer: Answer) => void
   onError?: (errors: Record<string, string>, answer: Answer) => void
   /** Called last, once any navigating is done. */
   onFinish?: () => void
+}
+
+/** Whether fetch() got no answer: a network failure, or a request aborted or timed out. */
+function noAnswer(error: unknown): error is Error {
+  return error instanceof TypeError || (error instanceof DOMException && (error.name === 'AbortError' || error.name === 'TimeoutError'))
 }
 
 /** The state a headless form keeps, which submitForm() sets. */
@@ -159,20 +171,22 @@ export interface FormState {
  * What the headless forms do on submit: send the fields, keep the errors,
  * and follow where the answer goes, a 423 for step-up and a 202 challenge
  * included. A failure with no field errors and nowhere to go, or no
- * `navigate` to take it there, becomes the form's error, as does a network
- * failure. Resolves once any navigating is done. Anything else that
+ * `navigate` to take it there, becomes the form's error, as does a request
+ * that got no answer: a network failure, or one aborted or timed out. Resolves once any navigating is done. Anything else that
  * throws, such as a body JSON can't hold, rejects.
  */
 export async function submitForm(
   method: Method,
   url: string,
   data: Record<string, any>,
-  { navigate, transform, onSuccess, onError, onFinish }: SubmitOptions,
+  { navigate, transform, formError = true, onSuccess, onError, onFinish }: SubmitOptions,
   form: FormState,
 ): Promise<Answer> {
+  const setFormError = formError ? form.setFormError : undefined
+
   form.setProcessing(true)
   form.setErrors({})
-  form.setFormError?.(null)
+  setFormError?.(null)
 
   try {
     const body = transform ? transform(data) : data
@@ -185,13 +199,14 @@ export async function submitForm(
 
     let answer: Answer
 
-    // Only a request that got no answer: fetch() rejects with a TypeError.
-    // A transform, callback or custom fetch that throws anything else still
-    // rejects.
+    // Only a request that got no answer: fetch() rejects with a TypeError,
+    // or an AbortError or TimeoutError when its signal, such as
+    // AbortSignal.timeout(), gives up. A transform, callback or custom
+    // fetch that throws anything else still rejects.
     try {
       answer = await request(method, url, body)
     } catch (error) {
-      if (!(error instanceof TypeError)) {
+      if (!noAnswer(error)) {
         throw error
       }
 
@@ -204,7 +219,7 @@ export async function submitForm(
       form.setErrors(answer.errors)
 
       if (Object.keys(answer.errors).length === 0 && (answer.to === null || !navigate)) {
-        form.setFormError?.(answer.message)
+        setFormError?.(answer.message)
       }
 
       onError?.(answer.errors, answer)
@@ -347,8 +362,9 @@ export function challengeFlow(
   }
 
   /**
-   * Go where an answer says: here means loading this page again. Resolves
-   * to whether anything took the answer: false without a `navigate`.
+   * Go where an answer says: here means loading this page again, unless
+   * that's already been done once. Resolves to whether anything took the
+   * answer: false without a `navigate`, or for this page once more.
    */
   async function go(to: Destination, again = true): Promise<boolean> {
     if (to.page === page) {
@@ -356,7 +372,7 @@ export function challengeFlow(
         await load(undefined, false)
       }
 
-      return true
+      return again
     }
 
     const navigate = options.navigate
@@ -371,10 +387,19 @@ export function challengeFlow(
   }
 
   /**
+   * Whether a failed answer's message is `error`: when nothing took it, and
+   * it has no field errors to show here. Errors for another page, such as
+   * a sign in that ran out naming the login page's username field, don't
+   * show here, so the message does.
+   */
+  function shows(answer: Pick<Answer, 'errors' | 'to'>, taken: boolean): boolean {
+    return !taken && (Object.keys(answer.errors).length === 0 || (answer.to !== null && answer.to.page !== page))
+  }
+
+  /**
    * A failed answer: field errors on the form, then where it goes, and its
-   * message as `error` when it has neither a field error nor anything that
-   * took it. With `stale`, the page has moved on, so only an answer that
-   * leaves it is followed.
+   * message as `error` when shows() says so. With `stale`, the page has
+   * moved on, so only an answer that leaves it is followed.
    */
   async function failed(answer: Pick<Answer, 'errors' | 'message' | 'to'>, { again = true, stale = false } = {}): Promise<void> {
     if (stale) {
@@ -391,7 +416,7 @@ export function challengeFlow(
 
     const taken = answer.to ? await go(answer.to, again) : false
 
-    if (Object.keys(answer.errors).length === 0 && !taken) {
+    if (shows(answer, taken)) {
       set({ error: answer.message })
     }
   }
@@ -439,13 +464,15 @@ export function challengeFlow(
       let taken = false
       const answer = await form().submit('POST', routes.verify(purpose, props.factor), {
         transform: fields => ({ ...fields, ...data, authenticator: props.authenticator.id }),
+        // The message goes in the challenge's `error`, not the form's too.
+        formError: false,
         navigate: async to => {
           taken = await go(to)
         },
         onFinish: () => form().reset('code', 'password'),
       })
 
-      if (!answer.ok && Object.keys(answer.errors).length === 0 && !taken) {
+      if (!answer.ok && shows(answer, taken)) {
         set({ error: answer.message })
       }
     } catch (error) {

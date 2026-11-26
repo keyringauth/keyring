@@ -114,7 +114,17 @@ describe('vue headless useForm', () => {
     expect(toRaw(copied.children[0])).toBe(copied)
   })
 
-  test('refuses a field named after one of its own properties', () => {
+  test('refuses a field named after any of its own properties', () => {
+    const names = ['errors', 'hasErrors', 'error', 'processing', 'data', 'setError', 'clearErrors', 'reset', 'submit', 'get', 'post', 'put', 'patch', 'delete']
+
+    for (const name of names) {
+      expect(() => useForm({ [name]: 'x' })).toThrow(`A form field can't be named [${name}]`)
+    }
+
+    expect(names).toHaveLength(14)
+  })
+
+  test('says which fields clash', () => {
     expect(() => useForm({ error: 'x' })).toThrow("A form field can't be named [error]: the form uses that name itself.")
     expect(() => useForm({ errors: [], processing: false })).toThrow("can't be named [errors, processing]: the form uses those names itself.")
   })

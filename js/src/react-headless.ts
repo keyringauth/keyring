@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react'
+import { useEffect, useInsertionEffect, useRef, useState, type ComponentType } from 'react'
 import type { PasskeyLoginOptions, PasskeyLoginState } from './challenge.js'
 import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type ChallengeState, type Navigate, type SubmitOptions } from './headless.js'
 import type { Purpose } from './routes.js'
@@ -28,7 +28,12 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
   // Read when submitting, so a submit right after setData() sends it.
   const latest = useRef({ data, navigate })
 
-  latest.current.navigate = navigate
+  // Once committed, not while rendering: a render that never commits, such
+  // as a suspended one, mustn't swap it. Insertion effects don't run, or
+  // warn, on the server.
+  useInsertionEffect(() => {
+    latest.current.navigate = navigate
+  })
 
   function setData(key: keyof T | Partial<T>, value?: unknown): void {
     const next = typeof key === 'object' ? { ...latest.current.data, ...key } : { ...latest.current.data, [key]: value }
@@ -115,8 +120,11 @@ export function useChallenge(purpose: Purpose, factors: Record<string, FactorCom
   const latest = useRef<ChallengeOptions>({ props: options.props })
   const [state, setState] = useState<ChallengeState>({ props: options.props ?? null, loading: options.props === undefined, error: null })
 
-  formRef.current = form
-  latest.current.navigate = options.navigate
+  // Once committed, as in useForm().
+  useInsertionEffect(() => {
+    formRef.current = form
+    latest.current.navigate = options.navigate
+  })
 
   const [flow] = useState(() => challengeFlow(purpose, latest.current, () => formRef.current, setState))
 

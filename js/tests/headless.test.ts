@@ -238,6 +238,30 @@ describe('submitForm', () => {
     await expect(submitForm('POST', '/thing', {}, {}, state)).rejects.toThrow('A bug in a custom fetch.')
   })
 
+  test('takes a request aborted or timed out for one that got no answer', async () => {
+    server.reply('POST /thing',
+      () => Promise.reject(new DOMException('The operation timed out.', 'TimeoutError')),
+      () => Promise.reject(new DOMException('The operation was aborted.', 'AbortError')),
+      () => Promise.reject(new DOMException('Nope.', 'SecurityError')),
+    )
+    const errors: Array<string | null> = []
+    const state = { ...form(), setFormError: (message: string | null) => errors.push(message) }
+
+    expect((await submitForm('POST', '/thing', {}, {}, state)).message).toBe('The operation timed out.')
+    expect((await submitForm('POST', '/thing', {}, {}, state)).message).toBe('The operation was aborted.')
+    await expect(submitForm('POST', '/thing', {}, {}, state)).rejects.toThrow('Nope.')
+    expect(errors).toEqual([null, 'The operation timed out.', null, 'The operation was aborted.', null])
+  })
+
+  test('leaves the form error alone when told to', async () => {
+    server.reply('POST /thing', [419, { message: 'CSRF token mismatch.' }])
+    const errors: Array<string | null> = []
+
+    await submitForm('POST', '/thing', {}, { formError: false }, { ...form(), setFormError: message => errors.push(message) })
+
+    expect(errors).toEqual([])
+  })
+
   test('gives the form an error only for a failure with no field errors and nowhere to go', async () => {
     server.reply('POST /thing',
       [419, { message: 'CSRF token mismatch.' }],
@@ -279,6 +303,8 @@ describe('pages', () => {
 
     expect(error).toBeInstanceOf(KeyringRequestError)
     expect(destination(error)?.redirect).toBe('/dashboard')
+    // It worked: the 200 is no failure's status.
+    expect(destination(error)?.httpStatus).toBeNull()
     await expect(loadChallenge('login')).rejects.toThrow('Nothing here.')
     await expect(loadChallenge('login')).rejects.toThrow('The answer had no page to show.')
   })
@@ -498,6 +524,36 @@ describe('challengeFlow', () => {
     const submitting = challengeFlow('confirm', { props: challengeProps() }, () => form, state => states.push(state))
     await submitting.submit()
     expect(states.at(-1)?.error).toBe('Unauthenticated.')
+  })
+
+  test('shows a sign in that ran out, without navigate, on load and on submit', async () => {
+    const expired = [422, { message: 'Your sign in expired.', errors: { email: ['Your sign in expired.'] }, page: 'login', redirect: '/login' }] as [number, unknown]
+    server.reply('GET /login/challenge', expired)
+    server.reply('POST /login/challenge/totp', expired)
+    const states: ChallengeState[] = []
+    const form: ChallengeForm = {
+      submit: (method, url, given = {}) => submitForm(method, url, {}, given, { setErrors: () => {}, setProcessing: () => {} }),
+      setError: () => {},
+      clearErrors: () => {},
+      reset: () => {},
+    }
+
+    await challengeFlow('login', {}, () => form, state => states.push(state)).start()
+    expect(states.at(-1)?.error).toBe('Your sign in expired.')
+
+    await challengeFlow('login', { props: loginProps }, () => form, state => states.push(state)).submit()
+    expect(states.at(-1)?.error).toBe('Your sign in expired.')
+  })
+
+  test('shows a confirm that ran out again, with nothing on a field, once it was loaded once more', async () => {
+    server.reply('GET /confirm', [422, { message: 'Too many attempts.', page: 'confirm', redirect: '/confirm' }])
+    const { challenge, went, state } = flow('confirm')
+
+    await challenge.start()
+
+    expect(server.sent()).toEqual(['GET /confirm', 'GET /confirm'])
+    expect(went).toEqual([])
+    expect(state().error).toBe('Too many attempts.')
   })
 
   test('reads navigate when an answer comes, so it may be swapped', async () => {
@@ -720,6 +776,29 @@ describe('challengeFlow', () => {
     // Only the sign in that ran out was followed: it ran out for every factor.
     expect(went).toEqual(['login'])
     expect(server.sent().filter(sent => sent.startsWith('GET'))).toHaveLength(replies.length)
+  })
+
+  test('drops a send that failed after stop(), but follows one that leaves the page', async () => {
+    const props = challengeProps({ purpose: 'login', factor: 'email-code', authenticator: { factor: 'email-code', id: 'e1', name: 'Email' } })
+
+    for (const reply of [
+      [429, { message: 'Too many attempts.', errors: { code: ['Too many attempts.'] } }],
+      [422, { message: 'Expired.', errors: { email: ['Expired.'] }, page: 'login', redirect: '/login' }],
+    ] as Array<[number, unknown]>) {
+      const sending = server.later()
+      server.reply('POST /login/challenge/email-code/send', sending.reply)
+      const { challenge, record, went, states } = flow('login', { props })
+
+      const sent = challenge.send()
+      challenge.stop()
+      const seen = states.length
+      sending.send(reply)
+      await sent
+
+      expect(record.errors).toEqual({})
+      expect(states.slice(seen)).toEqual([])
+      expect(went.map(to => to.page)).toEqual(reply[0] === 422 ? ['login'] : [])
+    }
   })
 
   test('shows why a code was not sent', async () => {

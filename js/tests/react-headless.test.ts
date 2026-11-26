@@ -248,7 +248,7 @@ describe('react headless useChallenge', () => {
     expect(result.current.loading).toBe(true)
   })
 
-  test("shows the message of an answer nothing took, without navigate, and clears the form's on switching", async () => {
+  test("shows the message of an answer nothing took, without navigate, only as its own error, and clears the form's on switching", async () => {
     server.reply('POST /login/challenge/totp', [401, { message: 'Unauthenticated.' }], [419, { message: 'CSRF token mismatch.' }])
     server.reply('GET /login/challenge/recovery?authenticator=r1', page('challenge', challengeProps({ purpose: 'login', factor: 'recovery' })))
     const { result } = await render(() => useChallenge('login', {}, { props }), undefined)
@@ -258,8 +258,9 @@ describe('react headless useChallenge', () => {
 
     await act(async () => result.current.submit())
     expect(result.current.error).toBe('CSRF token mismatch.')
-    expect(result.current.form.error).toBe('CSRF token mismatch.')
+    expect(result.current.form.error).toBeNull()
 
+    await act(async () => result.current.form.setFormError('Left over.'))
     await act(async () => result.current.switchTo(props.alternatives[0]))
     expect(result.current.error).toBeNull()
     expect(result.current.form.error).toBeNull()
