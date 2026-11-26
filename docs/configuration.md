@@ -207,7 +207,7 @@ This is where a user who must choose a new password is sent from every other pag
 'password_change_except' => [],
 ```
 
-You may list more routes that those users can still reach in the meantime, by route name. Use `*` as a wildcard, such as `['api.me', 'support']`. The change-password page, `PUT /user/password`, the confirm routes, signing out, and email verification are always let through. Keyring's other routes aren't, unless you list them here.
+You may list more routes that those users can still reach in the meantime, by route name. Use `*` as a wildcard, such as `['api.user', 'help.*']`. Only route names are matched, so a route without a name is never let through. List only routes that are safe to reach while the password is known to be compromised, such as read-only endpoints like the one a frontend calls on every page to learn who's signed in. Listing `keyring.*` would let whoever has the password add sign-in methods, change the email address, and sign out sessions and devices, and a passkey added during the hold still works after the password changes. The change-password page, `PUT /user/password`, the confirm routes, signing out, and email verification are always let through. Keyring's other routes aren't, unless you list them here.
 
 ```php
 'support_contact' => null,
