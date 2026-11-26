@@ -13,6 +13,11 @@ export function fakeServer(globals: Record<string, unknown> = {}) {
 
   const browser = fakeBrowser({
     fetch: async (url: string, init: RequestInit) => {
+      // As a real fetch does, before sending anything.
+      if ((init.method === 'GET' || init.method === 'HEAD') && init.body !== undefined && init.body !== null) {
+        throw new TypeError('Request with GET/HEAD method cannot have body.')
+      }
+
       const body = init.body === undefined ? undefined : JSON.parse(init.body as string)
       const key = `${init.method} ${url}`
 

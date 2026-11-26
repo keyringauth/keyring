@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { act, createElement, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import type { Destination } from '../src/headless'
 import { useChallenge, useForm, usePasskeyLogin } from '../src/react-headless'
 import { challengeProps, tick } from './hooks'
@@ -132,6 +133,45 @@ describe('react headless useForm', () => {
 
     expect(server.sent()).toEqual(['GET /user/thing', 'PUT /user/thing', 'PATCH /user/thing', 'DELETE /user/thing'])
   })
+
+  test("sends a get's fields in the query string", async () => {
+    server.reply('GET /users?name=taylor&page=2', [200, { users: [] }])
+    const { result } = await render(() => useForm({ name: 'taylor', page: 2 }), undefined)
+
+    let answer!: Awaited<ReturnType<typeof result.current.get>>
+    await act(async () => {
+      answer = await result.current.get('/users')
+    })
+
+    expect(answer.ok).toBe(true)
+    expect(result.current.error).toBeNull()
+  })
+
+  test('shows a failure with no field errors as its error, until the next submit', async () => {
+    server.reply('POST /login',
+      [419, { message: 'CSRF token mismatch.' }],
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      [422, { message: 'Wrong.', errors: { email: ['Wrong.'] } }],
+    )
+    const { result } = await render(() => useForm({ email: '' }), undefined)
+
+    await act(async () => {
+      await result.current.post('/login')
+    })
+    expect(result.current.error).toBe('CSRF token mismatch.')
+
+    await act(async () => {
+      await result.current.post('/login')
+    })
+    expect(result.current.error).toBe('Failed to fetch')
+    expect(result.current.processing).toBe(false)
+
+    await act(async () => {
+      await result.current.post('/login')
+    })
+    expect(result.current.error).toBeNull()
+    expect(result.current.errors).toEqual({ email: 'Wrong.' })
+  })
 })
 
 describe('react headless useChallenge', () => {
@@ -181,6 +221,20 @@ describe('react headless useChallenge', () => {
     expect(result.current.form.data.code).toBe('')
     expect(first).toEqual([])
     expect(latest.map(to => to.status)).toEqual(['authenticated'])
+  })
+
+  test('drops a load still on its way when unmounted', async () => {
+    const slow = server.later()
+    server.reply('GET /login/challenge', slow.reply)
+    const { result, unmount } = await render(() => useChallenge('login', {}), undefined)
+
+    expect(result.current.loading).toBe(true)
+    await unmount()
+    slow.send(page('challenge', props))
+    await act(tick)
+
+    expect(result.current.props).toBeNull()
+    expect(result.current.loading).toBe(true)
   })
 
   test('verifies a key, switches, sends and reloads', async () => {
@@ -255,5 +309,29 @@ describe('react headless usePasskeyLogin', () => {
     expect(server.calls.at(-1)?.body.remember).toBe(true)
     expect(result.current.error).toBe('That passkey is not recognised.')
     expect(result.current.processing).toBe(false)
+  })
+})
+
+describe('react headless hooks on the server', () => {
+  test('render without a window, loading nothing, and say the challenge is loading', () => {
+    // As on a server: none of the browser's globals.
+    server.restore()
+    expect(typeof window).toBe('undefined')
+
+    const seen: Record<string, unknown> = {}
+    const Page = () => {
+      const challenge = useChallenge('login', {})
+      const given = useChallenge('login', {}, { props })
+      const form = useForm({ email: '' })
+      const passkey = usePasskeyLogin({ autofill: true })
+
+      Object.assign(seen, { props: challenge.props, loading: challenge.loading, givenLoading: given.loading, processing: form.processing, supported: passkey.supported })
+
+      return createElement('p', null, challenge.loading ? 'Loading' : 'Ready')
+    }
+    const props = challengeProps({ purpose: 'login' })
+
+    expect(renderToString(createElement(Page))).toBe('<p>Loading</p>')
+    expect(seen).toEqual({ props: null, loading: true, givenLoading: false, processing: false, supported: false })
   })
 })

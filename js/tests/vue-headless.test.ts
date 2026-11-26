@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { createRenderer } from 'vue'
+import { createRenderer, createSSRApp, h, reactive, ref, toRaw } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 import type { Destination } from '../src/headless'
 import { useChallenge, useForm, usePasskeyLogin } from '../src/vue-headless'
 import { challengeProps, tick } from './hooks'
@@ -77,6 +78,26 @@ describe('vue headless useForm', () => {
     expect(form.data()).toEqual({ email: '', remember: false, tags: [] })
   })
 
+  test('starts from reactive fields without sharing them', () => {
+    const tags = ref(['work'])
+    const cache = new WeakMap()
+    const initial = reactive({ email: 'taylor@example.com', tags, when: new Date(0), file: new Blob(['x']), cache, shape: Object.create(null) as Record<string, number>, nested: { list: [{ a: 1 }] } })
+    const { result: form } = mount(() => useForm(initial))
+
+    form.tags.push('home')
+    form.nested.list[0].a = 2
+    expect(initial.tags).toEqual(['work'])
+    expect(initial.nested.list[0].a).toBe(1)
+    expect(form.when).toEqual(new Date(0))
+    expect(form.file).toBeInstanceOf(Blob)
+    // structuredClone() can't copy it, so it's kept as it is.
+    expect(toRaw(form.cache)).toBe(cache)
+
+    form.reset()
+    expect(form.tags).toEqual(['work'])
+    expect(form.nested.list[0].a).toBe(1)
+  })
+
   test('sets and clears errors', () => {
     const { result: form } = mount(() => useForm({ email: '' }))
 
@@ -128,6 +149,33 @@ describe('vue headless useForm', () => {
     await form.delete('/user/thing')
 
     expect(server.sent()).toEqual(['GET /user/thing', 'PUT /user/thing', 'PATCH /user/thing', 'DELETE /user/thing'])
+  })
+
+  test("sends a get's fields in the query string", async () => {
+    server.reply('GET /users?name=taylor', [200, { users: [] }])
+    const { result: form } = mount(() => useForm({ name: 'taylor' }))
+
+    expect((await form.get('/users')).ok).toBe(true)
+  })
+
+  test('shows a failure with no field errors as its error, until the next submit', async () => {
+    server.reply('POST /login',
+      [419, { message: 'CSRF token mismatch.' }],
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      [422, { message: 'Wrong.', errors: { email: ['Wrong.'] } }],
+    )
+    const { result: form } = mount(() => useForm({ email: '' }))
+
+    await form.post('/login')
+    expect(form.error).toBe('CSRF token mismatch.')
+
+    await form.post('/login')
+    expect(form.error).toBe('Failed to fetch')
+    expect(form.processing).toBe(false)
+
+    await form.post('/login')
+    expect(form.error).toBeNull()
+    expect(form.errors).toEqual({ email: 'Wrong.' })
   })
 })
 
@@ -238,5 +286,32 @@ describe('vue headless usePasskeyLogin', () => {
 
     expect(login.error.value).toBe('That passkey is not recognised.')
     expect(login.processing.value).toBe(false)
+  })
+})
+
+describe('vue headless hooks on the server', () => {
+  test('render without a window, loading nothing, and say the challenge is loading', async () => {
+    // As on a server: none of the browser's globals.
+    server.restore()
+    expect(typeof window).toBe('undefined')
+
+    const seen: Record<string, unknown> = {}
+    const props = challengeProps({ purpose: 'login' })
+    const app = createSSRApp({
+      setup() {
+        const challenge = useChallenge('login', {})
+        const given = useChallenge('login', {}, { props })
+        const form = useForm({ email: '' })
+        const passkey = usePasskeyLogin({ autofill: true })
+
+        Object.assign(seen, { props: challenge.props, loading: challenge.loading, givenLoading: given.loading, processing: form.processing, supported: passkey.supported.value })
+
+        return () => h('p', challenge.loading ? 'Loading' : 'Ready')
+      },
+    })
+
+    expect(await renderToString(app)).toBe('<p>Loading</p>')
+    expect(seen).toEqual({ props: null, loading: true, givenLoading: false, processing: false, supported: false })
+    expect(server.calls).toEqual([])
   })
 })

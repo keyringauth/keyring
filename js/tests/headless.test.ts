@@ -41,7 +41,8 @@ describe('the headless entry points', () => {
 
       seen.add(file)
 
-      for (const [, from] of readFileSync(file, 'utf8').matchAll(/from '([^']+)'/g)) {
+      // Static and dynamic imports, and re-exports, in either quotes.
+      for (const [, from] of readFileSync(file, 'utf8').matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)) {
         expect(from).not.toStartWith('@inertiajs/')
 
         if (from.startsWith('.')) {
@@ -55,6 +56,13 @@ describe('the headless entry points', () => {
     }
 
     expect(seen.size).toBeGreaterThan(5)
+  })
+
+  test('the import check sees every way of importing', () => {
+    const imports = (code: string) => [...code.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map(([, from]) => from)
+
+    expect(imports(`import { a } from "@inertiajs/core"\nconst b = await import('@inertiajs/vue3')\nimport '@inertiajs/react'\nexport * from './x.js'`))
+      .toEqual(['@inertiajs/core', '@inertiajs/vue3', '@inertiajs/react', './x.js'])
   })
 })
 
@@ -70,6 +78,15 @@ describe('destination', () => {
       answer: { page: 'confirm', redirect: '/confirm' },
     })
     expect(destination({ redirect: '/dashboard' })?.page).toBeNull()
+  })
+
+  test("sends Laravel's own 401 for a guest to the login page", () => {
+    const unauthenticated = new KeyringRequestError(401, 'Unauthenticated.', {}, { message: 'Unauthenticated.' })
+
+    expect(destination(unauthenticated)).toEqual({ page: 'login', redirect: null, status: null, answer: { message: 'Unauthenticated.' } })
+    expect(destination(new KeyringRequestError(401, 'Signed out.', {}, { status: 'signed-out', page: 'login', redirect: '/login' }))?.redirect).toBe('/login')
+    expect(destination(new KeyringRequestError(401, 'Elsewhere.', {}, { redirect: '/sso' }))?.page).toBeNull()
+    expect(destination({ message: 'Unauthenticated.' })).toBeNull()
   })
 
   test('is null when an answer goes nowhere', () => {
@@ -97,6 +114,24 @@ describe('request', () => {
 
     server.reply('GET /broken', () => Promise.reject(new TypeError('Failed to fetch')))
     await expect(request('GET', '/broken')).rejects.toThrow('Failed to fetch')
+  })
+
+  test("puts a GET's body in the query string, as Inertia does", async () => {
+    server.reply('GET /search?q=taylor&page=2&tags[]=a&tags[]=b&filter[name]=c&filter[none]=&on=true'.replace(/\[/g, '%5B').replace(/\]/g, '%5D'), [200, { found: 1 }])
+    server.reply('GET /search?sort=name&q=x#top', [200, { found: 2 }])
+    server.reply('GET /search', [200, { found: 3 }])
+
+    const answer = await request('GET', '/search', { q: 'taylor', page: 2, tags: ['a', 'b'], filter: { name: 'c', none: null }, on: true, skipped: undefined })
+
+    expect(answer.data).toEqual({ found: 1 })
+    expect(server.calls[0].body).toBeUndefined()
+    expect((await request('GET', '/search?sort=name#top', { q: 'x' })).data).toEqual({ found: 2 })
+    expect((await request('GET', '/search', {})).data).toEqual({ found: 3 })
+    expect((await request('GET', '/search', 'not fields')).data).toEqual({ found: 3 })
+  })
+
+  test('refuses a GET with a body, as a real fetch does', async () => {
+    await expect(fetch('/search', { method: 'GET', body: '{}' })).rejects.toThrow('cannot have body')
   })
 })
 
@@ -157,15 +192,47 @@ describe('submitForm', () => {
     expect(answer.to?.page).toBe('confirm')
   })
 
-  test('stops processing when nothing answered', async () => {
+  test('sends the fields of a GET in the query string', async () => {
+    server.reply('GET /users?name=taylor', [200, { users: [] }])
+
+    const answer = await submitForm('GET', '/users', { name: 'taylor' }, {}, form())
+
+    expect(answer.ok).toBe(true)
+    expect(server.sent()).toEqual(['GET /users?name=taylor'])
+  })
+
+  test('resolves when nothing answered, with the reason as the form error', async () => {
     server.reply('POST /login', () => Promise.reject(new TypeError('Failed to fetch')))
     const state = form()
+    const errors: Array<string | null> = []
     let finished = false
+    let failed: unknown = null
 
-    await expect(submitForm('POST', '/login', {}, { onFinish: () => (finished = true) }, state)).rejects.toThrow('Failed to fetch')
+    const answer = await submitForm('POST', '/login', {}, { onError: (_, given) => (failed = given), onFinish: () => (finished = true) }, { ...state, setFormError: message => errors.push(message) })
 
+    expect(answer).toEqual({ ok: false, data: {}, errors: {}, message: 'Failed to fetch', error: null, to: null })
+    expect(failed).toBe(answer)
+    expect(errors).toEqual([null, 'Failed to fetch'])
     expect(state.changes.at(-1)).toEqual(['processing', false])
     expect(finished).toBe(true)
+  })
+
+  test('gives the form an error only for a failure with no field errors and nowhere to go', async () => {
+    server.reply('POST /thing',
+      [419, { message: 'CSRF token mismatch.' }],
+      [422, { message: 'Invalid.', errors: { name: ['Invalid.'] } }],
+      [423, { message: 'Please confirm.', page: 'confirm', redirect: '/confirm' }],
+    )
+    const errors: Array<string | null> = []
+    const state = { ...form(), setFormError: (message: string | null) => errors.push(message) }
+
+    await submitForm('POST', '/thing', {}, {}, state)
+    await submitForm('POST', '/thing', {}, {}, state)
+    await submitForm('POST', '/thing', {}, { navigate: () => {} }, state)
+    // Nothing follows a 423 without navigate, so it shows.
+    await submitForm('POST', '/thing', {}, {}, state)
+
+    expect(errors).toEqual([null, 'CSRF token mismatch.', null, null, null, 'Please confirm.'])
   })
 })
 
@@ -178,6 +245,21 @@ describe('pages', () => {
     expect(await loadPage('/devices/d1/report?expires=1&signature=abc')).toEqual({ page: 'device-report', props: { device: 'Firefox on Linux' } })
     expect((await switchTo(challengeProps(), { factor: 'recovery', id: 'r/1', name: 'Recovery codes' })).factor).toBe('recovery')
     expect((await loadChallenge('login')).purpose).toBe('login')
+  })
+
+  test('throw an answer without props, for destination() to read', async () => {
+    server.reply('GET /login/challenge',
+      [200, { status: 'authenticated', redirect: '/dashboard' }],
+      [200, { message: 'Nothing here.', props: null }],
+      [204],
+    )
+
+    const error = await loadChallenge('login').catch(error => error)
+
+    expect(error).toBeInstanceOf(KeyringRequestError)
+    expect(destination(error)?.redirect).toBe('/dashboard')
+    await expect(loadChallenge('login')).rejects.toThrow('Nothing here.')
+    await expect(loadChallenge('login')).rejects.toThrow('The answer had no page to show.')
   })
 
   test('send a code for the authenticator shown', async () => {
@@ -376,6 +458,15 @@ describe('challengeFlow', () => {
     expect(state().error).toBe('Failed to fetch')
   })
 
+  test('shows a navigate that threw after a submit', async () => {
+    server.reply('POST /login/challenge/totp', [200, { status: 'authenticated', redirect: '/dashboard' }])
+    const { challenge, state } = flow('login', { props: loginProps, navigate: () => { throw new Error('No route for home.') } })
+
+    await challenge.submit()
+
+    expect(state().error).toBe('No route for home.')
+  })
+
   test('prompts for the key and submits the credential, and shows a failed prompt', async () => {
     server.reply('POST /confirm/security-key', [200, { status: 'authenticated', redirect: '/settings' }])
     const { challenge, record, went } = flow('confirm', { props: challengeProps() })
@@ -434,6 +525,7 @@ describe('challengeFlow', () => {
     server.reply('GET /login/challenge',
       [422, { message: 'Expired.', errors: { email: ['Expired.'] }, page: 'login', redirect: '/login' }],
       [401, { message: 'Unauthenticated.' }],
+      [500, { message: 'Server Error' }],
       () => Promise.reject(new TypeError('Failed to fetch')),
     )
     const { challenge, went, state } = flow('login')
@@ -442,11 +534,28 @@ describe('challengeFlow', () => {
     expect(went.map(to => to.page)).toEqual(['login'])
     expect(state().error).toBeNull()
 
+    // Laravel's own 401, for a guest: to the login page too.
     await challenge.start()
-    expect(state().error).toBe('Unauthenticated.')
+    expect(went.map(to => to.page)).toEqual(['login', 'login'])
+    expect(state().error).toBeNull()
+
+    await challenge.start()
+    expect(state().error).toBe('Server Error')
 
     await challenge.start()
     expect(state()).toEqual({ props: null, loading: false, error: 'Failed to fetch' })
+  })
+
+  test('shows a navigate that threw while loading, and never rejects', async () => {
+    server.reply('GET /login/challenge', [401, { message: 'Unauthenticated.' }])
+    const challenge = challengeFlow('login', { navigate: () => Promise.reject(new Error('No route for login.')) }, () => ({} as ChallengeForm), () => {})
+    const states: ChallengeState[] = []
+    const watched = challengeFlow('login', { navigate: () => { throw new Error('No route for login.') } }, () => ({} as ChallengeForm), state => states.push(state))
+
+    await expect(challenge.start()).resolves.toBeUndefined()
+    await watched.start()
+
+    expect(states.at(-1)).toEqual({ props: null, loading: false, error: 'No route for login.' })
   })
 
   test('loads a confirm that ran out only once more', async () => {
@@ -473,6 +582,46 @@ describe('challengeFlow', () => {
 
     await challenge.reload()
     expect(server.sent()).toHaveLength(3)
+  })
+
+  test('stays on the authenticator the user switched to while a code was sending', async () => {
+    const props = challengeProps({ purpose: 'login', factor: 'email-code', authenticator: { factor: 'email-code', id: 'e1', name: 'Email' }, alternatives: [{ factor: 'recovery', id: 'r1', name: 'Recovery codes' }] })
+    const recovery = challengeProps({ purpose: 'login', factor: 'recovery', authenticator: { factor: 'recovery', id: 'r1', name: 'Recovery codes' } })
+    const sending = server.later()
+    const switching = server.later()
+    server.reply('POST /login/challenge/email-code/send', sending.reply)
+    server.reply('GET /login/challenge/recovery?authenticator=r1', switching.reply)
+    server.reply('GET /login/challenge/email-code?authenticator=e1', page('challenge', props))
+    const { challenge, state } = flow('login', { props })
+
+    // Switched while the send is out, and it answers first, then after.
+    const sent = challenge.send()
+    await tick()
+    const switched = challenge.switchTo(props.alternatives[0])
+    sending.send([200, { status: 'code-sent' }])
+    await sent
+    switching.send(page('challenge', recovery))
+    await switched
+
+    expect(server.sent()).toEqual(['POST /login/challenge/email-code/send', 'GET /login/challenge/recovery?authenticator=r1'])
+    expect(state().props).toEqual(recovery)
+  })
+
+  test('does not load again after a send once switched', async () => {
+    const props = challengeProps({ purpose: 'login', factor: 'email-code', authenticator: { factor: 'email-code', id: 'e1', name: 'Email' }, alternatives: [{ factor: 'recovery', id: 'r1', name: 'Recovery codes' }] })
+    const recovery = challengeProps({ purpose: 'login', factor: 'recovery', authenticator: { factor: 'recovery', id: 'r1', name: 'Recovery codes' } })
+    const sending = server.later()
+    server.reply('POST /login/challenge/email-code/send', sending.reply)
+    server.reply('GET /login/challenge/recovery?authenticator=r1', page('challenge', recovery))
+    const { challenge, state } = flow('login', { props })
+
+    const sent = challenge.send()
+    await challenge.switchTo(props.alternatives[0])
+    sending.send([200, { status: 'code-sent' }])
+    await sent
+
+    expect(server.sent()).toEqual(['POST /login/challenge/email-code/send', 'GET /login/challenge/recovery?authenticator=r1'])
+    expect(state().props).toEqual(recovery)
   })
 
   test('shows why a code was not sent', async () => {

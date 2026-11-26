@@ -34,17 +34,19 @@ export type Navigate = (to: Destination) => unknown
 
 /**
  * Where an answer, or a KeyringRequestError such as a step-up 423, sends
- * the browser. Null when it names neither a page nor a redirect: stay put.
+ * the browser. Laravel's own 401 for a guest names no page, so it's given
+ * the login page. Null when it names neither a page nor a redirect: stay put.
  */
 export function destination(value: unknown): Destination | null {
+  const guest = value instanceof KeyringRequestError && value.status === 401
   const answer = value instanceof KeyringRequestError ? value.data : value
 
   if (typeof answer !== 'object' || answer === null) {
     return null
   }
 
-  const page = typeof answer.page === 'string' ? answer.page : null
   const redirect = typeof answer.redirect === 'string' ? answer.redirect : null
+  const page = typeof answer.page === 'string' ? answer.page : guest && redirect === null ? 'login' : null
 
   if (page === null && redirect === null) {
     return null
@@ -57,7 +59,9 @@ export function destination(value: unknown): Destination | null {
  * What a request came back with, whether it worked or not. `errors` holds
  * the first message for each field of a validation error, as Inertia's
  * forms do, and `message` the answer's own. `error` is the thrown
- * KeyringRequestError, for a request that didn't work.
+ * KeyringRequestError, for a request that didn't work. A form's request
+ * that got no answer at all, such as a network failure, has `ok` false,
+ * `error` null and the reason in `message`.
  */
 export interface Answer<T = Record<string, any>> {
   ok: boolean
@@ -74,12 +78,48 @@ export function fieldErrors(errors: Record<string, string[] | string> | undefine
 }
 
 /**
- * json(), resolving to an Answer for an error status too. Only a request
+ * A URL with a GET's fields in its query string, as Inertia sends them:
+ * `tags[]=a`, `filter[name]=b`. Undefined fields are left out.
+ */
+function withQuery(url: string, fields: unknown): string {
+  const params = new URLSearchParams()
+  const add = (key: string, value: unknown): void => {
+    if (value === undefined) {
+      return
+    }
+
+    if (Array.isArray(value)) {
+      value.forEach(item => add(`${key}[]`, item))
+    } else if (typeof value === 'object' && value !== null) {
+      Object.entries(value).forEach(([name, item]) => add(`${key}[${name}]`, item))
+    } else {
+      params.append(key, value === null ? '' : String(value))
+    }
+  }
+
+  if (typeof fields === 'object' && fields !== null) {
+    Object.entries(fields).forEach(([key, value]) => add(key, value))
+  }
+
+  const query = params.toString()
+
+  if (query === '') {
+    return url
+  }
+
+  const [path, hash] = url.includes('#') ? [url.slice(0, url.indexOf('#')), url.slice(url.indexOf('#'))] : [url, '']
+
+  return `${path}${path.includes('?') ? '&' : '?'}${query}${hash}`
+}
+
+/**
+ * json(), resolving to an Answer for an error status too. A GET sends its
+ * body in the query string, since a GET can't have one. Only a request
  * that never got an answer, such as a network failure, still throws.
  */
 export async function request<T = Record<string, any>>(method: Method, url: string, body?: unknown): Promise<Answer<T>> {
   try {
-    const data = await json<T>(method, url, body)
+    const data = method === 'GET' ? await json<T>(method, withQuery(url, body)) : await json<T>(method, url, body)
 
     return { ok: true, data, errors: {}, message: null, error: null, to: destination(data) }
   } catch (error) {
@@ -102,28 +142,52 @@ export interface SubmitOptions {
   onFinish?: () => void
 }
 
+/** The state a headless form keeps, which submitForm() sets. */
+export interface FormState {
+  setErrors: (errors: Record<string, string>) => void
+  setProcessing: (processing: boolean) => void
+  /** The form's own message: a failure that's neither a field's nor a page to go to. */
+  setFormError?: (message: string | null) => void
+}
+
 /**
  * What the headless forms do on submit: send the fields, keep the errors,
  * and follow where the answer goes, a 423 for step-up and a 202 challenge
- * included. Resolves once any navigating is done.
+ * included. A failure with no field errors and nowhere to go, a network
+ * failure included, becomes the form's error. Resolves once any navigating
+ * is done.
  */
 export async function submitForm(
   method: Method,
   url: string,
   data: Record<string, any>,
   { navigate, transform, onSuccess, onError, onFinish }: SubmitOptions,
-  form: { setErrors: (errors: Record<string, string>) => void, setProcessing: (processing: boolean) => void },
+  form: FormState,
 ): Promise<Answer> {
   form.setProcessing(true)
   form.setErrors({})
+  form.setFormError?.(null)
 
   try {
-    const answer = await request(method, url, transform ? transform(data) : data)
+    const body = transform ? transform(data) : data
+    let answer: Answer
+
+    // Only the request: a transform or callback that throws still rejects.
+    try {
+      answer = await request(method, url, body)
+    } catch (error) {
+      answer = { ok: false, data: {}, errors: {}, message: errorMessage(error), error: null, to: null }
+    }
 
     if (answer.ok) {
       onSuccess?.(answer)
     } else {
       form.setErrors(answer.errors)
+
+      if (Object.keys(answer.errors).length === 0 && (answer.to === null || !navigate)) {
+        form.setFormError?.(answer.message)
+      }
+
       onError?.(answer.errors, answer)
     }
 
@@ -148,11 +212,19 @@ export function loadPage<P = Record<string, any>>(url: string): Promise<{ page?:
   return json('GET', url)
 }
 
-/** The challenge or confirm page's props, for one authenticator or the default. */
+/**
+ * The challenge or confirm page's props, for one authenticator or the
+ * default. An answer without them, such as a status that sends you on,
+ * throws a KeyringRequestError holding it, for destination() to read.
+ */
 export async function loadChallenge(purpose: Purpose, option?: Pick<AuthenticatorSummary, 'factor' | 'id'>): Promise<ChallengeProps> {
-  const query = option?.id ? `?${new URLSearchParams({ authenticator: option.id })}` : ''
+  const answer = await loadPage<ChallengeProps>(withQuery(routes.challenge(purpose, option?.factor), { authenticator: option?.id || undefined }))
 
-  return (await loadPage<ChallengeProps>(routes.challenge(purpose, option?.factor) + query)).props!
+  if (typeof answer?.props !== 'object' || answer.props === null) {
+    throw new KeyringRequestError(200, typeof answer?.message === 'string' ? answer.message : 'The answer had no page to show.', {}, answer ?? {})
+  }
+
+  return answer.props
 }
 
 /** Show another of the user's authenticators ("try another way"): resolves to its props. */
@@ -240,7 +312,9 @@ export function challengeFlow(
   form: () => ChallengeForm,
   onChange: (state: ChallengeState) => void,
 ) {
-  const state: ChallengeState = { props: given ?? null, loading: false, error: null }
+  // Loading until start() says otherwise, when there are no props yet, so
+  // the first paint (and the server's) isn't taken for "nothing loaded".
+  const state: ChallengeState = { props: given ?? null, loading: given === undefined, error: null }
   const promptForKey = keyPrompt()
   const page = purpose === 'login' ? 'challenge' : 'confirm'
   let loads = 0
@@ -296,8 +370,12 @@ export function challengeFlow(
       failed({ errors: fieldErrors(error.errors), message: error.message, to })
 
       if (to) {
-        // A confirm that ran out starts again on this page, once.
-        await go(to, again)
+        try {
+          // A confirm that ran out starts again on this page, once.
+          await go(to, again)
+        } catch (error) {
+          set({ error: errorMessage(error) })
+        }
       }
     }
   }
@@ -327,6 +405,7 @@ export function challengeFlow(
   }
 
   return {
+    /** Loads the props, unless given. Never rejects: what failed is `error`. */
     start(): Promise<void> {
       return state.props === null ? load() : Promise.resolve()
     },
@@ -369,6 +448,7 @@ export function challengeFlow(
         return
       }
 
+      const at = loads
       form().clearErrors()
       set({ error: null })
 
@@ -376,8 +456,13 @@ export function challengeFlow(
         const answer = await sendCode(props)
 
         if (answer.ok) {
-          // Inertia would be sent back to the page, which now says it's sent.
-          return await load(props.authenticator)
+          // Inertia would be sent back to the page, which now says it's
+          // sent. Unless the user moved on meanwhile, such as to another way.
+          if (loads === at && state.props === props) {
+            await load(props.authenticator)
+          }
+
+          return
         }
 
         failed(answer)

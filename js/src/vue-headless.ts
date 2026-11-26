@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type Component } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, toRaw, unref, type Component } from 'vue'
 import type { PasskeyLoginOptions } from './challenge.js'
 import { challengeFields, challengeFlow, passkeyLogin, submitForm, type Answer, type ChallengeOptions, type Navigate, type SubmitOptions } from './headless.js'
 import type { Purpose } from './routes.js'
@@ -14,6 +14,8 @@ type Fields = Record<string, any>
 export interface FormMethods<T extends Fields> {
   errors: Record<string, string>
   readonly hasErrors: boolean
+  /** A failure that's neither a field's nor a page to go to, until the next submit. */
+  error: string | null
   processing: boolean
   /** The fields, without the form's own state and methods. */
   data(): T
@@ -31,22 +33,54 @@ export interface FormMethods<T extends Fields> {
 export type Form<T extends Fields = Fields> = T & FormMethods<T>
 
 /**
+ * A deep copy of a form's fields, which may be reactive or refs: structuredClone()
+ * refuses a proxy. Arrays and plain objects are copied, as is anything
+ * structuredClone() can copy, such as a Date. The rest, such as a File, is
+ * kept as it is.
+ */
+function copy<T>(value: T): T {
+  const raw = toRaw(unref(value)) as T
+
+  if (Array.isArray(raw)) {
+    return raw.map(copy) as T
+  }
+
+  if (typeof raw !== 'object' || raw === null) {
+    return raw
+  }
+
+  const prototype = Object.getPrototypeOf(raw)
+
+  if (prototype === Object.prototype || prototype === null) {
+    return Object.fromEntries(Object.entries(raw).map(([key, item]) => [key, copy(item)])) as T
+  }
+
+  try {
+    return structuredClone(raw)
+  } catch {
+    return raw
+  }
+}
+
+/**
  * A form that posts with json(), shaped like Inertia's useForm: the fields
  * sit on the form for v-model, beside `errors`, `processing`, and `post()`
  * and friends. With `navigate`, it goes where an answer says, as an Inertia
  * form follows a redirect: a 202 challenge, a 423 for step-up, or the page
- * after.
+ * after. `error` holds a failure that's neither a field's nor a page to go
+ * to, such as a 419 or a network failure, until the next submit.
  */
 export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?: Navigate } = {}): Form<T> {
-  const defaults = structuredClone(initial)
-  const keys = Object.keys(initial) as Array<keyof T & string>
+  const defaults = copy(initial)
+  const keys = Object.keys(defaults) as Array<keyof T & string>
 
   const form: Form<T> = reactive({
-    ...structuredClone(initial),
+    ...copy(defaults),
     errors: {},
     get hasErrors() {
       return Object.keys(form.errors).length > 0
     },
+    error: null,
     processing: false,
     data: () => Object.fromEntries(keys.map(key => [key, form[key]])) as T,
     setError(key, message) {
@@ -57,7 +91,7 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
     },
     reset(...fields) {
       for (const key of fields.length === 0 ? keys : fields) {
-        (form as Fields)[key] = structuredClone(defaults[key])
+        (form as Fields)[key] = copy(defaults[key])
       }
     },
     submit: (method, url, options = {}) => submitForm(method, url, form.data(), { navigate, ...options }, {
@@ -66,6 +100,9 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
       },
       setProcessing: (processing) => {
         form.processing = processing
+      },
+      setFormError: (message) => {
+        form.error = message
       },
     }),
     get: (url, options) => form.submit('GET', url, options),
@@ -107,7 +144,7 @@ export type PendingChallenge = Omit<Challenge, 'props' | 'component'> & { props:
 export function useChallenge(purpose: Purpose, factors: Record<string, Component>, options: ChallengeOptions = {}): Challenge | PendingChallenge {
   const form = useForm<Fields>(challengeFields(), { navigate: options.navigate })
   const props = shallowRef<ChallengeProps | null>(options.props ?? null)
-  const loading = ref(false)
+  const loading = ref(options.props === undefined)
   const error = ref<string | null>(null)
 
   const flow = challengeFlow(purpose, options, () => form, (state) => {
@@ -116,6 +153,7 @@ export function useChallenge(purpose: Purpose, factors: Record<string, Component
     error.value = state.error
   })
 
+  // start() never rejects: a failed load, or a navigate that threw, is `error`.
   onMounted(() => flow.start())
   onBeforeUnmount(() => flow.stop())
 
