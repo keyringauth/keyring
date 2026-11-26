@@ -14,7 +14,7 @@ type Fields = Record<string, any>
 export interface FormMethods<T extends Fields> {
   errors: Record<string, string>
   readonly hasErrors: boolean
-  /** A failure that's neither a field's nor a page to go to, until the next submit. */
+  /** A failure that's neither a field's nor a page to go to, until the next submit or clearErrors(). */
   error: string | null
   processing: boolean
   /** The fields, without the form's own state and methods. */
@@ -33,26 +33,34 @@ export interface FormMethods<T extends Fields> {
 export type Form<T extends Fields = Fields> = T & FormMethods<T>
 
 /**
- * A deep copy of a form's fields, which may be reactive or refs: structuredClone()
- * refuses a proxy. Arrays and plain objects are copied, as is anything
- * structuredClone() can copy, such as a Date. The rest, such as a File, is
- * kept as it is.
+ * A deep copy of a form's fields, which may be reactive or refs:
+ * structuredClone() refuses a proxy. Arrays and plain objects are copied,
+ * cycles included. A File or Blob is kept as it is, and so is anything
+ * structuredClone() can't copy. Anything else, such as a Date, is copied
+ * with structuredClone().
  */
-function copy<T>(value: T): T {
+function copy<T>(value: T, seen = new Map<unknown, unknown>()): T {
   const raw = toRaw(unref(value)) as T
 
-  if (Array.isArray(raw)) {
-    return raw.map(copy) as T
+  if (typeof raw !== 'object' || raw === null || (typeof Blob !== 'undefined' && raw instanceof Blob)) {
+    return raw
   }
 
-  if (typeof raw !== 'object' || raw === null) {
-    return raw
+  if (seen.has(raw)) {
+    return seen.get(raw) as T
   }
 
   const prototype = Object.getPrototypeOf(raw)
 
-  if (prototype === Object.prototype || prototype === null) {
-    return Object.fromEntries(Object.entries(raw).map(([key, item]) => [key, copy(item)])) as T
+  if (Array.isArray(raw) || prototype === Object.prototype || prototype === null) {
+    const copied: any = Array.isArray(raw) ? [] : Object.create(prototype)
+    seen.set(raw, copied)
+
+    for (const [key, item] of Object.entries(raw)) {
+      copied[key] = copy(item, seen)
+    }
+
+    return copied
   }
 
   try {
@@ -62,17 +70,27 @@ function copy<T>(value: T): T {
   }
 }
 
+/** What the form itself uses, so no field may be named it. */
+const reserved = ['errors', 'hasErrors', 'error', 'processing', 'data', 'setError', 'clearErrors', 'reset', 'submit', 'get', 'post', 'put', 'patch', 'delete']
+
 /**
  * A form that posts with json(), shaped like Inertia's useForm: the fields
  * sit on the form for v-model, beside `errors`, `processing`, and `post()`
  * and friends. With `navigate`, it goes where an answer says, as an Inertia
  * form follows a redirect: a 202 challenge, a 423 for step-up, or the page
  * after. `error` holds a failure that's neither a field's nor a page to go
- * to, such as a 419 or a network failure, until the next submit.
+ * to, such as a 419 or a network failure, until the next submit or
+ * clearErrors(). A field can't take the name of one of the form's own
+ * properties, such as `errors` or `error`: that throws.
  */
 export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?: Navigate } = {}): Form<T> {
   const defaults = copy(initial)
   const keys = Object.keys(defaults) as Array<keyof T & string>
+  const clashing = keys.filter(key => reserved.includes(key))
+
+  if (clashing.length > 0) {
+    throw new TypeError(`A form field can't be named [${clashing.join(', ')}]: the form uses ${clashing.length === 1 ? 'that name' : 'those names'} itself.`)
+  }
 
   const form: Form<T> = reactive({
     ...copy(defaults),
@@ -88,6 +106,10 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
     },
     clearErrors(...fields) {
       form.errors = fields.length === 0 ? {} : Object.fromEntries(Object.entries(form.errors).filter(([field]) => !fields.includes(field)))
+
+      if (fields.length === 0) {
+        form.error = null
+      }
     },
     reset(...fields) {
       for (const key of fields.length === 0 ? keys : fields) {

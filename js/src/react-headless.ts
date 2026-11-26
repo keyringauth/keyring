@@ -17,7 +17,7 @@ type Fields = Record<string, any>
  * `navigate`, it goes where an answer says, as an Inertia form follows a
  * redirect: a 202 challenge, a 423 for step-up, or the page after. `error`
  * holds a failure that's neither a field's nor a page to go to, such as a
- * 419 or a network failure, until the next submit.
+ * 419 or a network failure, until the next submit or clearErrors().
  */
 export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?: Navigate } = {}) {
   const [defaults] = useState(initial)
@@ -41,8 +41,13 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
     setErrors(errors => ({ ...errors, ...(typeof key === 'object' ? key : { [key]: message! }) }))
   }
 
+  /** Without fields, clears `error` too. */
   function clearErrors(...fields: string[]): void {
     setErrors(errors => fields.length === 0 ? {} : Object.fromEntries(Object.entries(errors).filter(([field]) => !fields.includes(field))))
+
+    if (fields.length === 0) {
+      setFormError(null)
+    }
   }
 
   function reset(...fields: Array<keyof T & string>): void {
@@ -59,6 +64,7 @@ export function useForm<T extends Fields>(initial: T, { navigate }: { navigate?:
     errors,
     hasErrors: Object.keys(errors).length > 0,
     error,
+    setFormError,
     processing,
     setError,
     clearErrors,
@@ -104,13 +110,15 @@ export type FactorComponent = ComponentType<{ challenge: Challenge }>
 export function useChallenge(purpose: Purpose, factors: Record<string, FactorComponent>, options: ChallengeOptions = {}): Challenge | PendingChallenge {
   const form = useForm<Fields>(challengeFields(), { navigate: options.navigate })
   const formRef = useRef(form)
-  const navigateRef = useRef(options.navigate)
+  // The flow reads `navigate` from here when an answer comes, so it's the
+  // latest one, and missing when the app gives none.
+  const latest = useRef<ChallengeOptions>({ props: options.props })
   const [state, setState] = useState<ChallengeState>({ props: options.props ?? null, loading: options.props === undefined, error: null })
 
   formRef.current = form
-  navigateRef.current = options.navigate
+  latest.current.navigate = options.navigate
 
-  const [flow] = useState(() => challengeFlow(purpose, { props: options.props, navigate: to => navigateRef.current?.(to) }, () => formRef.current, setState))
+  const [flow] = useState(() => challengeFlow(purpose, latest.current, () => formRef.current, setState))
 
   useEffect(() => {
     // start() never rejects: a failed load, or a navigate that threw, is `error`.

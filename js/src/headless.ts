@@ -21,11 +21,14 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
  * Laravel or from Keyring's config, such as `home`. Go by `page` when there
  * is one. `status` is the answer's slug, such as "authenticated", and
  * `answer` its whole body, with any `errors` for the page it sends you to.
+ * `httpStatus` is the HTTP status of a request that failed, such as 423 or
+ * 401, and null for one that worked.
  */
 export interface Destination {
   page: string | null
   redirect: string | null
   status: string | null
+  httpStatus: number | null
   answer: Record<string, any>
 }
 
@@ -34,25 +37,27 @@ export type Navigate = (to: Destination) => unknown
 
 /**
  * Where an answer, or a KeyringRequestError such as a step-up 423, sends
- * the browser. Laravel's own 401 for a guest names no page, so it's given
- * the login page. Null when it names neither a page nor a redirect: stay put.
+ * the browser. Laravel's own 401 for a guest, a body with only a `message`,
+ * names no page, so it's given the login page. Null when it names neither a
+ * page nor a redirect: stay put.
  */
 export function destination(value: unknown): Destination | null {
-  const guest = value instanceof KeyringRequestError && value.status === 401
+  const httpStatus = value instanceof KeyringRequestError ? value.status : null
   const answer = value instanceof KeyringRequestError ? value.data : value
 
   if (typeof answer !== 'object' || answer === null) {
     return null
   }
 
+  const guest = httpStatus === 401 && Object.keys(answer).length === 1 && typeof answer.message === 'string'
   const redirect = typeof answer.redirect === 'string' ? answer.redirect : null
-  const page = typeof answer.page === 'string' ? answer.page : guest && redirect === null ? 'login' : null
+  const page = typeof answer.page === 'string' ? answer.page : guest ? 'login' : null
 
   if (page === null && redirect === null) {
     return null
   }
 
-  return { page, redirect, status: typeof answer.status === 'string' ? answer.status : null, answer }
+  return { page, redirect, status: typeof answer.status === 'string' ? answer.status : null, httpStatus, answer }
 }
 
 /**
@@ -153,9 +158,10 @@ export interface FormState {
 /**
  * What the headless forms do on submit: send the fields, keep the errors,
  * and follow where the answer goes, a 423 for step-up and a 202 challenge
- * included. A failure with no field errors and nowhere to go, a network
- * failure included, becomes the form's error. Resolves once any navigating
- * is done.
+ * included. A failure with no field errors and nowhere to go, or no
+ * `navigate` to take it there, becomes the form's error, as does a network
+ * failure. Resolves once any navigating is done. Anything else that
+ * throws, such as a body JSON can't hold, rejects.
  */
 export async function submitForm(
   method: Method,
@@ -170,13 +176,26 @@ export async function submitForm(
 
   try {
     const body = transform ? transform(data) : data
+
+    // A body JSON can't hold, such as a cyclic one, throws here, not as a
+    // network failure.
+    if (method !== 'GET') {
+      JSON.stringify(body)
+    }
+
     let answer: Answer
 
-    // Only the request: a transform or callback that throws still rejects.
+    // Only a request that got no answer: fetch() rejects with a TypeError.
+    // A transform, callback or custom fetch that throws anything else still
+    // rejects.
     try {
       answer = await request(method, url, body)
     } catch (error) {
-      answer = { ok: false, data: {}, errors: {}, message: errorMessage(error), error: null, to: null }
+      if (!(error instanceof TypeError)) {
+        throw error
+      }
+
+      answer = { ok: false, data: {}, errors: {}, message: error.message, error: null, to: null }
     }
 
     if (answer.ok) {
@@ -292,7 +311,10 @@ export interface ChallengeState {
 }
 
 export interface ChallengeOptions {
-  /** Goes to the frontend's page for an answer that leaves this one. */
+  /**
+   * Goes to the frontend's page for an answer that leaves this one. Read
+   * each time an answer comes, so it may be swapped for a newer one.
+   */
   navigate?: Navigate
   /** Props the app loaded itself. Without them, start() loads them. */
   props?: ChallengeProps
@@ -304,17 +326,18 @@ export interface ChallengeOptions {
  * them again where Inertia would visit the page again: after "try another
  * way", after sending a code, and when an answer names this same page, such
  * as a challenge for one more factor. Answers that leave the page go to
- * `navigate`. Call start() once mounted and stop() when unmounting.
+ * `navigate`, and without one, their message is `error`. Call start() once
+ * mounted and stop() when unmounting.
  */
 export function challengeFlow(
   purpose: Purpose,
-  { navigate, props: given }: ChallengeOptions,
+  options: ChallengeOptions,
   form: () => ChallengeForm,
   onChange: (state: ChallengeState) => void,
 ) {
   // Loading until start() says otherwise, when there are no props yet, so
   // the first paint (and the server's) isn't taken for "nothing loaded".
-  const state: ChallengeState = { props: given ?? null, loading: given === undefined, error: null }
+  const state: ChallengeState = { props: options.props ?? null, loading: options.props === undefined, error: null }
   const promptForKey = keyPrompt()
   const page = purpose === 'login' ? 'challenge' : 'confirm'
   let loads = 0
@@ -323,24 +346,52 @@ export function challengeFlow(
     onChange({ ...Object.assign(state, changes) })
   }
 
-  /** Go where an answer says: here means loading this page again. */
-  async function go(to: Destination, again = true): Promise<void> {
+  /**
+   * Go where an answer says: here means loading this page again. Resolves
+   * to whether anything took the answer: false without a `navigate`.
+   */
+  async function go(to: Destination, again = true): Promise<boolean> {
     if (to.page === page) {
       if (again) {
         await load(undefined, false)
       }
-    } else {
-      await navigate?.(to)
+
+      return true
     }
+
+    const navigate = options.navigate
+
+    if (!navigate) {
+      return false
+    }
+
+    await navigate(to)
+
+    return true
   }
 
-  /** Field errors on the form, and anything else as `error`. */
-  function failed(answer: Pick<Answer, 'errors' | 'message' | 'to'>): void {
+  /**
+   * A failed answer: field errors on the form, then where it goes, and its
+   * message as `error` when it has neither a field error nor anything that
+   * took it. With `stale`, the page has moved on, so only an answer that
+   * leaves it is followed.
+   */
+  async function failed(answer: Pick<Answer, 'errors' | 'message' | 'to'>, { again = true, stale = false } = {}): Promise<void> {
+    if (stale) {
+      if (answer.to && answer.to.page !== page) {
+        await go(answer.to)
+      }
+
+      return
+    }
+
     for (const [field, message] of Object.entries(answer.errors)) {
       form().setError(field, message)
     }
 
-    if (Object.keys(answer.errors).length === 0 && answer.to === null) {
+    const taken = answer.to ? await go(answer.to, again) : false
+
+    if (Object.keys(answer.errors).length === 0 && !taken) {
       set({ error: answer.message })
     }
   }
@@ -366,16 +417,11 @@ export function challengeFlow(
         return set({ error: errorMessage(error) })
       }
 
-      const to = destination(error)
-      failed({ errors: fieldErrors(error.errors), message: error.message, to })
-
-      if (to) {
-        try {
-          // A confirm that ran out starts again on this page, once.
-          await go(to, again)
-        } catch (error) {
-          set({ error: errorMessage(error) })
-        }
+      try {
+        // A confirm that ran out starts again on this page, once.
+        await failed({ errors: fieldErrors(error.errors), message: error.message, to: destination(error) }, { again })
+      } catch (error) {
+        set({ error: errorMessage(error) })
       }
     }
   }
@@ -390,13 +436,16 @@ export function challengeFlow(
     set({ error: null })
 
     try {
+      let taken = false
       const answer = await form().submit('POST', routes.verify(purpose, props.factor), {
         transform: fields => ({ ...fields, ...data, authenticator: props.authenticator.id }),
-        navigate: to => go(to),
+        navigate: async to => {
+          taken = await go(to)
+        },
         onFinish: () => form().reset('code', 'password'),
       })
 
-      if (!answer.ok && Object.keys(answer.errors).length === 0 && answer.to === null) {
+      if (!answer.ok && Object.keys(answer.errors).length === 0 && !taken) {
         set({ error: answer.message })
       }
     } catch (error) {
@@ -465,13 +514,13 @@ export function challengeFlow(
           return
         }
 
-        failed(answer)
-
-        if (answer.to) {
-          await go(answer.to)
-        }
+        // Once moved on, the errors are another factor's, but a sign in
+        // that ran out has run out whichever factor is showing.
+        await failed(answer, { stale: loads !== at })
       } catch (error) {
-        set({ error: errorMessage(error) })
+        if (loads === at) {
+          set({ error: errorMessage(error) })
+        }
       }
     },
   }

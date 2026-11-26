@@ -81,7 +81,9 @@ describe('vue headless useForm', () => {
   test('starts from reactive fields without sharing them', () => {
     const tags = ref(['work'])
     const cache = new WeakMap()
-    const initial = reactive({ email: 'taylor@example.com', tags, when: new Date(0), file: new Blob(['x']), cache, shape: Object.create(null) as Record<string, number>, nested: { list: [{ a: 1 }] } })
+    const file = new File(['x'], 'avatar.png')
+    const blob = new Blob(['x'])
+    const initial = reactive({ email: 'taylor@example.com', tags, when: new Date(0), file, blob, cache, shape: Object.create(null) as Record<string, number>, nested: { list: [{ a: 1 }] } })
     const { result: form } = mount(() => useForm(initial))
 
     form.tags.push('home')
@@ -89,13 +91,32 @@ describe('vue headless useForm', () => {
     expect(initial.tags).toEqual(['work'])
     expect(initial.nested.list[0].a).toBe(1)
     expect(form.when).toEqual(new Date(0))
-    expect(form.file).toBeInstanceOf(Blob)
+    // Kept by identity, not cloned.
+    expect(toRaw(form.file)).toBe(file)
+    expect(toRaw(form.blob)).toBe(blob)
     // structuredClone() can't copy it, so it's kept as it is.
     expect(toRaw(form.cache)).toBe(cache)
 
     form.reset()
     expect(form.tags).toEqual(['work'])
     expect(form.nested.list[0].a).toBe(1)
+  })
+
+  test('copies fields that refer to themselves', () => {
+    const node: Record<string, any> = { name: 'root', children: [] }
+    node.children.push(node)
+    node.self = node
+    const { result: form } = mount(() => useForm({ node }))
+
+    const copied = toRaw(form.node)
+    expect(copied).not.toBe(node)
+    expect(toRaw(copied.self)).toBe(copied)
+    expect(toRaw(copied.children[0])).toBe(copied)
+  })
+
+  test('refuses a field named after one of its own properties', () => {
+    expect(() => useForm({ error: 'x' })).toThrow("A form field can't be named [error]: the form uses that name itself.")
+    expect(() => useForm({ errors: [], processing: false })).toThrow("can't be named [errors, processing]: the form uses those names itself.")
   })
 
   test('sets and clears errors', () => {
@@ -109,8 +130,10 @@ describe('vue headless useForm', () => {
     form.clearErrors('email')
     expect(form.errors).toEqual({ password: 'Too short.' })
 
+    form.error = 'Something went wrong.'
     form.clearErrors()
     expect(form.hasErrors).toBe(false)
+    expect(form.error).toBeNull()
   })
 
   test('posts the fields, keeps a 422 on its fields, and goes where a 202 says', async () => {

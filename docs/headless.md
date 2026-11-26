@@ -276,7 +276,7 @@ Keyring's answers carry a `redirect`, a URL on Laravel or one from your config. 
 | `200` `authenticated` | | The intended URL, or `home`. |
 | `423`, a route needs [step-up](step-up.md) | `confirm` | The confirm page. |
 | `401` `signed-out`, a session Keyring ended | `login` | The login page. |
-| `401` `{"message": "Unauthenticated."}`, Laravel's own answer to a guest on a signed-in route | None, though the browser package's `destination()` gives `login` | |
+| `401` `{"message": "Unauthenticated."}`, Laravel's own answer to a guest on a signed-in route | None, though the browser package's `destination()` gives `login` for a body with only a `message` | |
 | `403` `enroll-first` | | `enrollment_url` |
 | `403` `change-password` | | `password_change_url` |
 | `422` with `page`, a sign in or step-up that ran out or used up its guesses | `login` or `confirm` | That page. The reason is in `errors`, on the username field or the factor's. |
@@ -302,7 +302,7 @@ Map each page name to a route of the frontend:
 
 Mirroring Keyring's paths is only required for the pages emailed links open. The others may live wherever you like.
 
-Laravel's plain `401` names no page. Send the user to your login page. The browser package's `destination()` does that for you: it reports the `401` as going to `login`, so the headless hooks' `navigate` gets `page: 'login'` for it.
+Laravel's plain `401` names no page. Send the user to your login page. The browser package's `destination()` does that for you: it reports a `401` whose body is only a `message` as going to `login`, with `httpStatus` `401`, so the headless hooks' `navigate` gets `page: 'login'` for it. Any other `401`, such as your own API's with more in its body, names no page.
 
 Laravel only remembers the page a browser was going to from navigations it sees itself, and from a `Referer` on its own host. So after a JSON sign in or step-up, `redirect` is `home`, never the frontend's page, when the frontend is on another origin. On one origin ([One Origin](#one-origin)), the `Referer` is kept, so `redirect` can be the page the request came from. Keep the page the user was going to in the frontend, such as in a `?redirect=` query on your login route, and go there when the answer is `authenticated`. Only go to a path on your own site from that query, one that starts with a single `/`: anyone can send a link with `?redirect=https://elsewhere.example`. In the same way, `continue` is never set on `authenticator-added` for a JSON client (see [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts)).
 
@@ -390,7 +390,7 @@ export default defineNuxtPlugin(() => {
 
 `configureRequests()` takes `baseUrl`, `credentials`, `csrfCookie` and `fetch`. `credentials` defaults to `'include'` when `baseUrl` is on another origin, and with `csrfCookie` set, the package fetches Sanctum's cookie before its first `POST`. The package's helpers throw a `KeyringRequestError`, with `status` and `data`, not ofetch's `FetchError`. See [Frontends on Another Origin](frontend.md#frontends-on-another-origin).
 
-The package's Vue bindings take a `navigate` callback, called with a `Destination` whenever an answer goes somewhere: `page`, `redirect`, `status` and `answer`, the whole body. Give the app one that follows [Where Each Answer Goes](#where-each-answer-goes):
+The package's Vue bindings take a `navigate` callback, called with a `Destination` whenever an answer goes somewhere: `page`, `redirect`, `status`, `httpStatus` (the HTTP status of a request that failed, `null` for one that worked) and `answer`, the whole body. Give the app one that follows [Where Each Answer Goes](#where-each-answer-goes):
 
 ```ts
 // composables/useKeyringNavigate.ts
@@ -413,10 +413,10 @@ export function useKeyringNavigate() {
     }
 
     if (to.page && pages[to.page]) {
-      // Step-up comes back here once confirmed. Anything else only carries
-      // `redirect` on, never the rest of this page's query, such as a
-      // signed link's `signature`.
-      const redirect = to.page === 'confirm' ? route.fullPath : localPath(route.query.redirect)
+      // Step-up, and a guest's 401, come back here afterwards. Anything
+      // else only carries `redirect` on, never the rest of this page's
+      // query, such as a signed link's `signature`.
+      const redirect = to.page === 'confirm' || to.httpStatus === 401 ? route.fullPath : localPath(route.query.redirect)
 
       return navigateTo({ path: pages[to.page], query: redirect ? { redirect } : {} })
     }
@@ -462,7 +462,7 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 </template>
 ```
 
-A wrong password is a `422`, and its errors land on `form.errors`. A failure that's neither, such as a `419`, a `429` without `errors` or a network failure, lands on `form.error`, until the next submit. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
+A wrong password is a `422`, and its errors land on `form.errors`. A failure that's neither, such as a `419`, a `429` without `errors` or a network failure, lands on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
 
 The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page). The package's `useChallenge()` does all of that, loading the props once the page is mounted, so only in the browser: the challenge belongs to the browser that signed in.
 
@@ -477,6 +477,7 @@ const challenge = useChallenge('login', factors, { navigate: useKeyringNavigate(
 
 <template>
   <p v-if="challenge.error">{{ challenge.error }}</p>
+  <p v-if="!challenge.props && challenge.loading">Loading…</p>
 
   <template v-if="challenge.props">
     <component :is="challenge.component" :key="`${challenge.props.factor}:${challenge.props.authenticator.id}`" :challenge="challenge" />

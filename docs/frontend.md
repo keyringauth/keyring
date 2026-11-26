@@ -446,7 +446,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, it throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), and `data` (the whole body).
+On a non-2xx response, it throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything: put a `GET`'s fields in the URL's query string.
 
 The requests use `credentials: 'same-origin'`, which is what an application Laravel serves needs. A frontend on another origin can change that with [`configureRequests()`](#frontends-on-another-origin).
 
@@ -563,7 +563,7 @@ To decide which of your pages comes next, go by an answer's `page` when there is
 
 ### Headless Vue and React
 
-The `vue-headless` and `react-headless` entry points give a frontend that doesn't use Inertia the same hooks as the `vue` and `react` ones, so its pages look much the same. What Inertia did for them, the app does through one callback, `navigate`. It gets a `Destination` whenever an answer goes somewhere: `page` (the name of one of Keyring's pages, such as `challenge`, `confirm` or `login`), `redirect`, `status` (such as `authenticated`) and `answer`, the whole body. Map the page to a route of your own, and send the user back to where they were going once `status` is `authenticated`:
+The `vue-headless` and `react-headless` entry points give a frontend that doesn't use Inertia the same hooks as the `vue` and `react` ones, so its pages look much the same. What Inertia did for them, the app does through one callback, `navigate`. It gets a `Destination` whenever an answer goes somewhere: `page` (the name of one of Keyring's pages, such as `challenge`, `confirm` or `login`), `redirect`, `status` (such as `authenticated`), `httpStatus` (the HTTP status of a request that failed, such as `423` or `401`, and `null` for one that worked) and `answer`, the whole body. Map the page to a route of your own, and send the user back to where they were going once `status` is `authenticated`:
 
 ```ts
 // keyring/navigate.ts, for TanStack Router
@@ -582,18 +582,20 @@ export function useKeyringNavigate() {
 
   return (to: Destination) => {
     const here = router.state.location
+    const redirect = localPath(new URLSearchParams(here.searchStr).get('redirect'))
 
+    // Full paths, a query string included, so `href` rather than `to`.
     if (to.status === 'authenticated') {
-      return router.navigate({ to: localPath(new URLSearchParams(here.searchStr).get('redirect')) ?? '/dashboard' })
+      return router.navigate({ href: redirect ?? '/dashboard' })
     }
 
     if (to.page && pages[to.page]) {
-      // Step-up comes back here once confirmed. Anything else only carries
-      // `redirect` on, never the rest of this page's query, such as a
-      // signed link's `signature`.
-      const redirect = to.page === 'confirm' ? here.href : localPath(new URLSearchParams(here.searchStr).get('redirect'))
+      // Step-up, and a guest's 401, come back here afterwards. Anything
+      // else only carries `redirect` on, never the rest of this page's
+      // query, such as a signed link's `signature`.
+      const back = to.page === 'confirm' || to.httpStatus === 401 ? here.href : redirect
 
-      return router.navigate({ to: pages[to.page], search: redirect ? { redirect } : {} })
+      return router.navigate({ href: back ? `${pages[to.page]}?${new URLSearchParams({ redirect: back })}` : pages[to.page] })
     }
 
     if (to.redirect) {
@@ -609,9 +611,9 @@ function localPath(value: string | null): string | undefined {
 }
 ```
 
-Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no page, so `navigate` gets it as `page: 'login'`, and your login page is where it lands. [Building the Frontend With Nuxt](headless.md#building-the-frontend-with-nuxt) has the same for Nuxt.
+Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no page, so `navigate` gets it as `page: 'login'` with `httpStatus` `401`, and your login page is where it lands. Only a body with a `message` and nothing else counts: any other `401`, such as one from your own API with more in it, or from another site, names no page and stays put, with its message shown as `error`. A `401` that names its own `page`, such as Keyring's `signed-out`, goes there. [Building the Frontend With Nuxt](headless.md#building-the-frontend-with-nuxt) has the same for Nuxt.
 
-`useForm(fields, { navigate? })` is a form shaped like Inertia's, posting with `json()`. In Vue, the fields sit on the form for `v-model`. In React, they're in `form.data`, set with `form.setData(key, value)` or `form.setData({ ... })`. Both have `errors` (the first message for each field of a `422`), `hasErrors`, `error`, `processing`, `setError()`, `clearErrors(...fields)`, `reset(...fields)`, and `get()`, `post()`, `put()`, `patch()` and `delete()`, which take a URL and options: `transform` (the body to send in place of the fields), `onSuccess(answer)`, `onError(errors, answer)` and `onFinish()`. `get()` sends the fields in the query string, as Inertia does. With `navigate`, the form goes where the answer says, as an Inertia form follows a redirect: the `202` challenge after a password, the `423` for step-up, the page a status sends you on to. A failure with no field errors and nowhere to go, such as a `419`, a `500`, a `429` without `errors`, or a network failure, puts its message in `error`, which the next submit clears. So does an answer that goes somewhere, when the form has no `navigate` to take it there. Each resolves, once navigating is done, to an `Answer`: `ok`, `data` (the body), `errors`, `message`, `error` (the `KeyringRequestError`, when it failed) and `to` (the `Destination`, or `null`). A request that got no answer at all, such as a network failure, resolves too, with `ok` false, `error` null and the reason in `message`.
+`useForm(fields, { navigate? })` is a form shaped like Inertia's, posting with `json()`. It sends JSON, so it can't upload files: send those with `FormData` and `fetch` of your own. In Vue, the fields sit on the form for `v-model`, so a field can't be named after one of the form's own properties, such as `errors`, `error`, `processing` or `data`: that throws. In React, they're in `form.data`, set with `form.setData(key, value)` or `form.setData({ ... })`. Both have `errors` (the first message for each field of a `422`), `hasErrors`, `error`, `processing`, `setError()`, `clearErrors(...fields)`, `reset(...fields)`, and `get()`, `post()`, `put()`, `patch()` and `delete()`, which take a URL and options: `transform` (the body to send in place of the fields), `onSuccess(answer)`, `onError(errors, answer)` and `onFinish()`. `get()` sends the fields in the query string, as Inertia does. With `navigate`, the form goes where the answer says, as an Inertia form follows a redirect: the `202` challenge after a password, the `423` for step-up, the page a status sends you on to. A failure with no field errors and nowhere to go, such as a `419`, a `500`, a `429` without `errors`, or a network failure, puts its message in `error`. So does a failure that names a page or redirect, such as a `423`, when the form has no `navigate`. The next submit clears `error`, and so does `clearErrors()` without fields. Vue sets it by hand with `form.error = message`, React with `form.setFormError(message)`. Each resolves, once navigating is done, to an `Answer`: `ok`, `data` (the body), `errors`, `message`, `error` (the `KeyringRequestError`, when it failed) and `to` (the `Destination`, or `null`). A request that got no answer at all, a network failure, resolves too, with `ok` false, `error` null and the reason in `message`. Anything else that throws, such as a body JSON can't hold, rejects.
 
 A login page in React:
 
@@ -647,7 +649,7 @@ export function LoginPage() {
 |---|---|
 | `props` | The page's props, `null` until they're loaded. |
 | `loading` | Whether props are on their way. The last ones stay in `props` meanwhile. Without `props` given, it starts `true`, on the server too, so the first render shows the page loading rather than empty. |
-| `error` | A failure that's neither a field's error nor a page to go to, such as a `419` or a network error. Field errors are on `form.errors`. |
+| `error` | A failure that's neither a field's error nor a page something took, such as a `419`, a network error, or a `401` with no `navigate` to follow it. Field errors are on `form.errors`. |
 | `reload()` | Loads the props again. |
 
 `switchTo()` and `send()` load the props again where Inertia would visit the page again, so a code factor sees `sent` once the code is on its way. So does an answer that names this same page: a challenge for one more factor, or a confirm that ran out, which starts again with the reason on the next factor's field. Every other answer goes to `navigate`, such as `authenticated`, or a sign in that ran out, which names `login` with the reason in `to.answer.errors`, for your login page to show. `submit()`, `verifyKey()`, `switchTo()` and `send()` return promises.
@@ -663,7 +665,7 @@ export function ChallengePage() {
   const error = challenge.error && <p>{challenge.error}</p>
 
   if (!challenge.props) {
-    return error
+    return challenge.loading ? <p>Loading…</p> : error
   }
 
   const { Component, form, props } = challenge
@@ -699,17 +701,17 @@ The headless hooks keep state on top of these, exported from `@keyringjs/keyring
 
 | Function | Does |
 |---|---|
-| `destination(answer)` | The `Destination` an answer, or a `KeyringRequestError` such as a step-up `423`, sends the browser to, or `null` when it names no `page` or `redirect`. Laravel's own `401` for a guest goes to `page: 'login'`. |
+| `destination(answer)` | The `Destination` an answer, or a `KeyringRequestError` such as a step-up `423`, sends the browser to, or `null` when it names no `page` or `redirect`. Laravel's own `401` for a guest, a body with only a `message`, goes to `page: 'login'`. |
 | `request(method, url, body?)` | `json()`, resolving to an `Answer` for an error status too. A `GET` sends `body` in the query string. A request that got no answer, such as a network failure, still rejects. |
 | `fieldErrors(errors)` | Laravel's validation errors, the first message for each field. |
-| `submitForm(method, url, data, options, { setErrors, setProcessing, setFormError? })` | What `useForm()` does on submit, with the form's state kept by your callbacks. `setFormError` gets `null` on submit, then the message of a failure with no field errors and nowhere to go, a network failure included. Always resolves to an `Answer` once navigating is done. |
+| `submitForm(method, url, data, options, { setErrors, setProcessing, setFormError? })` | What `useForm()` does on submit, with the form's state kept by your callbacks. `setFormError` gets `null` on submit, then the message of a failure with no field errors and nowhere to go, or no `navigate` to take it there, or of a network failure. Resolves to an `Answer` once navigating is done, a network failure included. Anything else that throws, such as a body JSON can't hold or a callback, rejects. |
 | `loadPage(url)` | `GET` a page as JSON: `{ page, props }`, or the status a page answers instead, such as `email-verified`. |
 | `loadChallenge(purpose, option?)` | The challenge or confirm page's props, for one `{ factor, id }` or the default. An answer without props, such as a status that sends you on, throws a `KeyringRequestError` holding it, for `destination()`. |
 | `switchTo(props, option)` | Resolves to the props for one of `props.alternatives`. |
 | `sendCode(props)` | Asks the server to send a code. Resolves to an `Answer`. |
 | `signInWith(factor, credential, remember, { onError, onFinish, navigate? })` | Posts a credential from `passkeyCredential()` to sign in, and goes where the answer says. |
 | `passkeyLogin({ navigate?, ...options }, onChange)` | The state behind the headless `usePasskeyLogin()`, as the Inertia [`passkeyLogin()`](#challenge-helpers-without-vue-or-react). |
-| `challengeFlow(purpose, { navigate?, props? }, form, onChange)` | The state behind the headless `useChallenge()`. `form` returns your form's `submit()`, `setError()`, `clearErrors()` and `reset()`, and `onChange` gets `{ props, loading, error }`. Call `start()` once mounted and `stop()` when unmounting. `start()` never rejects: a failed load, or a `navigate` that threw, becomes `error`. |
+| `challengeFlow(purpose, { navigate?, props? }, form, onChange)` | The state behind the headless `useChallenge()`. `form` returns your form's `submit()`, `setError()`, `clearErrors()` and `reset()`, and `onChange` gets `{ props, loading, error }`. `navigate` is read from the options object each time an answer comes, so you may replace it. An answer that leaves the page with no `navigate` shows its message as `error`. Call `start()` once mounted and `stop()` when unmounting. `start()` never rejects: a failed load, or a `navigate` that threw, becomes `error`. A send that fails after the user switched, or after `stop()`, only follows an answer that leaves the page. |
 
 The shared `challengeFields()`, `keyCredential()`, `keyPrompt()`, `errorMessage()`, `passkeyCredential()` and `isAbort()` are there too.
 

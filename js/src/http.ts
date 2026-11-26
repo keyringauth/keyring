@@ -69,8 +69,13 @@ export function configureRequests(given: RequestOptions): void {
 /**
  * Small JSON requests for the steps that aren't page visits (fetching
  * WebAuthn options, enrolling). Sends Laravel's XSRF cookie like Inertia does.
+ * A GET can't have a body, so one given a body throws a TypeError.
  */
 export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: unknown): Promise<T> {
+  if (method === 'GET' && body !== undefined) {
+    throw new TypeError('A GET request can\'t have a body. Put its fields in the URL\'s query string.')
+  }
+
   const target = locate(url)
   let token = target.trusted ? xsrf() : null
 

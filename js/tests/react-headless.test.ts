@@ -172,6 +172,17 @@ describe('react headless useForm', () => {
     expect(result.current.error).toBeNull()
     expect(result.current.errors).toEqual({ email: 'Wrong.' })
   })
+
+  test('sets its error by hand, and clears it with every error', async () => {
+    const { result } = await render(() => useForm({ email: '' }), undefined)
+
+    await act(async () => result.current.setFormError('Something went wrong.'))
+    await act(async () => result.current.clearErrors('email'))
+    expect(result.current.error).toBe('Something went wrong.')
+
+    await act(async () => result.current.clearErrors())
+    expect(result.current.error).toBeNull()
+  })
 })
 
 describe('react headless useChallenge', () => {
@@ -235,6 +246,23 @@ describe('react headless useChallenge', () => {
 
     expect(result.current.props).toBeNull()
     expect(result.current.loading).toBe(true)
+  })
+
+  test("shows the message of an answer nothing took, without navigate, and clears the form's on switching", async () => {
+    server.reply('POST /login/challenge/totp', [401, { message: 'Unauthenticated.' }], [419, { message: 'CSRF token mismatch.' }])
+    server.reply('GET /login/challenge/recovery?authenticator=r1', page('challenge', challengeProps({ purpose: 'login', factor: 'recovery' })))
+    const { result } = await render(() => useChallenge('login', {}, { props }), undefined)
+
+    await act(async () => result.current.submit())
+    expect(result.current.error).toBe('Unauthenticated.')
+
+    await act(async () => result.current.submit())
+    expect(result.current.error).toBe('CSRF token mismatch.')
+    expect(result.current.form.error).toBe('CSRF token mismatch.')
+
+    await act(async () => result.current.switchTo(props.alternatives[0]))
+    expect(result.current.error).toBeNull()
+    expect(result.current.form.error).toBeNull()
   })
 
   test('verifies a key, switches, sends and reloads', async () => {

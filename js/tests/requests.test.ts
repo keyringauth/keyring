@@ -57,6 +57,12 @@ describe('by default', () => {
     })
   })
 
+  test('refuses a get with a body, before sending anything', async () => {
+    await expect(json('GET', '/users', { name: 'taylor' })).rejects.toThrow("A GET request can't have a body.")
+
+    expect(requests).toEqual([])
+  })
+
   test('keeps the xsrf token from a full url on another origin', async () => {
     await json('POST', 'https://elsewhere.example/hook')
     await json('POST', 'https://app.example.com/user/password')
