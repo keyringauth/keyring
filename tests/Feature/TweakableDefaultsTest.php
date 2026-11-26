@@ -121,6 +121,18 @@ it('lets users without a second factor reach the routes the app excepts', functi
     $this->get('/help')->assertOk();
 });
 
+it('sends users without a second factor to enroll from every route when the excepted routes aren\'t a list', function (mixed $except) {
+    Route::middleware(['web', 'auth', 'keyring.enrolled'])->get('/help', fn () => 'help')->name('help.index');
+    config(['keyring.enrollment_except' => $except]);
+
+    $this->actingAs(taylor());
+
+    $this->get('/help')->assertForbidden();
+})->with([
+    'null' => [null],
+    'a string' => ['help.index'],
+]);
+
 it('answers with the app\'s own responses when a session ends or needs confirming', function () {
     Keyring::respondWith(ConfirmationRequiredResponse::class, fn () => new class implements ConfirmationRequiredResponse
     {

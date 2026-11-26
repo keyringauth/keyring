@@ -78,7 +78,23 @@ class RequireEnrollment
      */
     protected function isExcepted(Request $request, ?string $url): bool
     {
-        return $request->routeIs(...$this->except, ...config('keyring.enrollment_except'))
+        return $request->routeIs(...$this->except, ...$this->appExcepted())
             || ($url !== null && $request->is(Uri::of($url)->path()));
+    }
+
+    /**
+     * The route names in keyring.enrollment_except. Anything but a list of
+     * them, from an old published config say, means no routes rather than
+     * an error on every signed-in request.
+     *
+     * @return list<string>
+     */
+    protected function appExcepted(): array
+    {
+        $routes = config('keyring.enrollment_except');
+
+        return is_array($routes) && array_is_list($routes) && array_all($routes, fn (mixed $route) => is_string($route) && $route !== '')
+            ? $routes
+            : [];
     }
 }

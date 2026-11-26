@@ -115,6 +115,35 @@ it('lets a held user reach the routes the app excepts', function () {
     $this->get('/home')->assertRedirect('/settings/password');
 });
 
+it('lets a held user reach the routes the app excepts with a wildcard', function () {
+    Route::middleware(['web', 'auth'])->group(function () {
+        Route::get('/api/me', fn () => ['id' => auth()->id()])->name('api.me');
+        Route::get('/billing', fn () => 'billing')->name('billing');
+    });
+    config(['keyring.password_change_except' => ['api.*']]);
+    signInWithPassword();
+    Keyring::requirePasswordChange($this->user);
+
+    $this->getJson('/api/me')->assertOk()->assertJson(['id' => $this->user->id]);
+    $this->getJson('/billing')->assertForbidden()->assertJson(['status' => 'change-password']);
+});
+
+// A config cached before the option existed has no key at all, so the
+// middleware in every web request mustn't fall over on it.
+it('holds a user on every route when the excepted routes aren\'t a list', function (mixed $except) {
+    Route::middleware(['web', 'auth'])->get('/api/me', fn () => ['id' => auth()->id()])->name('api.me');
+    config(['keyring.password_change_except' => $except]);
+    signInWithPassword();
+    Keyring::requirePasswordChange($this->user);
+
+    $this->getJson('/api/me')->assertForbidden()->assertJson(['status' => 'change-password']);
+    $this->get('/home')->assertRedirect('/settings/password');
+    $this->get('/settings/password')->assertOk();
+})->with([
+    'null' => [null],
+    'a string' => ['api.me'],
+]);
+
 // A new hash of the same password is a different string, so the hash
 // changing says nothing about the password.
 it('keeps the hold when the password they were held for is saved again as the new one', function () {
