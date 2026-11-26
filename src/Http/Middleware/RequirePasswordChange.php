@@ -24,7 +24,8 @@ class RequirePasswordChange
 {
     /**
      * Routes they still need: changing the password, the confirmation that
-     * takes, signing out and verifying their email.
+     * takes, signing out and verifying their email. An app adds its own in
+     * keyring.password_change_except.
      *
      * @var list<string>
      */
@@ -59,7 +60,7 @@ class RequirePasswordChange
     {
         $url = config('keyring.password_change_url');
 
-        return $request->routeIs(...$this->except)
+        return $request->routeIs(...$this->except, ...config('keyring.password_change_except'))
             || ($url !== null && $request->is(Uri::of($url)->path()));
     }
 }

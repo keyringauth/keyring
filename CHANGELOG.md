@@ -31,6 +31,7 @@
 - JSON answers that send the browser to one of Keyring's pages name it as `page`: `challenge` and `confirm` on the challenge response, `confirm` on the `423` for step-up, `login` on the `401` for a session Keyring ended, which also gains a `redirect` to the login page, and the page a status response's `redirect` goes to, such as `login` after a password reset.
 - A JSON request to a sign in or step-up that ran out or used up its code guesses gets a `422` with the reason on the field, as a page visit's redirect flashes it, and the page to start again on as `page` and `redirect`. It used to be redirected, and a `fetch()` that followed the redirect lost the error.
 - Verifying an email address answers JSON requests with an `email-verified` status, `justNow` and the `redirect`, where it always redirected.
+- A `password_change_except` config option, like `enrollment_except`: route names a user [held for a new password](docs/protected-changes.md#requiring-a-password-change) can still reach, such as the route a frontend calls on every page to learn who's signed in. It's empty by default, so nothing changes until you list one.
 - A guide to [headless frontends](docs/headless.md): Sanctum, CORS, cookies, CSRF, passkeys, emailed links that open the frontend, mapping pages and answers to its routes, and rendering on the server with Nuxt.
 
 ### Browser Package

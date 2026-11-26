@@ -101,6 +101,20 @@ it('holds a user on the change-password page until they choose a new password', 
     $this->get('/home')->assertOk();
 });
 
+it('lets a held user reach the routes the app excepts', function () {
+    Route::middleware(['web', 'auth'])->group(function () {
+        Route::get('/api/me', fn () => ['id' => auth()->id()])->name('api.me');
+        Route::get('/api/billing', fn () => 'billing')->name('api.billing');
+    });
+    config(['keyring.password_change_except' => ['api.me']]);
+    signInWithPassword();
+    Keyring::requirePasswordChange($this->user);
+
+    $this->getJson('/api/me')->assertOk()->assertJson(['id' => $this->user->id]);
+    $this->getJson('/api/billing')->assertForbidden()->assertJson(['status' => 'change-password']);
+    $this->get('/home')->assertRedirect('/settings/password');
+});
+
 // A new hash of the same password is a different string, so the hash
 // changing says nothing about the password.
 it('keeps the hold when the password they were held for is saved again as the new one', function () {
