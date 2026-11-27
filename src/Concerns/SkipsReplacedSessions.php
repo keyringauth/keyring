@@ -34,8 +34,8 @@ use Symfony\Component\HttpFoundation\Response;
  * As the request ends, an ID that changed without Keyring, with the app's
  * own regenerate() or a package's sign in, is remembered as replaced too.
  * That one only stops requests that keep the old ID, so it can't undo a
- * sign-out, a sign in or an impersonation another request makes. See
- * ReplacedSessions.
+ * sign-out, a sign in or an impersonation another request makes, though
+ * an ID Keyring replaced first can. See ReplacedSessions.
  *
  * @mixin StartSession
  */
@@ -77,13 +77,13 @@ trait SkipsReplacedSessions
         $found = $sent === null ? null : $this->replaced()->find($sent);
 
         $request->attributes->set(ReplacedSessions::SENT, $sent);
-        $request->attributes->set(ReplacedSessions::FOUND, ['found' => $found, 'signedIn' => $this->replaced()->signedIn($session)]);
+        $request->attributes->set(ReplacedSessions::SIGNED_IN, $this->replaced()->signedIn($session));
 
         if ($found === null) {
             return $session;
         }
 
-        if ($this->replaced()->sentBefore($request, $found['at'])) {
+        if ($this->replaced()->sentBefore($request, $found)) {
             // Its session was destroyed on its way, or is a copy that will
             // be saved nowhere: a "remember me" cookie mustn't sign it in
             // under an ID of its own.
@@ -136,16 +136,16 @@ trait SkipsReplacedSessions
             $replaced->remember($request, $sent, keyring: false);
         }
 
-        /** @var array{found: array{at: int, keyring: bool}|null, signedIn: bool} $started */
-        $started = $request->attributes->get(ReplacedSessions::FOUND);
-        $found = $started['found'] ?? $replaced->find($sent);
-
-        if ($found === null) {
+        // This request replaced it.
+        if ($replaced->settle($request, $sent, $current)) {
             return true;
         }
 
-        // This request replaced it.
-        if ($replaced->settle($request, $sent, $current)) {
+        // Looked up again, though it was found as the session started: a
+        // rotation that failed may have forgotten it since.
+        $found = $replaced->find($sent);
+
+        if ($found === null) {
             return true;
         }
 
@@ -157,7 +157,7 @@ trait SkipsReplacedSessions
         // A new ID of its own, which nothing else has. Unless Keyring
         // replaced the session from under a signed-in copy that then signed
         // itself out, say, which would sign the browser out.
-        return ! ($found['keyring'] && $started['signedIn'] && $replaced->sentBefore($request, $found['at']));
+        return ! ($found['keyring'] && $request->attributes->get(ReplacedSessions::SIGNED_IN) === true && $replaced->sentBefore($request, $found));
     }
 
     /**

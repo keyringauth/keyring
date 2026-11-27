@@ -848,7 +848,7 @@ describe('what a request sent alongside gives the browser', function () {
     });
 
     it('takes a request whose start nothing noted for one sent later', function () {
-        expect(app(ReplacedSessions::class)->sentBefore(Request::create('/'), now()->getTimestamp()))->toBeFalse();
+        expect(app(ReplacedSessions::class)->sentBefore(Request::create('/'), ['at' => now()->getTimestamp(), 'keyring' => true, 'open' => true]))->toBeFalse();
     });
 });
 
@@ -953,7 +953,7 @@ describe('the store the replaced IDs are kept in', function () {
 
         $key = 'keyring:replaced-session:'.hash('sha256', $guest);
 
-        expect(Cache::store('limiter')->get($key))->toBe(['at' => now()->getTimestamp(), 'keyring' => true])
+        expect(Cache::store('limiter')->get($key))->toMatchArray(['at' => now()->getTimestamp(), 'keyring' => true, 'open' => false])
             ->and(Cache::store(config('cache.default'))->has($key))->toBeFalse()
             ->and(array_filter(array_keys((fn () => $this->storage)->call(Cache::store('limiter')->getStore())), fn (string $key) => str_contains($key, $guest)))->toBe([]);
     });
@@ -973,7 +973,7 @@ describe('the store the replaced IDs are kept in', function () {
         useLimiterStore('array');
         Cache::store('limiter')->put('keyring:replaced-session:'.hash('sha256', 'some-id'), ['at' => 1700000000], 60);
 
-        expect(remembered('some-id'))->toBe(['at' => 1700000000, 'keyring' => false]);
+        expect(remembered('some-id'))->toBe(['at' => 1700000000, 'keyring' => false, 'open' => false]);
     });
 });
 
@@ -1013,6 +1013,23 @@ describe('a session ID changed without Keyring', function () {
             ->and(remembered($guest)['keyring'] ?? null)->toBeFalse();
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
+
+    it('is written closed, once, as the request ends', function () {
+        useSessionDriver('database');
+        // A store that adds a key without raising an event for it.
+        useLimiterStore('file');
+        $written = [];
+        Event::listen(KeyWritten::class, function (KeyWritten $event) use (&$written) {
+            $written[] = $event->key;
+        });
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+        fromBrowser($this->jar, 'POST', '/app/login', passwordForm())->assertOk();
+
+        expect(remembered($guest)['open'] ?? null)->toBeFalse()
+            ->and(array_filter($written, fn (string $key) => str_starts_with($key, 'keyring:replaced-session:')))->toBe([]);
+    });
 
     it('keeps the app\'s own sign-out when a slow request started before it finishes after', function () {
         openLoginPage();
@@ -1203,6 +1220,36 @@ describe('an app with a StartSession of its own', function () {
         expect(warnings($log))->toBe([]);
     });
 
+    it('is told about in the log when it uses the trait but overrides what the trait runs', function (string $class) {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new $class($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        // Whatever it answers: the handle() here doesn't start a session.
+        fromBrowser([], 'GET', '/login');
+
+        expect(warnings($log))->toHaveCount(1)
+            ->and(warnings($log)[0])->toContain($class);
+    })->with([
+        'handle()' => OwnHandleStartSession::class,
+        'getSession()' => OwnGetSessionStartSession::class,
+    ]);
+
+    it('is covered when a class below the one using the trait overrides its methods and calls the parent', function () {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new AppTraitChildStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+        expect(warnings($log))->toBe([])
+            ->and(AppTraitChildStartSession::$saved)->not->toBe([]);
+    });
+
     it('is told about in the log when a route lists it by name', function () {
         $log = keepLog();
         Route::middleware([EncryptCookies::class, AddQueuedCookiesToResponse::class, AppStartSession::class])->get('/own', fn () => 'own');
@@ -1218,6 +1265,10 @@ it('says once in the log when the replaced IDs are kept in an array store, outsi
     useSessionDriver('database');
     useLimiterStore('array');
     $log = keepLog();
+    $looked = 0;
+    Event::listen(RetrievingKey::class, function (RetrievingKey $event) use (&$looked) {
+        $looked += (int) ($event->key === 'keyring:warned:array-limiter');
+    });
     app()['env'] = 'production';
 
     try {
@@ -1228,8 +1279,10 @@ it('says once in the log when the replaced IDs are kept in an array store, outsi
         app()['env'] = 'testing';
     }
 
+    // Looked at once in the process, however often the store is used.
     expect(warnings($log))->toHaveCount(1)
-        ->and(warnings($log)[0])->toContain('array store');
+        ->and(warnings($log)[0])->toContain('array store')
+        ->and($looked)->toBe(1);
 });
 
 it('says nothing of a store every process shares, outside the tests', function () {
@@ -1266,24 +1319,59 @@ describe('timing', function () {
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     });
 
-    it('writes nothing more for a sign in that answers within the second it began', function () {
+    it('keeps the record open while the sign in runs, and closes it as it answers', function () {
         $this->freezeSecond();
         useSessionDriver('database');
-        // A store that adds a key without raising an event for it.
-        useLimiterStore('file');
-        $written = [];
-        Event::listen(KeyWritten::class, function (KeyWritten $event) use (&$written) {
-            $written[] = $event->key;
-        });
-
+        useLimiterStore('array');
         openLoginPage();
         $guest = $this->jar[sessionCookie()];
+        Event::listen(Login::class, fn () => test()->during = remembered($guest));
+
         fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
 
-        // Added once, which raises no event, and not written again.
-        expect(remembered($guest))->not->toBeNull()
-            ->and(array_filter($written, fn (string $key) => str_starts_with($key, 'keyring:replaced-session:')))->toBe([]);
+        expect($this->during)->toBe(['at' => now()->getTimestamp(), 'keyring' => true, 'open' => true])
+            ->and(remembered($guest))->toBe(['at' => now()->getTimestamp(), 'keyring' => true, 'open' => false]);
     });
+
+    it('counts every request sent while a slow sign in still runs as sent alongside', function () {
+        useSessionDriver('database');
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        // The lock is left out: here the sign in would hold it.
+        Route::getRoutes()->refreshNameLookups();
+        Route::getRoutes()->getByName('keyring.login.options')->block(null, null);
+
+        // Fifteen seconds into a slow sign in, the options are asked for,
+        // and they answer before it does.
+        Event::listen(Login::class, function () {
+            test()->travel(15)->seconds();
+            test()->meanwhile = meanwhile(fn () => fromBrowser(test()->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie()));
+            test()->travel(5)->seconds();
+        });
+
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $signIn);
+
+        expect($this->jar[sessionCookie()])->not->toBe($guest);
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    });
+
+    it('stops counting a record as open a minute on, in case the request that opened it died', function (int $later, bool $alongside) {
+        $this->freezeSecond();
+        useSessionDriver('database');
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+        app(ReplacedSessions::class)->remember(Request::create('/'), $guest, keyring: true);
+
+        $this->travel($later)->seconds();
+        $page = fromBrowser([sessionCookie() => $guest], 'GET', '/login')->assertOk();
+
+        $alongside ? $page->assertCookieMissing(sessionCookie()) : $page->assertCookie(sessionCookie());
+    })->with([
+        'a second before' => [ReplacedSessions::OPEN_FOR - 1, true],
+        'at a minute' => [ReplacedSessions::OPEN_FOR, false],
+    ]);
 
     it('counts a request that waited for the session lock as sent when it arrived', function () {
         $handler = watchDestroyed();
@@ -1346,6 +1434,104 @@ describe('a replacement that doesn\'t happen', function () {
         expect($handler->destroyed)->toBe([$guest => true])
             ->and(remembered($guest)['keyring'] ?? null)->toBeTrue();
     });
+
+    it('saves the request that replaced the ID when Keyring is handed it twice, through different copies', function (string $uri) {
+        useSessionDriver('database');
+        Route::middleware(['web', 'auth'])->post('/rotate-twice', function (Request $request) {
+            foreach ([1, 2] as $time) {
+                $rebuilt = Request::create('/rotate-twice', 'POST');
+                $rebuilt->setLaravelSession($request->session());
+                app(Sessions::class)->rotate($rebuilt);
+            }
+
+            return 'rotated';
+        });
+        Route::middleware(['web', 'auth'])->post('/rotate-copy', function (RotatingRequest $request) {
+            app(ReplacedSessions::class)->replace(app('request'));
+            app(Sessions::class)->rotate($request);
+
+            return 'rotated';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $before = $this->jar[sessionCookie()];
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', $uri)->assertOk()->assertCookie(sessionCookie()));
+
+        expect($this->jar[sessionCookie()])->not->toBe($before)
+            ->and(contended($before))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with([
+        'built afresh each time' => '/rotate-twice',
+        'served, then as a form request' => '/rotate-copy',
+    ]);
+
+    it('keeps the ID remembered when a rotation fails while another sent alongside destroyed it', function () {
+        $handler = watchDestroyed();
+        Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)))->name('rotate');
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        // The first rotation fails to destroy the session; the second, run
+        // while the first is still on its way, does.
+        $handler->failDestroys = 1;
+        whileRunning('rotate', fn () => fromBrowser(test()->jar, 'POST', '/rotate'));
+
+        fromBrowser($this->jar, 'POST', '/rotate')->assertServerError()->assertCookieMissing(sessionCookie());
+
+        expect(remembered($signedIn))->not->toBeNull()
+            ->and($handler->read($signedIn))->toBe('');
+
+        $this->travel(ReplacedSessions::OPEN_FOR + 1)->seconds();
+        $late = fromBrowser([sessionCookie() => $signedIn], 'GET', '/home')->assertUnauthorized()->assertCookie(sessionCookie());
+        expect($late->getCookie(sessionCookie())->getValue())->not->toBe($signedIn);
+    });
+
+    it('saves a request that found the ID remembered, once the rotation that remembered it has failed and forgotten it', function () {
+        useSessionDriver('database');
+        useLimiterStore('array');
+        Route::middleware(['web', 'auth'])->get('/forgotten', function (Request $request) {
+            Cache::store('limiter')->forget('keyring:replaced-session:'.hash('sha256', (string) $request->cookies->get(sessionCookie())));
+
+            return 'forgotten';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+        app(ReplacedSessions::class)->remember(Request::create('/'), $signedIn, keyring: true);
+
+        fromBrowser($this->jar, 'GET', '/forgotten')->assertOk()->assertCookie(sessionCookie(), $signedIn);
+    });
+
+    it('leaves alone a record of the same ID written since by a request it outlived', function (bool $regenerate) {
+        useSessionDriver('database');
+        useLimiterStore('array');
+        Route::middleware(['web', 'auth'])->post('/outlived', function (Request $request) use ($regenerate) {
+            $key = 'keyring:replaced-session:'.hash('sha256', (string) $request->cookies->get(sessionCookie()));
+            app(ReplacedSessions::class)->replace($request);
+
+            test()->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
+            Cache::store('limiter')->put($key, ['at' => now()->getTimestamp(), 'keyring' => true, 'open' => true, 'nonce' => 'theirs'], ReplacedSessions::REMEMBER_FOR);
+
+            if ($regenerate) {
+                $request->session()->regenerate(true);
+            }
+
+            return 'outlived';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        fromBrowser($this->jar, 'POST', '/outlived')->assertOk();
+
+        expect(Cache::store('limiter')->get('keyring:replaced-session:'.hash('sha256', $signedIn))['nonce'])->toBe('theirs');
+    })->with(['changing the ID' => true, 'keeping it' => false]);
 });
 
 /**
@@ -1409,9 +1595,17 @@ function useRedis(): string
 }
 
 /**
+ * Whether more than one request remembered the ID as replaced.
+ */
+function contended(string $id): bool
+{
+    return Cache::store(config('cache.limiter'))->has('keyring:replaced-session:'.hash('sha256', $id).':contended');
+}
+
+/**
  * The replaced ID's record, if it's remembered.
  *
- * @return array{at: int, keyring: bool}|null
+ * @return array{at: int, keyring: bool, open: bool}|null
  */
 function remembered(string $id): ?array
 {
@@ -1565,6 +1759,11 @@ class DestroyWatchingHandler implements SessionHandlerInterface
      */
     public ?Closure $beforeRead = null;
 
+    /**
+     * How many of the next destroys fail.
+     */
+    public int $failDestroys = 0;
+
     public function __construct(protected SessionHandlerInterface $handler) {}
 
     public function open(string $path, string $name): bool
@@ -1594,6 +1793,12 @@ class DestroyWatchingHandler implements SessionHandlerInterface
 
     public function destroy(string $id): bool
     {
+        if ($this->failDestroys > 0) {
+            $this->failDestroys--;
+
+            throw new RuntimeException('The session store is down.');
+        }
+
         $this->destroyed[$id] = app(ReplacedSessions::class)->replacedAt($id) !== null;
 
         return $this->handler->destroy($id);
@@ -1668,6 +1873,49 @@ class VendorStartSession extends StartSession {}
 class AppTraitStartSession extends VendorStartSession
 {
     use SkipsReplacedSessions;
+}
+
+/**
+ * A session middleware that uses Keyring's trait, then hides its handle().
+ */
+class OwnHandleStartSession extends VendorStartSession
+{
+    use SkipsReplacedSessions;
+
+    public function handle($request, Closure $next)
+    {
+        return $next($request);
+    }
+}
+
+/**
+ * A session middleware that uses Keyring's trait, and fetches the session
+ * its own way.
+ */
+class OwnGetSessionStartSession extends VendorStartSession
+{
+    use SkipsReplacedSessions;
+
+    public function getSession(Request $request)
+    {
+        return tap($this->manager->driver(), fn ($session) => $session->setId($request->cookies->get($session->getName())));
+    }
+}
+
+/**
+ * Below a class that uses Keyring's trait, an override that calls it.
+ */
+class AppTraitChildStartSession extends AppTraitStartSession
+{
+    /** @var list<string> */
+    public static array $saved = [];
+
+    protected function saveSession($request)
+    {
+        static::$saved[] = $request->path();
+
+        parent::saveSession($request);
+    }
 }
 
 /**

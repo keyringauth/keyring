@@ -55,6 +55,8 @@ use Keyring\Support\PasswordRules;
 use Keyring\Support\TooManyAttempts;
 use Keyring\Support\Url;
 use Keyring\WebAuthn\ConfiguredRoots;
+use ReflectionClass;
+use ReflectionMethod;
 
 class KeyringServiceProvider extends ServiceProvider
 {
@@ -171,7 +173,7 @@ class KeyringServiceProvider extends ServiceProvider
      * the "web" group, Sanctum's stateful API, and any package that lists
      * Laravel's class. So no route's session is saved by a request sent
      * before another replaced it. An app's own subclass of Laravel's is
-     * left as it is, with a warning unless it uses SkipsReplacedSessions,
+     * left as it is, with a warning unless it runs SkipsReplacedSessions,
      * as is Laravel's own with "overlapping_requests" off. An instance the
      * app puts in the container itself skips both.
      */
@@ -182,10 +184,37 @@ class KeyringServiceProvider extends ServiceProvider
             : $middleware);
 
         $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
-            if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true) && config('keyring.sessions.overlapping_requests')) {
+            if (config('keyring.sessions.overlapping_requests') && ! $this->skipsReplacedSessions($middleware)) {
                 $this->warnOfOwnSessionMiddleware($middleware);
             }
         });
+    }
+
+    /**
+     * Whether the middleware runs Keyring's SkipsReplacedSessions. It has to
+     * use the trait, and each method the trait relies on has to be the
+     * trait's or Laravel's, or an override in a class below the one that
+     * uses the trait, which can call it as its parent. An override in the
+     * class that uses the trait, or above it, hides it.
+     */
+    protected function skipsReplacedSessions(StartSession $middleware): bool
+    {
+        if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true)) {
+            return false;
+        }
+
+        $own = [new ReflectionClass(SkipsReplacedSessions::class)->getFileName(), new ReflectionClass(StartSession::class)->getFileName()];
+
+        foreach (['handle', 'startSession', 'saveSession', 'getSession'] as $name) {
+            $method = new ReflectionMethod($middleware, $name);
+            $parent = $method->getDeclaringClass()->getParentClass();
+
+            if (! in_array($method->getFileName(), $own, true) && ($parent === false || ! in_array(SkipsReplacedSessions::class, class_uses_recursive($parent->getName()), true))) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

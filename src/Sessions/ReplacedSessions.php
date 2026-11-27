@@ -32,9 +32,10 @@ use Throwable;
  *
  * So the ID the browser sent is remembered here when it's replaced, and
  * Keyring's StartSession middleware, which stands in for Laravel's, doesn't
- * save a request that was sent with it before then, or a few seconds after
- * (SENT_WITHIN), and sends none of its cookies. The browser keeps the new
- * one. A request sent later with the replaced ID, by a browser that never
+ * save a request that was sent with it while the request replacing it
+ * still runs (the record is open), or a few seconds after that request
+ * answers (SENT_WITHIN), and sends none of its cookies. The browser keeps
+ * the new one. A request sent later with the replaced ID, by a browser that never
  * got the new one, is given a fresh, empty session instead.
  *
  * Keyring remembers an ID it replaces itself before the old session is
@@ -55,12 +56,20 @@ class ReplacedSessions
     public const int REMEMBER_FOR = 300;
 
     /**
-     * How long, in seconds, after the ID was replaced a request that comes
-     * with it still counts as one sent before then: one the browser had sent
-     * already and the server hadn't started on yet, or one a server whose
-     * clock is a little behind started.
+     * How long, in seconds, after the request that replaced the ID answered
+     * with the new cookie a request that comes with the old one still counts
+     * as one sent before then: one the browser had sent already and the
+     * server hadn't started on yet, or one a server whose clock is a little
+     * behind started. While that request is still running, the record is
+     * open, and every request with the old ID counts as sent before.
      */
     public const int SENT_WITHIN = 10;
+
+    /**
+     * How long, in seconds, a record Keyring opened stays open at most, in
+     * case the request that opened it never got to close it.
+     */
+    public const int OPEN_FOR = 60;
 
     /**
      * The request attribute Keyring's StartSession notes the time a request
@@ -78,10 +87,10 @@ class ReplacedSessions
     public const string SENT = 'keyring.replaced_sessions.sent';
 
     /**
-     * The request attribute that holds the session's replacement found as
-     * it started, and whether someone was signed in then.
+     * The request attribute that says whether someone was signed in as the
+     * session started.
      */
-    public const string FOUND = 'keyring.replaced_sessions.found';
+    public const string SIGNED_IN = 'keyring.replaced_sessions.signed_in';
 
     /**
      * The request attribute that says the session wasn't saved.
@@ -100,9 +109,15 @@ class ReplacedSessions
     protected const int REPORT_EVERY = 60;
 
     /**
-     * When this process last reported the store being down.
+     * When this process last reported the store being down. Under PHP-FPM
+     * each request is a process of its own.
      */
     protected ?int $reportedAt = null;
+
+    /**
+     * Whether this process has looked at what kind of store it is.
+     */
+    protected bool $storeChecked = false;
 
     public function __construct(
         protected CacheFactory $cache,
@@ -147,23 +162,35 @@ class ReplacedSessions
      */
     public function remember(Request $request, string $id, bool $keyring): void
     {
-        if ($this->replacedFirst($request, $id) !== null) {
+        // Once, whichever copy of the request it's handed.
+        if ($this->replacedFirst($request, $id) !== null || $this->replacedFirst(app('request'), $id) !== null) {
             return;
         }
 
-        $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $keyring];
+        // Keyring's are open until the request that replaced the ID answers
+        // (settle). One the app made is remembered as that request answers,
+        // so it's closed from the start.
+        $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $keyring, 'open' => $keyring, 'nonce' => bin2hex(random_bytes(8))];
         $first = $this->quietly(fn () => $this->store()->add($this->key($id), $record, static::REMEMBER_FOR), false) === true;
+
+        // Another request replaced it too, and may have destroyed the old
+        // session where this one fails to.
+        if (! $first) {
+            $this->quietly(fn () => $this->store()->add($this->key($id).':contended', true, static::REMEMBER_FOR), false);
+        }
 
         $this->note($request, $id, ['first' => $first, ...$record]);
     }
 
     /**
      * As the request ends, whether it was the one that replaced the ID. If
-     * it was, the few seconds a request sent alongside counts as such run
-     * from now, as its answer leaves with the new cookie, however long it
-     * took after the ID was remembered. An ID it remembered but that didn't
-     * change after all, as a sign in that threw on its way leaves it, is
-     * forgotten.
+     * it was, the record is closed: the few seconds a request sent
+     * alongside counts as such run from now, as its answer leaves with the
+     * new cookie. An ID it remembered but that didn't change after all, as
+     * a rotation whose registry write failed before the ID changed leaves
+     * it, is forgotten, unless another request replaced it too, which may
+     * have destroyed the session. A record written since by another
+     * request, one that outlived the first, is left alone.
      */
     public function settle(Request $request, string $id, string $current): bool
     {
@@ -173,14 +200,19 @@ class ReplacedSessions
             return false;
         }
 
-        $now = Date::now()->getTimestamp();
+        $key = $this->key($id);
+        $stored = $this->quietly(fn () => $this->store()->get($key), null);
+        $ours = is_array($stored) && ($stored['nonce'] ?? null) === $noted['nonce'];
 
         if ($current === $id) {
-            $this->quietly(fn () => $this->store()->forget($this->key($id)), null);
-        } elseif ($now > $noted['at']) {
-            // Not again within the second it was written in.
-            $record = ['at' => $now, 'keyring' => $noted['keyring']];
-            $this->quietly(fn () => $this->store()->put($this->key($id), $record, static::REMEMBER_FOR), null);
+            if (($stored !== null && ! $ours) || $this->quietly(fn () => $this->store()->get($key.':contended'), null) !== null) {
+                return false;
+            }
+
+            $this->quietly(fn () => $this->store()->forget($key), null);
+        } elseif ($ours && ($stored['open'] ?? false) === true) {
+            $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $noted['keyring'], 'open' => false, 'nonce' => $noted['nonce']];
+            $this->quietly(fn () => $this->store()->put($key, $record, static::REMEMBER_FOR), null);
         }
 
         return true;
@@ -188,9 +220,10 @@ class ReplacedSessions
 
     /**
      * Note that this request has remembered the ID, whether it was the
-     * first to, and what it wrote.
+     * first to, and what it wrote. Only once (remember), so never over a
+     * note that it was first.
      *
-     * @param  array{first: bool, at: int, keyring: bool}  $noted
+     * @param  array{first: bool, at: int, keyring: bool, open: bool, nonce: string}  $noted
      */
     protected function note(Request $request, string $id, array $noted): void
     {
@@ -224,11 +257,12 @@ class ReplacedSessions
 
     /**
      * When the session with this ID was replaced, in the last few minutes,
-     * and whether Keyring replaced it, if it was. A cache that's down is
-     * reported, once a minute, and the session is saved as Laravel would
-     * save it.
+     * whether Keyring replaced it, and whether the request that did is
+     * still running, if it was. A cache that's down is reported, at most
+     * once a minute in each process, and the session is saved as Laravel
+     * would save it.
      *
-     * @return array{at: int, keyring: bool}|null
+     * @return array{at: int, keyring: bool, open: bool}|null
      */
     public function find(string $id): ?array
     {
@@ -237,7 +271,7 @@ class ReplacedSessions
         // Read back as it was written, by every store: Redis keeps a
         // serialized array, where it would give back a number as a string.
         return is_array($found) && is_int($found['at'] ?? null)
-            ? ['at' => $found['at'], 'keyring' => ($found['keyring'] ?? null) === true]
+            ? ['at' => $found['at'], 'keyring' => ($found['keyring'] ?? null) === true, 'open' => ($found['open'] ?? null) === true]
             : null;
     }
 
@@ -251,14 +285,22 @@ class ReplacedSessions
     }
 
     /**
-     * Whether this request was sent before its session ID was replaced at
-     * that time, or within a few seconds after.
+     * Whether this request was sent before its session ID was replaced, as
+     * this record says: while the request replacing it still runs, or
+     * within a few seconds of its answer.
+     *
+     * @param  array{at: int, keyring: bool, open: bool}  $replaced
      */
-    public function sentBefore(Request $request, int $replacedAt): bool
+    public function sentBefore(Request $request, array $replaced): bool
     {
         $started = $request->attributes->get(self::STARTED);
 
-        return is_int($started) && $started < $replacedAt + static::SENT_WITHIN;
+        if (! is_int($started)) {
+            return false;
+        }
+
+        return $replaced['open'] && Date::now()->getTimestamp() < $replaced['at'] + static::OPEN_FOR
+            || $started < $replaced['at'] + static::SENT_WITHIN;
     }
 
     /**
@@ -308,7 +350,7 @@ class ReplacedSessions
      * The IDs this request has remembered, each with whether it was the
      * first to, and what it wrote.
      *
-     * @return array<string, array{first: bool, at: int, keyring: bool}>
+     * @return array<string, array{first: bool, at: int, keyring: bool, open: bool, nonce: string}>
      */
     protected function replacedBy(Request $request): array
     {
@@ -326,9 +368,14 @@ class ReplacedSessions
         $store = $this->cache->store(config('cache.limiter'));
 
         // An array store remembers for this process alone, where the
-        // requests that overlap are served by others.
-        if ($store->getStore() instanceof ArrayStore && ! app()->runningUnitTests()) {
-            $this->warnOnce('array-limiter', "Keyring keeps replaced session IDs in the rate limiter's cache store, which is an array store, so other processes never see them and a request that overlaps a sign in can still undo it. Point cache.limiter at a store every server shares. See \"Requests That Overlap a Sign In\" in Keyring's docs.");
+        // requests that overlap are served by others. Looked at once in a
+        // process.
+        if (! $this->storeChecked) {
+            $this->storeChecked = true;
+
+            if ($store->getStore() instanceof ArrayStore && ! app()->runningUnitTests()) {
+                $this->warnOnce('array-limiter', "Keyring keeps replaced session IDs in the rate limiter's cache store, which is an array store, so other processes never see them and a request that overlaps a sign in can still undo it. Point cache.limiter at a store every server shares. See \"Requests That Overlap a Sign In\" in Keyring's docs.");
+            }
         }
 
         return $store;
@@ -336,7 +383,9 @@ class ReplacedSessions
 
     /**
      * Run something against the store, reporting a store that's down at
-     * most once a minute in this process, rather than on every request.
+     * most once a minute in this process. Under PHP-FPM, where a process
+     * serves one request, that's once per request rather than for every
+     * look.
      */
     protected function quietly(Closure $callback, mixed $default): mixed
     {
@@ -355,7 +404,8 @@ class ReplacedSessions
     }
 
     /**
-     * Log a warning once a day, as far as the default cache store can say.
+     * Log a warning once a day where the default cache store is shared by
+     * every process, and otherwise once in each process.
      */
     protected function warnOnce(string $key, string $message): void
     {
