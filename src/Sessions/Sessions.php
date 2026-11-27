@@ -608,7 +608,7 @@ class Sessions
             $this->reregister($request);
         }
 
-        $request->session()->regenerate(true);
+        app(ReplacedSessions::class)->regenerate($request);
     }
 
     /**

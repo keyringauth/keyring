@@ -24,9 +24,11 @@ $guard = config('keyring.guard');
 $sso = is_array(config('keyring.sso.providers')) && config('keyring.sso.providers') !== [];
 
 // Routes that read and then write Keyring's session state (pending logins,
-// code guesses, WebAuthn challenges, and the challenge pages that save them)
-// call block() to take the session lock, so parallel requests can't each
-// spend the same state or write back a stale copy of it.
+// code guesses, WebAuthn challenges, and the challenge pages and passkey
+// options that save them) call block() to take the session lock, so
+// parallel requests can't each spend the same state or write back a stale
+// copy of it. One that waited for a sign in to replace the session doesn't
+// save it at all (see ReplacedSessions).
 
 // One challenge controller serves signing in and step-up alike.
 $challenge = function () {
@@ -57,6 +59,7 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
     Route::get('/login/{factor}/options', [AuthenticatedSessionController::class, 'options'])
         ->where('factor', '(?!challenge$)[a-z0-9-]+')
         ->middleware('throttle:keyring-login-options')
+        ->block()
         ->name('keyring.login.options');
     Route::post('/login/{factor}', [AuthenticatedSessionController::class, 'store'])
         ->where('factor', '(?!challenge$)[a-z0-9-]+')

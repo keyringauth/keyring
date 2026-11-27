@@ -59,7 +59,7 @@ The pending attempt is encrypted JSON in the session. It lasts `pending_logins.k
 
 The login and registration routes are for guests only, and the `/logout` route requires `auth:{guard}`. The registration routes exist only when the `registration` feature is on. By default, the `keyring` rate limiter allows six a minute. See [Rate Limits](configuration.md#pending-logins-timebox-and-rate-limits).
 
-The routes that spend session state (`POST /login`, `POST /login/{factor}`, the challenge page, its verify and send routes, and the three single sign-on routes) take Laravel's session lock with `->block()`, so parallel requests in one session wait their turn instead of spending the same state twice.
+The routes that spend session state (`POST /login`, `POST /login/{factor}`, `GET /login/{factor}/options`, the challenge page, its verify and send routes, and the three single sign-on routes) take Laravel's session lock with `->block()`, so parallel requests in one session wait their turn instead of spending the same state twice. One that waited while a sign in gave the session a new ID doesn't save the old one again. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in).
 
 > [!NOTE]
 > Your cache store must support locks.

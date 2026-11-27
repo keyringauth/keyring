@@ -20,6 +20,7 @@
     - [How Many Sessions](#how-many-sessions)
     - [The Session Middleware](#the-session-middleware)
     - [Pages That Also Serve Guests](#pages-that-also-serve-guests)
+    - [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)
     - ["Remember Me"](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Keyring's Cookies](#keyrings-cookies)
@@ -530,6 +531,26 @@ This is the same for every reason a session ends, a ["remember me" cookie used t
 An Inertia visit gets a `409` with an `X-Inertia-Location` header instead of a redirect, which makes Inertia load the page in full. A redirect would be followed with the same headers, so a partial reload or a poll would get back only the props it asked for, and the page would still show the user as signed in. A prefetch gets the same answer. Inertia keeps that answer until the link is followed, and only then loads the page.
 
 Only list pages that render for a guest. The route has to let guests in, because one behind `auth` sends the guest to log in anyway. A broad pattern like `*` also matches Keyring's own pages. A route without a name can't be listed. If any entry in the list isn't a non-empty string, Keyring ignores the whole list, and the visit goes to log in as before.
+
+### Requests That Overlap a Sign In
+
+A browser sends requests together. The login page asks for its [passkey options](passkeys.md#signing-in-without-a-username) as it loads, and someone quick can submit the password form before the options come back. Signing in gives the session a new ID and destroys the old one. Laravel saves the session at the end of every request, and sends its cookie again, whatever the request did with it. So a request sent with the old ID that finishes after the sign in would save the old session again and send the browser its cookie. The browser would be back in the session from before the sign in: signed out, or with nothing waiting for its second factor.
+
+Keyring remembers, for five minutes, each session ID it replaces: on signing in, after a factor that leaves a second one to prove, on a step-up, on adding a sign-in method, after a password change, on following an email verification link, and on signing out. On Keyring's own routes, a request whose session ID has been replaced by the time it ends doesn't save the session and doesn't send the session or `XSRF-TOKEN` cookie. The browser keeps the new ID. A request that replaces the ID itself, such as signing in again from a browser that never got the answer to its first sign in, is saved as usual. The IDs are kept in the rate limiter's cache store (`cache.limiter`), hashed, so every server needs to share that store, as it already does for [rate limits](security.md#rate-limiting).
+
+Your own routes are saved as Laravel saves them. A request to one of them that overlaps a sign in, such as a page that polls for who's signed in, can still undo it. To cover them too, add the same two middleware to their group. Laravel's middleware priority puts them on either side of `StartSession`, wherever you list them:
+
+```php
+// bootstrap/app.php
+use Keyring\Http\Middleware\SkipReplacedSessionCookie;
+use Keyring\Http\Middleware\SkipReplacedSessionSave;
+
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->appendToGroup('web', [SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class]);
+})
+```
+
+Each looks the session ID up in the cache once a request. A session ID your own code replaces, with `$request->session()->regenerate()` say, isn't remembered.
 
 ### "Remember Me"
 

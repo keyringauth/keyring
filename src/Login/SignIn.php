@@ -20,6 +20,7 @@ use Keyring\Features;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Throwable;
@@ -62,7 +63,7 @@ class SignIn
         // again would otherwise be left signed in, for the session
         // middleware to take up as one the app started itself.
         try {
-            $request->session()->regenerate(true);
+            app(ReplacedSessions::class)->regenerate($request);
             $this->assurance->reset($attempt->verifications);
             $this->detours->forget($request);
 
@@ -190,7 +191,7 @@ class SignIn
      */
     public function enrolled(Request $request, Authenticator $authenticator, ?Verification $verification = null): void
     {
-        $request->session()->regenerate(true);
+        app(ReplacedSessions::class)->regenerate($request);
         $this->assurance->record([$verification ?? Verification::of($authenticator)]);
         $this->sessions->elevate($request, $this->assurance->level());
     }
@@ -218,7 +219,7 @@ class SignIn
             $onlyThisBrowser && $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();
             $this->assurance->flush();
 
-            $request->session()->invalidate();
+            app(ReplacedSessions::class)->invalidate($request);
             $request->session()->regenerateToken();
         }
 

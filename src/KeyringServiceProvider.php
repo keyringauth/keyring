@@ -20,6 +20,7 @@ use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Http\Request;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -37,6 +38,8 @@ use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequirePasswordChange;
+use Keyring\Http\Middleware\SkipReplacedSessionCookie;
+use Keyring\Http\Middleware\SkipReplacedSessionSave;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
 use Keyring\Login\VerificationLink;
@@ -152,6 +155,12 @@ class KeyringServiceProvider extends ServiceProvider
         $router->aliasMiddleware('keyring.enrolled', RequireEnrollment::class);
         $router->aliasMiddleware('keyring.password', RequirePasswordChange::class);
         $router->aliasMiddleware('keyring.signed', ValidateSignature::class);
+
+        // Either side of the session middleware: outside it to see the
+        // cookies it sends, and straight inside it to look last, after
+        // everything else, a refusal from the auth middleware included.
+        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityBefore(StartSession::class, SkipReplacedSessionCookie::class);
+        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityAfter(StartSession::class, SkipReplacedSessionSave::class);
 
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
