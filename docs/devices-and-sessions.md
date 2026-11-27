@@ -536,9 +536,11 @@ Only list pages that render for a guest. The route has to let guests in, because
 
 A browser sends requests together. The login page asks for its [passkey options](passkeys.md#signing-in-without-a-username) as it loads, and someone quick can submit the password form before the options come back. Signing in gives the session a new ID and destroys the old one. Laravel saves the session at the end of every request, and sends its cookie again, whatever the request did with it. So a request sent with the old ID that finishes after the sign in would save the old session again and send the browser its cookie. The browser would be back in the session from before the sign in: signed out, or with nothing waiting for its second factor.
 
-Keyring remembers, for five minutes, each session ID it replaces: on signing in, after a factor that leaves a second one to prove, on a step-up, on adding a sign-in method, after a password change, on following an email verification link, and on signing out. On Keyring's own routes, a request whose session ID has been replaced by the time it ends doesn't save the session and doesn't send the session or `XSRF-TOKEN` cookie. The browser keeps the new ID. A request that replaces the ID itself, such as signing in again from a browser that never got the answer to its first sign in, is saved as usual. The IDs are kept in the rate limiter's cache store (`cache.limiter`), hashed, so every server needs to share that store, as it already does for [rate limits](security.md#rate-limiting).
+Keyring remembers, for five minutes, each session ID it replaces, and when: on signing in, after a factor that leaves a second one to prove, on a step-up, on adding a sign-in method, after a password change, on signing out everywhere else, on an email change being applied, on following an email verification link, and on signing out. It remembers the ID before it destroys the old session. On Keyring's own routes, a request sent with a replaced ID, one that started before the ID was replaced or up to 10 seconds after (`ReplacedSessions::SENT_WITHIN`), doesn't save the session. Its answer doesn't send the session cookie, the `XSRF-TOKEN` cookie or the "remember me" cookies either. The browser keeps the new ID. That holds when the request changes the ID itself, too: a copy of a cookie session that Keyring signs out, or a request whose session was destroyed on its way, which a "remember me" cookie isn't allowed to sign in again. The request that replaced the ID is saved as usual, and so is a guest that signs in on its own, such as a second press of the sign in button. The IDs are kept in the rate limiter's cache store (`cache.limiter`), hashed, so every server needs to share that store, as it already does for [rate limits](security.md#rate-limiting).
 
-Your own routes are saved as Laravel saves them. A request to one of them that overlaps a sign in, such as a page that polls for who's signed in, can still undo it. To cover them too, add the same two middleware to their group. Laravel's middleware priority puts them on either side of `StartSession`, wherever you list them:
+A browser can be left holding a replaced ID: the answer to its sign in never arrived, or a route Keyring doesn't cover sent the old cookie back. For the first 10 seconds its requests to Keyring's routes are answered, but nothing they put in the session is kept unless they sign in. A form's errors aren't flashed, the login page it loads doesn't keep its CSRF token, so posting the form gets a `419`, and a passkey sign in fails with a `422` because the options' challenge wasn't kept. After that, a request with the old ID finds no session, as Laravel would find none. It gets a fresh session under a new ID, saved as usual, so a form's errors are flashed, the login page's CSRF token works and its passkey options keep their challenge. On the `cookie` session driver, the browser still holds the old session itself, and Laravel carries it on as it is.
+
+Your own routes are saved as Laravel saves them. A request to one of them that overlaps a sign in, such as a page that polls for who's signed in, can still undo it. To cover them too, add the same two middleware to their group. Laravel's middleware priority puts them on either side of `StartSession`, as long as `StartSession` is in the route's own list of middleware:
 
 ```php
 // bootstrap/app.php
@@ -550,7 +552,18 @@ use Keyring\Http\Middleware\SkipReplacedSessionSave;
 })
 ```
 
-Each looks the session ID up in the cache once a request. A session ID your own code replaces, with `$request->session()->regenerate()` say, isn't remembered.
+Middleware priority can't place them around a session that starts somewhere else: a `StartSession` in the global middleware, one inside another middleware, such as Sanctum's stateful API, or a priority list of your own without `StartSession`. There they can't do anything, and the first request to such a route logs a warning that says so. It's logged once per process. For Sanctum's `statefulApi()`, put the cookie middleware ahead of Sanctum's and the save middleware after it:
+
+```php
+// bootstrap/app.php
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->statefulApi();
+    $middleware->prependToGroup('api', SkipReplacedSessionCookie::class);
+    $middleware->appendToGroup('api', SkipReplacedSessionSave::class);
+})
+```
+
+`SkipReplacedSessionSave` looks the ID the browser sent up in the cache as the session starts, when the browser sent one, and again as the request ends if it wasn't found the first time. `SkipReplacedSessionCookie` notes when the request started and takes the cookies off. A session ID your own code replaces, with `$request->session()->regenerate()` say, isn't remembered.
 
 ### "Remember Me"
 

@@ -56,6 +56,11 @@ class SignIn
             throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
         }
 
+        // Remembered as replaced before the guard gives the session a new
+        // ID and destroys the old one, so a request sent alongside can't
+        // find it gone without finding it remembered (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
+
         $this->keyring->guard()->login($user, $attempt->remember);
 
         // All of it or none: the guard is signed in from here, and a sign
@@ -209,6 +214,10 @@ class SignIn
     {
         $guard = $this->keyring->guard();
         $user = $guard->user();
+
+        // Before the record is revoked: a copy of a cookie session sent
+        // alongside would otherwise be signed out by it, and saved.
+        app(ReplacedSessions::class)->replace($request);
 
         // Signed out whatever happens to the registry: a revocation that
         // fails is thrown on, but never leaves the browser signed in with no

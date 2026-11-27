@@ -604,6 +604,10 @@ class Sessions
      */
     public function rotate(Request $request): void
     {
+        // Before the record is swapped, which signs out a copy of a cookie
+        // session sent alongside (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
+
         if ($request->session()->getHandler() instanceof CookieSessionHandler) {
             $this->reregister($request);
         }

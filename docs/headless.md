@@ -109,6 +109,20 @@ SANCTUM_STATEFUL_DOMAINS=app.example.com
 
 Without `keyring.session`, a session that Keyring revoked or timed out keeps working on your `api` routes until Laravel's own session ends. The [conformance suite](testing.md#the-conformance-suite) fails for any `auth:sanctum` route without it.
 
+Sanctum starts the session inside its own middleware, where Laravel's middleware priority can't place Keyring's two [overlapping request middleware](devices-and-sessions.md#requests-that-overlap-a-sign-in) around it. So a request to an `api` route that overlaps a sign in, such as the frontend asking who's signed in as the sign in finishes, can undo it. To cover those routes, put the cookie middleware ahead of Sanctum's and the save middleware after it:
+
+```php
+// bootstrap/app.php
+use Keyring\Http\Middleware\SkipReplacedSessionCookie;
+use Keyring\Http\Middleware\SkipReplacedSessionSave;
+
+->withMiddleware(function (Middleware $middleware) {
+    $middleware->statefulApi();
+    $middleware->prependToGroup('api', SkipReplacedSessionCookie::class);
+    $middleware->appendToGroup('api', ['keyring.session', SkipReplacedSessionSave::class]);
+})
+```
+
 ### CORS
 
 The frontend's requests are cross-origin, so Laravel has to allow them, with credentials. Laravel's `HandleCors` middleware runs on every request, and reads `config/cors.php`. Publish that file with `php artisan config:publish cors`, then set:
