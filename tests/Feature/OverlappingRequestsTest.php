@@ -46,6 +46,7 @@ use Monolog\Handler\TestHandler;
 use Monolog\Level;
 use Monolog\LogRecord;
 use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
+use Symfony\Component\HttpFoundation\Response;
 
 /*
  * A browser sends requests together, and a request that started with the
@@ -1257,14 +1258,79 @@ describe('an app with a StartSession of its own', function () {
         // Whatever it answers: the handle() here doesn't start a session.
         fromBrowser([], 'GET', '/login');
 
-        // Looked at once for the class.
         expect(warnings($log))->toHaveCount(1)
-            ->and(warnings($log)[0])->toContain($class)
-            ->and((fn () => $this->runsTrait)->call(app()->getProvider(KeyringServiceProvider::class)))->toHaveKey($class, false);
+            ->and(warnings($log)[0])->toContain($class);
     })->with([
         'handle()' => OwnHandleStartSession::class,
         'shouldSave()' => OwnShouldSaveStartSession::class,
+        'handleStatefulRequest()' => OwnStatefulStartSession::class,
+        'removeCookies()' => OwnRemoveCookiesStartSession::class,
     ]);
+
+    it('is covered when a class above or below the one using the trait declares what the trait runs', function (string $class, Closure $ran) {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new $class($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+        expect(warnings($log))->toBe([])
+            ->and($ran())->toBeTrue();
+    })->with([
+        'handleStatefulRequest() above' => [StatefulAboveStartSession::class, fn () => StatefulVendorStartSession::$handled > 0],
+        'handleStatefulRequest() below' => [StatefulBelowStartSession::class, fn () => StatefulBelowStartSession::$handled > 0],
+        // The trait's wins over the other package's, which never runs.
+        'removeCookies() above' => [RemoveCookiesAboveStartSession::class, fn () => true],
+        'removeCookies() below' => [RemoveCookiesBelowStartSession::class, fn () => RemoveCookiesBelowStartSession::$removed > 0],
+    ]);
+
+    it('looks at each class once', function () {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new OwnShouldSaveStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+        app(StartSession::class);
+
+        // Told it's fine after all, with the daily warning forgotten: made
+        // again, it takes what it found the first time.
+        (fn () => $this->runsTrait[OwnShouldSaveStartSession::class] = true)->call(app()->getProvider(KeyringServiceProvider::class));
+        Cache::flush();
+        app()->forgetInstance(StartSession::class);
+        app(StartSession::class);
+
+        expect(warnings($log))->toHaveCount(1);
+    });
+
+    it('says nothing for a guest with no session cookie whose session Keyring replaces', function (string $how) {
+        $log = keepLog();
+        useSessionDriver('database');
+        Route::middleware('web')->get('/fresh', function (Request $request) use ($how) {
+            $given = $request;
+
+            if ($how === 'built afresh') {
+                // As Livewire builds one, with none of the served request's attributes.
+                $given = Request::create('/fresh');
+                $given->setLaravelSession($request->session());
+            } elseif ($how === 'served, with another in the container') {
+                app()->instance('request', Request::create('/other'));
+            }
+
+            try {
+                app(ReplacedSessions::class)->regenerate($given);
+            } finally {
+                app()->instance('request', $request);
+            }
+
+            return 'fresh';
+        });
+
+        fromBrowser([], 'GET', '/fresh')->assertOk()->assertCookie(sessionCookie());
+
+        expect(warnings($log))->toBe([]);
+    })->with(['served', 'built afresh', 'served, with another in the container']);
 
     it('is covered when a class below the one using the trait overrides its methods and calls the parent', function () {
         $log = keepLog();
@@ -1427,8 +1493,8 @@ describe('timing', function () {
     });
 });
 
-describe('a replacement that doesn\'t happen', function () {
-    it('still gives the session a new ID when moving it to a new record fails', function () {
+describe('replacements that go wrong, or come in an unusual shape', function () {
+    it('still gives the session a new ID, and revokes its record, when moving it to a new record fails', function () {
         useSessionDriver('cookie');
         Route::middleware(['web', 'auth'])->post('/rotate-broken', function (Request $request) {
             app(SessionsWithBrokenRegistry::class)->rotate($request);
@@ -1437,14 +1503,18 @@ describe('a replacement that doesn\'t happen', function () {
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
         $signedIn = $this->jar[sessionCookie()];
+        $stolen = $this->jar;
 
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate-broken')->assertServerError()->assertCookie(sessionCookie()));
 
-        // Still signed in, under the new ID, and the old one stays replaced.
+        // A new ID, and the old one stays replaced. The record is revoked,
+        // so a copy of the cookie is cut off, and this browser with it.
         expect($this->jar[sessionCookie()])->not->toBe($signedIn)
             ->and(remembered($signedIn)['open'] ?? null)->toBeFalse();
         afterRequestsSentAlongside();
-        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+        $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
+        fromBrowser($stolen, 'GET', '/home')->assertUnauthorized();
     });
 
     it('remembers the ID the served request was sent with, for a request built afresh', function () {
@@ -1499,7 +1569,7 @@ describe('a replacement that doesn\'t happen', function () {
         'served, then as a form request' => '/rotate-copy',
     ]);
 
-    it('is forgotten when the session handler fails to destroy the old session, and the ID stays as it was', function () {
+    it('stays remembered when the session handler fails to destroy the old session, and signs that browser out after the few seconds', function () {
         $handler = watchDestroyed();
         Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)));
 
@@ -1508,12 +1578,36 @@ describe('a replacement that doesn\'t happen', function () {
         $signedIn = $this->jar[sessionCookie()];
 
         $handler->failDestroys = 1;
-        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertServerError()->assertCookie(sessionCookie(), $signedIn));
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertServerError()->assertCookieMissing(sessionCookie()));
 
-        expect(remembered($signedIn))->toBeNull();
-        fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookie(sessionCookie(), $signedIn);
+        expect(remembered($signedIn)['open'] ?? null)->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookieMissing(sessionCookie());
         afterRequestsSentAlongside();
-        fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookie(sessionCookie(), $signedIn);
+        $late = fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized()->assertCookie(sessionCookie());
+        expect($late->getCookie(sessionCookie())->getValue())->not->toBe($signedIn);
+    });
+
+    it('keeps the ID remembered when a rotation fails while another sent alongside destroyed it', function () {
+        $handler = watchDestroyed();
+        Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)))->name('rotate');
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        // The first rotation fails to destroy the session; the second, run
+        // while the first is still on its way, does.
+        $handler->failDestroys = 1;
+        whileRunning('rotate', fn () => fromBrowser(test()->jar, 'POST', '/rotate'));
+
+        fromBrowser($this->jar, 'POST', '/rotate')->assertServerError()->assertCookieMissing(sessionCookie());
+
+        expect(remembered($signedIn))->not->toBeNull()
+            ->and($handler->read($signedIn))->toBe('');
+
+        $this->travel(ReplacedSessions::OPEN_FOR + 1)->seconds();
+        $late = fromBrowser([sessionCookie() => $signedIn], 'GET', '/home')->assertUnauthorized()->assertCookie(sessionCookie());
+        expect($late->getCookie(sessionCookie())->getValue())->not->toBe($signedIn);
     });
 
     it('remembers the ID again when its record ran out while the request that replaced it ran', function () {
@@ -1536,7 +1630,7 @@ describe('a replacement that doesn\'t happen', function () {
         expect(remembered($signedIn))->toBe(['at' => now()->getTimestamp(), 'keyring' => true, 'open' => false]);
     });
 
-    it('saves a request that found the ID remembered, once the rotation that remembered it has failed and forgotten it', function () {
+    it('saves a request that found the ID remembered, once the record is gone', function () {
         useSessionDriver('database');
         useLimiterStore('array');
         Route::middleware(['web', 'auth'])->get('/forgotten', function (Request $request) {
@@ -1837,7 +1931,7 @@ class DestroyWatchingHandler implements SessionHandlerInterface
             throw new RuntimeException('The session store is down.');
         }
 
-        $this->destroyed[$id] = app(ReplacedSessions::class)->replacedAt($id) !== null;
+        $this->destroyed[$id] = app(ReplacedSessions::class)->find($id) !== null;
 
         return $this->handler->destroy($id);
     }
@@ -1936,6 +2030,106 @@ class OwnShouldSaveStartSession extends VendorStartSession
     protected function shouldSave(Request $request): bool
     {
         return $request->hasSession();
+    }
+}
+
+/**
+ * A session middleware that uses Keyring's trait, then handles the stateful
+ * request its own way.
+ */
+class OwnStatefulStartSession extends VendorStartSession
+{
+    use SkipsReplacedSessions;
+
+    public static int $handled = 0;
+
+    protected function handleStatefulRequest(Request $request, $session, Closure $next)
+    {
+        static::$handled++;
+
+        return parent::handleStatefulRequest($request, $session, $next);
+    }
+}
+
+/**
+ * A session middleware that uses Keyring's trait, then takes cookies off
+ * its own way.
+ */
+class OwnRemoveCookiesStartSession extends VendorStartSession
+{
+    use SkipsReplacedSessions;
+
+    protected function removeCookies(Response $response): void {}
+}
+
+/**
+ * Another package's session middleware that handles the stateful request
+ * its own way, calling Laravel's.
+ */
+class StatefulVendorStartSession extends StartSession
+{
+    public static int $handled = 0;
+
+    protected function handleStatefulRequest(Request $request, $session, Closure $next)
+    {
+        static::$handled++;
+
+        return parent::handleStatefulRequest($request, $session, $next);
+    }
+}
+
+/**
+ * Keyring's trait over another package's handleStatefulRequest().
+ */
+class StatefulAboveStartSession extends StatefulVendorStartSession
+{
+    use SkipsReplacedSessions;
+}
+
+/**
+ * Below a class that uses Keyring's trait, its own handleStatefulRequest().
+ */
+class StatefulBelowStartSession extends AppTraitStartSession
+{
+    public static int $handled = 0;
+
+    protected function handleStatefulRequest(Request $request, $session, Closure $next)
+    {
+        static::$handled++;
+
+        return parent::handleStatefulRequest($request, $session, $next);
+    }
+}
+
+/**
+ * Another package's session middleware with a removeCookies() of its own,
+ * which Keyring's trait wins over.
+ */
+class RemoveCookiesVendorStartSession extends StartSession
+{
+    protected function removeCookies(Response $response): void {}
+}
+
+/**
+ * Keyring's trait over another package's removeCookies().
+ */
+class RemoveCookiesAboveStartSession extends RemoveCookiesVendorStartSession
+{
+    use SkipsReplacedSessions;
+}
+
+/**
+ * Below a class that uses Keyring's trait, its own removeCookies().
+ */
+class RemoveCookiesBelowStartSession extends AppTraitStartSession
+{
+    public static int $removed = 0;
+
+    protected function removeCookies(Response $response): void
+    {
+        static::$removed++;
+
+        parent::removeCookies($response);
     }
 }
 

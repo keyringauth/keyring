@@ -183,7 +183,8 @@ class KeyringServiceProvider extends ServiceProvider
      * before another replaced it. An app's own subclass of Laravel's is
      * left as it is, with a warning unless it runs SkipsReplacedSessions,
      * as is Laravel's own with "overlapping_requests" off. An instance the
-     * app puts in the container itself skips both.
+     * app puts in the container itself skips both, and is only warned
+     * about once Keyring replaces a session it started (ReplacedSessions).
      */
     protected function registerSessionMiddleware(): void
     {
@@ -200,12 +201,13 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * Whether the middleware runs Keyring's SkipsReplacedSessions, once for
-     * each class. It has to use the trait, and each method the trait adds
-     * or relies on has to be the trait's or Laravel's, or an override in a
-     * class below the one that uses the trait, which can call it as its
-     * parent. One the class that uses the trait declares itself wins over
-     * the trait's, and hides it; one in a class above loses to the trait's.
-     * Whether an override calls its parent isn't looked at.
+     * each class. It has to use the trait, and no class that uses the trait
+     * may declare one of the methods the trait adds or relies on itself: a
+     * class's own method wins over its trait's, and hides it. One declared
+     * in a class below, which can call it as its parent, or in a class
+     * above, which the trait's wins over or, for handleStatefulRequest(),
+     * which the trait calls through, is fine. Whether an override calls its
+     * parent isn't looked at.
      */
     protected function skipsReplacedSessions(StartSession $middleware): bool
     {
@@ -214,13 +216,12 @@ class KeyringServiceProvider extends ServiceProvider
                 return false;
             }
 
-            $own = [new ReflectionClass(SkipsReplacedSessions::class)->getFileName(), new ReflectionClass(StartSession::class)->getFileName()];
+            $trait = new ReflectionClass(SkipsReplacedSessions::class)->getFileName();
 
             foreach (['handle', 'startSession', 'handleStatefulRequest', 'saveSession', 'shouldSave', 'removeCookies'] as $name) {
                 $method = new ReflectionMethod($middleware, $name);
-                $parent = $method->getDeclaringClass()->getParentClass();
 
-                if (! in_array($method->getFileName(), $own, true) && ($parent === false || ! in_array(SkipsReplacedSessions::class, class_uses_recursive($parent->getName()), true))) {
+                if ($method->getFileName() !== $trait && in_array(SkipsReplacedSessions::class, class_uses($method->getDeclaringClass()->getName()), true)) {
                     return false;
                 }
             }
@@ -230,8 +231,9 @@ class KeyringServiceProvider extends ServiceProvider
     }
 
     /**
-     * Say in the log, once a day rather than in every process, that the app
-     * starts its sessions with a StartSession of its own.
+     * Say in the log that the app starts its sessions with a StartSession
+     * of its own: once a day where the default cache store is shared by
+     * every process, and otherwise once in each process.
      */
     protected function warnOfOwnSessionMiddleware(StartSession $middleware): void
     {

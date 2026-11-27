@@ -151,7 +151,7 @@ class ReplacedSessions
 
         if ($id !== null) {
             $this->remember($request, $id, keyring: true);
-        } elseif (! app('request')->attributes->has(self::SENT) && config('keyring.sessions.overlapping_requests')) {
+        } elseif (! $request->attributes->has(self::SENT) && ! app('request')->attributes->has(self::SENT) && config('keyring.sessions.overlapping_requests')) {
             // A session that Keyring's StartSession didn't start: one of
             // the app's own, or one made with new or instance().
             $this->warnOnce('unstarted', "Keyring replaced a session that its StartSession didn't start, so a request sent before a sign in, step-up or sign-out can still undo it. Bind a subclass of Keyring\\Http\\Middleware\\StartSession, or use Keyring\\Concerns\\SkipsReplacedSessions in yours. See \"Requests That Overlap a Sign In\" in Keyring's docs.");
@@ -187,7 +187,9 @@ class ReplacedSessions
      * alongside counts as such run from now, as its answer leaves with the
      * new cookie. One that ran out while the request did is written again,
      * closed. An ID it remembered but that didn't change after all, as a
-     * session handler whose destroy() threw leaves it, is forgotten. A
+     * session handler whose destroy() threw leaves it, stays remembered,
+     * closed, and the request isn't saved: another request may have
+     * destroyed that session meanwhile, and saving would bring it back. A
      * record written since by another request, one that outlived the
      * first, is left alone.
      */
@@ -207,9 +209,13 @@ class ReplacedSessions
 
         if ($current === $id) {
             if ($ours) {
-                $this->quietly(fn () => $this->store()->forget($key), null);
+                $this->quietly(fn () => $this->store()->put($key, $record, static::REMEMBER_FOR), null);
             }
-        } elseif ($stored === null) {
+
+            return false;
+        }
+
+        if ($stored === null) {
             $this->quietly(fn () => $this->store()->add($key, $record, static::REMEMBER_FOR), false);
         } elseif ($ours && ($stored['open'] ?? false) === true) {
             $this->quietly(fn () => $this->store()->put($key, $record, static::REMEMBER_FOR), null);
@@ -273,15 +279,6 @@ class ReplacedSessions
         return is_array($found) && is_int($found['at'] ?? null)
             ? ['at' => $found['at'], 'keyring' => ($found['keyring'] ?? null) === true, 'open' => ($found['open'] ?? null) === true]
             : null;
-    }
-
-    /**
-     * When the session with this ID was replaced, in the last few minutes,
-     * if it was.
-     */
-    public function replacedAt(string $id): ?int
-    {
-        return $this->find($id)['at'] ?? null;
     }
 
     /**

@@ -610,12 +610,22 @@ class Sessions
         app(ReplacedSessions::class)->replace($request);
 
         // A new ID whatever happens to the registry, so the ID remembered
-        // as replaced always is: a failed swap is thrown on, with the
-        // browser still signed in under the new ID.
+        // as replaced always is. A failed swap is thrown on, after revoking
+        // the old record if the registry lets it: a copy of the cookie is
+        // cut off, and so is this browser, rather than both staying signed
+        // in.
         try {
             if ($request->session()->getHandler() instanceof CookieSessionHandler) {
                 $this->reregister($request);
             }
+        } catch (Throwable $e) {
+            rescue(function () use ($request) {
+                if (($old = $this->current($request)) !== null) {
+                    $this->registry->revoke($old->id);
+                }
+            }, report: false);
+
+            throw $e;
         } finally {
             $request->session()->regenerate(true);
         }
