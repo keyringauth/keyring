@@ -2,19 +2,22 @@
 
 declare(strict_types=1);
 
-use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Cache\Events\RetrievingKey;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
+use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Http\Request;
 use Illuminate\Pipeline\Pipeline;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Session\CookieSessionHandler;
 use Illuminate\Session\FileSessionHandler;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Session\SessionManager;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Cookie;
@@ -22,17 +25,18 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\TestResponse;
-use Keyring\Http\Middleware\SkipReplacedSessionCookie;
-use Keyring\Http\Middleware\SkipReplacedSessionSave;
-use Keyring\KeyringServiceProvider;
+use Keyring\Http\Middleware\AuthenticateSession;
+use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\User;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 use Monolog\Handler\TestHandler;
 use Monolog\Level;
 use Monolog\LogRecord;
@@ -54,7 +58,11 @@ use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
  */
 
 beforeEach(function () {
-    Route::middleware(['web', 'auth'])->get('/home', fn () => 'home');
+    // Laravel's CSRF check, which the rest of the suite skips: whether a
+    // request still holds the session's token is part of what's tested.
+    app()->bind(PreventRequestForgery::class, CheckedRequestForgery::class);
+
+    Route::middleware(['web', 'auth'])->get('/home', fn () => 'home')->name('home');
     Route::middleware(['web', 'auth', 'keyring:aal2'])->get('/billing', fn () => 'billing');
     Route::middleware('web')->get('/flashed', fn () => session('errors')?->has('email') ? 'errors' : 'none');
 
@@ -63,8 +71,14 @@ beforeEach(function () {
 });
 
 afterEach(function () {
-    if (property_exists($this, 'files') && $this->files !== null) {
-        File::deleteDirectory($this->files);
+    foreach (['files', 'cacheFiles'] as $directory) {
+        if (property_exists($this, $directory) && $this->{$directory} !== null) {
+            File::deleteDirectory($this->{$directory});
+        }
+    }
+
+    if (property_exists($this, 'redis') && $this->redis !== null && ($keys = Redis::connection('limiter')->keys($this->redis.'*')) !== []) {
+        Redis::connection('limiter')->del(...$keys);
     }
 });
 
@@ -143,13 +157,17 @@ function requestInstances(): array
  *
  * @param  array<string, string>  $jar
  */
-function fromBrowser(array $jar, string $method, string $uri, array $data = [], bool $json = true): TestResponse
+function fromBrowser(array $jar, string $method, string $uri, array $data = [], bool $json = true, array $headers = []): TestResponse
 {
     asNewProcess();
 
-    $client = test()->withOnlyCookies($jar)->withCredentials();
+    // With the XSRF token the browser holds, as Axios and Keyring's own
+    // json() send it.
+    $client = test()->withOnlyCookies($jar)->withCredentials()
+        ->withHeaders([...(isset($jar['XSRF-TOKEN']) ? ['X-CSRF-TOKEN' => $jar['XSRF-TOKEN']] : []), ...$headers]);
 
-    return $json ? $client->json($method, $uri, $data) : $client->call($method, $uri, $data);
+    // Laravel's call() sends no cookies of its own accord.
+    return $json ? $client->json($method, $uri, $data) : $client->call($method, $uri, $data, (fn () => $this->prepareCookiesForRequest())->call($client));
 }
 
 /**
@@ -203,18 +221,26 @@ function meanwhile(Closure $request): TestResponse
 
 /**
  * Have a route run another request once it's done, before its session is
- * saved: the two at once, as they would be without the session lock.
+ * saved: the two at once, as they would be without the session lock. Only
+ * the next request to the route does.
  */
 function whileRunning(string $name, Closure $other): void
 {
+    Route::getRoutes()->refreshNameLookups();
     $route = Route::getRoutes()->getByName($name)->block(null, null);
-    $route->action['middleware'][] = function ($request, $next) use ($other) {
+    $route->computedMiddleware = null;
+    $ran = false;
+    $route->action['middleware'] = [...array_filter((array) ($route->action['middleware'] ?? []), fn (mixed $middleware) => ! $middleware instanceof Closure), function ($request, $next) use ($other, &$ran) {
         $response = $next($request);
 
-        test()->meanwhile = meanwhile($other);
+        // Once: the requests after it are the browser's next ones.
+        if (! $ran) {
+            $ran = true;
+            test()->meanwhile = meanwhile($other);
+        }
 
         return $response;
-    };
+    }];
 }
 
 function sessionCookie(): string
@@ -329,16 +355,17 @@ describe('the passkey options and a password sign in sent together', function ()
 });
 
 describe('other requests that overlap a new session ID', function () {
-    it('keeps the sign in when a second answer to the challenge arrives after the first', function () {
+    it('keeps the sign in when a second answer to the challenge arrives after the first', function (string $driver) {
         $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertStatus(202));
         $pending = $this->jar[sessionCookie()];
 
         // Pressed twice: the first answer signs in, the second finds
-        // nothing waiting for it.
+        // nothing waiting for it, not even its CSRF token, unless the
+        // browser holds the session itself.
         $first = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertOk();
-        $second = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertStatus(422);
+        $second = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertStatus($driver === 'cookie' ? 422 : 419)->assertCookieMissing(sessionCookie());
 
         $this->jar = arrived(arrived($this->jar, $first), $second);
 
@@ -366,15 +393,28 @@ describe('other requests that overlap a new session ID', function () {
         fromBrowser($this->jar, 'GET', '/billing')->assertOk();
     })->with('session drivers');
 
-    it('still signs in a browser that never got the new cookie', function () {
+    it('still signs in a browser that never got the new cookie', function (string $driver) {
         openLoginPage();
         $guest = $this->jar[sessionCookie()];
 
-        // The answer to the first sign in was lost on the way.
-        fromBrowser($this->jar, 'POST', '/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk();
-        $again = fromBrowser($this->jar, 'POST', '/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk();
+        // The answer to the first sign in was lost on the way, and the
+        // button pressed again at once. The guest session went with its
+        // CSRF token, and the second press saves nothing. The browser's
+        // own copy of a cookie session still has the token, and signs in
+        // under an ID of its own.
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $again = fromBrowser($this->jar, 'POST', '/login', passwordForm());
 
-        $this->jar = arrived($this->jar, $again);
+        if ($driver === 'cookie') {
+            $this->jar = arrived($this->jar, $again->assertOk()->assertCookie(sessionCookie()));
+        } else {
+            $this->jar = arrived($this->jar, $again->assertStatus(419)->assertCookieMissing(sessionCookie()));
+
+            // Loaded again later, the login page gets a fresh session.
+            afterRequestsSentAlongside();
+            $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/login')->assertOk()->assertCookie(sessionCookie()));
+            $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        }
 
         expect($this->jar[sessionCookie()])->not->toBe($guest);
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
@@ -412,41 +452,78 @@ it('takes the session lock for the passkey options, as for signing in', function
         ->and(Route::getRoutes()->getByName('login.store')->locksFor())->toBe(10);
 });
 
-it('looks for a replaced session straight inside the session middleware, and for its cookie straight outside it', function () {
-    foreach (Route::getRoutes()->getRoutes() as $route) {
-        if (! str_starts_with((string) $route->getName(), 'keyring.') && ! in_array($route->getName(), ['login', 'login.store', 'logout'], true)) {
-            continue;
+describe('Keyring\'s session middleware', function () {
+    it('stands in for Laravel\'s, wherever Laravel\'s is asked for', function () {
+        expect(app(StartSession::class))->toBeInstanceOf(KeyringStartSession::class)
+            ->and(app(StartSession::class))->toBe(app(StartSession::class));
+
+        // Keyring's routes and the app's alike list Laravel's.
+        Route::getRoutes()->refreshNameLookups();
+
+        foreach (['login', 'keyring.login.options', 'home'] as $name) {
+            expect(app('router')->gatherRouteMiddleware(Route::getRoutes()->getByName($name)))->toContain(StartSession::class);
         }
+    });
 
-        $middleware = array_map(fn ($name) => is_string($name) ? explode(':', $name)[0] : $name, app('router')->gatherRouteMiddleware($route));
-        $session = array_search(StartSession::class, $middleware, true);
+    it('covers a route of the app\'s own in the "web" group', function () {
+        Route::middleware(['web', 'auth'])->get('/polled', fn () => 'polled');
 
-        expect(array_search(SkipReplacedSessionCookie::class, $middleware, true))->toBe($session - 1, (string) $route->getName())
-            ->and(array_search(SkipReplacedSessionSave::class, $middleware, true))->toBe($session + 1, (string) $route->getName());
-    }
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $poll = fromBrowser($this->jar, 'GET', '/polled')->assertUnauthorized()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+
+        $this->jar = arrived(arrived($this->jar, $signIn), $poll);
+
+        expect(sessionKept($guest))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/polled')->assertOk();
+    })->with('session drivers');
+
+    it('leaves Laravel\'s alone with overlapping_requests off, and remembers nothing', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        app()->forgetInstance(StartSession::class);
+        useSessionDriver('database');
+        $log = keepLog();
+
+        expect(app(StartSession::class)::class)->toBe(StartSession::class);
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        // As Laravel would: the options put the browser back in the guest
+        // session.
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookie(sessionCookie(), $guest);
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+        expect(remembered($guest))->toBeNull()->and(warnings($log))->toBe([]);
+    });
 });
-
-it('covers a route of the app\'s own that lists the two middleware after the session middleware', function () {
-    Route::middleware(['web', 'auth', SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class])->get('/polled', fn () => 'polled');
-
-    openLoginPage();
-    $guest = $this->jar[sessionCookie()];
-
-    $signIn = fromBrowser($this->jar, 'POST', '/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk();
-    $poll = fromBrowser($this->jar, 'GET', '/polled')->assertUnauthorized()->assertCookieMissing(sessionCookie());
-
-    $this->jar = arrived(arrived($this->jar, $signIn), $poll);
-
-    expect(sessionKept($guest))->toBeFalse();
-    fromBrowser($this->jar, 'GET', '/polled')->assertOk();
-})->with('session drivers');
 
 describe('a browser still holding a replaced ID, after the requests sent alongside', function () {
     // The browser's answer to its sign in never came, or a route nothing
     // covers sent the old cookie back. It isn't sent alongside anything any
     // more, so it gets a fresh session, as Laravel would give it.
 
-    it('gets a fresh session that keeps the challenge the passkey options issue', function (string $driver) {
+    it('counts a request as sent alongside for 10 seconds after the ID was replaced, and no longer', function (int $later, bool $alongside) {
+        $this->freezeSecond();
+        useSessionDriver('database');
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+
+        $this->travel($later)->seconds();
+        $page = fromBrowser([sessionCookie() => $guest], 'GET', '/login')->assertOk();
+
+        $alongside ? $page->assertCookieMissing(sessionCookie()) : $page->assertCookie(sessionCookie());
+    })->with([
+        'a second before' => [ReplacedSessions::SENT_WITHIN - 1, true],
+        'at 10 seconds' => [ReplacedSessions::SENT_WITHIN, false],
+    ]);
+
+    it('gets a fresh session that keeps the challenge the passkey options issue', function () {
         $key = new VirtualAuthenticator;
         $row = passkeyRow($this->user, $key);
         Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['credential_id' => $row['credential_id'], 'public_key' => $row['credential']]);
@@ -460,9 +537,9 @@ describe('a browser still holding a replaced ID, after the requests sent alongsi
         $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookie(sessionCookie());
         $this->jar = arrived($this->jar, $options);
 
-        // The cookie driver's copy of the guest session is still in the
-        // browser, and is carried on under its own ID, as Laravel would.
-        expect($this->jar[sessionCookie()] !== $guest)->toBe($driver !== 'cookie');
+        // On every driver: the cookie driver's copy of the guest session
+        // isn't carried on either.
+        expect($this->jar[sessionCookie()])->not->toBe($guest);
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login/passkey', ['credential' => $key->assert($options->json('options'))])->assertOk());
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
@@ -472,17 +549,17 @@ describe('a browser still holding a replaced ID, after the requests sent alongsi
         fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
         afterRequestsSentAlongside();
 
+        // The form, loaded in the fresh session, holds its CSRF token.
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/login')->assertOk()->assertCookie(sessionCookie()));
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(['password' => 'wrong']), json: false)->assertRedirect());
 
         expect(fromBrowser($this->jar, 'GET', '/flashed')->getContent())->toBe('errors');
     })->with('session drivers');
 
     it('signs in with the CSRF token of the login page it loads', function () {
-        app()->bind(PreventRequestForgery::class, CheckedRequestForgery::class);
         openLoginPage();
 
         fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
-        // Checked here, unlike in the rest of the suite.
         fromBrowser($this->jar, 'POST', '/login', passwordForm(['_token' => 'not-the-token']))->assertStatus(419);
         afterRequestsSentAlongside();
 
@@ -524,16 +601,6 @@ describe('a request sent alongside that changes the session ID itself', function
         expect($this->jar[sessionCookie()])->not->toBe($before)
             ->and(rememberCookies($this->jar))->toBe($remembered)->toHaveCount(2);
         fromBrowser($this->jar, 'GET', '/billing')->assertOk();
-    })->with('session drivers');
-
-    it('keeps a sign in a second press of the button makes', function () {
-        openLoginPage();
-
-        // The first press's answer was lost, and the second sent at once.
-        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
-        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk()->assertCookie(sessionCookie()));
-
-        fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
 });
 
@@ -591,10 +658,7 @@ describe('each way Keyring replaces a session', function () {
     })->with('session drivers');
 
     it('remembers the ID before the old session is destroyed', function () {
-        $handler = new DestroyWatchingHandler(new FileSessionHandler(new Filesystem, $this->files = sys_get_temp_dir().'/keyring-sessions-'.bin2hex(random_bytes(6)), 120));
-        File::ensureDirectoryExists($this->files);
-        app('session')->extend('watched', fn () => $handler);
-        config(['session.driver' => 'watched']);
+        $handler = watchDestroyed();
         $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
         $held = [];
 
@@ -619,12 +683,23 @@ describe('each way Keyring replaces a session', function () {
 
         expect(array_intersect_key($handler->destroyed, array_flip($held)))->toBe(array_fill_keys($held, true));
     });
+
+    it('remembers the ID before the old session is destroyed, for a verification link followed signed out', function () {
+        $handler = watchDestroyed();
+        $user = User::create(['name' => 'Ada', 'email' => 'ada@example.com', 'password' => 'password']);
+        $url = URL::temporarySignedRoute('verification.verify', now()->addHour(), ['id' => $user->id, 'hash' => sha1($user->email)], absolute: false);
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        fromBrowser($this->jar, 'GET', $url)->assertUnauthorized();
+
+        expect($handler->destroyed)->toBe([$guest => true]);
+    });
 });
 
-describe('where the two middleware are', function () {
-    it('covers an API route whose session starts inside a middleware of its own, as Sanctum\'s does', function () {
-        Route::middleware([SkipReplacedSessionCookie::class, StartsItsOwnSession::class, 'auth', SkipReplacedSessionSave::class])->get('/api/polled', fn () => 'polled');
-        $log = keepLog();
+describe('where the session starts', function () {
+    it('covers a middleware that starts the session itself, with Laravel\'s StartSession', function () {
+        Route::middleware([StartsItsOwnSession::class, 'auth'])->get('/api/polled', fn () => 'polled');
 
         openLoginPage();
         $guest = $this->jar[sessionCookie()];
@@ -636,58 +711,69 @@ describe('where the two middleware are', function () {
 
         expect(sessionKept($guest))->toBeFalse();
         fromBrowser($this->jar, 'GET', '/api/polled')->assertOk();
-        expect(warnings($log))->toBe([]);
     })->with('session drivers');
 
-    it('says once in the log when the session has started before them', function () {
-        Route::middleware([StartsItsOwnSession::class, SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class])->get('/api/polled', fn () => 'polled');
-        $log = keepLog();
-
-        openLoginPage();
-        fromBrowser($this->jar, 'GET', '/api/polled')->assertOk();
-        fromBrowser($this->jar, 'GET', '/api/polled')->assertOk();
-
-        expect(warnings($log))->toHaveCount(1)
-            ->and($log->getRecords()[0]->message)->toContain('SkipReplacedSessionCookie')
-            ->and($log->getRecords()[0]->context)->toBe(['route' => 'api/polled']);
-    });
-
-    it('says so when the save middleware runs outside the session middleware', function () {
-        Route::middleware([SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class, StartsItsOwnSession::class])->get('/api/polled', fn () => 'polled');
-        $log = keepLog();
-
-        fromBrowser([], 'GET', '/api/polled')->assertOk();
-
-        expect(warnings($log))->toHaveCount(1)->and(warnings($log)[0])->toContain('SkipReplacedSessionSave');
-    });
-
-    it('leaves alone a request with no session at all', function () {
-        Route::middleware([SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class])->get('/api/stateless', fn () => 'stateless');
-        $log = keepLog();
-
-        fromBrowser([sessionCookie() => 'anything'], 'GET', '/api/stateless')->assertOk();
-
-        expect(warnings($log))->toBe([]);
-    });
-
-    it('leaves the session\'s handler alone with the save middleware on its own', function () {
-        Route::middleware(['web', SkipReplacedSessionSave::class])->get('/half', fn () => 'half');
-        $log = keepLog();
+    it('covers Sanctum\'s stateful API, whose session middleware runs inside its own', function () {
+        useSanctum();
 
         openLoginPage();
         $guest = $this->jar[sessionCookie()];
-        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
 
-        fromBrowser([sessionCookie() => $guest], 'GET', '/half')->assertOk();
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $poll = fromFrontend($this->jar, '/api/user')->assertUnauthorized()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
 
-        // Under Octane, say: the same session store, and nothing forgotten.
-        Auth::forgetGuards();
-        $this->withOnlyCookies($this->jar)->withCredentials()->getJson('/user/sessions')->assertOk();
-        expect(warnings($log))->toHaveCount(1)->and(warnings($log)[0])->toContain('SkipReplacedSessionSave');
+        $this->jar = arrived(arrived($this->jar, $signIn), $poll);
+
+        expect(sessionKept($guest))->toBeFalse();
+        fromFrontend($this->jar, '/api/user')->assertOk()->assertSee('taylor@example.com');
     })->with('session drivers');
 
-    it('puts the session\'s handler back when the request throws', function () {
-        Route::middleware(['web', 'auth', SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class])->get('/broken', fn () => throw new RuntimeException('Broken.'));
+    it('keeps a sign-out when a slow request to Sanctum\'s stateful API, past Keyring\'s session middleware, finishes after it', function () {
+        useSanctum();
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        whileRunning('api.user', fn () => fromBrowser(test()->jar, 'POST', '/logout')->assertSuccessful());
+
+        $slow = fromFrontend($this->jar, '/api/user')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+
+        expect($this->jar[sessionCookie()])->not->toBe($signedIn)
+            ->and(sessionKept($signedIn))->toBeFalse();
+        fromFrontend($this->jar, '/api/user')->assertUnauthorized();
+    })->with('session drivers');
+
+    it('takes the cookies off when the session has no path set', function () {
+        config(['session.path' => '']);
+        openLoginPage();
+
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+
+        fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+    })->with('session drivers');
+
+    it('looks nothing up for a request that sent no session cookie, or one Laravel refused', function () {
+        $looked = [];
+        Event::listen(RetrievingKey::class, function (RetrievingKey $event) use (&$looked) {
+            if (str_starts_with($event->key, 'keyring:replaced-session:')) {
+                $looked[] = $event->key;
+            }
+        });
+
+        fromBrowser([], 'GET', '/login/passkey/options')->assertOk();
+        fromBrowser([sessionCookie() => 'not-a-session-id'], 'GET', '/login/passkey/options')->assertOk();
+        expect($looked)->toBe([]);
+
+        // Once as the session starts, and again before it's saved.
+        openLoginPage();
+        fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk();
+        expect($looked)->toHaveCount(2);
+    });
+
+    it('saves the next request as usual after one that throws', function () {
+        Route::middleware(['web', 'auth'])->get('/broken', fn () => throw new RuntimeException('Broken.'));
         useSessionDriver('cookie');
         $key = new VirtualAuthenticator;
 
@@ -699,7 +785,7 @@ describe('where the two middleware are', function () {
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk());
 
         // The browser's copy of the session from before, still signed in,
-        // is saved nowhere from the start, and the route throws.
+        // and the route throws before anything is saved.
         $this->withoutExceptionHandling();
         expect(fn () => fromBrowser($before, 'GET', '/broken'))->toThrow(RuntimeException::class, 'Broken.');
 
@@ -708,52 +794,53 @@ describe('where the two middleware are', function () {
         $this->withOnlyCookies($this->jar)->withCredentials()->getJson('/user/sessions')->assertOk()->assertCookie(sessionCookie(), $this->jar[sessionCookie()]);
         expect(app('session')->driver()->getHandler())->toBeInstanceOf(CookieSessionHandler::class);
     });
+});
 
-    it('takes the cookies off when the session has no path set', function () {
-        config(['session.path' => '']);
-        openLoginPage();
+describe('what a request sent alongside gives the browser', function () {
+    it('takes off every cookie that would undo the new session, set or queued', function () {
+        useSessionDriver('database');
+        Route::middleware('web')->get('/cookies', function () {
+            Cookie::queue('remembered_session', 'queued');
 
-        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
-
-        fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
-    })->with('session drivers');
-
-    it('looks nothing up for a request that sent no session cookie', function () {
-        $looked = [];
-        Event::listen(RetrievingKey::class, function (RetrievingKey $event) use (&$looked) {
-            if (str_starts_with($event->key, 'keyring:replaced-session:')) {
-                $looked[] = $event->key;
-            }
+            return response('cookies')->withCookie(cookie(Auth::guard()->getRecallerName(), 'set'))->withCookie(cookie('kept', 'set'));
         });
 
-        fromBrowser([], 'GET', '/login/passkey/options')->assertOk();
-        expect($looked)->toBe([]);
+        openLoginPage();
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+
+        fromBrowser($this->jar, 'GET', '/cookies')->assertOk()
+            ->assertCookieMissing(sessionCookie())
+            ->assertCookieMissing('XSRF-TOKEN')
+            ->assertCookieMissing(Auth::guard()->getRecallerName())
+            ->assertCookieMissing('remembered_session')
+            ->assertCookie('kept', 'set');
+    });
+
+    it('saves the request that replaced the ID when Keyring is handed a copy of it, as a form request is', function () {
+        useSessionDriver('database');
+        Route::middleware(['web', 'auth'])->post('/rotate', function (RotatingRequest $request) {
+            app(ReplacedSessions::class)->regenerate($request);
+
+            return 'rotated';
+        });
 
         openLoginPage();
-        fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk();
-        expect($looked)->toHaveCount(2);
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $before = $this->jar[sessionCookie()];
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertOk()->assertCookie(sessionCookie()));
+
+        expect($this->jar[sessionCookie()])->not->toBe($before)
+            ->and(remembered($before)['keyring'] ?? null)->toBeTrue();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    });
+
+    it('takes a request whose start nothing noted for one sent later', function () {
+        expect(app(ReplacedSessions::class)->sentBefore(Request::create('/'), now()->getTimestamp()))->toBeFalse();
     });
 });
 
-describe('where the replaced IDs are kept', function () {
-    it('keeps them hashed, in the rate limiter\'s store', function () {
-        config(['cache.stores.limiter' => ['driver' => 'array'], 'cache.limiter' => 'limiter']);
-        $written = [];
-        Event::listen(KeyWritten::class, function (KeyWritten $event) use (&$written) {
-            $written[] = $event->key;
-        });
-
-        openLoginPage();
-        $guest = $this->jar[sessionCookie()];
-        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
-
-        $key = 'keyring:replaced-session:'.hash('sha256', $guest);
-
-        expect(Cache::store('limiter')->get($key))->toBe(now()->getTimestamp())
-            ->and(Cache::store(config('cache.default'))->has($key))->toBeFalse()
-            ->and(array_filter($written, fn (string $key) => str_contains($key, $guest)))->toBe([]);
-    });
-
+describe('while the store is down', function () {
     it('saves sessions as Laravel would while the store is down, and says so', function () {
         app()->singleton(ReplacedSessions::class, fn () => new class(app('cache')) extends ReplacedSessions
         {
@@ -775,26 +862,433 @@ describe('where the replaced IDs are kept', function () {
     })->with('session drivers');
 });
 
-it('covers every web route with overlapping_requests on', function () {
-    config(['keyring.sessions.overlapping_requests' => true]);
-    (fn () => $this->registerMiddleware())->call(new KeyringServiceProvider($this->app));
-    Route::middleware(['web', 'auth'])->get('/polled', fn () => 'polled');
+describe('a request sent with a replaced ID later on', function () {
+    it('never brings back what the old session held', function () {
+        $key = new VirtualAuthenticator;
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+        $this->jar = arrived($this->jar, $options);
+        $before = $this->jar;
+
+        // Adding a passkey gives the session a new ID and keeps its record,
+        // so only the replaced ID tells a copy from before apart, a copy of
+        // a cookie session included.
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk());
+        afterRequestsSentAlongside();
+
+        $late = fromBrowser($before, 'GET', '/home')->assertUnauthorized()->assertCookie(sessionCookie());
+        $before = arrived($before, $late);
+
+        expect($before[sessionCookie()])->not->toBe($this->jar[sessionCookie()])
+            ->and(sessionKept($this->jar[sessionCookie()]))->toBeTrue();
+        fromBrowser($before, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('never saves the old ID again, even when the app puts it back', function () {
+        Route::middleware('web')->get('/stubborn', function (Request $request) {
+            $request->session()->setId($request->cookies->get(sessionCookie()));
+            $request->session()->put('stubborn', true);
+
+            return 'stubborn';
+        });
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        afterRequestsSentAlongside();
+
+        fromBrowser([sessionCookie() => $guest], 'GET', '/stubborn')->assertOk()->assertCookieMissing(sessionCookie());
+
+        expect(app('session')->driver()->getHandler()->read($guest))->toBe('');
+    })->with('server session drivers');
+});
+
+describe('the store the replaced IDs are kept in', function () {
+    it('finds them again on each kind of store', function (string $store) {
+        useSessionDriver('database');
+        useLimiterStore($store);
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        expect(remembered($guest)['keyring'] ?? null)->toBeTrue();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+
+        // And later on, a fresh session.
+        afterRequestsSentAlongside();
+        expect(fromBrowser([sessionCookie() => $guest], 'GET', '/login')->getCookie(sessionCookie())->getValue())->not->toBe($guest);
+    })->with(['array', 'file', 'redis']);
+
+    it('keeps them hashed, in the rate limiter\'s store', function () {
+        $this->freezeSecond();
+        useSessionDriver('database');
+        useLimiterStore('array');
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+
+        $key = 'keyring:replaced-session:'.hash('sha256', $guest);
+
+        expect(Cache::store('limiter')->get($key))->toBe(['at' => now()->getTimestamp(), 'keyring' => true])
+            ->and(Cache::store(config('cache.default'))->has($key))->toBeFalse()
+            ->and(array_filter(array_keys((fn () => $this->storage)->call(Cache::store('limiter')->getStore())), fn (string $key) => str_contains($key, $guest)))->toBe([]);
+    });
+
+    it('ignores what it doesn\'t recognise there', function (mixed $value) {
+        useLimiterStore('array');
+        Cache::store('limiter')->put('keyring:replaced-session:'.hash('sha256', 'some-id'), $value, 60);
+
+        expect(remembered('some-id'))->toBeNull();
+    })->with([
+        'a number' => 1700000000,
+        'a string' => '1700000000',
+        'no time' => [['keyring' => true]],
+    ]);
+
+    it('takes a record with no say of who replaced it for one the app made', function () {
+        useLimiterStore('array');
+        Cache::store('limiter')->put('keyring:replaced-session:'.hash('sha256', 'some-id'), ['at' => 1700000000], 60);
+
+        expect(remembered('some-id'))->toBe(['at' => 1700000000, 'keyring' => false]);
+    });
+});
+
+describe('a session ID changed without Keyring', function () {
+    beforeEach(function () {
+        // As Fortify, Breeze or an app's own controllers do it.
+        Route::middleware('web')->post('/app/login', function (Request $request) {
+            Auth::login(User::where('email', $request->input('email'))->firstOrFail());
+            $request->session()->regenerate();
+
+            return 'signed in';
+        });
+        Route::middleware(['web', 'auth'])->post('/app/logout', function (Request $request) {
+            Auth::logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return 'signed out';
+        })->name('app.logout');
+        Route::middleware('web')->get('/app/regenerate', function (Request $request) {
+            $request->session()->regenerate(true);
+
+            return 'regenerated';
+        });
+    });
+
+    it('is remembered as the request ends, for the passkey options sent alongside', function () {
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        $signIn = fromBrowser($this->jar, 'POST', '/app/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        expect($this->jar[sessionCookie()])->not->toBe($guest)
+            ->and(remembered($guest)['keyring'] ?? null)->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('keeps the app\'s own sign-out when a slow request started before it finishes after', function () {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        whileRunning('home', fn () => fromBrowser(test()->jar, 'POST', '/app/logout')->assertOk());
+
+        $slow = fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+
+        expect($this->jar[sessionCookie()])->not->toBe($signedIn)
+            ->and(sessionKept($signedIn))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('session drivers');
+
+    it('never stops the app\'s own sign-out, when another request changed the ID first', function () {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        // Another ID change, finished first, while the sign-out ran: the
+        // two are told apart by nothing, so each is saved, and the browser
+        // keeps the last answer, as Laravel would. (A copy of a cookie
+        // session would be signed out by Keyring's session middleware, as
+        // the sign-out revoked its record.)
+        whileRunning('app.logout', fn () => fromBrowser(test()->jar, 'GET', '/app/regenerate')->assertOk());
+
+        $signOut = fromBrowser($this->jar, 'POST', '/app/logout')->assertOk()->assertCookie(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $signOut);
+
+        expect($this->jar[sessionCookie()])->not->toBe($signedIn)
+            ->and(remembered($signedIn)['keyring'] ?? null)->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('server session drivers');
+});
+
+describe('impersonation, as lab404/laravel-impersonate does it', function () {
+    beforeEach(function () {
+        $this->ada = User::create(['name' => 'Ada', 'email' => 'ada@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+    });
+
+    it('takes over another user and leaves again', function (string $driver, bool $regenerate) {
+        impersonation($regenerate);
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $before = $this->jar[sessionCookie()];
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/impersonate/'.$this->ada->id)->assertOk()->assertSee('ada@example.com'));
+        expect($this->jar[sessionCookie()] !== $before)->toBe($regenerate);
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('ada@example.com');
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/impersonate/leave')->assertOk()->assertSee('taylor@example.com'));
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('taylor@example.com');
+    })->with('session drivers')->with(['regenerating' => true, 'keeping the ID' => false]);
+
+    it('keeps the takeover, and the leaving, when a slow request started before each finishes after', function () {
+        impersonation(regenerate: true);
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+
+        whileRunning('whoami', fn () => fromBrowser(test()->jar, 'POST', '/impersonate/'.test()->ada->id)->assertOk());
+        $slow = fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('taylor@example.com')->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('ada@example.com');
+
+        whileRunning('whoami', fn () => fromBrowser(test()->jar, 'POST', '/impersonate/leave')->assertOk());
+        $slow = fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('ada@example.com')->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('taylor@example.com');
+    })->with('session drivers');
+
+    it('can\'t tell a takeover that keeps the ID from the slow request, which undoes it as Laravel would', function () {
+        impersonation(regenerate: false);
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+
+        whileRunning('whoami', fn () => fromBrowser(test()->jar, 'POST', '/impersonate/'.test()->ada->id)->assertOk());
+        $slow = fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertCookie(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee('taylor@example.com');
+    })->with('server session drivers');
+});
+
+it('still signs out a stolen copy of a cookie session that a request sent alongside moves to a new record', function () {
+    useSessionDriver('cookie');
+    $first = new VirtualAuthenticator;
+    $row = passkeyRow($this->user, $first);
+    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['credential_id' => $row['credential_id'], 'public_key' => $row['credential']]);
+    $key = new VirtualAuthenticator;
+
+    // Signed in with a passkey, so adding a second asks nothing more.
+    openLoginPage();
+    $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk();
+    $this->jar = arrived($this->jar, $options);
+    $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login/passkey', ['credential' => $first->assert($options->json('options'))])->assertOk());
+    $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+    $this->jar = arrived($this->jar, $options);
+    $stolen = $this->jar;
+
+    // Adding a passkey gives the session a new ID and keeps its record.
+    // "Sign out other sessions", sent alongside, isn't saved, but still
+    // moves the record on, which signs out every copy from before.
+    $added = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk();
+    $others = fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk()->assertCookieMissing(sessionCookie());
+    $this->jar = arrived(arrived($this->jar, $added), $others);
+
+    // Once the replaced ID is forgotten, only the record stands in the way.
+    $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
+
+    fromBrowser($stolen, 'GET', '/home')->assertUnauthorized();
+});
+
+it('keeps nothing of a request on the one middleware every request goes through, as under Octane', function () {
+    $middleware = app(StartSession::class);
+    $state = (array) $middleware;
 
     openLoginPage();
     $guest = $this->jar[sessionCookie()];
 
-    $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
-    $poll = fromBrowser($this->jar, 'GET', '/polled')->assertUnauthorized()->assertCookieMissing(sessionCookie());
+    // The sign in runs in the middle of the options, through the same
+    // middleware.
+    whileRunning('keyring.login.options', fn () => fromBrowser(test()->jar, 'POST', '/login', passwordForm())->assertOk());
+    $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+    $this->jar = arrived(arrived($this->jar, $this->meanwhile), $options);
 
-    $this->jar = arrived(arrived($this->jar, $signIn), $poll);
-
-    expect(sessionKept($guest))->toBeFalse();
-    fromBrowser($this->jar, 'GET', '/polled')->assertOk();
+    // Then this browser's next request and another browser's are saved as
+    // usual.
+    fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookie(sessionCookie(), $this->jar[sessionCookie()]);
+    expect(fromBrowser([], 'GET', '/login')->assertCookie(sessionCookie())->getCookie(sessionCookie())->getValue())->not->toBe($guest)
+        ->and(app(StartSession::class))->toBe($middleware)
+        ->and((array) $middleware)->toBe($state);
 })->with('session drivers');
 
-it('leaves the web group alone with overlapping_requests off', function () {
-    expect(app('router')->getMiddlewareGroups()['web'])->not->toContain(SkipReplacedSessionCookie::class)->not->toContain(SkipReplacedSessionSave::class);
+describe('an app with a StartSession of its own', function () {
+    it('is left alone, and told once in the log', function () {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new AppStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+        $guest = $this->jar[sessionCookie()];
+
+        // Laravel's behaviour, the options putting the guest session back.
+        fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookie(sessionCookie(), $guest);
+
+        // Each process makes the middleware again.
+        app()->forgetInstance(StartSession::class);
+        fromBrowser([], 'GET', '/login')->assertOk();
+
+        expect(app(StartSession::class))->toBeInstanceOf(AppStartSession::class)
+            ->and(remembered($guest))->toBeNull()
+            ->and(warnings($log))->toHaveCount(1)
+            ->and(warnings($log)[0])->toContain(AppStartSession::class)->toContain(KeyringStartSession::class);
+    });
+
+    it('is covered when it extends Keyring\'s', function () {
+        $log = keepLog();
+        useSessionDriver('database');
+        app()->singleton(StartSession::class, fn ($app) => new AppKeyringStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class)));
+
+        openLoginPage();
+        $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+        expect(warnings($log))->toBe([]);
+    });
 });
+
+/**
+ * Keep the replaced IDs in a store of this kind.
+ */
+function useLimiterStore(string $store): void
+{
+    config(['cache.limiter' => 'limiter', 'cache.stores.limiter' => match ($store) {
+        'array' => ['driver' => 'array'],
+        'file' => ['driver' => 'file', 'path' => test()->cacheFiles = sys_get_temp_dir().'/keyring-cache-'.bin2hex(random_bytes(6))],
+        'redis' => ['driver' => 'redis', 'connection' => 'limiter', 'prefix' => useRedis()],
+    }]);
+}
+
+/**
+ * The Redis or Valkey server at REDIS_HOST, through phpredis, and a prefix
+ * of the test's own for the cache to keep its keys under, emptied
+ * afterwards. Skipped without one.
+ */
+function useRedis(): string
+{
+    if (! extension_loaded('redis')) {
+        test()->markTestSkipped('The redis extension isn\'t loaded.');
+    }
+
+    config([
+        'database.redis.client' => 'phpredis',
+        'database.redis.options' => [],
+        'database.redis.limiter' => ['host' => env('REDIS_HOST', '127.0.0.1'), 'port' => (int) env('REDIS_PORT', 6379), 'database' => 0],
+    ]);
+
+    try {
+        Redis::connection('limiter')->ping();
+    } catch (Throwable) {
+        test()->markTestSkipped('No Redis server at '.env('REDIS_HOST', '127.0.0.1').'.');
+    }
+
+    return test()->redis = 'keyring-test-'.bin2hex(random_bytes(6)).':';
+}
+
+/**
+ * The replaced ID's record, if it's remembered.
+ *
+ * @return array{at: int, keyring: bool}|null
+ */
+function remembered(string $id): ?array
+{
+    return app(ReplacedSessions::class)->find($id);
+}
+
+/**
+ * Laravel's guard, made to sign in and out as lab404/laravel-impersonate's
+ * quietLogin() and quietLogout() do, with or without updateSession(), which
+ * gives the session a new ID. It keeps who took over in the session.
+ *
+ * Keyring's own session middleware signs out a session whose user changes
+ * under it like that ("other_user"), so these routes start the session
+ * without it.
+ */
+function impersonation(bool $regenerate): void
+{
+    $middleware = [EncryptCookies::class, AddQueuedCookiesToResponse::class, StartSession::class, PreventRequestForgery::class, SubstituteBindings::class, 'auth'];
+
+    $quietLogout = fn () => (function () {
+        $this->clearUserDataFromStorage();
+        $this->user = null;
+        $this->loggedOut = true;
+    })->call(Auth::guard());
+
+    $quietLogin = function (User $user) use ($regenerate) {
+        $guard = Auth::guard();
+
+        (function () use ($user, $regenerate) {
+            $regenerate ? $this->updateSession($user->getAuthIdentifier()) : $this->session->put($this->getName(), $user->getAuthIdentifier());
+        })->call($guard);
+
+        $guard->setUser($user);
+    };
+
+    Route::middleware($middleware)->post('/impersonate/leave', function (Request $request) use ($quietLogout, $quietLogin) {
+        $by = User::findOrFail($request->session()->pull('impersonated_by'));
+        $quietLogout();
+        $quietLogin($by);
+
+        return $by->email;
+    });
+    Route::middleware($middleware)->post('/impersonate/{user}', function (Request $request, User $user) use ($quietLogout, $quietLogin) {
+        $request->session()->put('impersonated_by', Auth::id());
+        $quietLogout();
+        $quietLogin($user);
+
+        return $user->email;
+    })->whereNumber('user');
+    Route::middleware($middleware)->get('/whoami', fn () => Auth::user()->email)->name('whoami');
+}
+
+/**
+ * Sanctum's stateful API, for the app's own frontend on this host, with
+ * Keyring's session middleware as its authenticate_session.
+ */
+function useSanctum(): void
+{
+    config([
+        'sanctum.stateful' => ['localhost'],
+        'sanctum.middleware.encrypt_cookies' => EncryptCookies::class,
+        'sanctum.middleware.validate_csrf_token' => PreventRequestForgery::class,
+        'sanctum.middleware.authenticate_session' => AuthenticateSession::class,
+    ]);
+
+    Route::middleware([EnsureFrontendRequestsAreStateful::class, 'auth'])->get('/api/user', fn (Request $request) => $request->user()->email)->name('api.user');
+}
+
+/**
+ * A request from the app's own frontend, which Sanctum gives a session.
+ *
+ * @param  array<string, string>  $jar
+ */
+function fromFrontend(array $jar, string $uri): TestResponse
+{
+    return fromBrowser($jar, 'GET', $uri, headers: ['Referer' => 'http://localhost/']);
+}
 
 /**
  * Send the app's log to memory.
@@ -829,8 +1323,8 @@ class CheckedRequestForgery extends PreventRequestForgery
 }
 
 /**
- * A middleware that starts the session itself, as Sanctum's does for a
- * stateful API, where Laravel's middleware priority can't see it.
+ * A middleware that starts the session itself, with Laravel's StartSession
+ * in a pipeline of its own, as Sanctum's does for a stateful API.
  */
 class StartsItsOwnSession
 {
@@ -840,6 +1334,20 @@ class StartsItsOwnSession
             ->through([EncryptCookies::class, AddQueuedCookiesToResponse::class, StartSession::class, PreventRequestForgery::class])
             ->then(fn (Request $request) => $next($request));
     }
+}
+
+/**
+ * Keep sessions in files, through a handler that notes, for each session
+ * it destroys, whether its ID was remembered as replaced by then.
+ */
+function watchDestroyed(): DestroyWatchingHandler
+{
+    $handler = new DestroyWatchingHandler(new FileSessionHandler(new Filesystem, test()->files = sys_get_temp_dir().'/keyring-sessions-'.bin2hex(random_bytes(6)), 120));
+    File::ensureDirectoryExists(test()->files);
+    app('session')->extend('watched', fn () => $handler);
+    config(['session.driver' => 'watched']);
+
+    return $handler;
 }
 
 /**
@@ -885,3 +1393,28 @@ class DestroyWatchingHandler implements SessionHandlerInterface
         return $this->handler->gc($max_lifetime);
     }
 }
+
+/**
+ * A form request, which the app is handed as a copy of the request it
+ * serves.
+ */
+class RotatingRequest extends FormRequest
+{
+    /**
+     * @return array<string, mixed>
+     */
+    public function rules(): array
+    {
+        return [];
+    }
+}
+
+/**
+ * An app's own session middleware, extending Laravel's.
+ */
+class AppStartSession extends StartSession {}
+
+/**
+ * An app's own session middleware, extending Keyring's.
+ */
+class AppKeyringStartSession extends KeyringStartSession {}

@@ -11,12 +11,11 @@ use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
-use Illuminate\Support\Facades\Log;
 use Keyring\KeyringManager;
 
 /**
- * The session IDs Keyring has just replaced, remembered for a few minutes,
- * with when.
+ * The session IDs that have just been replaced, remembered for a few
+ * minutes, with when, and whether Keyring replaced them.
  *
  * A browser sends requests together, such as the login page asking for its
  * passkey options while the password form signs in. Signing in gives the
@@ -28,18 +27,21 @@ use Keyring\KeyringManager;
  * whatever the request did with it, so the request doesn't have to have
  * changed anything to do that.
  *
- * So the ID the browser sent is remembered here when Keyring replaces it,
- * before the old session is destroyed, and a request that was sent with it
- * before then, or a few seconds after (SENT_WITHIN), saves no session and
- * sends none of its cookies (SkipReplacedSessionSave,
- * SkipReplacedSessionCookie). The browser keeps the new one. A request sent
- * later with the replaced ID, by a browser that never got the new one, is
- * given a fresh ID instead, as Laravel gives one to an ID it doesn't know.
+ * So the ID the browser sent is remembered here when it's replaced, and
+ * Keyring's StartSession middleware, which stands in for Laravel's, doesn't
+ * save a request that was sent with it before then, or a few seconds after
+ * (SENT_WITHIN), and sends none of its cookies. The browser keeps the new
+ * one. A request sent later with the replaced ID, by a browser that never
+ * got the new one, is given a fresh, empty session instead.
+ *
+ * Keyring remembers an ID it replaces itself before the old session is
+ * destroyed (replace). An ID the app or another package changes, with
+ * regenerate() or a sign in of its own, is remembered as that request ends
+ * (StartSession), which leaves a request that reads the session in between
+ * uncovered.
  *
  * Kept in the rate limiter's store, like a spent WebAuthn challenge, for
- * longer than a request waits for the session lock. One for the process,
- * so a route that has the middleware where they can't work is only logged
- * once.
+ * longer than a request waits for the session lock.
  */
 #[Singleton]
 class ReplacedSessions
@@ -58,19 +60,24 @@ class ReplacedSessions
     public const int SENT_WITHIN = 10;
 
     /**
-     * The request attribute SkipReplacedSessionCookie notes the time a
-     * request started at under. SkipReplacedSessionSave does nothing on a
-     * request without it.
+     * The request attribute Keyring's StartSession notes the time a request
+     * started at under, before it waits for the session lock. Nothing is
+     * remembered for a request without it: one whose session Keyring's
+     * middleware doesn't start.
      */
     public const string STARTED = 'keyring.replaced_sessions.started';
+
+    /**
+     * The request attribute that holds the session ID the browser sent, as
+     * the session started with it, or null.
+     */
+    public const string SENT = 'keyring.replaced_sessions.sent';
 
     /**
      * The request attribute that holds the IDs this request has remembered,
      * each with whether it was the first to.
      */
     protected const string REPLACED = 'keyring.replaced_sessions.replaced';
-
-    protected bool $warned = false;
 
     public function __construct(
         protected CacheFactory $cache,
@@ -88,38 +95,46 @@ class ReplacedSessions
     }
 
     /**
-     * Empty the request's session and give it a new ID, as invalidate()
-     * does, remembering the ID the browser sent first.
-     */
-    public function invalidate(Request $request): void
-    {
-        $this->replace($request);
-
-        $request->session()->invalidate();
-    }
-
-    /**
-     * Remember the ID the browser sent with this request as replaced, ahead
-     * of whatever replaces it, so no request can read the session's end
-     * before the ID is remembered. It's the one the browser's other requests
-     * carry. The session may have had another since, the guard gives it one
-     * as it signs in, but no other request knows that one.
-     *
-     * The first request to remember an ID is the one that replaced it, and
-     * is saved as usual. Any other that tries later, such as one sent
-     * alongside that signs the browser out again, came with a session that
-     * had already been replaced.
+     * Remember the ID the browser sent with this request as replaced by
+     * Keyring, ahead of whatever replaces it, so no request can read the
+     * session's end before the ID is remembered. It's the one the browser's
+     * other requests carry. The session may have had another since, the
+     * guard gives it one as it signs in, but no other request knows that
+     * one.
      */
     public function replace(Request $request): void
     {
         $id = $this->sentId($request);
 
-        if ($id === null || array_key_exists($id, $this->replacedBy($request))) {
+        if ($id !== null) {
+            $this->remember($request, $id, keyring: true);
+        }
+    }
+
+    /**
+     * Remember this ID as replaced, once for the request. The first request
+     * to remember an ID is the one that replaced it, and is saved as usual.
+     * Any other that tries later, such as one sent alongside that signs the
+     * browser out again, came with a session that had already been
+     * replaced.
+     */
+    public function remember(Request $request, string $id, bool $keyring): void
+    {
+        if ($this->replacedFirst($request, $id) !== null) {
             return;
         }
 
-        $first = rescue(fn () => $this->store()->add($this->key($id), Date::now()->getTimestamp(), static::REMEMBER_FOR), false) === true;
+        $first = rescue(fn () => $this->store()->add($this->key($id), ['at' => Date::now()->getTimestamp(), 'keyring' => $keyring], static::REMEMBER_FOR), false) === true;
 
+        $this->note($request, $id, $first);
+    }
+
+    /**
+     * Note that this request has remembered the ID, and whether it was the
+     * first to.
+     */
+    protected function note(Request $request, string $id, bool $first): void
+    {
         // On the request the app is serving too: the one given here may be
         // a copy, like a form request.
         $served = app('request');
@@ -130,37 +145,60 @@ class ReplacedSessions
     }
 
     /**
-     * The session ID the browser sent, if it sent one.
+     * Whether this request was the first to remember the ID, or null if it
+     * hasn't remembered it at all.
      */
-    public function sentId(Request $request): ?string
+    public function replacedFirst(Request $request, string $id): ?bool
     {
-        $id = $request->cookies->get($request->session()->getName());
-
-        return is_string($id) && $id !== '' ? $id : null;
+        return $this->replacedBy($request)[$id] ?? null;
     }
 
     /**
-     * When Keyring replaced the session with this ID, in the last few
-     * minutes, if it did. A cache that's down is reported, and the session
-     * is saved as Laravel would save it.
+     * The session ID the browser sent, if the session started with it.
+     */
+    public function sentId(Request $request): ?string
+    {
+        $id = $request->attributes->get(self::SENT);
+
+        return is_string($id) ? $id : null;
+    }
+
+    /**
+     * When the session with this ID was replaced, in the last few minutes,
+     * and whether Keyring replaced it, if it was. A cache that's down is
+     * reported, and the session is saved as Laravel would save it.
+     *
+     * @return array{at: int, keyring: bool}|null
+     */
+    public function find(string $id): ?array
+    {
+        $found = rescue(fn () => $this->store()->get($this->key($id)));
+
+        // Read back as it was written, by every store: Redis keeps a
+        // serialized array, where it would give back a number as a string.
+        return is_array($found) && is_int($found['at'] ?? null)
+            ? ['at' => $found['at'], 'keyring' => ($found['keyring'] ?? null) === true]
+            : null;
+    }
+
+    /**
+     * When the session with this ID was replaced, in the last few minutes,
+     * if it was.
      */
     public function replacedAt(string $id): ?int
     {
-        $at = rescue(fn () => $this->store()->get($this->key($id)));
-
-        return is_int($at) ? $at : null;
+        return $this->find($id)['at'] ?? null;
     }
 
     /**
      * Whether this request was sent before its session ID was replaced at
-     * that time, by another request.
+     * that time, or within a few seconds after.
      */
     public function sentBefore(Request $request, int $replacedAt): bool
     {
         $started = $request->attributes->get(self::STARTED);
 
-        return is_int($started) && $started < $replacedAt + static::SENT_WITHIN
-            && ! ($this->replacedBy($request)[(string) $this->sentId($request)] ?? false);
+        return is_int($started) && $started < $replacedAt + static::SENT_WITHIN;
     }
 
     /**
@@ -194,36 +232,16 @@ class ReplacedSessions
      *
      * @return list<string>
      */
-    public function cookies(Request $request): array
+    public function cookies(Session $session): array
     {
         $guard = app(KeyringManager::class)->guard();
-        $remember = app(Sessions::class)->rememberCookie();
 
-        return array_values(array_unique(array_filter([
-            $request->session()->getName(),
+        return array_values(array_filter([
+            $session->getName(),
             'XSRF-TOKEN',
             $guard instanceof SessionGuard ? $guard->getRecallerName() : null,
-            $remember,
-            (string) preg_replace('/^__(Host|Secure)-/', '', $remember),
-        ])));
-    }
-
-    /**
-     * Say once, in the log, that a route has the two middleware somewhere
-     * they can't do anything, such as inside a session middleware of its
-     * own that Laravel's middleware priority can't see.
-     */
-    public function misplaced(Request $request, string $middleware): void
-    {
-        if ($this->warned) {
-            return;
-        }
-
-        $this->warned = true;
-
-        Log::warning("Keyring's {$middleware} has to run either side of Laravel's StartSession, which this route starts somewhere else, so requests to it that overlap a sign in can still undo it. See \"Requests That Overlap a Sign In\" in Keyring's docs.", [
-            'route' => $request->route()?->getName() ?? $request->path(),
-        ]);
+            app(Sessions::class)->rememberCookie(),
+        ]));
     }
 
     /**

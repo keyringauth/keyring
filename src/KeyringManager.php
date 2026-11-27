@@ -34,8 +34,6 @@ use Keyring\Exceptions\EmailVerificationRequired;
 use Keyring\Exceptions\MissingTrait;
 use Keyring\Factors\FactorRegistry;
 use Keyring\Factors\Password;
-use Keyring\Http\Middleware\SkipReplacedSessionCookie;
-use Keyring\Http\Middleware\SkipReplacedSessionSave;
 use Keyring\Login\Attempt;
 use Keyring\Login\AttemptStore;
 use Keyring\Login\Requirement;
@@ -191,13 +189,10 @@ class KeyringManager
      * Register Keyring's routes. Keyring does this itself unless the "routes"
      * option is false; then call it wherever you like, e.g. inside your own
      * route group with a prefix or extra middleware.
-     *
-     * Every one of them leaves alone a session that a sign in in another
-     * request replaced meanwhile (see ReplacedSessions).
      */
     public function routes(): void
     {
-        Route::middleware([...(array) config('keyring.middleware'), SkipReplacedSessionCookie::class, SkipReplacedSessionSave::class])
+        Route::middleware(config('keyring.middleware'))
             ->group(__DIR__.'/../routes/keyring.php');
     }
 

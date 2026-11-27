@@ -14,6 +14,7 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Auth\CanResetPassword;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
@@ -21,6 +22,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Http\Request;
 use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Session\SessionManager;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -38,8 +40,7 @@ use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequirePasswordChange;
-use Keyring\Http\Middleware\SkipReplacedSessionCookie;
-use Keyring\Http\Middleware\SkipReplacedSessionSave;
+use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
 use Keyring\Login\VerificationLink;
@@ -105,6 +106,8 @@ class KeyringServiceProvider extends ServiceProvider
         foreach (self::ACTIONS as $contract => $method) {
             $this->app->bindIf($contract, fn () => throw MissingAction::for($contract, $method));
         }
+
+        $this->registerSessionMiddleware();
     }
 
     public function boot(): void
@@ -156,23 +159,43 @@ class KeyringServiceProvider extends ServiceProvider
         $router->aliasMiddleware('keyring.password', RequirePasswordChange::class);
         $router->aliasMiddleware('keyring.signed', ValidateSignature::class);
 
-        // Either side of the session middleware: outside it to see the
-        // cookies it sends, and straight inside it to look last, after
-        // everything else, a refusal from the auth middleware included.
-        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityBefore(StartSession::class, SkipReplacedSessionCookie::class);
-        $this->app->make(HttpKernel::class)->addToMiddlewarePriorityAfter(StartSession::class, SkipReplacedSessionSave::class);
-
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', RequirePasswordChange::class);
         }
+    }
 
-        // Every web route then leaves alone a session a sign in replaced
-        // while it ran, as Keyring's own routes do. The priority above puts
-        // them either side of StartSession.
-        if (config('keyring.sessions.overlapping_requests')) {
-            $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', SkipReplacedSessionCookie::class);
-            $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', SkipReplacedSessionSave::class);
+    /**
+     * Keyring's StartSession in place of Laravel's, wherever it's resolved:
+     * the "web" group, Sanctum's stateful API, and any package that lists
+     * Laravel's class. So no route's session is saved by a request sent
+     * before another replaced it. An app's own subclass of Laravel's is
+     * left as it is, with a warning, as is Laravel's own with
+     * "overlapping_requests" off.
+     */
+    protected function registerSessionMiddleware(): void
+    {
+        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && config('keyring.sessions.overlapping_requests')
+            ? new KeyringStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class))
+            : $middleware);
+
+        $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
+            if (! $middleware instanceof KeyringStartSession && config('keyring.sessions.overlapping_requests')) {
+                $this->warnOfOwnSessionMiddleware($middleware);
+            }
+        });
+    }
+
+    /**
+     * Say in the log, once a day rather than in every process, that the app
+     * starts its sessions with a StartSession of its own.
+     */
+    protected function warnOfOwnSessionMiddleware(StartSession $middleware): void
+    {
+        $class = $middleware::class;
+
+        if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
+            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
         }
     }
 

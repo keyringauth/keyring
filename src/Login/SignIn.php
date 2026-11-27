@@ -68,7 +68,7 @@ class SignIn
         // again would otherwise be left signed in, for the session
         // middleware to take up as one the app started itself.
         try {
-            app(ReplacedSessions::class)->regenerate($request);
+            $request->session()->regenerate(true);
             $this->assurance->reset($attempt->verifications);
             $this->detours->forget($request);
 
@@ -215,8 +215,9 @@ class SignIn
         $guard = $this->keyring->guard();
         $user = $guard->user();
 
-        // Before the record is revoked: a copy of a cookie session sent
-        // alongside would otherwise be signed out by it, and saved.
+        // Before the record is revoked, which would sign out a copy of a
+        // cookie session sent alongside, and before the session is emptied
+        // (ReplacedSessions).
         app(ReplacedSessions::class)->replace($request);
 
         // Signed out whatever happens to the registry: a revocation that
@@ -228,7 +229,7 @@ class SignIn
             $onlyThisBrowser && $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();
             $this->assurance->flush();
 
-            app(ReplacedSessions::class)->invalidate($request);
+            $request->session()->invalidate();
             $request->session()->regenerateToken();
         }
 
