@@ -15,6 +15,11 @@ If you published `config/keyring.php`, you may add these, and the `sso` section.
 'password_change_except' => [],
 'authenticator_changes' => ['established_after' => '7d', 'skip_with_totp' => false],
 'authenticators_url' => null,
+
+'sessions' => [
+    // ...
+    'overlapping_requests' => true,
+],
 ```
 
 ### Single Sign-On Routes
@@ -67,6 +72,12 @@ An authenticator is established once the account has had it for `authenticator_c
 The `authenticator_added` and `recovery_codes_generated` emails now say what to do if it wasn't the user. Set `authenticators_url` to your page for sign-in methods, a path after `APP_URL` or a full URL, and they link there. Left `null`, they have no link.
 
 The new `frozen_new_authenticator`, `frozen_recent_change`, `freeze_proof_invalid`, `freeze_proof_not_established` and `password_to_add_factor` messages are in `lang/en/keyring.php`. If you published Keyring's translations, Keyring's English lines are used until you add them to yours.
+
+### Keyring's Session Middleware
+
+Keyring now binds `Keyring\Http\Middleware\StartSession` in place of Laravel's `StartSession`, so every route that starts the session uses it, Sanctum's stateful API included. A request sent with a session ID that a sign in, step-up, sign-out or your own `regenerate()` replaced just before, or while it ran, no longer saves the session or sends its cookies, and a request sent with that ID more than 10 seconds later gets a fresh, empty session. On the `cookie` session driver, that empties the browser's copy of the old session too, where Laravel carried it on. Each request with a session cookie reads the rate limiter's cache store once or twice, and a request whose session ID changed writes to it once. See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
+
+If you bind a subclass of Laravel's `StartSession` yourself, Keyring leaves it alone and logs a warning once a day. Extend `Keyring\Http\Middleware\StartSession` instead, and call the parent from any of `handle()`, `startSession()` or `saveSession()` you override. To keep Laravel's own middleware, set `sessions.overlapping_requests` to `false`.
 
 ### Pages Asked For With JSON or an XHR
 
@@ -182,7 +193,7 @@ If a subclass of `Keyring\Http\Middleware\AuthenticateSession` overrides `signOu
 The contract's methods mark the parameters that hold a registry ID with `#[\SensitiveParameter]`. A driver without the attribute still works, but its stack traces show those IDs. Adding it is recommended.
 ### Published Config
 
-If you published `config/keyring.php`, you may add `'continue_as_guest' => []`, `'overlapping_requests' => false` and `'sweep_limit' => 1000` to `sessions`, and `'unlisted' => []` to `security_log`. Leaving any of them out is the same as those values.
+If you published `config/keyring.php`, you may add `'continue_as_guest' => []` and `'sweep_limit' => 1000` to `sessions`, and `'unlisted' => []` to `security_log`. Leaving any of them out is the same as those values.
 
 ### Guests on Step-Up Routes
 

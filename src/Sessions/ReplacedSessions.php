@@ -61,15 +61,16 @@ class ReplacedSessions
 
     /**
      * The request attribute Keyring's StartSession notes the time a request
-     * started at under, before it waits for the session lock. Nothing is
-     * remembered for a request without it: one whose session Keyring's
-     * middleware doesn't start.
+     * started at under, before it waits for the session lock. A request
+     * without it doesn't count as sent before anything.
      */
     public const string STARTED = 'keyring.replaced_sessions.started';
 
     /**
      * The request attribute that holds the session ID the browser sent, as
-     * the session started with it, or null.
+     * the session started with it, or null. Nothing is remembered for a
+     * request without one: one whose session Keyring's StartSession didn't
+     * start, say, as with an app's own session middleware.
      */
     public const string SENT = 'keyring.replaced_sessions.sent';
 

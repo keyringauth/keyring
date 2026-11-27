@@ -268,7 +268,7 @@ The `locator` option is the class that works out a request's location. See [Devi
     ],
     'end_on_lapse' => false,
     'middleware' => true,
-    'overlapping_requests' => false,
+    'overlapping_requests' => true,
     'remember_cookie' => null,
     'remember_grace' => '10s',
     'continue_as_guest' => [],
@@ -289,7 +289,7 @@ The `locator` option is the class that works out a request's location. See [Devi
 | `levels` | How long each assurance level keeps counting, as `idle` and `absolute` limits. The keys are `aal1`, `aal2`, or `aal3`. By default, these follow NIST's limits: AAL2 is 1h and 24h, and AAL3 is 15m and 12h. |
 | `end_on_lapse` | Whether a session ends when the level it signed in at runs out. Otherwise, the session carries on at a lower level. See [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level). |
 | `middleware` | Whether Keyring adds its session middleware to the `web` group for you. |
-| `overlapping_requests` | Whether every `web` route, not just Keyring's own, leaves alone a session that a sign in, step-up or sign-out replaced while the request was on its way, so the request can't undo it. Off by default for now: it changes how every request in the group is saved. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
+| `overlapping_requests` | Whether Keyring's `StartSession` stands in for Laravel's, so a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session or send its cookie, and can't undo it. That covers every route that starts the session, Sanctum's stateful API included. `false` leaves Laravel's own. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
 | `remember_cookie` | The name of the cookie that ties ["remember me"](devices-and-sessions.md#remember-me) to the session it was ticked for. `null` is `remembered_session`, prefixed over HTTPS like the device cookie, with `__Secure-` when `session.domain` is set or `session.path` isn't `/`. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies). |
 | `remember_grace` | How long after that cookie is used the browser's other requests, sent with it, still get in on the same session. Each cookie works once. After this grace period, [sending a used one again](devices-and-sessions.md#a-cookie-used-twice) ends the session. A `0` leaves no room at all, so requests that a browser sends together end the session too. |
 | `continue_as_guest` | Route names, as `Request::routeIs()` takes them, where a page visit whose session has ended is asked for again as a guest instead of being sent to log in. The `signed-out` status is flashed for the page to show. JSON requests still get a `401`. A list with an entry that isn't a non-empty string is ignored. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
