@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Keyring\Activity\DispatchLaravelEvents;
 use Keyring\Activity\RecordSecurityEvents;
+use Keyring\Concerns\SkipsReplacedSessions;
 use Keyring\Contracts\LocatesIps;
 use Keyring\Contracts\Responses;
 use Keyring\Contracts\SessionRegistry;
@@ -170,8 +171,9 @@ class KeyringServiceProvider extends ServiceProvider
      * the "web" group, Sanctum's stateful API, and any package that lists
      * Laravel's class. So no route's session is saved by a request sent
      * before another replaced it. An app's own subclass of Laravel's is
-     * left as it is, with a warning, as is Laravel's own with
-     * "overlapping_requests" off.
+     * left as it is, with a warning unless it uses SkipsReplacedSessions,
+     * as is Laravel's own with "overlapping_requests" off. An instance the
+     * app puts in the container itself skips both.
      */
     protected function registerSessionMiddleware(): void
     {
@@ -180,7 +182,7 @@ class KeyringServiceProvider extends ServiceProvider
             : $middleware);
 
         $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
-            if (! $middleware instanceof KeyringStartSession && config('keyring.sessions.overlapping_requests')) {
+            if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true) && config('keyring.sessions.overlapping_requests')) {
                 $this->warnOfOwnSessionMiddleware($middleware);
             }
         });
@@ -195,7 +197,7 @@ class KeyringServiceProvider extends ServiceProvider
         $class = $middleware::class;
 
         if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
-            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
+            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
         }
     }
 
