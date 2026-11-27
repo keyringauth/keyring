@@ -67,7 +67,8 @@ class ReplacedSessions
 
     /**
      * How long, in seconds, a record Keyring opened stays open at most, in
-     * case the request that opened it never got to close it.
+     * case the request that opened it never gets to close it. One that is
+     * still running after that lapses the same way.
      */
     public const int OPEN_FOR = 60;
 
@@ -150,6 +151,10 @@ class ReplacedSessions
 
         if ($id !== null) {
             $this->remember($request, $id, keyring: true);
+        } elseif (! app('request')->attributes->has(self::SENT) && config('keyring.sessions.overlapping_requests')) {
+            // A session that Keyring's StartSession didn't start: one of
+            // the app's own, or one made with new or instance().
+            $this->warnOnce('unstarted', "Keyring replaced a session that its StartSession didn't start, so a request sent before a sign in, step-up or sign-out can still undo it. Bind a subclass of Keyring\\Http\\Middleware\\StartSession, or use Keyring\\Concerns\\SkipsReplacedSessions in yours. See \"Requests That Overlap a Sign In\" in Keyring's docs.");
         }
     }
 
@@ -173,12 +178,6 @@ class ReplacedSessions
         $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $keyring, 'open' => $keyring, 'nonce' => bin2hex(random_bytes(8))];
         $first = $this->quietly(fn () => $this->store()->add($this->key($id), $record, static::REMEMBER_FOR), false) === true;
 
-        // Another request replaced it too, and may have destroyed the old
-        // session where this one fails to.
-        if (! $first) {
-            $this->quietly(fn () => $this->store()->add($this->key($id).':contended', true, static::REMEMBER_FOR), false);
-        }
-
         $this->note($request, $id, ['first' => $first, ...$record]);
     }
 
@@ -186,11 +185,11 @@ class ReplacedSessions
      * As the request ends, whether it was the one that replaced the ID. If
      * it was, the record is closed: the few seconds a request sent
      * alongside counts as such run from now, as its answer leaves with the
-     * new cookie. An ID it remembered but that didn't change after all, as
-     * a rotation whose registry write failed before the ID changed leaves
-     * it, is forgotten, unless another request replaced it too, which may
-     * have destroyed the session. A record written since by another
-     * request, one that outlived the first, is left alone.
+     * new cookie. One that ran out while the request did is written again,
+     * closed. An ID it remembered but that didn't change after all, as a
+     * session handler whose destroy() threw leaves it, is forgotten. A
+     * record written since by another request, one that outlived the
+     * first, is left alone.
      */
     public function settle(Request $request, string $id, string $current): bool
     {
@@ -204,14 +203,15 @@ class ReplacedSessions
         $stored = $this->quietly(fn () => $this->store()->get($key), null);
         $ours = is_array($stored) && ($stored['nonce'] ?? null) === $noted['nonce'];
 
-        if ($current === $id) {
-            if (($stored !== null && ! $ours) || $this->quietly(fn () => $this->store()->get($key.':contended'), null) !== null) {
-                return false;
-            }
+        $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $noted['keyring'], 'open' => false, 'nonce' => $noted['nonce']];
 
-            $this->quietly(fn () => $this->store()->forget($key), null);
+        if ($current === $id) {
+            if ($ours) {
+                $this->quietly(fn () => $this->store()->forget($key), null);
+            }
+        } elseif ($stored === null) {
+            $this->quietly(fn () => $this->store()->add($key, $record, static::REMEMBER_FOR), false);
         } elseif ($ours && ($stored['open'] ?? false) === true) {
-            $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $noted['keyring'], 'open' => false, 'nonce' => $noted['nonce']];
             $this->quietly(fn () => $this->store()->put($key, $record, static::REMEMBER_FOR), null);
         }
 

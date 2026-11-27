@@ -73,6 +73,14 @@ class KeyringServiceProvider extends ServiceProvider
     ];
 
     /**
+     * For each session middleware class looked at, whether it runs
+     * SkipsReplacedSessions.
+     *
+     * @var array<class-string, bool>
+     */
+    protected array $runsTrait = [];
+
+    /**
      * Keyring's own answer for each response contract, until the app swaps
      * one with Keyring::respondWith().
      *
@@ -191,30 +199,34 @@ class KeyringServiceProvider extends ServiceProvider
     }
 
     /**
-     * Whether the middleware runs Keyring's SkipsReplacedSessions. It has to
-     * use the trait, and each method the trait relies on has to be the
-     * trait's or Laravel's, or an override in a class below the one that
-     * uses the trait, which can call it as its parent. An override in the
-     * class that uses the trait, or above it, hides it.
+     * Whether the middleware runs Keyring's SkipsReplacedSessions, once for
+     * each class. It has to use the trait, and each method the trait adds
+     * or relies on has to be the trait's or Laravel's, or an override in a
+     * class below the one that uses the trait, which can call it as its
+     * parent. One the class that uses the trait declares itself wins over
+     * the trait's, and hides it; one in a class above loses to the trait's.
+     * Whether an override calls its parent isn't looked at.
      */
     protected function skipsReplacedSessions(StartSession $middleware): bool
     {
-        if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true)) {
-            return false;
-        }
-
-        $own = [new ReflectionClass(SkipsReplacedSessions::class)->getFileName(), new ReflectionClass(StartSession::class)->getFileName()];
-
-        foreach (['handle', 'startSession', 'saveSession', 'getSession'] as $name) {
-            $method = new ReflectionMethod($middleware, $name);
-            $parent = $method->getDeclaringClass()->getParentClass();
-
-            if (! in_array($method->getFileName(), $own, true) && ($parent === false || ! in_array(SkipsReplacedSessions::class, class_uses_recursive($parent->getName()), true))) {
+        return $this->runsTrait[$middleware::class] ??= (function () use ($middleware) {
+            if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true)) {
                 return false;
             }
-        }
 
-        return true;
+            $own = [new ReflectionClass(SkipsReplacedSessions::class)->getFileName(), new ReflectionClass(StartSession::class)->getFileName()];
+
+            foreach (['handle', 'startSession', 'handleStatefulRequest', 'saveSession', 'shouldSave', 'removeCookies'] as $name) {
+                $method = new ReflectionMethod($middleware, $name);
+                $parent = $method->getDeclaringClass()->getParentClass();
+
+                if (! in_array($method->getFileName(), $own, true) && ($parent === false || ! in_array(SkipsReplacedSessions::class, class_uses_recursive($parent->getName()), true))) {
+                    return false;
+                }
+            }
+
+            return true;
+        })();
     }
 
     /**

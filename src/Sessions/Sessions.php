@@ -609,11 +609,16 @@ class Sessions
         // (ReplacedSessions).
         app(ReplacedSessions::class)->replace($request);
 
-        if ($request->session()->getHandler() instanceof CookieSessionHandler) {
-            $this->reregister($request);
+        // A new ID whatever happens to the registry, so the ID remembered
+        // as replaced always is: a failed swap is thrown on, with the
+        // browser still signed in under the new ID.
+        try {
+            if ($request->session()->getHandler() instanceof CookieSessionHandler) {
+                $this->reregister($request);
+            }
+        } finally {
+            $request->session()->regenerate(true);
         }
-
-        $request->session()->regenerate(true);
     }
 
     /**
