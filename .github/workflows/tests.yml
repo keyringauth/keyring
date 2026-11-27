@@ -27,8 +27,10 @@ jobs:
           - php: '8.6'
             name: tests (php 8.6)
     name: ${{ matrix.name }}
-    # For the replaced session IDs kept in a Redis cache store. Without one,
-    # those tests are skipped.
+    # For the replaced session IDs and sessions kept in Redis. Elsewhere,
+    # those tests are skipped without a server; here they fail.
+    env:
+      KEYRING_REQUIRE_REDIS: 1
     services:
       redis:
         image: valkey/valkey:8
