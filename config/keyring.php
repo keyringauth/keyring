@@ -357,6 +357,11 @@ return [
     | requests, sent with the one that used it, are still let in on the same
     | session. Used after that, the session ends for everyone holding it.
     |
+    | A request to Keyring's own routes sent alongside a sign in, step-up or
+    | sign-out doesn't save the session that replaced, or send its cookie,
+    | so it can't undo it. "overlapping_requests" does the same for every
+    | route in the "web" group.
+    |
     | A browser whose session has ended is sent to log in. On the routes in
     | "continue_as_guest" (names as routeIs() takes them, "docs.*" say) a
     | page visit is asked for again as a guest instead, for pages that also
@@ -386,6 +391,7 @@ return [
         ],
         'end_on_lapse' => false,
         'middleware' => true,
+        'overlapping_requests' => false,
         'remember_cookie' => null,
         'remember_grace' => '10s',
         'continue_as_guest' => [],

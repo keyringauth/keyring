@@ -86,6 +86,7 @@
             },
             "end_on_lapse": false,
             "middleware": true,
+            "overlapping_requests": false,
             "remember_cookie": null,
             "remember_grace": "10s",
             "continue_as_guest": [],

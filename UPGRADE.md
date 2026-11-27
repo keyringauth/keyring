@@ -182,7 +182,7 @@ If a subclass of `Keyring\Http\Middleware\AuthenticateSession` overrides `signOu
 The contract's methods mark the parameters that hold a registry ID with `#[\SensitiveParameter]`. A driver without the attribute still works, but its stack traces show those IDs. Adding it is recommended.
 ### Published Config
 
-If you published `config/keyring.php`, you may add `'continue_as_guest' => []` and `'sweep_limit' => 1000` to `sessions`, and `'unlisted' => []` to `security_log`. Leaving any of them out is the same as those values.
+If you published `config/keyring.php`, you may add `'continue_as_guest' => []`, `'overlapping_requests' => false` and `'sweep_limit' => 1000` to `sessions`, and `'unlisted' => []` to `security_log`. Leaving any of them out is the same as those values.
 
 ### Guests on Step-Up Routes
 

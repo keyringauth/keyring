@@ -540,7 +540,16 @@ Keyring remembers, for five minutes, each session ID it replaces, and when: on s
 
 A browser can be left holding a replaced ID: the answer to its sign in never arrived, or a route Keyring doesn't cover sent the old cookie back. For the first 10 seconds its requests to Keyring's routes are answered, but nothing they put in the session is kept unless they sign in. A form's errors aren't flashed, the login page it loads doesn't keep its CSRF token, so posting the form gets a `419`, and a passkey sign in fails with a `422` because the options' challenge wasn't kept. After that, a request with the old ID finds no session, as Laravel would find none. It gets a fresh session under a new ID, saved as usual, so a form's errors are flashed, the login page's CSRF token works and its passkey options keep their challenge. On the `cookie` session driver, the browser still holds the old session itself, and Laravel carries it on as it is.
 
-Your own routes are saved as Laravel saves them. A request to one of them that overlaps a sign in, such as a page that polls for who's signed in, can still undo it. To cover them too, add the same two middleware to their group. Laravel's middleware priority puts them on either side of `StartSession`, as long as `StartSession` is in the route's own list of middleware:
+Your own routes are saved as Laravel saves them. A request to one of them that overlaps a sign in, such as a page that polls for who's signed in, can still undo it. To cover every `web` route, turn on `sessions.overlapping_requests`:
+
+```php
+// config/keyring.php
+'sessions' => [
+    'overlapping_requests' => true,
+],
+```
+
+That adds the same two middleware to the `web` group. It's off by default for now. It changes how every request in the group is saved, a request that finds the session replaced on its way does nothing to it for those 10 seconds, and each request with a session cookie looks the ID up in the cache, once or twice. To cover only some routes instead, add the middleware to their group. Laravel's middleware priority puts them on either side of `StartSession`, as long as `StartSession` is in the route's own list of middleware:
 
 ```php
 // bootstrap/app.php

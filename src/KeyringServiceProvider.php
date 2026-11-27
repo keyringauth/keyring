@@ -166,6 +166,14 @@ class KeyringServiceProvider extends ServiceProvider
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', RequirePasswordChange::class);
         }
+
+        // Every web route then leaves alone a session a sign in replaced
+        // while it ran, as Keyring's own routes do. The priority above puts
+        // them either side of StartSession.
+        if (config('keyring.sessions.overlapping_requests')) {
+            $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', SkipReplacedSessionCookie::class);
+            $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', SkipReplacedSessionSave::class);
+        }
     }
 
     /**

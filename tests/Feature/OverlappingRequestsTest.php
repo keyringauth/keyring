@@ -28,6 +28,7 @@ use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\TestResponse;
 use Keyring\Http\Middleware\SkipReplacedSessionCookie;
 use Keyring\Http\Middleware\SkipReplacedSessionSave;
+use Keyring\KeyringServiceProvider;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Testing\VirtualAuthenticator;
@@ -772,6 +773,27 @@ describe('where the replaced IDs are kept', function () {
 
         Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The cache is down.');
     })->with('session drivers');
+});
+
+it('covers every web route with overlapping_requests on', function () {
+    config(['keyring.sessions.overlapping_requests' => true]);
+    (fn () => $this->registerMiddleware())->call(new KeyringServiceProvider($this->app));
+    Route::middleware(['web', 'auth'])->get('/polled', fn () => 'polled');
+
+    openLoginPage();
+    $guest = $this->jar[sessionCookie()];
+
+    $signIn = fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk();
+    $poll = fromBrowser($this->jar, 'GET', '/polled')->assertUnauthorized()->assertCookieMissing(sessionCookie());
+
+    $this->jar = arrived(arrived($this->jar, $signIn), $poll);
+
+    expect(sessionKept($guest))->toBeFalse();
+    fromBrowser($this->jar, 'GET', '/polled')->assertOk();
+})->with('session drivers');
+
+it('leaves the web group alone with overlapping_requests off', function () {
+    expect(app('router')->getMiddlewareGroups()['web'])->not->toContain(SkipReplacedSessionCookie::class)->not->toContain(SkipReplacedSessionSave::class);
 });
 
 /**
