@@ -360,8 +360,10 @@ return [
     | With "overlapping_requests", Keyring's StartSession stands in for
     | Laravel's, so a request sent before a sign in, step-up or sign-out
     | gave the session a new ID doesn't save the old session again, or send
-    | its cookie, and can't undo it. It covers every route that starts the
-    | session, Sanctum's stateful API included. False leaves Laravel's.
+    | its cookie, so it almost never undoes it ("Requests That Overlap a
+    | Sign In" in the docs says when it can). It covers every route that
+    | starts the session, Sanctum's stateful API included. False leaves
+    | Laravel's.
     |
     | A browser whose session has ended is sent to log in. On the routes in
     | "continue_as_guest" (names as routeIs() takes them, "docs.*" say) a
