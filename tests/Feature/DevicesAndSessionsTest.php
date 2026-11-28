@@ -1452,7 +1452,7 @@ it('limits signing out everywhere else with its own limiter, as each leaves a re
     $this->deleteJson(route($route))->assertTooManyRequests();
     Event::assertDispatchedTimes(SessionsRevoked::class, 6);
     expect(SecurityEvent::query()->where('type', 'rate_limited')->pluck('meta')->map(fn (array $meta) => [$meta['limiter'], $meta['route']])->all())
-        ->toBe([['keyring', 'verification.send'], ['keyring-sign-out', $route]]);
+        ->toBe([['keyring', 'verification.send'], ['keyring-session-changes', $route]]);
 })->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
 
 it('counts signing out everywhere else for each session, so a copy signed in elsewhere can\'t use up the owner\'s', function (string $route) {
@@ -1472,6 +1472,58 @@ it('counts signing out everywhere else for each session, so a copy signed in els
 
     $this->deleteJson(route($route))->assertOk();
 })->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
+
+function guessAtThePassword(): TestResponse
+{
+    return test()->putJson(route('user-password.update'), [
+        'current_password' => 'wrong',
+        'password' => 'a much longer passphrase',
+        'password_confirmation' => 'a much longer passphrase',
+    ]);
+}
+
+it('counts password changes for each session, so a copy signed in elsewhere can\'t use up the owner\'s', function () {
+    login();
+
+    // The six a minute the form routes share are spent, as another session
+    // of the user's could spend them, and this doesn't draw on those.
+    foreach (range(1, 6) as $ignored) {
+        $this->postJson(route('verification.send'));
+    }
+
+    foreach (range(1, 6) as $ignored) {
+        guessAtThePassword()->assertJsonValidationErrors('current_password');
+    }
+
+    guessAtThePassword()->assertTooManyRequests();
+
+    // The owner, signed in on a session of their own.
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    guessAtThePassword()->assertJsonValidationErrors('current_password');
+});
+
+it('holds a user\'s sessions to thirty password changes a minute together, so signing in again gets no more guesses', function () {
+    // Five sessions use their six, and a sixth gets as far as the ceiling.
+    foreach (range(1, 5) as $ignored) {
+        $this->flushSession();
+        Auth::forgetGuards();
+        login();
+
+        foreach (range(1, 6) as $ignored) {
+            guessAtThePassword()->assertJsonValidationErrors('current_password');
+        }
+    }
+
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    // Fresh session, so its own six aren't spent, but the user's thirty are.
+    guessAtThePassword()->assertTooManyRequests();
+});
 
 describe('signing out other sessions without the devices feature', function () {
     beforeEach(function () {

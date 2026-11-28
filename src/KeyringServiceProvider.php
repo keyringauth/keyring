@@ -314,9 +314,9 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * The limit on Keyring's form routes (registration, resets, enrollment),
-     * on signing out everywhere else, on the pages emailed links open, and
+     * on a password change and signing out everywhere else, on the pages emailed links open, and
      * on usernameless login options. Define your own "keyring",
-     * "keyring-sign-out", "keyring-pages" or "keyring-login-options"
+     * "keyring-session-changes", "keyring-pages" or "keyring-login-options"
      * limiter to change them. Each answers a refused
      * request with TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
@@ -331,19 +331,27 @@ class KeyringServiceProvider extends ServiceProvider
                 ->by($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip())
                 ->response(new TooManyAttempts('keyring')));
 
-            // Signing out everywhere else, which leaves a revoked record
-            // behind for each session it ends. It's what the owner reaches
-            // for when someone else is signed in, so it doesn't draw on the
-            // six a minute another session of the user's can spend on the
-            // cheap routes: each session gets its own, kept across the new
-            // records it moves to.
-            $limiter->for('keyring-sign-out', function (Request $request) {
+            // The changes a signed-in session makes to the account: a password
+            // change, and signing out everywhere else (which leaves a revoked
+            // record behind for each session it ends). They're what the owner
+            // reaches for when someone else is signed in, so they don't draw
+            // on the six a minute another session of the user's can spend on
+            // the cheap routes: each session gets its own six, kept across the
+            // new records it moves to. A thief could get more by signing in
+            // again and again, though, and a password change takes guesses at
+            // the current password. So the user also has a ceiling for all
+            // their sessions together, thirty a minute: five sessions' worth,
+            // more than an owner makes by hand, and low enough to keep
+            // guessing slow.
+            $limiter->for('keyring-session-changes', function (Request $request) {
                 $session = $request->hasSession() ? $this->app->make(Sessions::class)->current($request) : null;
-                $user = $this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip();
+                $user = (string) ($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip());
+                $response = new TooManyAttempts('keyring-session-changes');
 
-                return Limit::perMinute(6)
-                    ->by($session === null ? (string) $user : $user.'|'.$session->origin())
-                    ->response(new TooManyAttempts('keyring-sign-out'));
+                return [
+                    Limit::perMinute(6)->by($user.'|'.($session?->origin() ?? 'none'))->response($response),
+                    Limit::perMinute(30)->by($user)->response($response),
+                ];
             });
 
             // The pages emailed links open. They only show a button, and one

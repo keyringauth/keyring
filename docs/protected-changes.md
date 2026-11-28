@@ -46,7 +46,7 @@ Once Keyring handles password changes with `updatePasswords()`, or email changes
 | `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
 | `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
 | `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
-| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, limited, session lock |
+| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
 | `GET` | `/forgot-password` | `password.request` | guest |
 | `POST` | `/forgot-password` | `password.email` | guest, limited |
 | `GET` | `/reset-password/{token}` | `password.reset` | guest |
