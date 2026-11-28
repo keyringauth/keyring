@@ -43,10 +43,10 @@ Once Keyring handles password changes with `updatePasswords()`, or email changes
 | `GET` | `/user/email` | `keyring.email.show` | `auth` |
 | `DELETE` | `/user/email` | `keyring.email.destroy` | `auth` |
 | `GET` | `/email-changes/{change}/confirm/{token}` | `keyring.email.confirm` | limited by `keyring-pages` |
-| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited |
+| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
 | `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
 | `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
-| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, limited |
+| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, limited, session lock |
 | `GET` | `/forgot-password` | `password.request` | guest |
 | `POST` | `/forgot-password` | `password.email` | guest, limited |
 | `GET` | `/reset-password/{token}` | `password.reset` | guest |
