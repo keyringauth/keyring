@@ -10,8 +10,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Uri;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\PasswordChangeRequiredResponse;
+use Keyring\Factors\SingleSignOn;
 use Keyring\KeyringManager;
 use Keyring\Login\Detours;
+use Keyring\Sso\PendingAuthorizations;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -24,12 +26,13 @@ class RequirePasswordChange
 {
     /**
      * Routes they still need: changing the password, the confirmation that
-     * takes, signing out and verifying their email. An app adds its own in
-     * keyring.password_change_except.
+     * takes (a link at an identity provider the confirm page offers
+     * included), signing out and verifying their email. An app adds its own
+     * in keyring.password_change_except.
      *
      * @var list<string>
      */
-    protected array $except = ['user-password.update', 'keyring.confirm.*', 'logout', 'verification.*'];
+    protected array $except = ['user-password.update', 'keyring.confirm.*', 'keyring.sso.confirm', 'logout', 'verification.*'];
 
     public function __construct(
         protected KeyringManager $keyring,
@@ -61,7 +64,24 @@ class RequirePasswordChange
         $url = config('keyring.password_change_url');
 
         return $request->routeIs(...$this->except, ...$this->appExcepted())
+            || $this->confirmsAtProvider($request)
             || ($url !== null && $request->is(Uri::of($url)->path()));
+    }
+
+    /**
+     * Whether this is an identity provider's callback for a confirm this
+     * browser started. Its callback for a link stays held, as starting one
+     * is: a link is a new sign-in method, and the password that might have
+     * let someone in is still the one they have.
+     */
+    protected function confirmsAtProvider(Request $request): bool
+    {
+        $state = $request->query('state');
+
+        return $request->routeIs('keyring.sso.callback')
+            && is_string($state)
+            && $state !== ''
+            && app(PendingAuthorizations::class)->find($state)?->purpose === SingleSignOn::CONFIRM;
     }
 
     /**

@@ -6,6 +6,7 @@ use Illuminate\Contracts\Validation\UncompromisedVerifier;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Route;
 use Keyring\Changes\PasswordHolds;
@@ -15,6 +16,10 @@ use Keyring\Events\PasswordChanged;
 use Keyring\Events\PasswordChangeRequired;
 use Keyring\Events\RiskAssessed;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\Password as PasswordFactor;
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
+use Keyring\Factors\Totp;
 use Keyring\Login\Requirement;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PasswordHold;
@@ -25,6 +30,8 @@ use Keyring\Risk\Finding;
 use Keyring\Risk\Risk;
 use Keyring\Risk\Signals\BreachedPassword;
 use Keyring\Risk\Signals\Signal;
+use Keyring\Sso\Providers\GoogleProvider;
+use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Testing\VirtualAuthenticator;
 
 // NIST SP 800-63B-4, Sec. 3.1.1.2: no periodic changes, and a forced one
@@ -126,6 +133,49 @@ it('lets a held user reach the routes the app excepts with a wildcard', function
 
     $this->getJson('/api/me')->assertOk()->assertJson(['id' => $this->user->id]);
     $this->getJson('/billing')->assertForbidden()->assertJson(['status' => 'change-password']);
+});
+
+describe('with a link at an identity provider', function () {
+    beforeEach(function () {
+        Http::preventStrayRequests();
+        Keyring::factors([PasswordFactor::class, Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        $this->google = FakeIdentityProvider::google()->register('google', ['freshness' => 'reauthenticate']);
+        reloadRoutes();
+
+        // The page to change the password on is one that needs a recent
+        // verification, so a held user is sent to confirm first.
+        Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/settings/password', fn () => 'choose a new password');
+        Route::middleware(['web', 'auth'])->get('/home', fn () => 'home');
+        $this->link = Authenticator::factory()->sso('google', '42', GoogleProvider::ISSUER)->for($this->user, 'authenticatable')->create();
+        $this->google->signIn(['sub' => '42']);
+
+        signInWithPassword();
+    });
+
+    it('lets a held user confirm at the provider the confirm page offers', function () {
+        Keyring::requirePasswordChange($this->user);
+        $this->travel(1)->hour();
+
+        $this->get('/settings/password')->assertRedirect(route('keyring.confirm.challenge'));
+
+        $url = $this->get(route('keyring.sso.confirm', ['authenticator' => $this->link->id]))->assertRedirect()->headers->get('Location');
+
+        $this->get($this->google->approve($url))->assertRedirect('http://localhost/settings/password');
+        $this->get('/settings/password')->assertOk()->assertSee('choose a new password');
+        $this->get('/home')->assertRedirect('/settings/password');
+    });
+
+    it('holds a callback for a link, and one this browser has no request for', function () {
+        // Started just before the hold.
+        $url = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'google', 'password' => 'password'])->assertOk()->json('enrollment.url');
+        Keyring::requirePasswordChange($this->user);
+
+        $this->getJson($this->google->signIn(['sub' => '43'])->approve($url))->assertForbidden()->assertJson(['status' => 'change-password']);
+        $this->getJson(route('keyring.sso.callback', ['provider' => 'google', 'state' => 'nope', 'code' => 'x']))->assertForbidden()->assertJson(['status' => 'change-password']);
+        $this->getJson(route('keyring.sso.callback', ['provider' => 'google']))->assertForbidden()->assertJson(['status' => 'change-password']);
+
+        expect(Authenticator::query()->where('factor', 'sso')->count())->toBe(1);
+    });
 });
 
 // A config cached before the option existed has no key at all, so the
