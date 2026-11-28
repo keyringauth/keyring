@@ -6,7 +6,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
@@ -17,7 +17,6 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password as Broker;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\EmailChanges;
@@ -31,6 +30,7 @@ use Keyring\Events\DeviceRevoked;
 use Keyring\Events\LoggedOut;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\SessionsRevoked;
+use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
@@ -1953,18 +1953,52 @@ describe('the record a session started on', function () {
     });
 
     // An app that updated Keyring and hasn't run the migration that adds the
-    // column yet: sessions start, but none can move to another record.
+    // column yet (sessions_without_origin, a test migration): sessions
+    // start, but none can move to another record, and the failure says why.
     it('is only written by the database driver when there is one, so signing in works before the migration', function () {
-        Schema::table('keyring_sessions', fn (Blueprint $table) => $table->dropColumn('origin'));
+        config(['keyring.sessions.table' => 'sessions_without_origin']);
 
         login()->assertRedirect('/dashboard');
-        $session = app(SessionRegistry::class)->find(session(Sessions::KEY));
+        $registry = app(SessionRegistry::class);
+        $session = $registry->find(session(Sessions::KEY));
 
-        // A QueryException in an app. On MySQL the test's own transaction
-        // ended when the column was dropped, so rolling back the failed move
-        // throws the PDOException it extends.
         expect($session->origin)->toBeNull()
-            ->and(fn () => app(SessionRegistry::class)->replace($session->id, $session->with(['id' => 'moved', 'origin' => $session->id])))->toThrow(PDOException::class);
+            ->and(fn () => $registry->replace($session->id, $session->with(['id' => 'moved', 'origin' => $session->id])))
+            ->toThrow(MissingMigration::class, 'The [sessions_without_origin] table has no origin column')
+            ->and($registry->find($session->id)->replacedBy)->toBeNull()
+            ->and($registry->find('moved'))->toBeNull();
+
+        expect(fn () => $registry->save($session->with(['id' => 'moved', 'origin' => $session->id])))
+            ->toThrow(fn (MissingMigration $e) => expect($e->getMessage())->toContain('php artisan keyring:install, then php artisan migrate')
+                ->and($e->getPrevious())->toBeInstanceOf(QueryException::class));
+    });
+
+    it('is not blamed for a failed save that has nothing to do with it', function () {
+        $registry = new DatabaseSessionRegistry(DB::connection(), 'no_such_sessions');
+
+        expect(fn () => $registry->save($this->record))->toThrow(QueryException::class);
+    });
+
+    // Every rotation moves the session to a new record, on every session
+    // driver, so without the column each fails, and the record the session
+    // was on is revoked: a password change is saved, and signs out every
+    // session, this one included.
+    it('is needed by every rotation, so a password change without it signs out every session', function () {
+        config(['keyring.sessions.table' => 'sessions_without_origin']);
+        login()->assertRedirect('/dashboard');
+        $registered = session(Sessions::KEY);
+        $now = now()->getTimestamp();
+        app(SessionRegistry::class)->save(new RegisteredSession('another-device', (string) $this->user->id, RegisteredSession::typeOf($this->user), 'web', null, Assurance::AAL1, null, CHROME, $now, $now, $now + 3600));
+
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->withHeader('User-Agent', FIREFOX)->putJson('/user/password', ['current_password' => 'password', 'password' => 'a-brand-new-long-password-1', 'password_confirmation' => 'a-brand-new-long-password-1']))
+            ->toThrow(MissingMigration::class);
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find('another-device')->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($registered)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($registered)->replacedBy)->toBeNull();
     });
 });
 

@@ -85,6 +85,9 @@ If you bind a subclass of Laravel's `StartSession` yourself, Keyring leaves it a
 
 `Sessions::rotate()` now moves the session to a new registry record, and revokes the old one, on every session driver. It used to do that only on the `cookie` driver, and kept the record on `database`, `file`, `redis` and the rest. Keyring calls it on a step-up, a password change, "sign out other sessions", an applied email change, and now on adding a sign-in method too. Only the request that rotated knows the new record, so a stolen copy of the session can't stay on the record a change keeps as "this session". See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
 
+> [!WARNING]
+> Run the 0.3 `origin` migration before you deploy this, if you haven't (see [Run the New Sessions Migration](#run-the-new-sessions-migration)). On the `database` registry driver a new record can't be saved without the `origin` column. Until now only "remember me", a risk response and, on the `cookie` session driver, a rotation moved a session, so an app on the `file`, `redis` or `database` session driver could run without the column. Now every step-up, password change, "sign out other sessions", applied email change and new sign-in method moves it, on every session driver. Without the column each of those throws `Keyring\Exceptions\MissingMigration`, which names the migration, and the browser that made it is signed out: a password change is saved, and signs out every session, that one included. `php artisan migrate:status` lists `add_origin_to_keyring_sessions_table` as run once it has. The `cache` registry driver needs no migration.
+
 The session keeps its [handle](docs/devices-and-sessions.md#listing-and-ending-sessions), so the sessions list, `Sessions::find()`, `Sessions::stillSignedIn()` and any handle you stored carry on as before. What changes:
 
 - The session's registry ID, `session(Sessions::KEY)`, is a new one after each of those. A record you looked up by its ID before is revoked afterwards, and its `replacedBy` names the new one, which `Sessions::latest()` follows. Keep the handle rather than the ID.
@@ -175,7 +178,7 @@ php artisan migrate
 
 `keyring:install` only adds the migrations you don't have yet, and it leaves your config and provider alone. You may copy `database/migrations/*_add_origin_to_keyring_sessions_table.php` from the package instead. The migration uses `sessions.table` and `sessions.connection` from your config.
 
-On the `database` driver, every session move fails until you do. Signing in still works, but a browser that "remember me" brings back, a risk response that asks a session to verify again, and a step-up on the `cookie` session driver all fail with a database error. The `cache` driver needs no migration.
+On the `database` driver, every session move fails until you do. Signing in still works, but a browser that "remember me" brings back, a risk response that asks a session to verify again, and a step-up on the `cookie` session driver all fail with a database error. From the release after 0.3, every step-up, password change, "sign out other sessions", applied email change and new sign-in method moves the session too, on every session driver, and fails with a `Keyring\Exceptions\MissingMigration` that names this migration (see [A New Registry Record on Every Rotation](#a-new-registry-record-on-every-rotation)). The `cache` driver needs no migration.
 
 Existing rows need nothing. A record with no `origin` is the record its session started on, so sessions keep the handles they had.
 

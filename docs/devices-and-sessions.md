@@ -433,7 +433,7 @@ Because Keyring checks the registry on every request, revoking a session takes e
 ],
 ```
 
-- **`database`** (the default) uses the `keyring_sessions` table on `connection`. Its `origin` column comes from a migration of its own. If you installed Keyring before that migration came, see the [upgrade guide](../UPGRADE.md).
+- **`database`** (the default) uses the `keyring_sessions` table on `connection`. Its `origin` column comes from a migration of its own. Without it a session can still sign in, but every move to a new record, which every step-up, password change and sign-out of the other sessions makes, throws `Keyring\Exceptions\MissingMigration` and signs that browser out. If you installed Keyring before that migration came, see the [upgrade guide](../UPGRADE.md#run-the-new-sessions-migration).
 - **`cache`** uses the cache store named in `store`, and it needs no table. Use a persistent store. If the cache is cleared, every session's record is gone, and everyone is signed out on their next request. Revocations are kept under their own keys, so a request that saves a stale copy of a session can't undo one.
 
 ### Writing a Driver
