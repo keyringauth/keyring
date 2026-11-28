@@ -99,7 +99,9 @@ final class Url
      */
     protected static function ownPage(Request $request, mixed $url): ?string
     {
-        if (! is_string($url)) {
+        // Not one with a control character (tab, CR, LF, any other C0, DEL),
+        // which browsers drop or the Location header can't carry.
+        if (! is_string($url) || preg_match('/[\x00-\x1f\x7f]/', $url) === 1) {
             return null;
         }
 
@@ -114,19 +116,25 @@ final class Url
     }
 
     /**
-     * The origins isOwnOrigin() accepts. Not the link root's, which for a
-     * frontend Laravel doesn't serve is the frontend's: its pages are the
-     * frontend's to come back to.
+     * The origins isOwnOrigin() accepts: the request's, APP_URL's and the
+     * keyring.domain host's. Not the link root's, which isn't taken as the
+     * app's just because emailed links start there: with
+     * Keyring::linkRootUsing() it can be any site's. When APP_URL is a
+     * frontend's origin, that frontend's pages are counted through APP_URL
+     * itself.
      *
      * @return list<string>
      */
     protected static function ownOrigins(Request $request): array
     {
         $domain = config('keyring.domain');
-        // Laravel matches a route's domain on the host alone, and one with
-        // {parameters} names no single host.
-        $routes = is_string($domain) && ! str_contains($domain, '{')
-            ? $request->getScheme().'://'.preg_replace('#^https?://#', '', $domain).':'.$request->getPort()
+        // Laravel matches a route's domain on the host alone, so a port is
+        // ignored. Anything that isn't a plain host, such as one with
+        // {parameters}, userinfo, a path or a fragment, names no single host
+        // and counts for none.
+        $domain = is_string($domain) ? preg_replace('#^https?://#i', '', $domain) : null;
+        $routes = is_string($domain) && preg_match('/^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*)(?::\d{1,5})?$/i', $domain, $host) === 1
+            ? $request->getScheme().'://'.$host[1].':'.$request->getPort()
             : null;
 
         return array_values(array_filter([

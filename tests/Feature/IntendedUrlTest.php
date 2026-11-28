@@ -154,13 +154,13 @@ it('signs in to a path the app left in url.intended, on this site', function () 
         ->assertSessionMissing('url.intended');
 });
 
-it('signs in to a path with a control character, on this site', function () {
-    $this->withSession(['url.intended' => "/\t/evil.example"]);
+it('signs in to home, not a value with a control character', function (string $url) {
+    $this->withSession(['url.intended' => $url]);
 
-    $location = $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->headers->get('Location');
-
-    expect($location)->toStartWith('http://localhost/');
-});
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+        ->assertRedirect('/dashboard')
+        ->assertSessionMissing('url.intended');
+})->with(["/\t/evil.example", "/billing\r\nSet-Cookie: a=b", "/bill\ning", "/a\x00b", "/a\x1fb", "/a\x7fb", "http://localhost/a\tb"]);
 
 it('signs in to a path the app left without its leading slash, as laravel does', function (string $path, string $url) {
     redirect()->setIntendedUrl($path);
@@ -299,6 +299,31 @@ describe("the app's own origins", function () {
         expect(Url::isOwnOrigin(Request::create('http://app.example.test:8000/'), 'http://auth.example.test:8000/confirm'))->toBeTrue()
             ->and(Url::isOwnOrigin(Request::create('http://app.example.test:8000/'), 'https://auth.example.test/confirm'))->toBeFalse();
     });
+
+    it('counts no host for a domain that is not a plain host', function (string $domain) {
+        config(['keyring.domain' => $domain]);
+
+        expect(Url::isOwnOrigin(Request::create('http://app.example.test/'), 'http://evil.example/'))->toBeFalse()
+            ->and(Url::isOwnOrigin(Request::create('http://app.example.test/'), 'http://https/'))->toBeFalse()
+            ->and(Url::isOwnOrigin(Request::create('http://app.example.test/'), 'http://auth.example.com/'))->toBeFalse();
+    })->with([
+        'userinfo' => 'auth.example.com@evil.example',
+        'fragment' => 'evil.example#',
+        'upper case scheme with userinfo' => 'HTTPS://auth.example.com@evil.example',
+        'other scheme' => 'ftp://auth.example.com',
+        'a path' => 'auth.example.com/x',
+        'a query' => 'auth.example.com?x',
+        'a space' => 'auth.example.com evil.example',
+        'a backslash' => 'auth.example.com\\evil.example',
+        'a leading dot' => '.auth.example.com',
+        'a trailing hyphen' => 'auth-.example.com',
+    ]);
+
+    it('counts the host of a domain written with an upper case scheme or a port', function (string $domain) {
+        config(['keyring.domain' => $domain]);
+
+        expect(Url::isOwnOrigin(Request::create('http://app.example.test/'), 'http://auth.example.com/confirm'))->toBeTrue();
+    })->with(['HTTPS://Auth.Example.com', 'auth.example.com:8443']);
 
     it('counts no host for a domain with parameters', function () {
         config(['keyring.domain' => '{tenant}.example.test']);
