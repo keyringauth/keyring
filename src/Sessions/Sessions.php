@@ -667,6 +667,11 @@ class Sessions
      * two of them sent with one ID never overlap: only a route without the
      * lock gets that far. Requests on different IDs are told apart by the
      * record alone (reregister).
+     *
+     * While the store the replaced IDs are kept in is down, nothing counts
+     * as replaced elsewhere, on purpose: ending the session on every change
+     * then would sign out every user who makes one. The record still
+     * catches a request that moved the session on first (reregister).
      */
     public function replacing(Request $request): void
     {
