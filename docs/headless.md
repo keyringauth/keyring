@@ -109,7 +109,7 @@ SANCTUM_STATEFUL_DOMAINS=app.example.com
 
 Without `keyring.session`, a session that Keyring revoked or timed out keeps working on your `api` routes until Laravel's own session ends. The [conformance suite](testing.md#the-conformance-suite) fails for any `auth:sanctum` route without it.
 
-Sanctum starts the session inside its own middleware, with Laravel's `StartSession`, which Keyring has replaced with [its own](devices-and-sessions.md#requests-that-overlap-a-sign-in). So a request to an `api` route that overlaps a sign in, such as the frontend asking who's signed in as the sign in finishes, almost never undoes it, with nothing to add. The [full section](devices-and-sessions.md#requests-that-overlap-a-sign-in) lists what isn't covered. Keep `sessions.overlapping_requests` on for that.
+Sanctum starts the session inside its own middleware, with Laravel's `StartSession`, which Keyring has replaced with [its own](devices-and-sessions.md#requests-that-overlap-a-sign-in). So a request to an `api` route that overlaps a sign in, such as the frontend asking who's signed in as the sign in finishes, or as the browser comes back from an identity provider, almost never undoes it, with nothing to add. The [full section](devices-and-sessions.md#requests-that-overlap-a-sign-in) lists what isn't covered. Keep `sessions.overlapping_requests` on for that.
 
 ### CORS
 
