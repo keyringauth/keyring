@@ -27,18 +27,26 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Testing\TestResponse;
 use Keyring\Concerns\SkipsReplacedSessions;
+use Keyring\Facades\Keyring;
+use Keyring\Factors\Password;
+use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
+use Keyring\Factors\Totp;
+use Keyring\Factors\WebAuthn;
 use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\KeyringServiceProvider;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
+use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\User;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
@@ -68,9 +76,7 @@ beforeEach(function () {
     // request still holds the session's token is part of what's tested.
     app()->bind(PreventRequestForgery::class, CheckedRequestForgery::class);
 
-    Route::middleware(['web', 'auth'])->get('/home', fn () => 'home')->name('home');
-    Route::middleware(['web', 'auth', 'keyring:aal2'])->get('/billing', fn () => 'billing');
-    Route::middleware('web')->get('/flashed', fn () => session('errors')?->has('email') ? 'errors' : 'none');
+    overlappingRoutes();
 
     $this->user = taylor();
     $this->jar = [];
@@ -87,6 +93,46 @@ afterEach(function () {
         Redis::connection('limiter')->del(...$keys);
     }
 });
+
+/**
+ * The app's own pages these tests visit.
+ */
+function overlappingRoutes(): void
+{
+    Route::middleware(['web', 'auth'])->get('/home', fn () => 'home')->name('home');
+    Route::middleware(['web', 'auth', 'keyring:aal2'])->get('/billing', fn () => 'billing');
+    Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/danger', fn () => 'danger');
+    Route::middleware('web')->get('/flashed', fn () => session('errors')?->has('email') ? 'errors' : 'none');
+}
+
+/**
+ * Sign in with an identity provider too. Keyring only registers its routes
+ * for one with a provider configured, and this one is added after the app
+ * booted, which drops the app's own pages until they're added again.
+ */
+function withIdentityProvider(): FakeIdentityProvider
+{
+    Http::preventStrayRequests();
+    Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+
+    $idp = new FakeIdentityProvider()->register('fake');
+    reloadRoutes();
+    overlappingRoutes();
+
+    return $idp;
+}
+
+/**
+ * The browser follows a link to the provider, such as "Sign in with Fake",
+ * and signs in there: the callback URL the provider sends it back to.
+ */
+function throughProvider(FakeIdentityProvider $idp, string $uri): string
+{
+    $sent = fromBrowser(test()->jar, 'GET', $uri, json: false)->assertRedirect();
+    test()->jar = arrived(test()->jar, $sent);
+
+    return $idp->approve($sent->headers->get('Location'));
+}
 
 /**
  * Keep sessions where this driver keeps them.
@@ -708,6 +754,139 @@ describe('each way Keyring replaces a session', function () {
         fromBrowser($this->jar, 'GET', $url)->assertUnauthorized();
 
         expect($handler->destroyed)->toBe([$guest => true]);
+    });
+});
+
+describe('signing in, linking and confirming with an identity provider', function () {
+    beforeEach(function () {
+        $this->idp = withIdentityProvider();
+        $this->idp->signIn(['sub' => '42', 'email' => 'taylor@example.com']);
+    });
+
+    it('keeps the sign in when the passkey options arrive after it', function () {
+        Authenticator::factory()->sso('fake', '42')->for($this->user, 'authenticatable')->create();
+        openLoginPage();
+        $callback = throughProvider($this->idp, '/auth/fake/redirect');
+        $guest = $this->jar[sessionCookie()];
+
+        $signIn = fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/dashboard');
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        expect($this->jar[sessionCookie()])->not->toBe($guest)
+            ->and(sessionKept($guest))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('keeps the sign in when the passkey options started before it and finished after', function () {
+        Authenticator::factory()->sso('fake', '42')->for($this->user, 'authenticatable')->create();
+        openLoginPage();
+        $callback = throughProvider($this->idp, '/auth/fake/redirect');
+        $guest = $this->jar[sessionCookie()];
+
+        // The browser comes back from the provider while the login page it
+        // left still waits for its options.
+        whileRunning('keyring.login.options', fn () => fromBrowser(test()->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/dashboard'));
+
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie())->assertCookieMissing('XSRF-TOKEN');
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $options);
+
+        expect($this->jar[sessionCookie()])->not->toBe($guest)
+            ->and(sessionKept($guest))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('keeps the sign in waiting for its second factor', function () {
+        Authenticator::factory()->sso('fake', '42')->for($this->user, 'authenticatable')->create();
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        openLoginPage();
+        $callback = throughProvider($this->idp, '/auth/fake/redirect');
+        $guest = $this->jar[sessionCookie()];
+
+        $signIn = fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect(route('keyring.login.challenge'));
+        $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk()->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $signIn), $options);
+
+        expect($this->jar[sessionCookie()])->not->toBe($guest)
+            ->and(sessionKept($guest))->toBeFalse();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertOk());
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('keeps the session a new link moves to', function () {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $started = fromBrowser($this->jar, 'POST', '/user/authenticators/sso', ['provider' => 'fake', 'password' => 'password'])->assertOk();
+        $this->jar = arrived($this->jar, $started);
+        $callback = $this->idp->approve($started->json('enrollment.url'));
+        $before = $this->jar[sessionCookie()];
+
+        $linked = fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect()->assertSessionHas('status', 'authenticator-added');
+        $list = fromBrowser($this->jar, 'GET', '/user/sessions')->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $linked), $list);
+
+        expect($this->jar[sessionCookie()])->not->toBe($before)
+            ->and(sessionKept($before))->toBeFalse()
+            ->and($this->user->authenticators()->where('factor', 'sso')->count())->toBe(1);
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('keeps a step-up confirmed at the provider when the confirm page loads after it', function () {
+        $this->user->forceFill(['password' => null])->saveQuietly();
+        $link = Authenticator::factory()->sso('fake', '42')->for($this->user, 'authenticatable')->create();
+        openLoginPage();
+        $callback = throughProvider($this->idp, '/auth/fake/redirect');
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/dashboard'));
+
+        // Long enough for the sign in to need confirming again.
+        $this->travel(16)->minutes();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/danger', json: false)->assertRedirect(route('keyring.confirm.challenge')));
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/confirm/sso')->assertOk()->assertJsonPath('props.factor', 'sso'));
+        $callback = throughProvider($this->idp, route('keyring.sso.confirm', ['authenticator' => $link->id], absolute: false));
+        $before = $this->jar[sessionCookie()];
+
+        $confirmed = fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/danger');
+        $page = fromBrowser($this->jar, 'GET', '/confirm')->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $confirmed), $page);
+
+        expect($this->jar[sessionCookie()])->not->toBe($before)
+            ->and(sessionKept($before))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/danger')->assertOk();
+    })->with('session drivers');
+
+    it('remembers the ID before the old session is destroyed, for each way the callback replaces it', function () {
+        $handler = watchDestroyed();
+        $link = Authenticator::factory()->sso('fake', '42')->for($this->user, 'authenticatable')->create();
+        $held = [];
+
+        // The guest session as the provider signs in, the signed-in one as
+        // a second link is added, and the one after it as a step-up is
+        // confirmed at the provider.
+        openLoginPage();
+        $callback = throughProvider($this->idp, '/auth/fake/redirect');
+        $held[] = $this->jar[sessionCookie()];
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/dashboard'));
+
+        $this->idp->signIn(['sub' => '43', 'email' => 'taylor@example.com']);
+        $started = fromBrowser($this->jar, 'POST', '/user/authenticators/sso', ['provider' => 'fake', 'password' => 'password'])->assertOk();
+        $this->jar = arrived($this->jar, $started);
+        $held[] = $this->jar[sessionCookie()];
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', $this->idp->approve($started->json('enrollment.url')), json: false)->assertSessionHas('status', 'authenticator-added'));
+
+        $this->idp->signIn(['sub' => '42', 'email' => 'taylor@example.com']);
+        $this->travel(16)->minutes();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/danger', json: false)->assertRedirect(route('keyring.confirm.challenge')));
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'GET', '/confirm/sso')->assertOk());
+        $callback = throughProvider($this->idp, route('keyring.sso.confirm', ['authenticator' => $link->id], absolute: false));
+        $held[] = $this->jar[sessionCookie()];
+        fromBrowser($this->jar, 'GET', $callback, json: false)->assertRedirect('http://localhost/danger');
+
+        expect(array_intersect_key($handler->destroyed, array_flip($held)))->toBe(array_fill_keys($held, true));
     });
 });
 
