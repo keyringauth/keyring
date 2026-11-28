@@ -222,6 +222,19 @@ describe('a password change that fails after saving', function () {
             ->and(session(Sessions::KEY))->toBe($this->registered);
     });
 
+    it('still signs out the others and moves this session to a new record when something run after the commit throws', function () {
+        // An observer or a job set to wait for the commit: the password is
+        // saved by the time it throws.
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->not->toBeNull();
+    });
+
     it('leaves every session as it was when the action returns without saving', function () {
         // The action's save is refused, so the password stays as it was.
         User::saving(fn () => false);

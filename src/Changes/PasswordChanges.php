@@ -107,17 +107,23 @@ class PasswordChanges
             }
         };
 
-        // Whether the action's write went through: set once the hold has
-        // let go of the row.
+        // Whether the action's write ran: set inside the hold, as soon as it
+        // returns. Something run after the commit (an observer or a job set
+        // to wait for it) can still throw once the password is saved, and
+        // the others mustn't stay signed in for it. A write rolled back
+        // after that reads as unchanged in savedOver().
         $wrote = false;
         $changed = null;
 
         $hold = function (Closure $write) use ($request, $user, $overChecked, &$wrote): void {
-            $request === null
-                ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $overChecked($stored, $write) : throw new AuthenticationException)
-                : $this->sessions->whileSignedIn($request, $user, fn (Authenticatable&Model $stored) => $overChecked($stored, $write));
+            $written = function (Authenticatable&Model $stored) use ($overChecked, $write, &$wrote): void {
+                $overChecked($stored, $write);
+                $wrote = true;
+            };
 
-            $wrote = true;
+            $request === null
+                ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $written($stored) : throw new AuthenticationException)
+                : $this->sessions->whileSignedIn($request, $user, $written);
         };
 
         // $then runs whether or not the sign-out fails part way, and the
