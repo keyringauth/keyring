@@ -5,19 +5,25 @@ declare(strict_types=1);
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\ApcStore;
 use Illuminate\Cache\ApcWrapper;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Contracts\Signal;
 use Keyring\Enums\Assurance;
+use Keyring\Events\PasswordChanged;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
@@ -34,7 +40,9 @@ use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\Throttle;
 use Keyring\Tests\Fixtures\SingleSignOn;
+use Keyring\Tests\Fixtures\User;
 
 class RevokesDuringAssessment implements Signal
 {
@@ -140,6 +148,93 @@ it('stops the old session id working after :dataset, and keeps the user signed i
         ->and(app(Sessions::class)->handle($moved))->toBe(app(Sessions::class)->handle($previous))
         ->and(array_keys(session(SessionAssurance::KEY)))->toBe($verified);
 })->with('session rotations');
+
+/*
+ * Something that fails once a password change has saved, such as a
+ * synchronous listener whose mail can't be sent, doesn't leave the change
+ * saved with every session still signed in and this one on the record a
+ * copy of its cookie holds.
+ */
+describe('a password change that fails after saving', function () {
+    beforeEach(function () {
+        useFileSessions();
+        signInWith();
+        $this->registered = session(Sessions::KEY);
+        $this->other = sessionOnAnotherDevice($this->user);
+    });
+
+    it('still signs out the others and moves this session to a new record when a PasswordChanged listener throws', function () {
+        Event::listen(fn (PasswordChanged $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
+    });
+
+    it('still signs out the others and moves this session to a new record when something before the sign-out throws', function () {
+        app()->bind(Throttle::class, ThrottleThatFailsToClear::class);
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
+    });
+
+    it('keeps the others signed in when asked to, and still moves this session to a new record', function () {
+        Event::listen(fn (PasswordChanged $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->putJson('/user/password', [...newPasswordForm(), 'sign_out_others' => false])->assertServerError();
+
+        expect(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBe(session(Sessions::KEY));
+    });
+});
+
+/**
+ * @return array<string, string>
+ */
+function newPasswordForm(): array
+{
+    return ['current_password' => 'password', 'password' => 'a-brand-new-long-password-1', 'password_confirmation' => 'a-brand-new-long-password-1'];
+}
+
+/**
+ * A session of the user's on some other device.
+ */
+function sessionOnAnotherDevice(User $user): string
+{
+    $now = now()->getTimestamp();
+
+    app(SessionRegistry::class)->save(new RegisteredSession(
+        id: $id = Str::random(40),
+        userId: (string) $user->getKey(),
+        userType: RegisteredSession::typeOf($user),
+        guard: 'web',
+        deviceId: null,
+        assurance: Assurance::AAL1,
+        ip: '198.51.100.1',
+        userAgent: 'Other device',
+        authenticatedAt: $now,
+        lastActivityAt: $now,
+        expiresAt: $now + 86400,
+    ));
+
+    return $id;
+}
+
+/**
+ * The new password was saved, the other session ended, and this one moved
+ * on to a new record that only its new session ID knows.
+ */
+function expectChangedAndMovedOn(User $user, string $registered, string $other): void
+{
+    $registry = app(SessionRegistry::class);
+
+    expect(Hash::check('a-brand-new-long-password-1', $user->fresh()->password))->toBeTrue()
+        ->and($registry->find($other)->revokedAt)->not->toBeNull()
+        ->and($registry->find($registered)->revokedAt)->not->toBeNull()
+        ->and($registry->find($registered)->replacedBy)->toBe(session(Sessions::KEY))
+        ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull();
+}
 
 /**
  * The cookies a browser would hold after the response: the session cookie
@@ -825,3 +920,14 @@ describe('a sign-out the app does itself', function () {
         expect(app(SessionRegistry::class)->find($registered)->revokedAt)->toBeNull();
     });
 });
+
+/**
+ * Fails to clear the account's limits, as a cache store that's down would.
+ */
+class ThrottleThatFailsToClear extends Throttle
+{
+    public function clearAccount(Authenticatable&Model $user): void
+    {
+        throw new RuntimeException('The cache is down.');
+    }
+}

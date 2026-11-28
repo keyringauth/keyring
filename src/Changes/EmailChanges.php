@@ -34,6 +34,7 @@ use Keyring\Support\MailText;
 use Keyring\Support\RowLock;
 use Keyring\Support\Throttle;
 use Keyring\Support\Url;
+use Throwable;
 
 use function Illuminate\Support\defer;
 
@@ -385,8 +386,19 @@ class EmailChanges
         $request = request();
         $here = $request->hasSession() && $this->signedInAs($user);
 
-        if (config('keyring.email_changes.sign_out_others')) {
-            $this->sessions->because(SessionEndReason::EmailChanged, fn () => $this->sessions->signOutEverywhere($user, except: $here ? $this->sessions->current($request)?->id : null));
+        // The browser here moves on from the record the sign-out kept even
+        // when the sign-out fails part way, as the sessions it ended stay
+        // ended. The sign-out's failure is the one thrown.
+        try {
+            if (config('keyring.email_changes.sign_out_others')) {
+                $this->sessions->because(SessionEndReason::EmailChanged, fn () => $this->sessions->signOutEverywhere($user, except: $here ? $this->sessions->current($request)?->id : null));
+            }
+        } catch (Throwable $e) {
+            if ($here) {
+                rescue(fn () => $this->sessions->rotate($request));
+            }
+
+            throw $e;
         }
 
         if ($here) {

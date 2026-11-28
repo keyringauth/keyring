@@ -25,6 +25,8 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Contracts\Signal;
 use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
+use Keyring\Events\AuthenticatorAdded;
+use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\DeviceRevoked;
 use Keyring\Events\LoggedOut;
 use Keyring\Events\NewDeviceSignedIn;
@@ -1284,6 +1286,29 @@ describe('ending other sessions along with a change to how the user signs in', f
         expect($backup->fresh())->toBeNull();
         ($this->expectOnlyThisSessionLeft)();
     })->with('registries');
+
+    it('still ends them, and moves this session on, when a listener fails once the authenticator is added', function () {
+        ($this->signInTwice)();
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret), 'sign_out_others' => true])->assertServerError();
+
+        expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+        ($this->expectOnlyThisSessionLeft)();
+    });
+
+    it('still ends them when a listener fails once the authenticator is removed', function () {
+        ($this->signInTwice)();
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $backup = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        Event::listen(fn (AuthenticatorRemoved $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $backup->id), ['sign_out_others' => true])->assertServerError();
+
+        expect($backup->fresh())->toBeNull();
+        ($this->expectOnlyThisSessionLeft)();
+    });
 
     it('ends them when new recovery codes ask it to', function () {
         ($this->signInTwice)();

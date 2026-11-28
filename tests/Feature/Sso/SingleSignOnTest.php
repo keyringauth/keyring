@@ -966,6 +966,18 @@ describe('linking from a session', function () {
         Event::assertNotDispatched(AuthenticatorAdded::class);
     });
 
+    it('still counts the link as proved, under a new session ID, when a listener fails once it\'s saved', function () {
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+        $callback = $this->idp->approve(beginLink());
+        $before = session()->getId();
+
+        $this->get($callback)->assertServerError();
+
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session()->getId())->not->toBe($before)
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
     it('freezes the account, so the owner\'s established methods stay until the link goes', function () {
         $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->create();
         $this->verifiedWith($totp);

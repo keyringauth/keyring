@@ -36,6 +36,7 @@ use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\PendingAuthorizations;
 use LogicException;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 /**
  * Signing in with an identity provider, confirming a step-up with one, and
@@ -397,8 +398,17 @@ class SingleSignOnController
             // Only when two links of the same account race each other: the
             // other one was saved first.
             return $refuse();
+            // @codeCoverageIgnoreEnd
+        } catch (Throwable $e) {
+            // Saved, and then something failed, an AuthenticatorAdded
+            // listener say: the session still gets its new ID. The failure
+            // is the one thrown.
+            if ($authenticator->exists) {
+                rescue(fn () => $this->signIn->enrolled($request, $authenticator, $factor->provedBy($authenticator, $identity)));
+            }
+
+            throw $e;
         }
-        // @codeCoverageIgnoreEnd
 
         $this->enrollments->forget($factor->key());
         $this->signIn->enrolled($request, $authenticator, $factor->provedBy($authenticator, $identity));

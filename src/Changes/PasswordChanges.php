@@ -72,6 +72,11 @@ class PasswordChanges
      * also refused once the request's session has been signed out, as a
      * reset does.
      *
+     * Once the action has saved, the other sessions are signed out even if
+     * something after it throws, such as cancelling the email changes or
+     * clearing the account's limits: the failure is thrown after them.
+     * PasswordChanged is only dispatched when everything before it worked.
+     *
      * @param  Closure(): void  $save
      *
      * @throws ValidationException
@@ -94,19 +99,35 @@ class PasswordChanges
             }
         };
 
-        $hold = fn (Closure $write) => $request === null
-            ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $overChecked($stored, $write) : throw new AuthenticationException)
-            : $this->sessions->whileSignedIn($request, $user, fn (Authenticatable&Model $stored) => $overChecked($stored, $write));
+        // Whether the action's write went through: set once the hold has
+        // let go of the row.
+        $wrote = false;
+        $changed = null;
 
-        if (! $this->save($user, $save, old: $current, hold: $hold)) {
-            throw ValidationException::withMessages(['password' => __('keyring::keyring.password_unchanged')]);
-        }
+        $hold = function (Closure $write) use ($request, $user, $overChecked, &$wrote): void {
+            $request === null
+                ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $overChecked($stored, $write) : throw new AuthenticationException)
+                : $this->sessions->whileSignedIn($request, $user, fn (Authenticatable&Model $stored) => $overChecked($stored, $write));
 
-        $this->sessions->distrustDevices($user);
-        $this->throttle->clearAccount($user);
+            $wrote = true;
+        };
 
-        if ($signOutOthers) {
-            $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
+        try {
+            $changed = $this->save($user, $save, old: $current, hold: $hold);
+
+            if (! $changed) {
+                throw ValidationException::withMessages(['password' => __('keyring::keyring.password_unchanged')]);
+            }
+
+            $this->sessions->distrustDevices($user);
+            $this->throttle->clearAccount($user);
+        } finally {
+            // Whatever failed after the save, whoever knew the old password
+            // doesn't stay signed in with it. Not when nothing was saved, or
+            // the same password was saved again, which changed nothing.
+            if ($signOutOthers && ($changed ?? ($wrote && $this->savedOver($user, $checked)))) {
+                $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
+            }
         }
 
         PasswordChanged::dispatch($user);
@@ -151,6 +172,17 @@ class PasswordChanges
         $this->throttle->clearAccount($user);
 
         PasswordReset::dispatch($user);
+    }
+
+    /**
+     * Whether the stored password is no longer the one the change started
+     * from, for a change that failed part way after its write: an action
+     * that returned without saving a new one left it as it was. One that
+     * can't be read counts as saved, so the other sessions go.
+     */
+    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked): bool
+    {
+        return rescue(fn () => ! hash_equals($checked, (string) $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword()), true);
     }
 
     /**
