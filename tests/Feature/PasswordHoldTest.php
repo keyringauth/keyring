@@ -198,6 +198,23 @@ describe('with a link at an identity provider', function () {
 
         expect(Authenticator::query()->where('factor', 'sso')->count())->toBe(1);
     });
+
+    it('holds a callback for a link while a confirm is in progress, live or expired', function () {
+        $start = fn () => $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'google', 'password' => 'password'])->assertOk()->json('enrollment.url');
+        $live = $start();
+        $expired = $start();
+        Keyring::requirePasswordChange($this->user);
+
+        $this->get(route('keyring.sso.confirm', ['authenticator' => $this->link->id]))->assertRedirect();
+
+        $this->google->signIn(['sub' => '43']);
+        $this->getJson($this->google->approve($live))->assertForbidden()->assertJson(['status' => 'change-password']);
+
+        $this->travel(11)->minutes();
+        $this->getJson($this->google->approve($expired))->assertForbidden()->assertJson(['status' => 'change-password']);
+
+        expect(Authenticator::query()->where('factor', 'sso')->count())->toBe(1);
+    });
 });
 
 // A config cached before the option existed has no key at all, so the
