@@ -2301,6 +2301,28 @@ describe('requests from one browser that step up together', function () {
 
         copyStepsUpWhileTheOwnerSignsOutTheOthers($owner, substr($owner, 0, 500).' Edg/1');
     })->with('session drivers');
+
+    it('doesn\'t join a copy to the record signing out the others moved the session to when the old one\'s user agent changed under it', function (string $driver) {
+        // The same signal of the app's own, on the same address and browser.
+        Keyring::risk()->signals([new class extends Signal
+        {
+            public function assess(Assessment $assessment): Finding
+            {
+                return new Finding('no_device_cookie', 95, 'The session arrived without its device cookie.');
+            }
+
+            public function checkpoints(): array
+            {
+                return [Checkpoint::Request];
+            }
+        }]);
+
+        // A request that only noted a new user agent, as a risk response
+        // that doesn't step up does, updated the record in place after the
+        // rotation read it: the rotation's new record has the user agent
+        // from before, which the record it moved on from no longer has.
+        copyStepsUpWhileTheOwnerSignsOutTheOthers(rotated: fn (string $record) => app(SessionRegistry::class)->update($record, ['userAgent' => FIREFOX]));
+    })->with('session drivers');
 });
 
 /**
@@ -2309,7 +2331,7 @@ describe('requests from one browser that step up together', function () {
  * browser it had. The copy isn't carried on to that record: its next request
  * is signed out, and the owner's browser carries on.
  */
-function copyStepsUpWhileTheOwnerSignsOutTheOthers(string $owner = CHROME, ?string $copy = null): void
+function copyStepsUpWhileTheOwnerSignsOutTheOthers(string $owner = CHROME, ?string $copy = null, ?Closure $rotated = null): void
 {
     Route::middleware(['web', 'auth'])->get('/held', fn (Request $request) => ['record' => $request->session()->get(Sessions::KEY)]);
 
@@ -2319,13 +2341,16 @@ function copyStepsUpWhileTheOwnerSignsOutTheOthers(string $owner = CHROME, ?stri
     $jar = test()->jar;
     $ran = false;
 
-    Keyring::risk()->respond(function (Risk $risk, Checkpoint $at) use ($jar, $owner, &$ran) {
+    $record = app(Sessions::class)->active(test()->user)->sole()->id;
+
+    Keyring::risk()->respond(function (Risk $risk, Checkpoint $at) use ($jar, $owner, $rotated, $record, &$ran) {
         if ($at !== Checkpoint::Request || $ran) {
             return Action::allow();
         }
 
         $ran = true;
         test()->meanwhile = meanwhile(fn () => fromBrowser($jar, 'DELETE', '/user/sessions', headers: ['User-Agent' => $owner])->assertOk());
+        $rotated?->__invoke($record);
 
         return $risk->isElevated() ? Action::stepUp() : Action::allow();
     });

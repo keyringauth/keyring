@@ -723,9 +723,9 @@ class Sessions
      * own when the browser's address or user agent changes, which never
      * finds a contest. A browser's requests that arrive together after such
      * a change all step up, and only one of them moves the record. Each of
-     * the others joins the record it moved to, when that one was stepped up
-     * to the address and browser this request came from as well, as a
-     * request sent alongside one that "remember me" resumed does
+     * the others joins the record it moved to, when that one was made by
+     * such a step-up, to the address and browser this request came from as
+     * well, as a request sent alongside one that "remember me" resumed does
      * (overlapped). Otherwise it carries on without a new record, as it did
      * before contests were looked for, and its browser's next request finds
      * the record it's on ended.
@@ -754,6 +754,13 @@ class Sessions
 
         $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), ...$changes]);
 
+        // Noted before the record is stored, so a request stepping up
+        // alongside never finds it unmarked. One whose swap fails leaves a
+        // note for a record nobody holds.
+        if (! $contest) {
+            $this->markSteppedUp($current);
+        }
+
         // One that has ended isn't brought back. One that moved on without
         // this request was swapped by another request holding the same
         // record, perhaps a stolen copy's on a session ID of its own, which
@@ -776,13 +783,15 @@ class Sessions
 
     /**
      * The record another request moved the session to as it stepped up
-     * alongside this one, if it's still good and was stepped up to the
-     * same address and browser this request's new record would have had,
-     * and those differ from the record it moved on from. A record a
-     * rotation moved to (a password change, signing out the others) keeps
-     * the address and browser it had, so it's never joined, even when a
-     * signal stepped this request up on the same ones: a copy would
-     * otherwise carry on past the rotation. Nor is one "remember me"
+     * alongside this one, if it's still good, a risk step-up made it
+     * (markSteppedUp), and it was stepped up to the same address and
+     * browser this request's new record would have had, which differ from
+     * the record it moved on from. A record a rotation moved to (a password
+     * change, signing out the others) is never joined, even when a signal
+     * stepped this request up on the address and browser it has: a copy
+     * would otherwise carry on past the rotation. That's said by the mark,
+     * not by the address and browser, which a rotation copies from a read
+     * an update of them in place can land after. Nor is one "remember me"
      * carried on to, which leaves the record it moved on from open: two
      * browsers held that one.
      */
@@ -796,8 +805,34 @@ class Sessions
             && $joined->ip === $wanted->ip
             && $joined->userAgent === $wanted->userAgent
             && ($joined->ip !== $moved->ip || $joined->userAgent !== $moved->userAgent)
+            && $this->steppedUp($joined)
             ? $joined
             : null;
+    }
+
+    /**
+     * Note that a risk step-up made this record, for the requests stepping
+     * up alongside it to join (steppedUpAlongside). Kept in the rate
+     * limiter's store, like the session IDs replaced, for as long as those
+     * are. A store that's down notes nothing, and the requests alongside
+     * carry on without a new record, as they would without the note.
+     */
+    protected function markSteppedUp(#[\SensitiveParameter] RegisteredSession $session): void
+    {
+        rescue(fn () => cache()->store(config('cache.limiter'))->put($this->steppedUpKey($session), true, ReplacedSessions::REMEMBER_FOR), report: false);
+    }
+
+    protected function steppedUp(#[\SensitiveParameter] RegisteredSession $session): bool
+    {
+        return rescue(fn () => cache()->store(config('cache.limiter'))->get($this->steppedUpKey($session)) === true, false, report: false);
+    }
+
+    /**
+     * Hashed, so the cache holds no registry IDs.
+     */
+    protected function steppedUpKey(#[\SensitiveParameter] RegisteredSession $session): string
+    {
+        return 'keyring:stepped-up-session:'.hash('sha256', $session->id);
     }
 
     /**
