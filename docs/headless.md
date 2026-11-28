@@ -465,6 +465,40 @@ const { supported, processing, error, signIn } = usePasskeyLogin({ autofill: tru
 
 A wrong password is a `422`, and its errors land on `form.errors`. A failure that's neither, such as a `419`, a `429` without `errors`, a network failure or a request that timed out, lands on `form.error`, until the next submit or `form.clearErrors()`. When a second factor is needed, the answer is the `202` `challenge`, which `navigate` takes to the challenge page.
 
+When the [`SingleSignOn`](sso.md) factor is registered, the login page's props, from `loadPage(routes.login)`, list the identity providers in `providers`. Offer each with a button that calls `signInWithProvider(provider.name, { remember: form.remember })`, which asks Laravel for the provider's URL and sends the browser there. The provider sends the user back to a callback page of the frontend, at the path described in [Single Sign-On](#single-sign-on), which passes the query on to Laravel and goes where the answer says:
+
+```vue
+<!-- pages/auth/auth/[provider]/callback.vue -->
+<script setup lang="ts">
+import { request, routes } from '@keyringjs/keyring/vue-headless'
+
+const route = useRoute()
+const navigate = useKeyringNavigate()
+const errors = ref<Record<string, string>>({})
+
+onMounted(async () => {
+  const answer = await request('GET', routes.ssoCallback(String(route.params.provider)) + location.search)
+
+  // A link's answers redirect to a page on Laravel: go to your own settings page instead.
+  if (answer.to && !answer.to.page && ['authenticator-added', 'authenticator-updated', 'sso-cancelled'].includes(answer.to.status ?? '')) {
+    return navigateTo('/settings/authenticators')
+  }
+
+  errors.value = answer.errors
+
+  if (answer.to) {
+    await navigate(answer.to)
+  }
+})
+</script>
+
+<template>
+  <p v-for="message in errors" :key="message">{{ message }}</p>
+</template>
+```
+
+A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added` or `authenticator-updated`, a `422` on `provider`, or the `423` of step-up, after which `useKeyringNavigate()` brings the user back to this same URL to finish it. A `422` on the username field names no page, so show `errors` here or on your login page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, and the callback answers `authenticated` once confirmed. The browser leaves the frontend for the provider, so keep the page the user was going to somewhere that survives the trip, such as `sessionStorage`, rather than only in the confirm page's query. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
+
 The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page). The package's `useChallenge()` does all of that, loading the props once the page is mounted, so only in the browser: the challenge belongs to the browser that signed in.
 
 ```vue

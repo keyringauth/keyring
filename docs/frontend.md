@@ -644,6 +644,8 @@ export function LoginPage() {
 
 `usePasskeyLogin({ autofill?, factor?, remember?, navigate? })` is the [Inertia one](#signing-in-with-a-passkey), posting with `json()` and going where the answer says with `navigate`.
 
+[Identity providers](#signing-in-with-an-identity-provider) are in the login page's `providers` prop, which `loadPage(routes.login)` loads. Offer each with a button that calls `signInWithProvider(provider.name, { remember })` rather than a link to its `url`. The provider sends the user back to a callback page of your frontend, which passes the query on to Laravel with `request('GET', routes.ssoCallback(provider) + location.search)` and hands `answer.to` to `navigate`, apart from a link's answers, whose `redirect` is a page on Laravel. [Signing In](headless.md#signing-in) in Headless Frontends has the page.
+
 `useChallenge(purpose, factors, { navigate?, props? })` takes the purpose, `login` or `confirm`, where the Inertia one takes the page's props, and loads the props itself once mounted, so only in the browser. That's where they must be loaded: the challenge belongs to the browser that signed in. Pass `props` if you loaded them already. It returns what the Inertia hook does, with `form` a headless form, plus:
 
 | | |
@@ -693,6 +695,8 @@ export function ChallengePage() {
   )
 }
 ```
+
+On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, which sends the browser to the provider. It comes back through the same callback page, which gets `authenticated`.
 
 Once `props` is checked, `challenge` is typed `Challenge`, which is what factor components receive. Factor components written for the Inertia hooks work with these too when they only use `challenge.props`, `challenge.form`'s fields, `errors` and `processing`, `submit()`, `send()` and `verifyKey()`. Import the `Challenge` type from the headless entry point. The confirm page is the same with `useChallenge('confirm', ...)`.
 
