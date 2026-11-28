@@ -54,9 +54,12 @@ use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
 use Keyring\Models\SecurityEvent;
 use Keyring\Risk\Action;
+use Keyring\Risk\Assessment;
 use Keyring\Risk\Checkpoint;
+use Keyring\Risk\Finding;
 use Keyring\Risk\Risk;
 use Keyring\Risk\Signals\SessionFingerprintChanged;
+use Keyring\Risk\Signals\Signal;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -2229,7 +2232,76 @@ describe('requests from one browser that step up together', function () {
         fromBrowser($this->jar, 'GET', '/home', headers: ['User-Agent' => FIREFOX])->assertOk();
         expect(app(Sessions::class)->active($this->user)->sole()->id)->toBe($active->sole()->id);
     })->with('session drivers');
+
+    it('doesn\'t join a copy to the record signing out the others moved the session to', function (string $driver) {
+        // A signal of the app's own that fires on the same address and
+        // browser, as "arrived without its device cookie" would. The
+        // record signing out the others moves the session to keeps those,
+        // so it's no step-up the copy was sent alongside.
+        Keyring::risk()->signals([new class extends Signal
+        {
+            public function assess(Assessment $assessment): Finding
+            {
+                return new Finding('no_device_cookie', 95, 'The session arrived without its device cookie.');
+            }
+
+            public function checkpoints(): array
+            {
+                return [Checkpoint::Request];
+            }
+        }]);
+
+        copyStepsUpWhileTheOwnerSignsOutTheOthers();
+    })->with('session drivers');
+
+    it('doesn\'t join a copy whose long user agent ends differently to the record signing out the others moved the session to', function (string $driver) {
+        // Only the first 500 characters are kept, so the copy's user agent
+        // is stored as the owner's, though its whole one names Edge.
+        $owner = CHROME.' '.str_repeat('x', 500);
+        Keyring::risk()->signals([new SessionFingerprintChanged(score: 95)]);
+
+        copyStepsUpWhileTheOwnerSignsOutTheOthers($owner, substr($owner, 0, 500).' Edg/1');
+    })->with('session drivers');
 });
+
+/**
+ * The copy's request is stepped up while the owner signs out the other
+ * sessions, which moves the session to a new record with the address and
+ * browser it had. The copy isn't carried on to that record: its next request
+ * is signed out, and the owner's browser carries on.
+ */
+function copyStepsUpWhileTheOwnerSignsOutTheOthers(string $owner = CHROME, ?string $copy = null): void
+{
+    Route::middleware(['web', 'auth'])->get('/held', fn (Request $request) => ['record' => $request->session()->get(Sessions::KEY)]);
+
+    openLoginPage();
+    test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'POST', '/login', passwordForm(), headers: ['User-Agent' => $owner])->assertOk());
+    test()->stolen = test()->jar;
+    $jar = test()->jar;
+    $ran = false;
+
+    Keyring::risk()->respond(function (Risk $risk, Checkpoint $at) use ($jar, $owner, &$ran) {
+        if ($at !== Checkpoint::Request || $ran) {
+            return Action::allow();
+        }
+
+        $ran = true;
+        test()->meanwhile = meanwhile(fn () => fromBrowser($jar, 'DELETE', '/user/sessions', headers: ['User-Agent' => $owner])->assertOk());
+
+        return $risk->isElevated() ? Action::stepUp() : Action::allow();
+    });
+
+    $first = fromBrowser(test()->stolen, 'GET', '/held', headers: ['User-Agent' => $copy ?? $owner])->assertOk();
+    test()->jar = arrived(test()->jar, test()->meanwhile);
+    test()->stolen = arrived(test()->stolen, $first);
+    $rotated = app(Sessions::class)->active(test()->user)->sole();
+
+    expect($ran)->toBeTrue()
+        ->and($first->json('record'))->not->toBe($rotated->id);
+    fromBrowser(test()->stolen, 'GET', '/home', headers: ['User-Agent' => $copy ?? $owner])->assertUnauthorized();
+    fromBrowser(test()->jar, 'GET', '/home', headers: ['User-Agent' => $owner])->assertOk();
+    expect(app(Sessions::class)->active(test()->user)->sole()->id)->toBe($rotated->id);
+}
 
 /*
  * The user signs out while a request sent alongside gives the session a new

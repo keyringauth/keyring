@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Keyring\Risk\Signals;
 
+use Keyring\Devices\UserAgent;
 use Keyring\Facades\Keyring;
 use Keyring\Risk\Assessment;
 use Keyring\Risk\Checkpoint;
@@ -28,8 +29,12 @@ class SessionFingerprintChanged extends Signal
             return null;
         }
 
+        // Like with like: the session keeps its user agent trimmed, so the
+        // request's is trimmed the same way. Otherwise a long one whose end
+        // names another browser would count as a change while being stored
+        // as the same browser.
         $before = Keyring::describeDevice($session->userAgent);
-        $now = Keyring::describeDevice($assessment->request->userAgent());
+        $now = Keyring::describeDevice(UserAgent::from($assessment->request));
 
         return $before !== null && $before !== $now
             ? new Finding('session_fingerprint_changed', $this->score, "The session moved from {$before} to ".($now ?? 'an unknown browser').'.')

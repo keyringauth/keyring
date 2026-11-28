@@ -777,11 +777,14 @@ class Sessions
     /**
      * The record another request moved the session to as it stepped up
      * alongside this one, if it's still good and was stepped up to the
-     * same address and browser this request's new record would have had.
-     * A record a rotation moved to keeps the address and browser it had,
-     * the ones this request found changed, so it's never joined. Nor is one
-     * "remember me" carried on to, which leaves the record it moved on
-     * from open: two browsers held that one.
+     * same address and browser this request's new record would have had,
+     * and those differ from the record it moved on from. A record a
+     * rotation moved to (a password change, signing out the others) keeps
+     * the address and browser it had, so it's never joined, even when a
+     * signal stepped this request up on the same ones: a copy would
+     * otherwise carry on past the rotation. Nor is one "remember me"
+     * carried on to, which leaves the record it moved on from open: two
+     * browsers held that one.
      */
     protected function steppedUpAlongside(RegisteredSession $session, RegisteredSession $wanted): ?RegisteredSession
     {
@@ -792,6 +795,7 @@ class Sessions
             && $joined->isActive(now()->getTimestamp())
             && $joined->ip === $wanted->ip
             && $joined->userAgent === $wanted->userAgent
+            && ($joined->ip !== $moved->ip || $joined->userAgent !== $moved->userAgent)
             ? $joined
             : null;
     }
