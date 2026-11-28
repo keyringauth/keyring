@@ -10,7 +10,6 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
@@ -32,7 +31,6 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -150,19 +148,13 @@ function throughProvider(FakeIdentityProvider $idp, string $uri): string
 }
 
 /**
- * Keep sessions where this driver keeps them.
+ * Keep sessions where this driver keeps them. The database driver's table
+ * is made with the test migrations: made here, on MySQL it would commit the
+ * test's own transaction.
  */
 function useSessionDriver(string $driver): string
 {
     match ($driver) {
-        'database' => Schema::create('sessions', function (Blueprint $table) {
-            $table->string('id')->primary();
-            $table->foreignId('user_id')->nullable()->index();
-            $table->string('ip_address', 45)->nullable();
-            $table->text('user_agent')->nullable();
-            $table->longText('payload');
-            $table->integer('last_activity')->index();
-        }),
         'file' => File::ensureDirectoryExists(test()->files = sys_get_temp_dir().'/keyring-sessions-'.bin2hex(random_bytes(6))),
         // Kept in a cache store, under a prefix of the test's own.
         'redis' => config([
@@ -2497,18 +2489,11 @@ function useLimiterStore(string $store): void
 }
 
 /**
- * The table Laravel's database cache store keeps its keys in.
+ * The table Laravel's database cache store keeps its keys in, made with the
+ * test migrations.
  */
 function useCacheTable(): string
 {
-    if (! Schema::hasTable('cache')) {
-        Schema::create('cache', function (Blueprint $table) {
-            $table->string('key')->primary();
-            $table->mediumText('value');
-            $table->integer('expiration')->index();
-        });
-    }
-
     return 'cache';
 }
 
