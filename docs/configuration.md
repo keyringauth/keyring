@@ -375,7 +375,7 @@ The `levels` option sets the score thresholds. The `recent_change` option sets h
     'context_key' => 'trace_id',
     'refusals' => 20,
     'refusals_per' => '1h',
-    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
     'unlisted' => [],
 ],
 

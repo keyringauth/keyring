@@ -41,7 +41,7 @@ The security log is turned on by default. The `Features::securityLog()` feature 
     'context_key' => 'trace_id',
     'refusals' => 20,
     'refusals_per' => '1h',
-    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
     'unlisted' => [],
 ],
 ```
@@ -87,6 +87,7 @@ How long those lines are kept, and who can read them, is up to that channel. The
 | `session_ended` | info | Keyring signed a session out on its own. | `reason`: `revoked`, `expired`, `idle`, `other_user`, `reused`, `risk` or `not_allowed` |
 | `session_resumed` | info | ["Remember me"](devices-and-sessions.md#remember-me) signed a browser back in after its session had gone unused. Nothing was proved, which is why this isn't a `signed_in` entry. | |
 | `remember_me_reused` | warning | A ["remember me" cookie was used twice](devices-and-sessions.md#a-cookie-used-twice), and the session ended for both browsers. The entry's address and user agent come from the request that brought the used cookie. `device_id` is the device the ended session was on. | `device` |
+| `session_contested` | warning | Two requests holding the same session were seen giving it a new ID at once, and the [session ended for both](devices-and-sessions.md#a-contested-session). It may be a stolen copy of the session cookie, or a form sent twice to a route without the session lock. The entry's address and user agent come from the request that found it. `device_id` is the device the ended session was on. | `device` |
 | `email_change_requested` | info | | |
 | `email_changed` | notice | | |
 | `email_change_reverted` | warning | | |
@@ -254,7 +255,7 @@ After a successful sign in, Keyring flashes `keyring.alerts` to the session. Thi
 ]
 ```
 
-The types that become alerts are listed in `security_log.alerts`. By default, they are `second_factor_failed`, `device_reported`, `email_change_reverted`, `clone_suspected`, and `remember_me_reused`. Any [entry type](#entry-types) can be added to that list. A `second_factor_failed` alert is the classic sign that someone else knows the password, or, after a sign in with an identity provider, that someone else can sign in to the account linked there.
+The types that become alerts are listed in `security_log.alerts`. By default, they are `second_factor_failed`, `device_reported`, `email_change_reverted`, `clone_suspected`, `remember_me_reused`, and `session_contested`. Any [entry type](#entry-types) can be added to that list. A `second_factor_failed` alert is the classic sign that someone else knows the password, or, after a sign in with an identity provider, that someone else can sign in to the account linked there.
 
 To read the alerts yourself, call `Keyring\Activity\SecurityLog::pullAlerts` with the user. It returns the unseen alert entries, newest first, and marks them as seen, so each one comes back only once. Pass a time as `since:` to receive only the entries logged after that time.
 

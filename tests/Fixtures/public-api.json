@@ -130,7 +130,8 @@
                 "device_reported",
                 "email_change_reverted",
                 "clone_suspected",
-                "remember_me_reused"
+                "remember_me_reused",
+                "session_contested"
             ],
             "unlisted": []
         },
@@ -673,6 +674,11 @@
             "action",
             "checkpoint",
             "risk",
+            "user"
+        ],
+        "Keyring\\Events\\SessionContested": [
+            "handle",
+            "session",
             "user"
         ],
         "Keyring\\Events\\SessionEnded": [

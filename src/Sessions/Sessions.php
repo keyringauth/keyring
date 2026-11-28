@@ -22,6 +22,7 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Devices\UserAgent;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Events\SessionContested;
 use Keyring\Events\SessionsRevoked;
 use Keyring\Features;
 use Keyring\KeyringManager;
@@ -661,8 +662,8 @@ class Sessions
      * this request just did for "this session", such as keeping it through
      * a sign-out of the others or counting a proof for it, would carry over
      * to the other request's new session, which may be a stolen copy's.
-     * The record, wherever it is by now, is revoked instead, which signs
-     * out both. Keyring's routes that do this take the session lock, so
+     * The record, wherever it is by now, is ended instead, which signs out
+     * both (contested). Keyring's routes that do this take the session lock, so
      * two of them sent with one ID never overlap: only a route without the
      * lock gets that far. Requests on different IDs are told apart by the
      * record alone (reregister).
@@ -673,7 +674,21 @@ class Sessions
         $replaced->replace($request);
 
         if ($replaced->replacedElsewhere($request) && ($session = $this->current($request)) !== null && ($user = $this->keyring->guard()->user()) !== null) {
-            $this->revoke($user, $session);
+            $this->contested($user, $session);
+        }
+    }
+
+    /**
+     * End the session a record has become by now, as two requests holding
+     * it were seen giving it a new ID at once, and say so
+     * (SessionContested). Nothing says which of the two is the owner's, so
+     * neither carries on. Nothing is said when the session had already
+     * ended some other way: there was no contest left to settle.
+     */
+    protected function contested(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
+    {
+        if (($ended = $this->because(SessionEndReason::Contested, fn () => $this->endLatest($user, $session))) !== null) {
+            SessionContested::dispatch($user, $ended, $this->handle($ended));
         }
     }
 
@@ -688,7 +703,7 @@ class Sessions
      *
      * When the old record has moved on without this request, another
      * request holding it swapped it first, and the record it moved to is
-     * revoked too, signing out both.
+     * ended too, signing out both (contested).
      *
      * @param  array<string, mixed>  $changes
      */
@@ -710,7 +725,7 @@ class Sessions
         // is revoked, so neither carries on, as when a used "remember me"
         // cookie turns up again.
         if (! $this->holding($user, fn () => $this->registry->replace($session->id, $current, revoke: true))) {
-            $this->revoke($user, $session);
+            $this->contested($user, $session);
 
             return;
         }

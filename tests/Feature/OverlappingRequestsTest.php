@@ -33,8 +33,14 @@ use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Concerns\SkipsReplacedSessions;
+use Keyring\Contracts\SessionRegistry;
+use Keyring\Enums\SessionEndReason;
+use Keyring\Enums\Severity;
+use Keyring\Events\RegisteredSessionEnded;
+use Keyring\Events\SessionContested;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -46,6 +52,7 @@ use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\KeyringServiceProvider;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
+use Keyring\Models\SecurityEvent;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -2065,6 +2072,101 @@ describe('a stolen copy on a session ID of its own', function () {
         $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk());
 
         ownerChangesThePasswordOnceSignedInAgain();
+    })->with('session drivers');
+});
+
+/*
+ * When two requests holding one session are seen giving it a new ID at once,
+ * nothing says which is the owner's: the session ends for both, and that's
+ * said on its own (SessionContested, "contested"), not as a revocation from
+ * the sessions list, as it may be someone else at work.
+ */
+describe('a contested session', function () {
+    beforeEach(function () {
+        $this->contested = [];
+        $this->endReasons = [];
+        Event::listen(function (SessionContested $event) {
+            $this->contested[] = $event;
+        });
+        Event::listen(function (RegisteredSessionEnded $event) {
+            $this->endReasons[] = $event->reason;
+        });
+    });
+
+    it('says so when a change finds another request replaced its session ID first', function () {
+        // The cookie driver keeps what a replaced ID held in the browser,
+        // so the request sent with it is still signed in.
+        useSessionDriver('cookie');
+        Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)));
+        Route::middleware(['web', 'auth'])->post('/regenerate', function (Request $request) {
+            $request->session()->regenerate(true);
+
+            return 'regenerated';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(), headers: ['User-Agent' => CHROME])->assertOk());
+        $session = app(Sessions::class)->active($this->user)->sole();
+
+        fromBrowser($this->jar, 'POST', '/regenerate')->assertOk();
+        fromBrowser($this->jar, 'POST', '/rotate', headers: ['User-Agent' => FIREFOX])->assertOk();
+
+        $entry = SecurityEvent::query()->where('type', 'session_contested')->sole();
+
+        expect($this->contested)->toHaveCount(1)
+            ->and($this->contested[0]->user->is($this->user))->toBeTrue()
+            ->and($this->contested[0]->session->id)->toBe($session->id)
+            ->and($this->contested[0]->handle)->toBe(app(Sessions::class)->handle($session))
+            ->and($this->endReasons)->toBe([SessionEndReason::Contested])
+            ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
+            ->and($entry->severity)->toBe(Severity::Warning)
+            ->and($entry->device_id)->toBe($session->deviceId)
+            ->and($entry->meta)->toBe(['device' => 'Chrome on macOS'])
+            ->and($entry->user_agent)->toBe(FIREFOX);
+    });
+
+    it('says so when a change finds the record it was on moved on without it, and ends the record it moved to', function () {
+        // Moved on while the change ran, as a copy's request on a session
+        // ID of its own would.
+        Route::middleware(['web', 'auth'])->post('/moved-then-rotate', function (Request $request) {
+            $session = app(Sessions::class)->current($request);
+            app(SessionRegistry::class)->replace($session->id, test()->moved = $session->with(['id' => Str::random(40), 'origin' => $session->origin()]), revoke: true);
+            app(Sessions::class)->rotate($request);
+
+            return 'rotated';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/moved-then-rotate')->assertOk());
+        $moved = $this->moved;
+
+        expect($this->contested)->toHaveCount(1)
+            ->and($this->contested[0]->session->id)->toBe($moved->id)
+            ->and($this->endReasons)->toBe([SessionEndReason::Contested])
+            ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->count())->toBe(1);
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('session drivers');
+
+    it('says nothing when the session had already ended some other way', function () {
+        // A sign-out everywhere that landed while the change ran, say.
+        Route::middleware(['web', 'auth'])->post('/revoked-then-rotate', function (Request $request) {
+            app(SessionRegistry::class)->revoke(app(Sessions::class)->current($request)->id);
+            app(Sessions::class)->rotate($request);
+
+            return 'rotated';
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+
+        fromBrowser($this->jar, 'POST', '/revoked-then-rotate')->assertOk();
+
+        expect($this->contested)->toBe([])
+            ->and($this->endReasons)->toBe([SessionEndReason::Revoked])
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->exists())->toBeFalse();
     })->with('session drivers');
 });
 

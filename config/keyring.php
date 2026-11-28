@@ -518,7 +518,7 @@ return [
         'refusals_per' => '1h',
 
         // Shown once as "was this you?" at the next sign in (keyring.alerts).
-        'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+        'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
 
         // Left out of Keyring::activity(): entries about a user that aren't
         // something they did. Still theirs, so they go when the user does.

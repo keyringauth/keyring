@@ -18,6 +18,7 @@ use Keyring\Events\FactorChallenged;
 use Keyring\Events\FactorVerified;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\RememberMeReused;
+use Keyring\Events\SessionContested;
 use Keyring\Events\SessionResumed;
 use Keyring\Facades\Keyring;
 use Keyring\Login\Attempt;
@@ -210,6 +211,23 @@ it('queues a reused "remember me" cookie\'s ended session with its handle in pla
     expect($event->user->is($this->user))->toBeTrue()
         ->and($event->session)->toEqual($seen[0]->session->withoutIds())
         ->and($event->handle)->toBe($seen[0]->handle)
+        ->and($event->handle)->toBe(app(Sessions::class)->handle($record));
+});
+
+it('queues a contested session with its handle in place of its registry IDs', function () {
+    Event::listen(SessionContested::class, QueuedKeyringListener::class);
+    [, $cookies] = signInAndResume();
+    $record = app(SessionRegistry::class)->find($cookies['remembered_session']);
+
+    SessionContested::dispatch($this->user, $record);
+
+    $command = queuedCommand(SessionContested::class);
+    expectNoRegistryIds($command);
+
+    $event = queuedEvent(SessionContested::class);
+
+    expect($event->user->is($this->user))->toBeTrue()
+        ->and($event->session)->toEqual($record->withoutIds())
         ->and($event->handle)->toBe(app(Sessions::class)->handle($record));
 });
 

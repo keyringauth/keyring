@@ -92,8 +92,23 @@ The session keeps its [handle](docs/devices-and-sessions.md#listing-and-ending-s
 - Each rotation is one more registry write, and the old record is kept, revoked, until the session would have expired, like the ones "remember me" moves on from. `keyring:prune` removes them then.
 - No `RegisteredSessionEnded` goes out for the old record, as for any move to a new record.
 - A copy of the session from before that still has its data, such as one a request on the old ID saved again, is signed out with a `SessionEnded` for `revoked`, where it used to stay signed in on the server drivers. A copy of a `cookie` session already was.
-- A rotation that finds another request already moved its record on revokes the record it moved to, signing out both browsers. One whose session handler fails to destroy the old session revokes the new record too, so that browser is signed out at once rather than after a few seconds.
+- A rotation that finds another request already moved its record on revokes the record it moved to, signing out both browsers. That's announced as `contested` (below). One whose session handler fails to destroy the old session revokes the new record too, so that browser is signed out at once rather than after a few seconds.
 - A route of yours that calls `Sessions::signOutEverywhere($user, except: ...)` with the current record keeps that record for whoever holds it. Call `Sessions::signOutOthers()` instead, or `rotate()` after it, so only this browser carries on.
+
+### Contested Sessions
+
+When two requests holding the same session are seen giving it a new ID at once, the session is ended for both with the new `SessionEndReason::Contested` (`contested`), where it was `revoked`. A `match` of yours over `SessionEndReason` without a `default` arm needs a case for it. A `RegisteredSessionEnded` listener that treats `revoked` as "ended from the sessions list" no longer sees these. The new `SessionContested` event is dispatched for each, and logged as `session_contested`, a warning.
+
+`session_contested` is now one of the default `security_log.alerts`. If you published `config/keyring.php`, add it to yours to show it:
+
+```php
+'security_log' => [
+    // ...
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
+],
+```
+
+It isn't always someone else: a form sent twice to a route of yours that rotates the session without `->block()` can cause it too, so word the alert as a question. See [A Contested Session](docs/devices-and-sessions.md#a-contested-session).
 
 ### Pages Asked For With JSON or an XHR
 
