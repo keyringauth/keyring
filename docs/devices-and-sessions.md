@@ -483,7 +483,7 @@ Only sessions count. A record that was revoked, has expired, or that its session
 
 ### The Session Middleware
 
-`Keyring\Http\Middleware\AuthenticateSession` does the checking. Keyring adds it to the `web` middleware group for you. To add it yourself, set `sessions.middleware` to `false`, and then use the `keyring.session` alias.
+`Keyring\Http\Middleware\AuthenticateSession` does the checking. Keyring adds it to the `web` middleware group for you. To add it yourself, set `sessions.middleware` to `false`, and then use the `keyring.session` alias. Give it to Keyring's own routes too, `POST /logout` above all. Keyring's sign-out follows a session to the record it moved to, so a browser signed out while a rotation sent alongside ran is signed out of that record too. Without the middleware in front of it, an old copy of a `cookie` driver session, still holding a record a rotation moved on from, is never signed out on its way there, and can sign the owner out of the new record at any later time.
 
 The middleware only checks routes it runs on, and it needs Laravel's session to have started. A route that reads cookies and uses `auth` without `StartSession` lets a "remember me" cookie through with none of Keyring's checks. If signed-in sessions reach other groups, add `keyring.session` there too. Otherwise, revoked and timed-out sessions keep working on those routes until Laravel's own session lifetime runs out. The most common case is Sanctum's stateful `api` routes for a single-page app:
 
