@@ -54,10 +54,10 @@ When devices are on, Keyring sets its cookie at sign in, offers "don't ask again
 |---|---|---|---|---|
 | `GET` | `/user/sessions` | `keyring.sessions.index` | `auth:{guard}` | Lists the user's sessions as JSON. |
 | `DELETE` | `/user/sessions/{session}` | `keyring.sessions.destroy` | `auth:{guard}`, `changes_middleware` | Ends one session. |
-| `DELETE` | `/user/sessions` | `keyring.sessions.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring` limiter, session lock | Signs out every other session. |
+| `DELETE` | `/user/sessions` | `keyring.sessions.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring-sign-out` limiter, session lock | Signs out every other session. |
 | `GET` | `/user/devices` | `keyring.devices.index` | `auth:{guard}` | Lists the user's devices as JSON. |
 | `DELETE` | `/user/devices/{device}` | `keyring.devices.destroy` | `auth:{guard}`, `changes_middleware` | Signs one device out. |
-| `DELETE` | `/user/devices` | `keyring.devices.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring` limiter, session lock | Signs out every other session. |
+| `DELETE` | `/user/devices` | `keyring.devices.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring-sign-out` limiter, session lock | Signs out every other session. |
 | `GET` | `/devices/{device}/report` | `keyring.devices.report` | signed, `keyring-pages` limiter | The "this wasn't me" link: a page with a button. |
 | `POST` | `/devices/{device}/report` | `keyring.devices.report.store` | signature in the body, `keyring` limiter | Signs the device out. |
 

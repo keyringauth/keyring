@@ -192,6 +192,7 @@ it('boots before the cache store its rate limits are kept in is registered', fun
     Cache::extend('late', fn () => Cache::repository(new ArrayStore));
 
     expect(RateLimiter::limiter('keyring')(request())->maxAttempts)->toBe(6)
+        ->and(RateLimiter::limiter('keyring-sign-out')(request())->maxAttempts)->toBe(6)
         ->and(RateLimiter::limiter('keyring-pages')(request())->maxAttempts)->toBe(60)
         ->and(RateLimiter::limiter('keyring-login-options')(request())->maxAttempts)->toBe(60);
 });

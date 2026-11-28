@@ -314,8 +314,9 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * The limit on Keyring's form routes (registration, resets, enrollment),
-     * on the pages emailed links open, and on usernameless login options.
-     * Define your own "keyring", "keyring-pages" or "keyring-login-options"
+     * on signing out everywhere else, on the pages emailed links open, and
+     * on usernameless login options. Define your own "keyring",
+     * "keyring-sign-out", "keyring-pages" or "keyring-login-options"
      * limiter to change them. Each answers a refused
      * request with TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
@@ -329,6 +330,21 @@ class KeyringServiceProvider extends ServiceProvider
             $limiter->for('keyring', fn (Request $request) => Limit::perMinute(6)
                 ->by($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip())
                 ->response(new TooManyAttempts('keyring')));
+
+            // Signing out everywhere else, which leaves a revoked record
+            // behind for each session it ends. It's what the owner reaches
+            // for when someone else is signed in, so it doesn't draw on the
+            // six a minute another session of the user's can spend on the
+            // cheap routes: each session gets its own, kept across the new
+            // records it moves to.
+            $limiter->for('keyring-sign-out', function (Request $request) {
+                $session = $request->hasSession() ? $this->app->make(Sessions::class)->current($request) : null;
+                $user = $this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip();
+
+                return Limit::perMinute(6)
+                    ->by($session === null ? (string) $user : $user.'|'.$session->origin())
+                    ->response(new TooManyAttempts('keyring-sign-out'));
+            });
 
             // The pages emailed links open. They only show a button, and one
             // person can open several at once (both ends of an email change),

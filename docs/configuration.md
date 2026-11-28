@@ -429,7 +429,7 @@ Keyring keeps the per-minute counts and their locks in the cache store that Lara
 
 Each lockout lasts twice as long as the one before it, up to `longest_lock`. For a whole IP address, the limit is `longest_ip_lock`. Set `lock_after` to refuse an account as it would be at the cap, once it has been locked out of signing in that many times in a day. The account stays refused until its password is reset. See [Locking Until a Reset](security.md#locking-until-a-reset). An account can be sent `codes` codes for one factor every `codes_per` period. It can also receive `notices` security notices of one kind, or email change requests, every `notices_per` period. Registration also mails an address at that rate. See [Rate Limiting](security.md#rate-limiting).
 
-Keyring's form routes use a named rate limiter called `keyring`. These routes include registration, password resets, enrollment confirmation, email changes, verification emails, signing out everywhere else (`DELETE /user/sessions` and `DELETE /user/devices`), and the buttons on the pages that emailed links open. The limiter allows 6 requests a minute per user, or per IP address for guests. To change it, define your own `keyring` limiter in the `boot()` method of a service provider:
+Keyring's form routes use a named rate limiter called `keyring`. These routes include registration, password resets, enrollment confirmation, email changes, verification emails, and the buttons on the pages that emailed links open. The limiter allows 6 requests a minute per user, or per IP address for guests. To change it, define your own `keyring` limiter in the `boot()` method of a service provider:
 
 ```php
 use Illuminate\Cache\RateLimiting\Limit;
@@ -442,11 +442,13 @@ RateLimiter::for('keyring', fn (Request $request) => Limit::perMinute(10)
     ->response(new TooManyAttempts('keyring')));
 ```
 
+Signing out everywhere else (`DELETE /user/sessions` and `DELETE /user/devices`) uses its own limiter, `keyring-sign-out`, which allows 6 requests a minute for each session, per user. The count goes by the session's first [registry record](devices-and-sessions.md#the-session-registry), so it carries on across the new records the session moves to. It's kept apart from `keyring` because it's what the owner reaches for when someone else is signed in. Another session of the user's can't spend the six on the cheap form routes and keep the owner from signing it out. To change it, define the same limiter. `Sessions::current($request)?->origin()` gives the session's first record ID, which is what Keyring's own limiter keys on.
+
 `GET /login/{factor}/options` uses its own limiter, `keyring-login-options`, which allows 60 requests a minute per IP address. Login pages fetch the options on every load for passkey autofill. When the limit is hit, autofill stops offering passkeys until the next minute. To change it, define the same limiter.
 
-The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use a third limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
+The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use another limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
 
-`TooManyAttempts` is the response that Keyring's own three limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
+`TooManyAttempts` is the response that Keyring's own four limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
 
 ## Messages and Translations
 

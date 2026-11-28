@@ -1432,16 +1432,45 @@ describe('a failure around the sign-out that comes with a new sign-in method', f
     });
 });
 
-it('limits signing out everywhere else with the keyring limiter, as each leaves a revoked record behind', function (string $route) {
+it('limits signing out everywhere else with its own limiter, as each leaves a revoked record behind', function (string $route) {
     Event::fake([SessionsRevoked::class]);
     login();
 
+    // The six a minute the form routes share are spent, as another session
+    // of the user's could spend them, and this doesn't draw on those.
+    foreach (range(1, 6) as $ignored) {
+        $this->postJson(route('verification.send'));
+    }
+
+    $this->postJson(route('verification.send'))->assertTooManyRequests();
+
+    // Each moves this session to a new record, and the count goes with it.
     foreach (range(1, 6) as $ignored) {
         $this->deleteJson(route($route))->assertOk();
     }
 
     $this->deleteJson(route($route))->assertTooManyRequests();
     Event::assertDispatchedTimes(SessionsRevoked::class, 6);
+    expect(SecurityEvent::query()->where('type', 'rate_limited')->pluck('meta')->map(fn (array $meta) => [$meta['limiter'], $meta['route']])->all())
+        ->toBe([['keyring', 'verification.send'], ['keyring-sign-out', $route]]);
+})->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
+
+it('counts signing out everywhere else for each session, so a copy signed in elsewhere can\'t use up the owner\'s', function (string $route) {
+    login();
+
+    // Someone else signed in as the user spends their session's six.
+    foreach (range(1, 6) as $ignored) {
+        $this->deleteJson(route($route))->assertOk();
+    }
+
+    $this->deleteJson(route($route))->assertTooManyRequests();
+
+    // The owner, signed in on a session of their own.
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    $this->deleteJson(route($route))->assertOk();
 })->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
 
 describe('signing out other sessions without the devices feature', function () {
