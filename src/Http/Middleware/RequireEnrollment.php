@@ -83,9 +83,10 @@ class RequireEnrollment
     }
 
     /**
-     * The route names in keyring.enrollment_except. Anything but a list of
-     * them, from an old published config say, means no routes rather than
-     * an error on every signed-in request.
+     * The route names in keyring.enrollment_except. An entry that isn't one is
+     * skipped, and anything but an array, from a config cached before the
+     * option existed say, means no routes, rather than an error on every
+     * signed-in request.
      *
      * @return list<string>
      */
@@ -93,8 +94,8 @@ class RequireEnrollment
     {
         $routes = config('keyring.enrollment_except');
 
-        return is_array($routes) && array_is_list($routes) && array_all($routes, fn (mixed $route) => is_string($route) && $route !== '')
-            ? $routes
+        return is_array($routes)
+            ? array_values(array_filter($routes, fn (mixed $route) => is_string($route) && $route !== ''))
             : [];
     }
 }

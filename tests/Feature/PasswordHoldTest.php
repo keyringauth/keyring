@@ -216,6 +216,21 @@ it('holds a user on every route when the excepted routes aren\'t a list', functi
     'a string' => ['api.me'],
 ]);
 
+it('lets a held user reach the excepted routes however the list is keyed', function (array $except) {
+    Route::middleware(['web', 'auth'])->get('/api/me', fn () => ['id' => auth()->id()])->name('api.me');
+    Route::middleware(['web', 'auth'])->get('/billing', fn () => 'billing')->name('billing');
+    config(['keyring.password_change_except' => $except]);
+    signInWithPassword();
+    Keyring::requirePasswordChange($this->user);
+
+    $this->getJson('/api/me')->assertOk()->assertJson(['id' => $this->user->id]);
+    $this->getJson('/billing')->assertForbidden()->assertJson(['status' => 'change-password']);
+})->with([
+    'gaps in the keys' => [array_filter([null, 'api.me'])],
+    'keyed' => [['me' => 'api.me']],
+    'entries that aren\'t route names' => [[null, '', 42, ['billing'], 'api.me', false]],
+]);
+
 // A new hash of the same password is a different string, so the hash
 // changing says nothing about the password.
 it('keeps the hold when the password they were held for is saved again as the new one', function () {
