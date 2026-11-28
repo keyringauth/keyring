@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
@@ -29,6 +30,7 @@ use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
 use Keyring\Models\Authenticator;
+use Keyring\Models\PasswordHold;
 use Keyring\Models\PendingChange;
 use Keyring\Risk\Action;
 use Keyring\Risk\Assessment;
@@ -233,6 +235,65 @@ describe('a password change that fails after saving', function () {
         expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
             ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull()
             ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->not->toBeNull();
+    });
+
+    it('still clears what the old password started when something run after the commit throws', function () {
+        // A reset link and an email change begun before the change, and a
+        // hold waiting for a new password.
+        $token = PasswordBroker::broker()->createToken($this->user);
+        $change = tap(new PendingChange([
+            'attribute' => 'email',
+            'value' => 'new@example.com',
+            'previous_value' => 'taylor@example.com',
+            'confirm_token' => PendingChange::hashToken('confirm'),
+            'revert_token' => PendingChange::hashToken('revert'),
+            'expires_at' => now()->addDay(),
+        ]), fn (PendingChange $change) => $change->authenticatable()->associate($this->user)->save());
+        PasswordHold::query()->forceCreate(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->getKey()]);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+            ->and($change->fresh()->cancelled_at)->not->toBeNull()
+            ->and(PasswordHold::query()->exists())->toBeFalse()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
+    });
+
+    it('still clears the rest, and throws the change\'s own failure, when one of them fails too', function () {
+        $token = PasswordBroker::broker()->createToken($this->user);
+        app()->bind(EmailChanges::class, EmailChangesThatFailToCancel::class);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        Exceptions::fake();
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The email changes could not be cancelled.');
+        expect(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
+    });
+
+    it('keeps a hold and every session when the same password is saved again and something run after the commit throws', function () {
+        $this->user->forceFill(['password' => Hash::make('a much longer passphrase 1')])->saveQuietly();
+        Auth::forgetGuards();
+        $token = PasswordBroker::broker()->createToken($this->user);
+        PasswordHold::query()->forceCreate(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->getKey()]);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', [
+            'current_password' => 'a much longer passphrase 1',
+            'password' => 'a much longer passphrase 1',
+            'password_confirmation' => 'a much longer passphrase 1',
+        ]))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(PasswordHold::query()->exists())->toBeTrue()
+            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull();
     });
 
     it('leaves every session as it was when the action returns without saving', function () {

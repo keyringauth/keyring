@@ -74,8 +74,10 @@ class PasswordChanges
      * reset does.
      *
      * Once the action has saved, the other sessions are signed out even if
-     * something after it throws, such as cancelling the email changes or
-     * clearing the account's limits: the failure is thrown after them, and
+     * something after it throws, such as something set to run after the
+     * commit, cancelling the email changes or clearing the account's limits,
+     * and pending email changes, reset links, a hold and trusted devices
+     * still go, each tried on its own: the failure is thrown after them, and
      * a sign-out that fails as well, as one inside a PostgreSQL transaction
      * the failure aborted would, is reported rather than thrown in its
      * place. $then runs after the sign-out, the same way, and only once the
@@ -155,10 +157,14 @@ class PasswordChanges
             $this->throttle->clearAccount($user);
         } catch (Throwable $e) {
             // Whatever failed after the save, whoever knew the old password
-            // doesn't stay signed in with it. Not when nothing was saved, or
-            // the same password was saved again, which changed nothing. The
-            // failure is the one thrown.
-            if ($changed ?? ($wrote && $this->savedOver($user, $checked))) {
+            // doesn't keep what they started with it: the email change and
+            // reset links it could have begun, the devices it trusted, and
+            // the sessions it signed in. A hold waiting for a new password is
+            // let go. Each is tried even when one before it fails. Not when
+            // nothing was saved, or the same password was saved again, which
+            // changed nothing. The failure is the one thrown.
+            if ($changed ?? ($wrote && $this->savedOver($user, $checked, $current))) {
+                $this->changedAfterFailure($user);
                 rescue($changedOver);
             }
 
@@ -214,12 +220,32 @@ class PasswordChanges
     /**
      * Whether the stored password is no longer the one the change started
      * from, for a change that failed part way after its write: an action
-     * that returned without saving a new one left it as it was. One that
-     * can't be read counts as saved, so the other sessions go.
+     * that returned without saving a new one left it as it was, and one
+     * that saved $current again changed nothing. One that can't be read
+     * counts as saved, so the other sessions go.
      */
-    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked): bool
+    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked, #[\SensitiveParameter] ?string $current): bool
     {
-        return rescue(fn () => ! hash_equals($checked, (string) $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword()), true);
+        return rescue(function () use ($user, $checked, $current) {
+            $stored = (string) $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword();
+
+            return ! hash_equals($checked, $stored) && ! $this->matches($current, $stored);
+        }, true);
+    }
+
+    /**
+     * What a change does once the password is saved, for one that failed
+     * before it got there, such as something set to run after the commit
+     * throwing: save() and change() stopped short of it. Done again for one
+     * that got part of the way, which changes nothing. Each is tried on its
+     * own, and a failure is reported, not thrown in place of the change's.
+     */
+    protected function changedAfterFailure(Authenticatable&Model $user): void
+    {
+        rescue(fn () => $this->emailChanges->cancel($user));
+        rescue(fn () => $this->resetTokens->forget($user));
+        rescue(fn () => $this->holds->lift($user));
+        rescue(fn () => $this->sessions->distrustDevices($user));
     }
 
     /**
