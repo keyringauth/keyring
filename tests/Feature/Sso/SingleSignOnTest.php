@@ -967,15 +967,18 @@ describe('linking from a session', function () {
         Event::assertNotDispatched(AuthenticatorAdded::class);
     });
 
-    it('still counts the link as proved, under a new session ID, when a listener fails once it\'s saved', function () {
+    it('still counts the link as proved, on a new session record, when a listener fails once it\'s saved', function () {
         Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
         $callback = $this->idp->approve(beginLink());
-        $before = session()->getId();
+        $record = session(Sessions::KEY);
 
         $this->get($callback)->assertServerError();
 
+        // The session ID changes on every request here, so the registry
+        // says whether the session rotated: its record moved on.
         $link = $this->user->keyring->refresh()->of('sso')->sole();
-        expect(session()->getId())->not->toBe($before)
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
             ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
     });
 
