@@ -656,7 +656,7 @@ describe('each way Keyring replaces a session', function () {
         $key = new VirtualAuthenticator;
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
-        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
         $this->jar = arrived($this->jar, $options);
         $before = $this->jar[sessionCookie()];
 
@@ -793,7 +793,7 @@ describe('where the session starts', function () {
 
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
-        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
         $this->jar = arrived($this->jar, $options);
         $before = $this->jar;
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk());
@@ -887,7 +887,7 @@ describe('a request sent with a replaced ID later on', function () {
         $key = new VirtualAuthenticator;
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
-        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+        $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
         $this->jar = arrived($this->jar, $options);
         $before = $this->jar;
 
@@ -1126,12 +1126,13 @@ it('still signs out a stolen copy of a cookie session that a request sent alongs
     Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['credential_id' => $row['credential_id'], 'public_key' => $row['credential']]);
     $key = new VirtualAuthenticator;
 
-    // Signed in with a passkey, so adding a second asks nothing more.
+    // Signed in with a passkey that is too new to count as a second factor,
+    // so adding another asks for the password.
     openLoginPage();
     $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk();
     $this->jar = arrived($this->jar, $options);
     $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login/passkey', ['credential' => $first->assert($options->json('options'))])->assertOk());
-    $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey')->assertOk();
+    $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
     $this->jar = arrived($this->jar, $options);
     $stolen = $this->jar;
 
