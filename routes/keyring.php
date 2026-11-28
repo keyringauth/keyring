@@ -109,13 +109,13 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
         }
 
         // Sessions are kept whatever the features, so ending them is always there.
-        Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->block()->name('keyring.sessions.destroy-others');
+        Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->middleware('throttle:keyring')->block()->name('keyring.sessions.destroy-others');
         // Only something shaped like a handle gets as far as being looked for
         // or logged. A registry ID isn't.
         Route::delete('/user/sessions/{session}', [SessionController::class, 'destroy'])->where('session', '[0-9a-f]{64}')->name('keyring.sessions.destroy');
 
         if (Features::enabled(Features::devices())) {
-            Route::delete('/user/devices', [DeviceController::class, 'destroyOthers'])->block()->name('keyring.devices.destroy-others');
+            Route::delete('/user/devices', [DeviceController::class, 'destroyOthers'])->middleware('throttle:keyring')->block()->name('keyring.devices.destroy-others');
             Route::delete('/user/devices/{device}', [DeviceController::class, 'destroy'])->name('keyring.devices.destroy');
         }
 

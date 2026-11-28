@@ -429,7 +429,7 @@ Keyring keeps the per-minute counts and their locks in the cache store that Lara
 
 Each lockout lasts twice as long as the one before it, up to `longest_lock`. For a whole IP address, the limit is `longest_ip_lock`. Set `lock_after` to refuse an account as it would be at the cap, once it has been locked out of signing in that many times in a day. The account stays refused until its password is reset. See [Locking Until a Reset](security.md#locking-until-a-reset). An account can be sent `codes` codes for one factor every `codes_per` period. It can also receive `notices` security notices of one kind, or email change requests, every `notices_per` period. Registration also mails an address at that rate. See [Rate Limiting](security.md#rate-limiting).
 
-Keyring's form routes use a named rate limiter called `keyring`. These routes include registration, password resets, enrollment confirmation, email changes, verification emails, and the buttons on the pages that emailed links open. The limiter allows 6 requests a minute per user, or per IP address for guests. To change it, define your own `keyring` limiter in the `boot()` method of a service provider:
+Keyring's form routes use a named rate limiter called `keyring`. These routes include registration, password resets, enrollment confirmation, email changes, verification emails, signing out everywhere else (`DELETE /user/sessions` and `DELETE /user/devices`), and the buttons on the pages that emailed links open. The limiter allows 6 requests a minute per user, or per IP address for guests. To change it, define your own `keyring` limiter in the `boot()` method of a service provider:
 
 ```php
 use Illuminate\Cache\RateLimiting\Limit;
