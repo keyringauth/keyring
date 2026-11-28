@@ -80,6 +80,7 @@ class KeyringServiceProvider extends ServiceProvider
         Responses\RegisterResponse::class => DefaultResponses\RegisterResponse::class,
         Responses\StatusResponse::class => DefaultResponses\StatusResponse::class,
         Responses\SignedOutResponse::class => DefaultResponses\SignedOutResponse::class,
+        Responses\SignInToVerifyResponse::class => DefaultResponses\SignInToVerifyResponse::class,
         Responses\ConfirmationRequiredResponse::class => DefaultResponses\ConfirmationRequiredResponse::class,
         Responses\EnrollmentRequiredResponse::class => DefaultResponses\EnrollmentRequiredResponse::class,
         Responses\PasswordChangeRequiredResponse::class => DefaultResponses\PasswordChangeRequiredResponse::class,

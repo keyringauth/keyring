@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Timebox;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
+use Keyring\Contracts\Responses\SignInToVerifyResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Exceptions\EmailVerificationRequired;
@@ -583,6 +584,26 @@ describe('hiding who has an account', function () {
         $this->get($link);
 
         $this->inertia()->get('/login')->assertJsonPath('props.status', __('keyring::status.sign-in-to-verify'));
+    });
+
+    it('answers with the app\'s own response when the link is opened signed out', function () {
+        Keyring::respondWith(SignInToVerifyResponse::class, fn () => new class implements SignInToVerifyResponse
+        {
+            public function toResponse($request)
+            {
+                return response('sign in first', 418);
+            }
+        });
+        $this->post('/register', registrationForm());
+        $link = verificationLinkSentTo(User::sole());
+
+        $this->flushSession();
+        $this->get($link)->assertStatus(418)->assertSee('sign in first');
+        $this->getJson($link)->assertStatus(418);
+
+        // The link is still remembered, so signing in verifies the address.
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'correct horse battery staple'])->assertRedirect('/dashboard');
+        expect(User::sole()->hasVerifiedEmail())->toBeTrue();
     });
 
     it('does not verify an address for whoever holds the link but not the password', function () {

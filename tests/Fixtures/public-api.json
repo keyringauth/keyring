@@ -469,6 +469,9 @@
         "Keyring\\Contracts\\Responses\\RegisterResponse": [
             "toResponse($request)"
         ],
+        "Keyring\\Contracts\\Responses\\SignInToVerifyResponse": [
+            "toResponse($request)"
+        ],
         "Keyring\\Contracts\\Responses\\SignedOutResponse": [
             "toResponse($request)"
         ],
