@@ -243,6 +243,21 @@ class ReplacedSessions
     }
 
     /**
+     * Whether another request replaced the ID this one was sent with before
+     * this one could: this request started on a session that has moved on
+     * without it. Asked after replace(). A store that's down says nothing
+     * either way, so it's false then, as for a request that sent no ID.
+     */
+    public function replacedElsewhere(Request $request): bool
+    {
+        $id = $this->sentId($request) ?? $this->sentId(app('request'));
+
+        return $id !== null
+            && ($this->replacedFirst($request, $id) ?? $this->replacedFirst(app('request'), $id)) === false
+            && $this->find($id) !== null;
+    }
+
+    /**
      * Whether this request was the first to remember the ID, or null if it
      * hasn't remembered it at all.
      */

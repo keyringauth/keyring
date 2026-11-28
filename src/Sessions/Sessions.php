@@ -607,7 +607,7 @@ class Sessions
         // Before the record is swapped, which signs out a copy of a cookie
         // session sent alongside, and before the old session is destroyed
         // (ReplacedSessions).
-        app(ReplacedSessions::class)->replace($request);
+        $this->replacing($request);
 
         // A new ID whatever happens to the registry, so the ID remembered
         // as replaced always is. A failed swap is thrown on, after revoking
@@ -628,6 +628,30 @@ class Sessions
             throw $e;
         } finally {
             $request->session()->regenerate(true);
+        }
+    }
+
+    /**
+     * Remember the ID the browser sent as replaced (ReplacedSessions), as a
+     * step-up, a password change, "sign out everywhere else" or a new
+     * sign-in method is about to give the session a new one. When another request sent with the same
+     * ID replaced it first, this one started on a session that has moved on
+     * without it, and the two may still name one registry record: what this
+     * request just did for "this session", such as keeping it through a
+     * sign-out of the others or counting a proof for it, would carry over
+     * to the other request's new session, which may be a stolen copy's.
+     * The record, wherever it is by now, is revoked instead, which signs
+     * out both. Keyring's routes that do this take the session lock, so
+     * two of them sent with one ID never overlap: only a route without the
+     * lock gets that far.
+     */
+    public function replacing(Request $request): void
+    {
+        $replaced = app(ReplacedSessions::class);
+        $replaced->replace($request);
+
+        if ($replaced->replacedElsewhere($request) && ($session = $this->current($request)) !== null && ($user = $this->keyring->guard()->user()) !== null) {
+            $this->revoke($user, $session);
         }
     }
 

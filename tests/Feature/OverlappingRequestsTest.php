@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Redis;
 use Illuminate\Support\Facades\Route;
@@ -44,6 +45,7 @@ use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\KeyringServiceProvider;
 use Keyring\Models\Authenticator;
+use Keyring\Models\PendingChange;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -282,21 +284,33 @@ function meanwhile(Closure $request): TestResponse
 /**
  * Have a route run another request once it's done, before its session is
  * saved: the two at once, as they would be without the session lock. Only
- * the next request to the route does.
+ * the next request to the route does. Before it runs, once its session has
+ * started and the route's middleware let it through, the other request
+ * starts and finishes in between.
  */
-function whileRunning(string $name, Closure $other): void
+function whileRunning(string $name, Closure $other, bool $before = false): void
 {
     Route::getRoutes()->refreshNameLookups();
     $route = Route::getRoutes()->getByName($name)->block(null, null);
     $route->computedMiddleware = null;
     $ran = false;
-    $route->action['middleware'] = [...array_filter((array) ($route->action['middleware'] ?? []), fn (mixed $middleware) => ! $middleware instanceof Closure), function ($request, $next) use ($other, &$ran) {
+    $route->action['middleware'] = [...array_filter((array) ($route->action['middleware'] ?? []), fn (mixed $middleware) => ! $middleware instanceof Closure), function ($request, $next) use ($other, $before, &$ran) {
+        // Once: the requests after it are the browser's next ones.
+        $once = function () use ($other, &$ran) {
+            if (! $ran) {
+                $ran = true;
+                test()->meanwhile = meanwhile($other);
+            }
+        };
+
+        if ($before) {
+            $once();
+        }
+
         $response = $next($request);
 
-        // Once: the requests after it are the browser's next ones.
-        if (! $ran) {
-            $ran = true;
-            test()->meanwhile = meanwhile($other);
+        if (! $before) {
+            $once();
         }
 
         return $response;
@@ -1058,6 +1072,23 @@ describe('while the store is down', function () {
         $this->travel(61)->seconds();
         fromBrowser($this->jar, 'GET', '/login')->assertOk();
         Exceptions::assertReportedCount(2);
+    })->with('session drivers');
+
+    it('keeps the session through a password change while the store is down, as it can\'t tell another request replaced it first', function () {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        app()->singleton(ReplacedSessions::class, fn () => new class(app('cache')) extends ReplacedSessions
+        {
+            protected function store(): Repository
+            {
+                throw new RuntimeException('The cache is down.');
+            }
+        });
+        Exceptions::fake();
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk());
+
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
 });
 
@@ -1853,6 +1884,193 @@ describe('replacements that go wrong, or come in an unusual shape', function () 
         expect(Cache::store('limiter')->get('keyring:replaced-session:'.hash('sha256', $signedIn))['nonce'])->toBe('theirs');
     })->with(['changing the ID' => true, 'keeping it' => false]);
 });
+
+/*
+ * Someone holds a stolen copy of the session cookie, and sends a request that
+ * gives the session a new ID while the owner's change on the same session is
+ * on its way. On the drivers that keep the session on the server, a new ID
+ * keeps the session's registry record, so the copy's new session and the
+ * owner's both name it. Whichever order the two run in, no copy from before
+ * the change stays signed in: the change is refused, as the session moved on
+ * without it, or the copy is signed out with the rest.
+ *
+ * Keyring's routes for both take the session lock, so they run one after the
+ * other ("first"). Without it ("together", as a route of the app's own that
+ * doesn't take the lock would), the change finds it lost the race and
+ * revokes the record the two share.
+ */
+describe('a stolen copy of the session, and a change sent with it', function () {
+    it('refuses a password change that waited for the copy to sign out the others', function (string $driver) {
+        signedInWithCopy();
+        $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk());
+
+        fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertStatus($driver === 'cookie' ? 401 : 419)->assertCookieMissing(sessionCookie());
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue();
+    })->with('session drivers');
+
+    it('signs out the copy when it waited for the password change', function () {
+        signedInWithCopy();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk());
+
+        expect(fromBrowser($this->stolen, 'DELETE', '/user/sessions')->status())->toBeIn([401, 419]);
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('signs out the copy, and this browser with it, when the copy signs out the others while the password change runs', function () {
+        signedInWithCopy();
+        whileRunning('user-password.update', fn () => fromBrowser(test()->stolen, 'DELETE', '/user/sessions')->assertOk(), before: true);
+
+        $changed = fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk()->assertCookieMissing(sessionCookie());
+        $this->stolen = arrived($this->stolen, $this->meanwhile);
+        $this->jar = arrived($this->jar, $changed);
+
+        expect(Hash::check('a long passphrase, with symbols!', $this->user->fresh()->password))->toBeTrue();
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('server session drivers');
+
+    it('refuses the password change when the copy of a cookie session signs out the others while it runs', function () {
+        useSessionDriver('cookie');
+        signedInWithCopy();
+        whileRunning('user-password.update', fn () => fromBrowser(test()->stolen, 'DELETE', '/user/sessions')->assertOk(), before: true);
+
+        fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertUnauthorized();
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue();
+    });
+
+    it('keeps the address when the copy signed out the others first, which cancels the change', function () {
+        signedInWithCopy();
+        $change = readyEmailChange($this->user);
+
+        $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk());
+        fromBrowser($this->jar, 'POST', "/email-changes/{$change->id}/confirm", ['token' => 'confirm'], json: false);
+
+        expect($this->user->fresh()->email)->toBe('taylor@example.com')
+            ->and($change->fresh()->cancelled_at)->not->toBeNull();
+    })->with('server session drivers');
+
+    it('signs out the copy when it waited for the email change', function () {
+        signedInWithCopy();
+        $change = readyEmailChange($this->user);
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', "/email-changes/{$change->id}/confirm", ['token' => 'confirm'])->assertOk()->assertJsonPath('status', 'email-changed'));
+
+        expect(fromBrowser($this->stolen, 'DELETE', '/user/sessions')->status())->toBeIn([401, 419]);
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+        expect($this->user->fresh()->email)->toBe('new@example.com');
+    })->with('server session drivers');
+
+    it('signs out the copy when it signs out the others while the email change runs', function () {
+        signedInWithCopy();
+        $change = readyEmailChange($this->user);
+        whileRunning('keyring.sessions.destroy-others', fn () => fromBrowser(test()->jar, 'POST', "/email-changes/{$change->id}/confirm", ['token' => 'confirm'])->assertOk()->assertJsonPath('status', 'email-changed'), before: true);
+
+        $others = fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk()->assertCookieMissing(sessionCookie());
+        $this->jar = arrived($this->jar, $this->meanwhile);
+        $this->stolen = arrived($this->stolen, $others);
+
+        expect($this->user->fresh()->email)->toBe('new@example.com');
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+    })->with('server session drivers');
+
+    it('refuses to add a passkey that waited for the copy to step up', function () {
+        signedInWithCopy();
+        $credential = stepUpAndPasskeyUnderWay();
+
+        $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'POST', '/confirm/password', ['password' => 'password'])->assertOk());
+
+        expect(fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $credential, 'sign_out_others' => true])->status())->toBeIn([401, 419])
+            ->and($this->user->authenticators()->where('factor', 'passkey')->exists())->toBeFalse();
+    })->with('server session drivers');
+
+    it('signs out the copy when its step-up waited for a new passkey', function () {
+        signedInWithCopy();
+        $credential = stepUpAndPasskeyUnderWay();
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $credential, 'sign_out_others' => true])->assertOk());
+
+        expect(fromBrowser($this->stolen, 'POST', '/confirm/password', ['password' => 'password'])->status())->toBeIn([401, 419]);
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('server session drivers');
+
+    it('signs out the copy when it steps up while a new passkey is added', function (string $driver, bool $signOutOthers) {
+        signedInWithCopy();
+        $credential = stepUpAndPasskeyUnderWay();
+        whileRunning('keyring.authenticators.confirm', fn () => fromBrowser(test()->stolen, 'POST', '/confirm/password', ['password' => 'password'])->assertOk(), before: true);
+
+        $added = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $credential, 'sign_out_others' => $signOutOthers])->assertOk()->assertCookieMissing(sessionCookie());
+        $this->stolen = arrived($this->stolen, $this->meanwhile);
+        $this->jar = arrived($this->jar, $added);
+
+        // Its step-up counted for the record the two shared, which adding
+        // the passkey would otherwise have kept.
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('server session drivers')->with(['signing out the others' => true, 'keeping them' => false]);
+});
+
+/**
+ * The browser signs in, and someone takes a copy of its cookies.
+ */
+function signedInWithCopy(): void
+{
+    openLoginPage();
+    test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'POST', '/login', passwordForm())->assertOk());
+    test()->stolen = test()->jar;
+}
+
+/**
+ * A new password the rules take, with the current one.
+ *
+ * @return array<string, string>
+ */
+function newPassword(): array
+{
+    return ['current_password' => 'password', 'password' => 'a long passphrase, with symbols!', 'password_confirmation' => 'a long passphrase, with symbols!'];
+}
+
+/**
+ * A change of address confirmed from the new one, waiting only for the
+ * "confirm" token to be posted from a browser.
+ */
+function readyEmailChange(User $user): PendingChange
+{
+    $change = new PendingChange([
+        'attribute' => 'email',
+        'value' => 'new@example.com',
+        'previous_value' => 'taylor@example.com',
+        'confirm_token' => PendingChange::hashToken('confirm'),
+        'revert_token' => PendingChange::hashToken('revert'),
+        'expires_at' => now()->addDay(),
+    ]);
+
+    return tap($change, fn (PendingChange $change) => $change->authenticatable()->associate($user)->save());
+}
+
+/**
+ * The browser signed in with a password has begun adding a passkey, and a
+ * couple of minutes on, a page of the app's that wants a password proved in
+ * the last minute has asked it to step up. The passkey's answer to send,
+ * once the copy of its cookies has been taken.
+ *
+ * @return array<string, mixed>
+ */
+function stepUpAndPasskeyUnderWay(): array
+{
+    Route::middleware(['web', 'auth', 'keyring.fresh:1m'])->get('/moments', fn () => 'moments');
+    $options = fromBrowser(test()->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
+    test()->jar = arrived(test()->jar, $options);
+    test()->travel(2)->minutes();
+    test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'GET', '/moments')->assertStatus(423));
+    test()->stolen = test()->jar;
+
+    return new VirtualAuthenticator()->register($options->json('enrollment.options'));
+}
 
 /**
  * Keep the replaced IDs in a store of this kind.
