@@ -1432,6 +1432,18 @@ describe('a failure around the sign-out that comes with a new sign-in method', f
     });
 });
 
+it('limits signing out everywhere else with the keyring limiter, as each leaves a revoked record behind', function (string $route) {
+    Event::fake([SessionsRevoked::class]);
+    login();
+
+    foreach (range(1, 6) as $ignored) {
+        $this->deleteJson(route($route))->assertOk();
+    }
+
+    $this->deleteJson(route($route))->assertTooManyRequests();
+    Event::assertDispatchedTimes(SessionsRevoked::class, 6);
+})->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
+
 describe('signing out other sessions without the devices feature', function () {
     beforeEach(function () {
         withFeatures(array_values(array_diff(Features::all(), [Features::devices()])));
