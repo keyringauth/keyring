@@ -328,6 +328,8 @@ Serve the whole app over HTTPS. Redirect plain HTTP to HTTPS, and send `Strict-T
 
 Set `APP_URL` to your `https://` address. Keyring takes that as a sign that the app is served over HTTPS. `APP_URL` is where emailed links start, and it's the origin that passkeys are bound to. It also decides whether [Keyring's cookies](devices-and-sessions.md#keyrings-cookies) are `Secure` and prefixed.
 
+An unset `APP_URL` defaults to `http://localhost`, and that origin is then trusted as one of the app's own (see [Where They Go Next](sign-in-flow.md#where-they-go-next)), so set it in production.
+
 Without HTTPS, passwords, codes and session cookies cross the network in the clear. Browsers also refuse passkeys and security keys altogether, except on `localhost`.
 
 > [!NOTE]
