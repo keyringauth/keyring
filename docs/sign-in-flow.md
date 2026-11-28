@@ -13,6 +13,7 @@
     - [Verifying](#verifying)
     - [Sending Codes](#sending-codes)
 - [Finishing the Login](#finishing-the-login)
+    - [Where They Go Next](#where-they-go-next)
 - [Registration](#registration)
     - [Without Revealing Who Has an Account](#without-revealing-who-has-an-account)
     - [Saying When an Address Is Taken](#saying-when-an-address-is-taken)
@@ -276,6 +277,10 @@ When the requirement is met, Keyring:
 7. dispatches `NewDeviceSignedIn` if the device is new,
 8. redirects to the intended URL, or `home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
 
+### Where They Go Next
+
+The intended URL is Laravel's `url.intended`: the page a guest was stopped on, or, for a request that isn't a plain page visit (a form post, a JSON call, a `HEAD`), its `Referer`. Laravel keeps that `Referer` whatever site it names, and anyone can send one. So Keyring only goes on to an intended URL on the app's own origin, with the same scheme, host and port as the request, or to a path on it such as `/billing`. Anything else, such as `https://elsewhere.example`, `//elsewhere.example` or `https://your-app.test@elsewhere.example`, is dropped from the session, and the user goes to `home` instead. The same goes for the JSON `redirect`, after confirming, after email verification, and for the page a confirm hands to [enrollment](policies.md#carrying-on-afterwards).
+
 ## Registration
 
 `POST /register` passes the whole request to your `CreatesNewUsers` action. The action is published to `app/Actions/Keyring/CreateNewUser.php` and registered with `Keyring::createUsersUsing`. It has two methods:
@@ -511,6 +516,7 @@ After a verification, Keyring builds responses with the pipeline's `context`, so
 use Keyring\Contracts\Responses\AuthenticatedResponse;
 use Keyring\Enums\Purpose;
 use Keyring\Pipeline\Context;
+use Keyring\Support\Url;
 
 class WelcomeBack implements AuthenticatedResponse
 {
@@ -518,12 +524,14 @@ class WelcomeBack implements AuthenticatedResponse
 
     public function toResponse($request)
     {
-        return $this->context?->purpose === Purpose::Confirm
-            ? redirect()->intended(config('keyring.home'))
-            : redirect()->intended('/welcome-back');
+        $intended = Url::intended($request, pull: true);
+
+        return redirect()->to($intended ?? ($this->context?->purpose === Purpose::Confirm ? config('keyring.home') : '/welcome-back'));
     }
 }
 ```
+
+`Url::intended()` returns the intended URL as a full URL when it's on the app's own origin, and null when there isn't one. One on another site is dropped (see [Where They Go Next](#where-they-go-next)). With `pull: true` it's used up, as `redirect()->intended()` uses it. Laravel's `redirect()->intended()` goes wherever `url.intended` says, so a response of yours shouldn't use it.
 
 `LogoutResponse` and `RegisterResponse` are never given a context.
 

@@ -25,7 +25,7 @@ class VerifiedResponse implements VerifiedResponseContract
     public function toResponse($request)
     {
         $home = config('keyring.home');
-        $redirect = redirect()->intended($this->justNow ? (string) Uri::of($home)->withQuery(['verified' => 1]) : $home);
+        $redirect = $this->redirectToIntended($request, $this->justNow ? (string) Uri::of($home)->withQuery(['verified' => 1]) : $home);
 
         return $this->wantsJson($request)
             ? new JsonResponse([

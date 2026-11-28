@@ -12,6 +12,7 @@ use Illuminate\Support\Uri;
 use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Sessions\RegisteredSession;
+use Keyring\Support\Url;
 use Throwable;
 
 /**
@@ -239,14 +240,12 @@ class Detours
     }
 
     /**
-     * Whether a URL is on the origin of this request, as ChoosesFormat
-     * checks where to come back to.
+     * Whether a URL is on the origin of this request, as every page Keyring
+     * comes back to is checked.
      */
     protected function isOwnOrigin(Request $request, string $url): bool
     {
-        $root = $request->getSchemeAndHttpHost();
-
-        return $url === $root || str_starts_with($url, $root.'/') || str_starts_with($url, $root.'?');
+        return Url::isOwnOrigin($request, $url);
     }
 
     /**

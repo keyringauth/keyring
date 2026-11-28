@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Keyring\Http\Responses;
 
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Keyring\Support\Url;
 use Symfony\Component\HttpFoundation\Response;
 
 trait ChoosesFormat
@@ -31,11 +33,18 @@ trait ChoosesFormat
         }
 
         $previous = url()->previous();
-        $root = $request->getSchemeAndHttpHost();
 
-        return $previous === $root || str_starts_with($previous, $root.'/')
-            ? $previous
-            : url()->to(config('keyring.home'));
+        return Url::isOwnOrigin($request, $previous) ? $previous : url()->to(config('keyring.home'));
+    }
+
+    /**
+     * A redirect to the page url.intended says to come back to, or to the
+     * default, using it up as Laravel's redirect()->intended() does. Only
+     * a page on this site counts: see Url::intended().
+     */
+    protected function redirectToIntended(Request $request, string $default): RedirectResponse
+    {
+        return redirect()->to(Url::intended($request, pull: true) ?? $default);
     }
 
     /**

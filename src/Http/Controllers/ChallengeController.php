@@ -24,6 +24,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Pipeline\Context;
 use Keyring\Pipeline\Verifier;
 use Keyring\Support\Throttle;
+use Keyring\Support\Url;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -283,13 +284,11 @@ class ChallengeController
 
     /**
      * The page a confirm is for: where ConfirmationRequiredResponse said to
-     * come back to.
+     * come back to, when it's on this site.
      */
     protected function confirmingFor(Request $request): ?string
     {
-        $url = $request->session()->get('url.intended');
-
-        return is_string($url) ? $url : null;
+        return Url::intended($request);
     }
 
     /**

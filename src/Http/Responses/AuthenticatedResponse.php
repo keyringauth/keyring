@@ -16,7 +16,7 @@ class AuthenticatedResponse implements AuthenticatedResponseContract
 
     public function toResponse($request)
     {
-        $redirect = redirect()->intended(config('keyring.home'));
+        $redirect = $this->redirectToIntended($request, config('keyring.home'));
 
         return $this->wantsJson($request)
             ? new JsonResponse(Arr::whereNotNull([

@@ -89,7 +89,7 @@ If you set `reveal_taken` to `true`, the form answers "has already been taken" a
 'home' => '/dashboard',
 ```
 
-`home` is where users go after they sign in or confirm, when there's no intended URL. Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
+`home` is where users go after they sign in or confirm, when there's no intended URL, or when the intended URL is on another site (see [Where They Go Next](sign-in-flow.md#where-they-go-next)). Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
 
 Users who are signed out are sent to the route named `login`.
 
