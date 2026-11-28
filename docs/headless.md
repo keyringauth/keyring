@@ -430,7 +430,7 @@ export function useKeyringNavigate() {
 
 // Only a path on this site, never another site's URL. Control characters
 // are refused too: browsers strip a tab, so "/\t/evil.example" becomes "//evil.example".
-function localPath(value: unknown): string | undefined {
+export function localPath(value: unknown): string | undefined {
   return typeof value === 'string' && /^\/(?![/\\])[^\u0000-\u001f\u007f]*$/.test(value) ? value : undefined
 }
 ```
@@ -475,29 +475,56 @@ import { request, routes } from '@keyringjs/keyring/vue-headless'
 const route = useRoute()
 const navigate = useKeyringNavigate()
 const errors = ref<Record<string, string>>({})
+const message = ref<string | null>(null)
 
 onMounted(async () => {
   const answer = await request('GET', routes.ssoCallback(String(route.params.provider)) + location.search)
+  const to = answer.to
+  // Kept before the trip to the provider, by the login or confirm page.
+  const back = localPath(sessionStorage.getItem('keyring:redirect'))
 
-  // A link's answers redirect to a page on Laravel: go to your own settings page instead.
-  if (answer.to && !answer.to.page && ['authenticator-added', 'authenticator-updated', 'sso-cancelled'].includes(answer.to.status ?? '')) {
+  errors.value = answer.errors
+  // A 429, a 403 or a 404 have no field errors, only a message.
+  message.value = answer.ok || Object.keys(answer.errors).length ? null : answer.message
+
+  if (to?.status === 'authenticated') {
+    sessionStorage.removeItem('keyring:redirect')
+
+    return navigateTo(back ?? '/dashboard')
+  }
+
+  // Step-up: `navigate` brings the user back to this callback URL to finish.
+  if (to?.httpStatus === 423) {
+    return navigate(to)
+  }
+
+  // A link's answers redirect to the page it started from, or `home`:
+  // go to your own settings page instead.
+  if (to && !to.page && ['authenticator-added', 'authenticator-updated', 'sso-cancelled'].includes(to.status ?? '')) {
     return navigateTo('/settings/authenticators')
   }
 
-  errors.value = answer.errors
+  // Not back here, this callback URL's `state` is spent. The page gets the
+  // stored `redirect`, so it's still there once the challenge or confirm is done.
+  const paths: Record<string, string> = { login: '/auth/login', challenge: '/auth/login/challenge', confirm: '/auth/confirm' }
 
-  if (answer.to) {
-    await navigate(answer.to)
+  if (to?.page && paths[to.page]) {
+    return navigateTo({ path: paths[to.page], query: back ? { redirect: back } : {} })
+  }
+
+  if (to) {
+    await navigate(to)
   }
 })
 </script>
 
 <template>
-  <p v-for="message in errors" :key="message">{{ message }}</p>
+  <p v-for="error in errors" :key="error">{{ error }}</p>
+  <p v-if="message">{{ message }}</p>
 </template>
 ```
 
-A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added` or `authenticator-updated`, a `422` on `provider`, or the `423` of step-up, after which `useKeyringNavigate()` brings the user back to this same URL to finish it. A `422` on the username field names no page, so show `errors` here or on your login page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, and the callback answers `authenticated` once confirmed. The browser leaves the frontend for the provider, so keep the page the user was going to somewhere that survives the trip, such as `sessionStorage`, rather than only in the confirm page's query. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
+A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added` or `authenticator-updated`, a `422` on `provider`, or the `423` of step-up, after which `useKeyringNavigate()` brings the user back to this same URL to finish it. Only that `423` goes back to the callback: its `state` is spent for every other answer, so a `confirm` named by `sso-cancelled`, or by a confirm that needs one more factor, goes to the page itself, as the example does, as does the `202` `challenge` of a sign in, with the stored `redirect` in its query. A `422` on the username field names no page, so show `errors` here or on your login page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, and the callback answers `authenticated` once confirmed. The browser leaves the frontend for the provider, so the `?redirect=` of the login page and of the confirm page is lost on the trip. Keep it in `sessionStorage` before calling `signInWithProvider()` or `confirmWithProvider()`, and use it on the callback page after `authenticated`, as the example does. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
 
 The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page). The package's `useChallenge()` does all of that, loading the props once the page is mounted, so only in the browser: the challenge belongs to the browser that signed in.
 
