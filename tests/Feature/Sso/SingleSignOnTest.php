@@ -524,6 +524,26 @@ describe('a frontend Laravel does not serve', function () {
         $this->getJson(signInAtProvider($this->idp))->assertStatus(202)->assertJsonPath('page', 'challenge');
     });
 
+    it('gets the sign in\'s "was this you?" alerts with the answer that completes it', function () {
+        linkFor($this->user);
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $this->getJson(signInAtProvider($this->idp))->assertStatus(202);
+        $device = $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk()->getCookie('known_device');
+        $this->postJson('/logout');
+
+        $this->travel(1)->minutes();
+        // JSON requests only send cookies with credentials, as fetch() does.
+        $this->withCredentials()->withCookie('known_device', $device->getValue())->getJson(signInAtProvider($this->idp))->assertStatus(202);
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => '000000'])->assertUnprocessable();
+
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonCount(1, 'alerts')
+            ->assertJsonPath('alerts.0.type', 'second_factor_failed')
+            ->assertJsonPath('alerts.0.factor', 'totp');
+    });
+
     it('gets refusals as validation errors', function () {
         $this->getJson(signInAtProvider($this->idp))->assertUnprocessable()->assertJsonValidationErrors(['email' => __('auth.failed')]);
 
