@@ -1268,9 +1268,12 @@ describe('ending other sessions along with a change to how the user signs in', f
             ->assertOk()
             ->assertJsonPath('status', 'authenticator-added');
 
-        // This session carries on under a new ID, as after "sign out everywhere else".
+        // This session carries on under a new ID, as after "sign out
+        // everywhere else", moved to a new record once, not once for the
+        // sign-out and again for the new method's proof.
         expect(session()->getId())->not->toBe($id)
-            ->and($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+            ->and($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1)
+            ->and(app(SessionRegistry::class)->find($this->here)->replacedBy)->toBe(session(Sessions::KEY));
         ($this->expectOnlyThisSessionLeft)();
     })->with('registries');
 

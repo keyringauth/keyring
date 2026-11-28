@@ -945,8 +945,13 @@ class Sessions
      * Sign the user out everywhere but here, and give this session a new ID,
      * so someone who copied its cookie doesn't get to stay either. Returns
      * how many sessions ended.
+     *
+     * Without $rotate, the caller gives the session its new ID itself, right
+     * after, as adding a sign-in method does (SignIn::enrolled()), so the
+     * session moves to a new record once and not twice. A sign-out that
+     * fails part way still rotates here, as the caller won't get that far.
      */
-    public function signOutOthers(Request $request, Authenticatable $user): int
+    public function signOutOthers(Request $request, Authenticatable $user, bool $rotate = true): int
     {
         // A copy of this session's cookie is shut out even when the
         // registry fails part way, as the sessions it ended stay ended. The
@@ -960,7 +965,9 @@ class Sessions
             throw $e;
         }
 
-        $this->rotate($request);
+        if ($rotate) {
+            $this->rotate($request);
+        }
 
         SessionsRevoked::dispatch($user, $count);
 

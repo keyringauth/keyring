@@ -270,13 +270,17 @@ class AuthenticatorController
      * What follows a sign-in method being saved: the other sessions signed
      * out, if asked, and the new method counted as verified in this
      * session. New recovery codes prove nothing: confirming only says they
-     * were saved. Anything else was just proved to work.
+     * were saved. Anything else was just proved to work. Either way the
+     * session gets one new ID: enrolled() gives it one, so the sign-out
+     * leaves that to it.
      */
     protected function added(Request $request, Enrollable $factor, Authenticator $authenticator): void
     {
-        $this->signOutOthers($request);
+        $proved = $factor->key() !== RecoveryCodes::KEY;
 
-        if ($factor->key() !== RecoveryCodes::KEY) {
+        $this->signOutOthers($request, rotate: ! $proved);
+
+        if ($proved) {
             $this->signIn->enrolled($request, $authenticator);
         }
     }
@@ -288,10 +292,10 @@ class AuthenticatorController
      * to be asked for: a new passkey takes nothing away from a session that
      * signed in without it.
      */
-    protected function signOutOthers(Request $request): void
+    protected function signOutOthers(Request $request, bool $rotate = true): void
     {
         if ($request->boolean('sign_out_others')) {
-            $this->sessions->signOutOthers($request, $this->keyring->user());
+            $this->sessions->signOutOthers($request, $this->keyring->user(), $rotate);
         }
     }
 
