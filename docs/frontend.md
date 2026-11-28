@@ -420,7 +420,7 @@ async function addPasskey() {
 }
 ```
 
-After a JSON `423`, Keyring remembers the page that made the call, using the `Referer` header, when that's a page on the app's own origin. Once the user confirms, they return to that page. Without a `Referer`, Laravel uses the last page it saw in the session. You may also protect the page's own `GET` route with the `keyring.fresh` middleware. In that case, step-up happens when the page loads, and the JSON calls on that page pass while the verification is fresh:
+After a JSON `423`, Keyring remembers the page that made the call, using the `Referer` header, when that's a page on one of the app's [own origins](sign-in-flow.md#where-they-go-next). Once the user confirms, they return to that page. Without a `Referer`, Laravel uses the last page it saw in the session. You may also protect the page's own `GET` route with the `keyring.fresh` middleware. In that case, step-up happens when the page loads, and the JSON calls on that page pass while the verification is fresh:
 
 ```php
 Route::get('/settings/security', SecuritySettingsController::class)
