@@ -480,8 +480,10 @@ it('signs out everywhere else', function (string $driver) {
 
     $this->deleteJson(route('keyring.devices.destroy-others'))->assertOk();
 
+    // This session carries on, moved to a new record along with its new ID.
     expect($registry->find($other->id)->revokedAt)->not->toBeNull()
-        ->and($registry->find($current)->revokedAt)->toBeNull();
+        ->and($registry->find($current)->replacedBy)->toBe(session(Sessions::KEY))
+        ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull();
 
     $this->get('/home')->assertOk();
 })->with('registries');
@@ -1242,9 +1244,12 @@ describe('ending other sessions along with a change to how the user signs in', f
         $this->expectOnlyThisSessionLeft = function () {
             $registry = app(SessionRegistry::class);
 
+            // This session carries on, moved to a new record along with
+            // its new ID, under the same handle.
             expect($registry->find('elsewhere')->revokedAt)->not->toBeNull()
-                ->and($registry->forUser($this->user)->map->id->all())->toBe([$this->here])
-                ->and(session(Sessions::KEY))->toBe($this->here);
+                ->and($registry->forUser($this->user)->map->id->all())->toBe([session(Sessions::KEY)])
+                ->and(app(Sessions::class)->latest($registry->find($this->here))->id)->toBe(session(Sessions::KEY))
+                ->and(app(Sessions::class)->handle($registry->find(session(Sessions::KEY))))->toBe(app(Sessions::class)->handle($registry->find($this->here)));
 
             Event::assertDispatched(SessionsRevoked::class, fn (SessionsRevoked $event) => $event->count === 1 && $event->user->is($this->user));
             $this->get('/home')->assertOk();
@@ -1360,7 +1365,8 @@ describe('signing out other sessions without the devices feature', function () {
         $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk()->assertJsonPath('status', 'sessions-revoked');
 
         expect($registry->find('elsewhere')->revokedAt)->not->toBeNull()
-            ->and($registry->find($here)->revokedAt)->toBeNull()
+            ->and($registry->find($here)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull()
             ->and($this->user->fresh()->remember_token)->not->toBe('remembered')
             ->and(session()->getId())->not->toBe($id);
 

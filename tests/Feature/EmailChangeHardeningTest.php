@@ -885,7 +885,8 @@ describe('applying a change', function () {
 
         expect($this->user->fresh()->email)->toBe('new@example.com')
             ->and(app(SessionRegistry::class)->find($other)->revokedAt)->not->toBeNull()
-            ->and(app(SessionRegistry::class)->find($current)->revokedAt)->toBeNull();
+            ->and(app(Sessions::class)->latest(app(SessionRegistry::class)->find($current))->id)->toBe(session(Sessions::KEY))
+            ->and(app(SessionRegistry::class)->find(session(Sessions::KEY))->revokedAt)->toBeNull();
 
         $this->assertAuthenticatedAs($this->user->fresh());
     });

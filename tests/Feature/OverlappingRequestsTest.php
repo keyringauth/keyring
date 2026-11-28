@@ -980,7 +980,7 @@ describe('where the session starts', function () {
     });
 
     it('saves the next request as usual after one that throws', function () {
-        Route::middleware(['web', 'auth'])->get('/broken', fn () => throw new RuntimeException('Broken.'));
+        Route::middleware('web')->withoutMiddleware(AuthenticateSession::class)->get('/broken', fn () => throw new RuntimeException('Broken.'));
         useSessionDriver('cookie');
         $key = new VirtualAuthenticator;
 
@@ -991,8 +991,10 @@ describe('where the session starts', function () {
         $before = $this->jar;
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk());
 
-        // The browser's copy of the session from before, still signed in,
-        // and the route throws before anything is saved.
+        // The browser's copy of the session from before, and the route
+        // throws before anything is saved. Adding the passkey moved the
+        // session to a new record, so Keyring's session middleware would
+        // sign the copy out first: this route doesn't have it.
         $this->withoutExceptionHandling();
         expect(fn () => fromBrowser($before, 'GET', '/broken'))->toThrow(RuntimeException::class, 'Broken.');
 
@@ -1101,9 +1103,9 @@ describe('a request sent with a replaced ID later on', function () {
         $this->jar = arrived($this->jar, $options);
         $before = $this->jar;
 
-        // Adding a passkey gives the session a new ID and keeps its record,
-        // so only the replaced ID tells a copy from before apart, a copy of
-        // a cookie session included.
+        // Adding a passkey gives the session a new ID and a new record. The
+        // copy from before is signed out, and isn't given the old session
+        // back either, a copy of a cookie session included.
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk());
         afterRequestsSentAlongside();
 
@@ -1329,34 +1331,31 @@ describe('impersonation, as lab404/laravel-impersonate does it', function () {
     })->with('server session drivers');
 });
 
-it('still signs out a stolen copy of a cookie session that a request sent alongside moves to a new record', function () {
+it('still signs out a stolen copy of a cookie session when a request sent alongside finds its ID replaced', function () {
     useSessionDriver('cookie');
-    $first = new VirtualAuthenticator;
-    $row = passkeyRow($this->user, $first);
-    Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create(['credential_id' => $row['credential_id'], 'public_key' => $row['credential']]);
-    $key = new VirtualAuthenticator;
+    Route::middleware(['web', 'auth'])->post('/regenerate', function (Request $request) {
+        $request->session()->regenerate(true);
 
-    // Signed in with a passkey that is too new to count as a second factor,
-    // so adding another asks for the password.
+        return 'regenerated';
+    });
+
     openLoginPage();
-    $options = fromBrowser($this->jar, 'GET', '/login/passkey/options')->assertOk();
-    $this->jar = arrived($this->jar, $options);
-    $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login/passkey', ['credential' => $first->assert($options->json('options'))])->assertOk());
-    $options = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey', ['password' => 'password'])->assertOk();
-    $this->jar = arrived($this->jar, $options);
+    $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
     $stolen = $this->jar;
 
-    // Adding a passkey gives the session a new ID and keeps its record.
-    // "Sign out other sessions", sent alongside, isn't saved, but still
-    // moves the record on, which signs out every copy from before.
-    $added = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $key->register($options->json('enrollment.options'))])->assertOk();
-    $others = fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk()->assertCookieMissing(sessionCookie());
-    $this->jar = arrived(arrived($this->jar, $added), $others);
+    // A route of the app's own gives the session a new ID and keeps its
+    // record. "Sign out other sessions", sent alongside with the ID from
+    // before, finds it replaced first and revokes the record, which signs
+    // out every copy from before, and this browser with them.
+    $regenerated = fromBrowser($this->jar, 'POST', '/regenerate')->assertOk();
+    $others = fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk();
+    $this->jar = arrived(arrived($this->jar, $regenerated), $others);
 
     // Once the replaced ID is forgotten, only the record stands in the way.
     $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
 
     fromBrowser($stolen, 'GET', '/home')->assertUnauthorized();
+    fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
 });
 
 it('keeps nothing of a request on the one middleware every request goes through, as under Octane', function () {
@@ -1780,7 +1779,7 @@ describe('replacements that go wrong, or come in an unusual shape', function () 
         'served, then as a form request' => '/rotate-copy',
     ]);
 
-    it('stays remembered when the session handler fails to destroy the old session, and signs that browser out after the few seconds', function () {
+    it('stays remembered when the session handler fails to destroy the old session, and signs that browser out', function () {
         $handler = watchDestroyed();
         Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)));
 
@@ -1791,8 +1790,11 @@ describe('replacements that go wrong, or come in an unusual shape', function () 
         $handler->failDestroys = 1;
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertServerError()->assertCookieMissing(sessionCookie()));
 
-        expect(remembered($signedIn)['open'] ?? null)->toBeFalse();
-        fromBrowser($this->jar, 'GET', '/home')->assertOk()->assertCookieMissing(sessionCookie());
+        // The session had moved to a new record that no browser holds now,
+        // so that is revoked as well as the one the old ID names.
+        expect(remembered($signedIn)['open'] ?? null)->toBeFalse()
+            ->and(app(Sessions::class)->active($this->user))->toBeEmpty();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized()->assertCookieMissing(sessionCookie());
         afterRequestsSentAlongside();
         $late = fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized()->assertCookie(sessionCookie());
         expect($late->getCookie(sessionCookie())->getValue())->not->toBe($signedIn);
@@ -1888,16 +1890,19 @@ describe('replacements that go wrong, or come in an unusual shape', function () 
 /*
  * Someone holds a stolen copy of the session cookie, and sends a request that
  * gives the session a new ID while the owner's change on the same session is
- * on its way. On the drivers that keep the session on the server, a new ID
- * keeps the session's registry record, so the copy's new session and the
- * owner's both name it. Whichever order the two run in, no copy from before
- * the change stays signed in: the change is refused, as the session moved on
- * without it, or the copy is signed out with the rest.
+ * on its way. Each new ID comes with a new registry record that only the
+ * request that made it knows. Whichever order the two run in, no copy from
+ * before the change stays signed in after it: the change is refused, as the
+ * copy moved the session to a record the owner's browser doesn't hold, or
+ * the copy is signed out with the rest, its record being the one the change
+ * moved on from.
  *
  * Keyring's routes for both take the session lock, so they run one after the
  * other ("first"). Without it ("together", as a route of the app's own that
- * doesn't take the lock would), the change finds it lost the race and
- * revokes the record the two share.
+ * doesn't take the lock would), the copy's request runs in the middle of the
+ * owner's: the record the owner's browser is on is revoked by then, so the
+ * change is refused, or the change finds it lost the race and revokes
+ * wherever the record went.
  */
 describe('a stolen copy of the session, and a change sent with it', function () {
     it('refuses a password change that waited for the copy to sign out the others', function (string $driver) {
@@ -1918,28 +1923,15 @@ describe('a stolen copy of the session, and a change sent with it', function () 
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
 
-    it('signs out the copy, and this browser with it, when the copy signs out the others while the password change runs', function () {
-        signedInWithCopy();
-        whileRunning('user-password.update', fn () => fromBrowser(test()->stolen, 'DELETE', '/user/sessions')->assertOk(), before: true);
-
-        $changed = fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk()->assertCookieMissing(sessionCookie());
-        $this->stolen = arrived($this->stolen, $this->meanwhile);
-        $this->jar = arrived($this->jar, $changed);
-
-        expect(Hash::check('a long passphrase, with symbols!', $this->user->fresh()->password))->toBeTrue();
-        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
-        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
-    })->with('server session drivers');
-
-    it('refuses the password change when the copy of a cookie session signs out the others while it runs', function () {
-        useSessionDriver('cookie');
+    it('refuses the password change when the copy signs out the others while it runs', function () {
         signedInWithCopy();
         whileRunning('user-password.update', fn () => fromBrowser(test()->stolen, 'DELETE', '/user/sessions')->assertOk(), before: true);
 
         fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertUnauthorized();
 
         expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue();
-    });
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('session drivers');
 
     it('keeps the address when the copy signed out the others first, which cancels the change', function () {
         signedInWithCopy();
@@ -1998,21 +1990,151 @@ describe('a stolen copy of the session, and a change sent with it', function () 
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('server session drivers');
 
-    it('signs out the copy when it steps up while a new passkey is added', function (string $driver, bool $signOutOthers) {
+    it('refuses to add a passkey when the copy steps up while it runs', function (string $driver, bool $signOutOthers) {
         signedInWithCopy();
         $credential = stepUpAndPasskeyUnderWay();
         whileRunning('keyring.authenticators.confirm', fn () => fromBrowser(test()->stolen, 'POST', '/confirm/password', ['password' => 'password'])->assertOk(), before: true);
 
-        $added = fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $credential, 'sign_out_others' => $signOutOthers])->assertOk()->assertCookieMissing(sessionCookie());
-        $this->stolen = arrived($this->stolen, $this->meanwhile);
-        $this->jar = arrived($this->jar, $added);
+        // The step-up moved the session to a record only the copy holds.
+        fromBrowser($this->jar, 'POST', '/user/authenticators/passkey/confirm', ['credential' => $credential, 'sign_out_others' => $signOutOthers])->assertUnauthorized();
 
-        // Its step-up counted for the record the two shared, which adding
-        // the passkey would otherwise have kept.
-        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        expect($this->user->authenticators()->where('factor', 'passkey')->exists())->toBeFalse();
         fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
-    })->with('server session drivers')->with(['signing out the others' => true, 'keeping them' => false]);
+    })->with('session drivers')->with(['signing out the others' => true, 'keeping them' => false]);
 });
+
+/*
+ * The copy can end up on a session ID of its own while the owner's browser
+ * carries on with the old one: a request on the old ID, which takes no lock,
+ * saves the old session again after the copy's request destroyed it (Laravel
+ * saves every request with sessions.overlapping_requests off, and Keyring
+ * can't tell with the store down), or a route of the app's own gives the
+ * copy a new ID with Laravel's regenerate(). The session lock and the replaced
+ * IDs both go by the ID, so neither sees the two. The registry record does:
+ * the copy's change moved the session to a record only it holds, so the
+ * owner's browser is signed out rather than kept as "this session" by a
+ * password change the copy would ride through, and the owner's change moves
+ * on from the record a copy holds.
+ */
+describe('a stolen copy on a session ID of its own', function () {
+    it('leaves no copy on the record a later password change keeps, with overlapping_requests off', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+
+        copySignsOutTheOthersWhileTheOldSessionIsSavedAgain();
+        ownerChangesThePasswordOnceSignedInAgain(refused: config('session.driver') === 'database' ? 419 : 401);
+    })->with('server session drivers');
+
+    it('leaves no copy on the record a later password change keeps, while the store is down', function () {
+        app()->singleton(ReplacedSessions::class, fn () => new class(app('cache')) extends ReplacedSessions
+        {
+            protected function store(): Repository
+            {
+                throw new RuntimeException('The cache is down.');
+            }
+        });
+        Exceptions::fake();
+
+        copySignsOutTheOthersWhileTheOldSessionIsSavedAgain();
+        ownerChangesThePasswordOnceSignedInAgain(refused: config('session.driver') === 'database' ? 419 : 401);
+    })->with('server session drivers');
+
+    it('signs out a copy that a route of the app\'s own gave a new ID, when the owner changes the password', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        copyRegenerates();
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk());
+
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+
+    it('signs out a copy that a route of the app\'s own gave a new ID, when the owner changes the password in the few seconds after', function () {
+        // With overlapping_requests on, the old ID counts as replaced, so the
+        // owner's browser only gets the few seconds after to change it in.
+        copyRegenerates(after: false);
+
+        fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk();
+
+        expect(Hash::check('a long passphrase, with symbols!', $this->user->fresh()->password))->toBeTrue();
+        fromBrowser($this->stolen, 'GET', '/home')->assertUnauthorized();
+    })->with('session drivers');
+
+    it('refuses the owner\'s password change once a copy that a route of the app\'s own gave a new ID has signed out the others', function () {
+        config(['keyring.sessions.overlapping_requests' => false]);
+        copyRegenerates();
+        $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk());
+
+        ownerChangesThePasswordOnceSignedInAgain();
+    })->with('session drivers');
+});
+
+/**
+ * A route of the app's own gives the copy a new ID with Laravel's
+ * regenerate(), which keeps the session's registry record, while the
+ * owner's browser carries on with the old one.
+ */
+function copyRegenerates(bool $after = true): void
+{
+    Route::middleware(['web', 'auth'])->post('/regenerate', function (Request $request) {
+        $request->session()->regenerate();
+
+        return 'regenerated';
+    });
+
+    signedInWithCopy();
+    test()->stolen = arrived(test()->stolen, fromBrowser(test()->stolen, 'POST', '/regenerate')->assertOk());
+    expect(test()->stolen[sessionCookie()])->not->toBe(test()->jar[sessionCookie()]);
+
+    if ($after) {
+        afterRequestsSentAlongside();
+    }
+}
+
+/**
+ * The copy signs out the other sessions while the owner's request on the old
+ * ID, which takes no lock, is still running. That request saves the old
+ * session again once the copy's has destroyed it, so the owner's browser
+ * carries on with the old ID and the copy with a new one.
+ */
+function copySignsOutTheOthersWhileTheOldSessionIsSavedAgain(): void
+{
+    signedInWithCopy();
+    $old = test()->jar[sessionCookie()];
+
+    whileRunning('home', fn () => fromBrowser(test()->stolen, 'DELETE', '/user/sessions')->assertOk(), before: true);
+    fromBrowser(test()->jar, 'GET', '/home')->assertOk();
+    test()->stolen = arrived(test()->stolen, test()->meanwhile);
+
+    // Laravel's database handler updates the row it read, and finds none
+    // to update, so it doesn't bring the session back: the owner's browser
+    // has lost it either way there.
+    expect(test()->stolen[sessionCookie()])->not->toBe($old)
+        ->and(test()->jar[sessionCookie()])->toBe($old)
+        ->and(sessionKept($old))->toBe(config('session.driver') !== 'database');
+}
+
+/**
+ * The copy moved the session to a record only it holds, so the owner's
+ * browser, still on the old ID, is signed out (401), and its password change
+ * is refused rather than keep the copy as "this session". A browser whose
+ * session is gone altogether is refused for its token instead (419). Signed
+ * in again, the owner changes the password, which signs the copy out.
+ */
+function ownerChangesThePasswordOnceSignedInAgain(int $refused = 401): void
+{
+    afterRequestsSentAlongside();
+    expect(fromBrowser(test()->jar, 'PUT', '/user/password', newPassword())->status())->toBe($refused)
+        ->and(Hash::check('password', test()->user->fresh()->password))->toBeTrue();
+
+    test()->jar = [];
+    openLoginPage();
+    test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'POST', '/login', passwordForm())->assertOk());
+    test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'PUT', '/user/password', newPassword())->assertOk());
+
+    expect(Hash::check('a long passphrase, with symbols!', test()->user->fresh()->password))->toBeTrue();
+    fromBrowser(test()->stolen, 'GET', '/home')->assertUnauthorized();
+    fromBrowser(test()->jar, 'GET', '/home')->assertOk();
+}
 
 /**
  * The browser signs in, and someone takes a copy of its cookies.

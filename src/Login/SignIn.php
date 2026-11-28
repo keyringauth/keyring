@@ -196,8 +196,7 @@ class SignIn
      */
     public function enrolled(Request $request, Authenticator $authenticator, ?Verification $verification = null): void
     {
-        $this->sessions->replacing($request);
-        $request->session()->regenerate(true);
+        $this->sessions->rotate($request);
         $this->assurance->record([$verification ?? Verification::of($authenticator)]);
         $this->sessions->elevate($request, $this->assurance->level());
     }

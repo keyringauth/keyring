@@ -149,7 +149,12 @@ describe('a browser that sends back an earlier copy of its session', function ()
         $this->post(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])->assertSessionHasNoErrors();
         $this->get('/billing')->assertOk();
 
+        // The step-up moved the session to a new record, which signs the copy out.
         sendBackSession($unanswered);
+
+        $this->actingAs($this->user)->postJson(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])->assertUnauthorized();
+
+        sendBackSessionOnItsRecord($unanswered);
 
         $this->actingAs($this->user)->post(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])
             ->assertSessionHasErrors(['credential' => __('keyring::keyring.invalid')]);
@@ -186,7 +191,14 @@ describe('a browser that sends back an earlier copy of its session', function ()
         Authenticator::query()->delete();
         $this->user->keyring->refresh();
 
+        // Adding it moved the session to a new record, which signs the copy out.
         sendBackSession($unconfirmed);
+
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
+            ->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $answer])
+            ->assertUnauthorized();
+
+        sendBackSessionOnItsRecord($unconfirmed);
 
         $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
             ->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $answer])

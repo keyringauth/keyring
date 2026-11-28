@@ -14,7 +14,6 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Session\CookieSessionHandler;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Str;
@@ -597,53 +596,76 @@ class Sessions
     /**
      * Give the current session a new ID, so a copy of it made before now
      * stops working: after a step-up, a password change, signing out
-     * everywhere else. Regenerating destroys the old session on the server.
-     * A cookie session lives in the browser, where nothing can destroy a
-     * copy, so its registry record is swapped for a new one and the old one
-     * revoked.
+     * everywhere else, a new sign-in method. Regenerating destroys the old
+     * session on the server, but a copy can outlive that: a cookie session
+     * lives in the browser, and on the other drivers a request sent with
+     * the old ID can save it again after it's destroyed, or an app's own
+     * regenerate() can have given a copy an ID of its own. So the registry
+     * record is swapped for a new one too, on every driver, and the old one
+     * revoked. Only this request's new session knows the new record: a
+     * change that keeps "this session" (a password change's sign-out of
+     * the others) keeps nothing a copy holds, and a copy that rotated first
+     * leaves this request on a revoked record.
      */
     public function rotate(Request $request): void
     {
-        // Before the record is swapped, which signs out a copy of a cookie
-        // session sent alongside, and before the old session is destroyed
+        // Before the record is swapped, which signs out a copy sent
+        // alongside, and before the old session is destroyed
         // (ReplacedSessions).
         $this->replacing($request);
 
         // A new ID whatever happens to the registry, so the ID remembered
-        // as replaced always is. A failed swap is thrown on, after revoking
-        // the old record if the registry lets it: a copy of the cookie is
-        // cut off, and so is this browser, rather than both staying signed
-        // in.
+        // as replaced always is. A failed swap or a failed regenerate is
+        // thrown on, after revoking the record the request is on if the
+        // registry lets it: a copy is cut off, and so is this browser,
+        // rather than both staying signed in, or a new record being left
+        // that no browser holds.
         try {
-            if ($request->session()->getHandler() instanceof CookieSessionHandler) {
-                $this->reregister($request);
-            }
+            $this->reregister($request);
         } catch (Throwable $e) {
-            rescue(function () use ($request) {
-                if (($old = $this->current($request)) !== null) {
-                    $this->registry->revoke($old->id);
-                }
-            }, report: false);
+            $this->revokeCurrent($request);
 
             throw $e;
         } finally {
-            $request->session()->regenerate(true);
+            try {
+                $request->session()->regenerate(true);
+            } catch (Throwable $e) {
+                $this->revokeCurrent($request);
+
+                throw $e;
+            }
         }
+    }
+
+    /**
+     * Revoke the record the request's session is on, after a rotation
+     * failed part way. A registry that fails as well is left to the
+     * failure already being thrown.
+     */
+    protected function revokeCurrent(Request $request): void
+    {
+        rescue(function () use ($request) {
+            if (($session = $this->current($request)) !== null) {
+                $this->registry->revoke($session->id);
+            }
+        }, report: false);
     }
 
     /**
      * Remember the ID the browser sent as replaced (ReplacedSessions), as a
      * step-up, a password change, "sign out everywhere else" or a new
-     * sign-in method is about to give the session a new one. When another request sent with the same
-     * ID replaced it first, this one started on a session that has moved on
-     * without it, and the two may still name one registry record: what this
-     * request just did for "this session", such as keeping it through a
-     * sign-out of the others or counting a proof for it, would carry over
+     * sign-in method is about to give the session a new one. When another
+     * request sent with the same ID replaced it first, this one started on
+     * a session that has moved on without it, and the other may not have
+     * moved it to its new record yet, so the two can still name one: what
+     * this request just did for "this session", such as keeping it through
+     * a sign-out of the others or counting a proof for it, would carry over
      * to the other request's new session, which may be a stolen copy's.
      * The record, wherever it is by now, is revoked instead, which signs
      * out both. Keyring's routes that do this take the session lock, so
      * two of them sent with one ID never overlap: only a route without the
-     * lock gets that far.
+     * lock gets that far. Requests on different IDs are told apart by the
+     * record alone (reregister).
      */
     public function replacing(Request $request): void
     {
@@ -661,7 +683,12 @@ class Sessions
      * other copy from before now (an older cookie, a request that overlapped
      * and saves later) is signed out when it's next used. The old record
      * names the new one, so a "remember me" cookie used up before the swap
-     * can still be followed to the session it became (latest).
+     * can still be followed to the session it became (latest). The new
+     * record keeps the old one's origin, so the session keeps its handle.
+     *
+     * When the old record has moved on without this request, another
+     * request holding it swapped it first, and the record it moved to is
+     * revoked too, signing out both.
      *
      * @param  array<string, mixed>  $changes
      */
@@ -676,8 +703,15 @@ class Sessions
 
         $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), ...$changes]);
 
-        // One that has ended, or moved on without this request, isn't brought back.
+        // One that has ended isn't brought back. One that moved on without
+        // this request was swapped by another request holding the same
+        // record, perhaps a stolen copy's on a session ID of its own, which
+        // the lock and the replaced IDs can't see: wherever the record went
+        // is revoked, so neither carries on, as when a used "remember me"
+        // cookie turns up again.
         if (! $this->holding($user, fn () => $this->registry->replace($session->id, $current, revoke: true))) {
+            $this->revoke($user, $session);
+
             return;
         }
 

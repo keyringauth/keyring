@@ -105,7 +105,7 @@ dataset('session rotations', [
     'signing out other sessions' => ['deleteJson', '/user/sessions', []],
 ]);
 
-it('stops the old session id working after :dataset, and keeps the user signed in', function (string $method, string $uri, array $data) {
+it('stops the old session id working after :dataset, and keeps the user signed in under the same handle', function (string $method, string $uri, array $data) {
     useFileSessions();
     signInWith();
     $this->inertia()->get(route('keyring.confirm.challenge')); // the step-up needs one in progress
@@ -126,10 +126,19 @@ it('stops the old session id working after :dataset, and keeps the user signed i
 
     requestWithSessionId($old)->assertUnauthorized();
 
+    // The session moved to a new record, which only the new ID knows, and
+    // the old one names it. Its handle is the same.
     requestWithSessionId($new)->assertOk();
-    expect(session(Sessions::KEY))->toBe($registered)
-        ->and(array_keys(session(SessionAssurance::KEY)))->toBe($verified)
-        ->and(app(SessionRegistry::class)->find($registered)->revokedAt)->toBeNull();
+    $registry = app(SessionRegistry::class);
+    $previous = $registry->find($registered);
+    $moved = $registry->find(session(Sessions::KEY));
+
+    expect($moved->id)->not->toBe($registered)
+        ->and($moved->revokedAt)->toBeNull()
+        ->and($previous->revokedAt)->not->toBeNull()
+        ->and($previous->replacedBy)->toBe($moved->id)
+        ->and(app(Sessions::class)->handle($moved))->toBe(app(Sessions::class)->handle($previous))
+        ->and(array_keys(session(SessionAssurance::KEY)))->toBe($verified);
 })->with('session rotations');
 
 /**

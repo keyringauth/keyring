@@ -560,7 +560,14 @@ describe('a browser that sends back an earlier copy of its session', function ()
         Authenticator::query()->delete();
         $this->user->keyring->refresh();
 
+        // Adding it moved the session to a new record, which signs the copy out.
         sendBackSession($unspent);
+
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL1)
+            ->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $code])
+            ->assertUnauthorized();
+
+        sendBackSessionOnItsRecord($unspent);
 
         $this->actingAs($this->user)->withAssurance(Assurance::AAL1)
             ->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $code])

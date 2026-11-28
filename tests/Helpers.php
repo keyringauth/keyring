@@ -17,6 +17,7 @@ use Keyring\Exceptions\SsoFailed;
 use Keyring\Factors\Totp;
 use Keyring\KeyringManager;
 use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\Sessions;
 use Keyring\Sso\Identity;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\Staff;
@@ -121,6 +122,21 @@ function sendBackSession(array $earlier): void
     test()->flushSession();
     app('auth')->forgetGuards();
     test()->withSession($earlier);
+}
+
+/**
+ * As sendBackSession(), for a copy that still names the registry record the
+ * session is on now. Each time Keyring gives a signed-in session a new ID it
+ * moves it to a new record too, which signs a plain earlier copy out before
+ * anything else looks at it. This reaches the check behind that.
+ *
+ * @param  array<string, mixed>  $earlier
+ */
+function sendBackSessionOnItsRecord(array $earlier): void
+{
+    $record = session(Sessions::KEY);
+
+    sendBackSession([...$earlier, Sessions::KEY => $record]);
 }
 
 /**
