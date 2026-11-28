@@ -48,6 +48,13 @@ it('takes the session lock on routes that spend session state', function (string
     'keyring.confirm.challenge', 'keyring.confirm.verify', 'keyring.confirm.send', 'keyring.authenticators.confirm',
 ]);
 
+it('takes the session lock on routes that sign the other sessions out, or give this one a new ID after a change', function (string $name) {
+    expect(Route::getRoutes()->getByName($name)->locksFor())->toBeGreaterThan(0);
+})->with([
+    'keyring.sessions.destroy-others', 'keyring.devices.destroy-others', 'user-password.update', 'keyring.email.confirm.store',
+    'keyring.authenticators.store', 'keyring.authenticators.destroy',
+]);
+
 it('limits routes that check a secret outside the sign in limits', function (string $name) {
     expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('throttle:keyring');
 })->with([
