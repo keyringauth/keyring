@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Illuminate\Http\Request;
+use Keyring\Support\Url;
 use Keyring\Tests\Fixtures\User;
 
 // Where a sign in or verified address goes on to: the page url.intended
@@ -18,6 +20,8 @@ dataset('foreign referers', [
     'a lookalike host' => 'http://localhost.evil.example/phish',
     'another scheme' => 'https://localhost/settings',
     'another port' => 'http://localhost:8080/settings',
+    'a fragment right after the host' => 'http://localhost#@evil.example/',
+    'javascript with a newline' => 'javascript://x/%0aalert(1)',
 ]);
 
 // As an app or a package could leave them in the session itself.
@@ -33,6 +37,7 @@ dataset('foreign intended urls', [
     'a lookalike host' => 'http://localhost.evil.example/phish',
     'another scheme' => 'https://localhost/settings',
     'another port' => 'http://localhost:8080/settings',
+    'a fragment right after the host' => 'http://localhost#@evil.example/',
     'not a string' => [['https://evil.example/phish']],
 ]);
 
@@ -114,6 +119,24 @@ it('signs in to a path the app left in url.intended, on this site', function () 
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
         ->assertRedirect('http://localhost/billing?plan=pro')
         ->assertSessionMissing('url.intended');
+});
+
+it('signs in to a path with a control character, on this site', function () {
+    $this->withSession(['url.intended' => "/\t/evil.example"]);
+
+    $location = $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->headers->get('Location');
+
+    expect($location)->toStartWith('http://localhost/');
+});
+
+it('forgets a value that is not a string when it is read without being pulled', function () {
+    $this->withSession(['url.intended' => ['https://evil.example/phish']]);
+
+    $request = Request::create('/');
+    $request->setLaravelSession(app('session.store'));
+
+    expect(Url::intended($request))->toBeNull()
+        ->and($request->session()->has('url.intended'))->toBeFalse();
 });
 
 it('keeps a page on this site with only a query after the host', function () {

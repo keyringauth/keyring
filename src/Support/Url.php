@@ -73,6 +73,8 @@ final class Url
         $url = $pull ? $session->pull('url.intended') : $session->get('url.intended');
 
         if (! is_string($url)) {
+            $session->forget('url.intended');
+
             return null;
         }
 
