@@ -2190,6 +2190,45 @@ describe('a copy of the "remember me" cookies resuming while a password change s
 });
 
 /*
+ * The rate limit on password changes and signing out everywhere else runs
+ * before the session middleware, so a request on a record that has ended is
+ * counted before it's signed out. A copy of a cookie session can be sent
+ * again and again until the cookie runs out, and each would have spent one
+ * of the six the owner's session gets, on the record the owner moved on to.
+ */
+describe('an old copy of a cookie session sent again to the routes with their own rate limit', function () {
+    it('doesn\'t spend the owner\'s count, and is still signed out', function () {
+        useSessionDriver('cookie');
+        signedInWithCopy();
+
+        // The owner signs out everywhere else, which moves this session to a
+        // new record and ends the one the copy is on.
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk());
+
+        // Once the replaced ID is no longer remembered, which would give the
+        // copy an empty session: the cookie still holds the session itself.
+        $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
+
+        // The copy, sent again with the same cookies each time, is signed
+        // out each time, until its own count runs out.
+        foreach (range(1, 6) as $ignored) {
+            fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertUnauthorized();
+        }
+
+        fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertTooManyRequests();
+
+        // The owner still has all of the session's six.
+        foreach (range(1, 5) as $ignored) {
+            $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk());
+        }
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk());
+        fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertTooManyRequests();
+        expect(Hash::check('a long passphrase, with symbols!', $this->user->fresh()->password))->toBeTrue();
+    });
+});
+
+/*
  * A browser's address or user agent changes, and the requests it sends
  * together next each find the change and step up (a risk response at the
  * Request checkpoint). Only one of them moves the session to a new record.

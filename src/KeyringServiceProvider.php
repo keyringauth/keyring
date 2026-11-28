@@ -343,10 +343,23 @@ class KeyringServiceProvider extends ServiceProvider
             // their sessions together, thirty a minute: five sessions' worth,
             // more than an owner makes by hand, and low enough to keep
             // guessing slow.
+            //
+            // The limiter runs before the session middleware, so a request
+            // on a record that has ended, such as an old copy of a cookie
+            // session sent again until the cookie runs out, is counted before
+            // it's signed out. It draws on a count of its own, so it can't
+            // spend the owner's six, or the thirty. It never gets as far as a
+            // change: the session middleware signs it out. Where an app left
+            // that middleware off these routes, its count still holds it to
+            // six a minute, for every ended record of the user's together.
             $limiter->for('keyring-session-changes', function (Request $request) {
                 $session = $request->hasSession() ? $this->app->make(Sessions::class)->current($request) : null;
                 $user = (string) ($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip());
                 $response = new TooManyAttempts('keyring-session-changes');
+
+                if ($request->hasSession() && is_string($request->session()->get(Sessions::KEY)) && ! $session?->isActive(now()->getTimestamp())) {
+                    return Limit::perMinute(6)->by($user.'|ended')->response($response);
+                }
 
                 return [
                     Limit::perMinute(6)->by($user.'|'.($session?->origin() ?? 'none'))->response($response),
