@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Facades\Route;
+use Keyring\Activity\SecurityLog;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Contracts\SessionRegistry;
@@ -542,6 +543,24 @@ describe('a frontend Laravel does not serve', function () {
             ->assertJsonCount(1, 'alerts')
             ->assertJsonPath('alerts.0.type', 'second_factor_failed')
             ->assertJsonPath('alerts.0.factor', 'totp');
+    });
+
+    it('gets a sign in\'s "was this you?" alerts on the callback\'s own answer', function () {
+        linkFor($this->user);
+        $device = $this->getJson(signInAtProvider($this->idp))->assertOk()->assertJsonPath('alerts', [])->getCookie('known_device');
+        $this->postJson('/logout');
+
+        $this->travel(1)->minutes();
+        app(SecurityLog::class)->record('device_reported', $this->user);
+
+        // JSON requests only send cookies with credentials, as fetch() does.
+        $this->withCredentials()->withCookie('known_device', $device->getValue())->getJson(signInAtProvider($this->idp))
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonCount(1, 'alerts')
+            ->assertJsonPath('alerts.0.type', 'device_reported');
+
+        $this->assertAuthenticatedAs($this->user);
     });
 
     it('gets refusals as validation errors', function () {
