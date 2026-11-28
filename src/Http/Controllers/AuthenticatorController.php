@@ -147,7 +147,9 @@ class AuthenticatorController
             // Saved, and then something failed, an AuthenticatorAdded
             // listener say: the other sessions still go, if asked, and the
             // session still gets its new ID. The failure is the one thrown.
-            if ($authenticator->exists) {
+            // Asked of the database: a model keeps saying it exists after
+            // the transaction that inserted it was rolled back.
+            if ($this->stored($authenticator)) {
                 rescue(fn () => $this->added($request, $factor, $authenticator));
             }
 
@@ -272,17 +274,21 @@ class AuthenticatorController
      * session. New recovery codes prove nothing: confirming only says they
      * were saved. Anything else was just proved to work. Either way the
      * session gets one new ID: enrolled() gives it one, so the sign-out
-     * leaves that to it.
+     * leaves that to it, and runs it whatever becomes of the sign-out.
      */
     protected function added(Request $request, Enrollable $factor, Authenticator $authenticator): void
     {
-        $proved = $factor->key() !== RecoveryCodes::KEY;
+        if ($factor->key() === RecoveryCodes::KEY) {
+            $this->signOutOthers($request);
 
-        $this->signOutOthers($request, rotate: ! $proved);
-
-        if ($proved) {
-            $this->signIn->enrolled($request, $authenticator);
+            return;
         }
+
+        $enrolled = fn () => $this->signIn->enrolled($request, $authenticator);
+
+        $request->boolean('sign_out_others')
+            ? $this->sessions->signOutOthersThen($request, $this->keyring->user(), $enrolled)
+            : $enrolled();
     }
 
     /**
@@ -292,11 +298,19 @@ class AuthenticatorController
      * to be asked for: a new passkey takes nothing away from a session that
      * signed in without it.
      */
-    protected function signOutOthers(Request $request, bool $rotate = true): void
+    protected function signOutOthers(Request $request): void
     {
         if ($request->boolean('sign_out_others')) {
-            $this->sessions->signOutOthers($request, $this->keyring->user(), $rotate);
+            $this->sessions->signOutOthers($request, $this->keyring->user());
         }
+    }
+
+    /**
+     * Whether the authenticator is saved, as the database has it.
+     */
+    protected function stored(Authenticator $authenticator): bool
+    {
+        return $authenticator->getKey() !== null && $this->keyring->authenticatorModel()::query()->whereKey($authenticator->getKey())->exists();
     }
 
     /**

@@ -945,13 +945,25 @@ class Sessions
      * Sign the user out everywhere but here, and give this session a new ID,
      * so someone who copied its cookie doesn't get to stay either. Returns
      * how many sessions ended.
-     *
-     * Without $rotate, the caller gives the session its new ID itself, right
-     * after, as adding a sign-in method does (SignIn::enrolled()), so the
-     * session moves to a new record once and not twice. A sign-out that
-     * fails part way still rotates here, as the caller won't get that far.
      */
-    public function signOutOthers(Request $request, Authenticatable $user, bool $rotate = true): int
+    public function signOutOthers(Request $request, Authenticatable $user): int
+    {
+        return $this->signOutOthersThen($request, $user, fn () => $this->rotate($request));
+    }
+
+    /**
+     * signOutOthers(), with what gives the session its new ID handed in, as
+     * adding a sign-in method counts the proof as it rotates
+     * (SignIn::enrolled()), so the session moves to a new record once and
+     * not twice. It runs whether or not the sign-out fails part way, and
+     * before SessionsRevoked is dispatched, so a listener that throws can't
+     * keep the session from its new ID.
+     *
+     * @internal
+     *
+     * @param  Closure(): void  $rotate
+     */
+    public function signOutOthersThen(Request $request, Authenticatable $user, Closure $rotate): int
     {
         // A copy of this session's cookie is shut out even when the
         // registry fails part way, as the sessions it ended stay ended. The
@@ -960,14 +972,12 @@ class Sessions
         try {
             $count = $this->because(SessionEndReason::SignedOutEverywhere, fn () => $this->signOutEverywhere($user, except: $this->current($request)?->id));
         } catch (Throwable $e) {
-            rescue(fn () => $this->rotate($request));
+            rescue($rotate);
 
             throw $e;
         }
 
-        if ($rotate) {
-            $this->rotate($request);
-        }
+        $rotate();
 
         SessionsRevoked::dispatch($user, $count);
 

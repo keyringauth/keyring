@@ -402,8 +402,10 @@ class SingleSignOnController
         } catch (Throwable $e) {
             // Saved, and then something failed, an AuthenticatorAdded
             // listener say: the session still gets its new ID. The failure
-            // is the one thrown.
-            if ($authenticator->exists) {
+            // is the one thrown. Asked of the database: a model keeps saying
+            // it exists after the transaction that inserted it was rolled
+            // back.
+            if ($authenticator->getKey() !== null && $this->keyring->authenticatorModel()::query()->whereKey($authenticator->getKey())->exists()) {
                 rescue(fn () => $this->signIn->enrolled($request, $authenticator, $factor->provedBy($authenticator, $identity)));
             }
 

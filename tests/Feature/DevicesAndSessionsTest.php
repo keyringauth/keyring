@@ -52,6 +52,7 @@ use Keyring\Risk\Finding;
 use Keyring\Risk\RiskLocks;
 use Keyring\Sessions\DatabaseSessionRegistry;
 use Keyring\Sessions\RegisteredSession;
+use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Keyring\Tests\Fixtures\AdminUser;
 use Keyring\Tests\Fixtures\SingleSignOn;
@@ -1366,6 +1367,67 @@ describe('ending other sessions along with a change to how the user signs in', f
         $this->deleteJson(route('keyring.authenticators.destroy', $only->id), ['sign_out_others' => true])->assertUnprocessable();
 
         expect($only->fresh())->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find('elsewhere')->revokedAt)->toBeNull();
+    });
+});
+
+/*
+ * A SessionsRevoked listener that throws, synchronously, once a new
+ * sign-in method has signed out the other sessions, or a save that's rolled
+ * back after its insert, leaves the session where it should be.
+ */
+describe('a failure around the sign-out that comes with a new sign-in method', function () {
+    beforeEach(function () {
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->get('/home')->assertOk();
+        $this->here = session(Sessions::KEY);
+
+        $now = now()->getTimestamp();
+        app(SessionRegistry::class)->save(new RegisteredSession('elsewhere', (string) $this->user->id, RegisteredSession::typeOf($this->user), 'web', null, Assurance::AAL1, null, null, $now, $now, $now + 3600));
+
+        $this->secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+        $this->id = session()->getId();
+
+        /** The other session ended, and this one moved to a new record with the new method counted as proved. */
+        $this->expectRotated = function () {
+            $registry = app(SessionRegistry::class);
+            $totp = $this->user->authenticators()->where('factor', 'totp')->sole();
+
+            expect(session()->getId())->not->toBe($this->id)
+                ->and($registry->find('elsewhere')->revokedAt)->not->toBeNull()
+                ->and($registry->find($this->here)->replacedBy)->toBe(session(Sessions::KEY))
+                ->and($registry->forUser($this->user)->map->id->all())->toBe([session(Sessions::KEY)])
+                ->and(session(SessionAssurance::KEY))->toHaveKey($totp->id);
+            $this->get('/home')->assertOk();
+        };
+    });
+
+    it('still gives the session its new record when a SessionsRevoked listener throws', function () {
+        Event::listen(fn (SessionsRevoked $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        ($this->expectRotated)();
+    });
+
+    it('still gives the session its new record when a SessionsRevoked listener throws after an AuthenticatorAdded one did', function () {
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+        Event::listen(fn (SessionsRevoked $event) => throw new RuntimeException('Nor could this.'));
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        ($this->expectRotated)();
+    });
+
+    it('signs nobody out and keeps the session as it was when the save is rolled back', function () {
+        // Thrown inside add()'s transaction, after the insert: the model
+        // still says it exists, but nothing was saved.
+        Authenticator::saved(fn (Authenticator $authenticator) => $authenticator->factor === 'totp' ? throw new RuntimeException('The save failed.') : null);
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        expect($this->user->authenticators()->where('factor', 'totp')->exists())->toBeFalse()
+            ->and(session(Sessions::KEY))->toBe($this->here)
+            ->and(app(SessionRegistry::class)->find($this->here)->replacedBy)->toBeNull()
             ->and(app(SessionRegistry::class)->find('elsewhere')->revokedAt)->toBeNull();
     });
 });

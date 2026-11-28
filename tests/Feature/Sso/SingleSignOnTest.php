@@ -49,6 +49,7 @@ use Keyring\Notifications\SecondFactorFailed;
 use Keyring\Risk\RiskLocks;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
+use Keyring\Sessions\Sessions;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
 use Keyring\Sso\PendingAuthorizations;
@@ -976,6 +977,20 @@ describe('linking from a session', function () {
         $link = $this->user->keyring->refresh()->of('sso')->sole();
         expect(session()->getId())->not->toBe($before)
             ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
+    it('leaves the session as it was when the link\'s save is rolled back', function () {
+        // Thrown inside add()'s transaction, after the insert: the model
+        // still says it exists, but nothing was saved.
+        Authenticator::saved(fn (Authenticator $authenticator) => $authenticator->factor === 'sso' ? throw new RuntimeException('The save failed.') : null);
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty()
+            ->and(session(Sessions::KEY))->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBeNull();
     });
 
     it('freezes the account, so the owner\'s established methods stay until the link goes', function () {

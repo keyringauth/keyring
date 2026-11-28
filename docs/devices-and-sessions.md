@@ -243,7 +243,7 @@ app(Sessions::class)->signOutEverywhere($user, except: app(Sessions::class)->cur
 app(Sessions::class)->rotate($request);
 ```
 
-Pass `rotate: false` when your code gives the session its new ID itself straight after, so it moves to a new record once and not twice. Adding a sign-in method with "sign out other sessions" does that, as the new method's proof rotates the session anyway. A sign-out that fails part way still rotates, and the failure is thrown.
+A sign-out that fails part way still rotates, and the failure is thrown. The session is rotated before `SessionsRevoked` is dispatched, so a listener that throws doesn't keep it on its old record.
 
 A user can also ask for this [along with adding or removing a sign-in method](authenticators.md#signing-out-other-sessions). A [password change](protected-changes.md#changing-the-password) does it too, unless you tell it not to.
 
