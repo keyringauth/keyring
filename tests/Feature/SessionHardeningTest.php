@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Keyring\Changes\EmailChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Contracts\Signal;
 use Keyring\Enums\Assurance;
@@ -219,6 +220,29 @@ describe('a password change that fails after saving', function () {
             ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
             ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
             ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('leaves every session as it was when the action returns without saving', function () {
+        // The action's save is refused, so the password stays as it was.
+        User::saving(fn () => false);
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(LogicException::class, 'without saving a new password');
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('still signs out the others and moves this session to a new record when cancelling the email changes throws', function () {
+        // Inside the save, before it has said whether the password changed:
+        // the stored one is read again to tell.
+        app()->bind(EmailChanges::class, EmailChangesThatFailToCancel::class);
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
     });
 
     it('keeps the others signed in when asked to, and still moves this session to a new record', function () {
@@ -964,9 +988,6 @@ describe('a sign-out the app does itself', function () {
 });
 
 /**
- * Fails to clear the account's limits, as a cache store that's down would.
- */
-/**
  * Keyring's sessions, with a sign-out everywhere that fails part way.
  */
 class SessionsThatFailToSignOut extends Sessions
@@ -979,6 +1000,21 @@ class SessionsThatFailToSignOut extends Sessions
     }
 }
 
+/**
+ * Fails to cancel the user's email changes, as a database that's gone away
+ * part way would.
+ */
+class EmailChangesThatFailToCancel extends EmailChanges
+{
+    public function cancel(Authenticatable&Model $user): void
+    {
+        throw new RuntimeException('The email changes could not be cancelled.');
+    }
+}
+
+/**
+ * Fails to clear the account's limits, as a cache store that's down would.
+ */
 class ThrottleThatFailsToClear extends Throttle
 {
     public function clearAccount(Authenticatable&Model $user): void
