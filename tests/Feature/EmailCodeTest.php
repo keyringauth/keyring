@@ -25,6 +25,7 @@ use Keyring\Notifications\VerificationCode;
 use Keyring\Risk\Action;
 use Keyring\Risk\Signals\NewDevice;
 use Keyring\Sessions\SessionAssurance;
+use Keyring\Sessions\Sessions;
 use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
@@ -556,6 +557,7 @@ describe('a browser that sends back an earlier copy of its session', function ()
         $unspent = session()->all();
 
         $this->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $code])->assertOk();
+        $record = session(Sessions::KEY);
         // Removed again, with the recovery codes that came with it.
         Authenticator::query()->delete();
         $this->user->keyring->refresh();
@@ -567,7 +569,7 @@ describe('a browser that sends back an earlier copy of its session', function ()
             ->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $code])
             ->assertUnauthorized();
 
-        sendBackSessionOnItsRecord($unspent);
+        sendBackSessionOnItsRecord($unspent, $record);
 
         $this->actingAs($this->user)->withAssurance(Assurance::AAL1)
             ->postJson(route('keyring.authenticators.confirm', 'email-code'), ['code' => $code])

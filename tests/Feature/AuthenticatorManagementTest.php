@@ -39,6 +39,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Notifications\AuthenticatorAdded as AuthenticatorAddedNotice;
 use Keyring\Notifications\RecoveryCodesGenerated as RecoveryCodesGeneratedNotice;
 use Keyring\Sessions\SessionAssurance;
+use Keyring\Sessions\Sessions;
 use Keyring\Support\PasswordRules;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SingleSignOn;
@@ -629,6 +630,7 @@ describe('a browser that sends back an earlier copy of its session', function ()
         $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->json('enrollment.secret');
         $unconfirmed = session()->all();
         $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret)])->assertOk();
+        $record = session(Sessions::KEY);
 
         // Adding it moved the session to a new record, which signs the copy out.
         sendBackSession($unconfirmed);
@@ -637,7 +639,7 @@ describe('a browser that sends back an earlier copy of its session', function ()
             ->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret, 1)])
             ->assertUnauthorized();
 
-        sendBackSessionOnItsRecord($unconfirmed);
+        sendBackSessionOnItsRecord($unconfirmed, $record);
 
         $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
             ->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret, 1)])
