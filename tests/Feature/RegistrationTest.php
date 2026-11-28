@@ -576,6 +576,23 @@ describe('hiding who has an account', function () {
         $this->assertAuthenticatedAs($user);
     });
 
+    it('remembers the link to return to, but never a page on another site named in the referer', function () {
+        $this->post('/register', registrationForm());
+        $link = verificationLinkSentTo(User::sole());
+
+        $this->flushSession();
+        $this->get($link);
+
+        expect(session('url.intended'))->toBe(url($link));
+
+        $this->flushSession();
+        $this->get($link, ['X-Inertia' => 'true', 'Accept' => 'application/json', 'Referer' => 'https://evil.example/x'])
+            ->assertRedirect(route('login'));
+
+        expect(session('url.intended'))->not->toContain('evil.example')
+            ->and(session('url.intended'))->toBe(url(config('keyring.home')));
+    });
+
     it('shows the login page why it was sent there from the link', function () {
         $this->post('/register', registrationForm());
         $link = verificationLinkSentTo(User::sole());

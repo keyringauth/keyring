@@ -18,7 +18,9 @@ class SignInToVerifyResponse implements SignInToVerifyResponseContract
      * as on a session Keyring ended: a frontend Laravel doesn't serve may
      * make another request before it loads the login page, which would use
      * the flash up, or load that page as JSON and show the status twice.
-     * Only a page visit, Inertia's included, flashes it.
+     * Only a page visit, Inertia's included, flashes it. The link is
+     * remembered as where to go back to, unless a header the caller sets
+     * points elsewhere.
      */
     public function toResponse($request)
     {
@@ -31,6 +33,8 @@ class SignInToVerifyResponse implements SignInToVerifyResponseContract
             ], 401);
         }
 
-        return redirect()->guest(route('login'))->with('status', 'sign-in-to-verify');
+        redirect()->setIntendedUrl($this->intendedUrl($request));
+
+        return redirect(route('login'))->with('status', 'sign-in-to-verify');
     }
 }
