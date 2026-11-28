@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Auth\Events\Login;
 use Illuminate\Cache\Events\KeyWritten;
 use Illuminate\Cache\Events\RetrievingKey;
+use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
@@ -39,9 +40,9 @@ use Keyring\Concerns\SkipsReplacedSessions;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Enums\Severity;
-use Keyring\Events\PasswordChanged;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\SessionContested;
+use Keyring\Events\SessionEnded;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -54,6 +55,10 @@ use Keyring\KeyringServiceProvider;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
 use Keyring\Models\SecurityEvent;
+use Keyring\Risk\Action;
+use Keyring\Risk\Checkpoint;
+use Keyring\Risk\Risk;
+use Keyring\Risk\Signals\SessionFingerprintChanged;
 use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -1084,7 +1089,7 @@ describe('while the store is down', function () {
         Exceptions::assertReportedCount(2);
     })->with('session drivers');
 
-    it('keeps the session through a password change while the store is down, as it can\'t tell another request replaced it first', function () {
+    it('keeps the session through a password change while the store is down', function () {
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
         app()->singleton(ReplacedSessions::class, fn () => new class(app('cache')) extends ReplacedSessions
@@ -1098,6 +1103,39 @@ describe('while the store is down', function () {
 
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk());
 
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    })->with('session drivers');
+});
+
+describe('a store that times out after it wrote', function () {
+    it('takes the replaced ID it wrote for its own, and keeps the session through a rotation', function () {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+
+        // The record lands, and the store answers too late to say so.
+        app()->singleton(ReplacedSessions::class, fn () => new class(app('cache')) extends ReplacedSessions
+        {
+            protected function store(): Repository
+            {
+                return new class(parent::store()->getStore()) extends CacheRepository
+                {
+                    public function add($key, $value, $ttl = null): bool
+                    {
+                        parent::add($key, $value, $ttl);
+
+                        throw new RuntimeException('The cache timed out.');
+                    }
+                };
+            }
+        });
+        Exceptions::fake();
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk()->assertCookie(sessionCookie()));
+
+        expect($this->jar[sessionCookie()])->not->toBe($signedIn)
+            ->and(remembered($signedIn)['open'] ?? null)->toBeFalse();
+        Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The cache timed out.');
         fromBrowser($this->jar, 'GET', '/home')->assertOk();
     })->with('session drivers');
 });
@@ -1339,7 +1377,7 @@ describe('impersonation, as lab404/laravel-impersonate does it', function () {
     })->with('server session drivers');
 });
 
-it('still signs out a stolen copy of a cookie session when a request sent alongside finds its ID replaced', function () {
+it('signs out a stolen copy of a cookie session, and keeps this browser, when a request sent alongside finds its ID replaced', function () {
     useSessionDriver('cookie');
     Route::middleware(['web', 'auth'])->post('/regenerate', function (Request $request) {
         $request->session()->regenerate(true);
@@ -1353,8 +1391,9 @@ it('still signs out a stolen copy of a cookie session when a request sent alongs
 
     // A route of the app's own gives the session a new ID and keeps its
     // record. "Sign out other sessions", sent alongside with the ID from
-    // before, finds it replaced first and revokes the record, which signs
-    // out every copy from before, and this browser with them.
+    // before, moves the session to a new record only its answer holds,
+    // which signs out every copy from before. Another request replacing
+    // the ID first is no contest: the record is what tells copies apart.
     $regenerated = fromBrowser($this->jar, 'POST', '/regenerate')->assertOk();
     $others = fromBrowser($this->jar, 'DELETE', '/user/sessions')->assertOk();
     $this->jar = arrived(arrived($this->jar, $regenerated), $others);
@@ -1363,7 +1402,8 @@ it('still signs out a stolen copy of a cookie session when a request sent alongs
     $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
 
     fromBrowser($stolen, 'GET', '/home')->assertUnauthorized();
-    fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    fromBrowser($this->jar, 'GET', '/home')->assertOk();
+    expect(SecurityEvent::query()->where('type', 'session_contested')->exists())->toBeFalse();
 });
 
 it('keeps nothing of a request on the one middleware every request goes through, as under Octane', function () {
@@ -1735,6 +1775,24 @@ describe('replacements that go wrong, or come in an unusual shape', function () 
         fromBrowser($stolen, 'GET', '/home')->assertUnauthorized();
     });
 
+    it('still gives the session a new ID, and revokes its record, when remembering the ID it replaces fails', function () {
+        Route::middleware(['web', 'auth'])->post('/rotate-unremembered', function (Request $request) {
+            app(SessionsWithFailingReplacing::class)->rotate($request);
+        });
+
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        $signedIn = $this->jar[sessionCookie()];
+        $session = app(Sessions::class)->active($this->user)->sole();
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate-unremembered')->assertServerError()->assertCookie(sessionCookie()));
+
+        expect($this->jar[sessionCookie()])->not->toBe($signedIn)
+            ->and(app(SessionRegistry::class)->find($session->id)->revokedAt)->not->toBeNull()
+            ->and(app(Sessions::class)->active($this->user))->toBeEmpty();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+    })->with('session drivers');
+
     it('remembers the ID the served request was sent with, for a request built afresh', function () {
         $handler = watchDestroyed();
         Route::middleware('web')->post('/rebuilt', function (Request $request) {
@@ -2083,45 +2141,122 @@ describe('a stolen copy on a session ID of its own', function () {
  * signed out the other sessions, keeping the record the owner's browser is
  * on, but before the change gives that browser its new record. The copy
  * moves the record on first, so the change finds it gone, and ends it for
- * both rather than leave the copy's record behind.
+ * both rather than leave the copy's record behind. The record the owner's
+ * browser is on, which "remember me" carried on rather than revoked, is
+ * revoked too, so that browser is signed out as revoked, not taken for a
+ * used cookie.
  */
 describe('a copy of the "remember me" cookies resuming while a password change signs out the others', function () {
     it('leaves the copy no session once the change is over', function (string $driver) {
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(['remember' => true]))->assertOk());
         $copy = rememberCookies($this->jar);
+        $owner = app(Sessions::class)->active($this->user)->sole();
         $before = $this->user->fresh()->only(['password', 'remember_token']);
         $ran = false;
+        $ended = [];
 
-        Event::listen(function (PasswordChanged $event) use ($copy, $before, &$ran) {
-            if ($ran) {
-                return;
-            }
-
+        app()->bind(Sessions::class, SessionsRunningFirst::class);
+        SessionsRunningFirst::$beforeRotating = function () use ($copy, $before, &$ran) {
             $ran = true;
+            $user = test()->user;
 
             // The user as the guard read it, before the change saved the
             // password and cycled the token.
-            $after = $event->user->fresh()->only(['password', 'remember_token']);
-            $event->user->newQuery()->whereKey($event->user->getKey())->update($before);
+            $after = $user->fresh()->only(['password', 'remember_token']);
+            $user->newQuery()->whereKey($user->getKey())->update($before);
 
             try {
                 test()->meanwhile = meanwhile(fn () => fromBrowser($copy, 'GET', '/home')->assertOk());
             } finally {
-                $event->user->newQuery()->whereKey($event->user->getKey())->update($after);
+                $user->newQuery()->whereKey($user->getKey())->update($after);
             }
-        });
+        };
 
         $changed = fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk();
         $copy = arrived($copy, $this->meanwhile);
         $this->jar = arrived($this->jar, $changed);
+        Event::listen(function (SessionEnded $event) use (&$ended) {
+            $ended[] = $event->reason;
+        });
 
         // The copy did resume, and the change's own move to a new record
         // found it and ended it, for the owner's browser too.
         expect($ran)->toBeTrue()
             ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
+            ->and(app(SessionRegistry::class)->find($owner->id)->revokedAt)->not->toBeNull()
             ->and(SecurityEvent::query()->where('type', 'session_contested')->count())->toBe(1);
         fromBrowser($copy, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
+
+        expect($ended)->toBe(['revoked', 'revoked'])
+            ->and(SecurityEvent::query()->where('type', 'remember_me_reused')->exists())->toBeFalse();
+    })->with('session drivers');
+});
+
+/*
+ * A browser's address or user agent changes, and the requests it sends
+ * together next each find the change and step up (a risk response at the
+ * Request checkpoint). Only one of them moves the session to a new record.
+ * That's the same browser, not a contest: each of the others joins the
+ * record it moved to, so the browser carries on on one session, whichever
+ * answer it keeps.
+ */
+describe('requests from one browser that step up together', function () {
+    it('keeps the browser on one session, and says nothing of a contest', function (string $driver) {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(), headers: ['User-Agent' => CHROME])->assertOk());
+        $jar = $this->jar;
+        $ran = false;
+
+        Keyring::risk()->signals([new SessionFingerprintChanged(score: 95)])
+            ->respond(function (Risk $risk, Checkpoint $at) use ($jar, &$ran) {
+                if ($at !== Checkpoint::Request || ! $risk->isElevated()) {
+                    return Action::allow();
+                }
+
+                // The other request runs, and steps up, while this one is
+                // about to.
+                if (! $ran) {
+                    $ran = true;
+                    test()->meanwhile = meanwhile(fn () => fromBrowser($jar, 'GET', '/home', headers: ['User-Agent' => FIREFOX])->assertOk());
+                }
+
+                return Action::stepUp();
+            });
+
+        $first = fromBrowser($this->jar, 'GET', '/home', headers: ['User-Agent' => FIREFOX])->assertOk();
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $first);
+
+        $active = app(Sessions::class)->active($this->user);
+
+        expect($ran)->toBeTrue()
+            ->and($active)->toHaveCount(1)
+            ->and($active->sole()->userAgent)->toBe(FIREFOX)
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->exists())->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home', headers: ['User-Agent' => FIREFOX])->assertOk();
+        expect(app(Sessions::class)->active($this->user)->sole()->id)->toBe($active->sole()->id);
+    })->with('session drivers');
+});
+
+/*
+ * The user signs out while a request sent alongside gives the session a new
+ * record ("sign out other sessions"). The sign-out's answer, sent with the
+ * session from before, isn't saved, so the browser keeps the rotation's
+ * cookie. The sign-out follows the session to its new record and ends that
+ * too, so the browser is signed out all the same.
+ */
+describe('signing out while a request sent alongside rotates the session', function () {
+    it('signs the browser out of the record the rotation moved it to', function (string $driver) {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
+        whileRunning('logout', fn () => fromBrowser(test()->jar, 'DELETE', '/user/sessions')->assertOk(), before: true);
+
+        $out = fromBrowser($this->jar, 'POST', '/logout')->assertSuccessful();
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $out);
+
+        expect(app(Sessions::class)->active($this->user))->toBeEmpty()
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->exists())->toBeFalse();
         fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
     })->with('session drivers');
 });
@@ -2144,9 +2279,12 @@ describe('a contested session', function () {
         });
     });
 
-    it('says so when a change finds another request replaced its session ID first', function () {
+    it('says nothing when another request replaced the session ID first and kept the record', function () {
         // The cookie driver keeps what a replaced ID held in the browser,
-        // so the request sent with it is still signed in.
+        // so the request sent with it is still signed in. A route of the
+        // app's own, or following an email verification link, gives the
+        // session a new ID and leaves the record as it was, so the
+        // rotation sent alongside moves it on as usual.
         useSessionDriver('cookie');
         Route::middleware(['web', 'auth'])->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)));
         Route::middleware(['web', 'auth'])->post('/regenerate', function (Request $request) {
@@ -2156,24 +2294,17 @@ describe('a contested session', function () {
         });
 
         openLoginPage();
-        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(), headers: ['User-Agent' => CHROME])->assertOk());
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
         $session = app(Sessions::class)->active($this->user)->sole();
 
         fromBrowser($this->jar, 'POST', '/regenerate')->assertOk();
-        fromBrowser($this->jar, 'POST', '/rotate', headers: ['User-Agent' => FIREFOX])->assertOk();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertOk());
 
-        $entry = SecurityEvent::query()->where('type', 'session_contested')->sole();
-
-        expect($this->contested)->toHaveCount(1)
-            ->and($this->contested[0]->user->is($this->user))->toBeTrue()
-            ->and($this->contested[0]->session->id)->toBe($session->id)
-            ->and($this->contested[0]->handle)->toBe(app(Sessions::class)->handle($session))
-            ->and($this->endReasons)->toBe([SessionEndReason::Contested])
-            ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
-            ->and($entry->severity)->toBe(Severity::Warning)
-            ->and($entry->device_id)->toBe($session->deviceId)
-            ->and($entry->meta)->toBe(['device' => 'Chrome on macOS'])
-            ->and($entry->user_agent)->toBe(FIREFOX);
+        expect($this->contested)->toBe([])
+            ->and($this->endReasons)->toBe([])
+            ->and(app(Sessions::class)->active($this->user)->sole()->id)->not->toBe($session->id)
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->exists())->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/home')->assertOk();
     });
 
     it('says so when a change finds the record it was on moved on without it, and ends the record it moved to', function () {
@@ -2190,14 +2321,19 @@ describe('a contested session', function () {
         openLoginPage();
         $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm())->assertOk());
 
-        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/moved-then-rotate')->assertOk());
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/moved-then-rotate', headers: ['User-Agent' => FIREFOX])->assertOk());
         $moved = $this->moved;
+        $entry = SecurityEvent::query()->where('type', 'session_contested')->sole();
 
         expect($this->contested)->toHaveCount(1)
+            ->and($this->contested[0]->user->is($this->user))->toBeTrue()
             ->and($this->contested[0]->session->id)->toBe($moved->id)
+            ->and($this->contested[0]->handle)->toBe(app(Sessions::class)->handle($moved))
             ->and($this->endReasons)->toBe([SessionEndReason::Contested])
             ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
-            ->and(SecurityEvent::query()->where('type', 'session_contested')->count())->toBe(1);
+            ->and($entry->severity)->toBe(Severity::Warning)
+            ->and($entry->device_id)->toBe($moved->deviceId)
+            ->and($entry->user_agent)->toBe(FIREFOX);
         fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
     })->with('session drivers');
 
@@ -2831,5 +2967,37 @@ class SessionsWithBrokenRegistry extends Sessions
     public function reregister(Request $request, array $changes = []): void
     {
         throw new RuntimeException('The registry is down.');
+    }
+}
+
+/**
+ * Keyring's sessions, failing to remember the session ID a rotation is
+ * about to replace.
+ */
+class SessionsWithFailingReplacing extends Sessions
+{
+    protected function replacing(Request $request): void
+    {
+        throw new RuntimeException('The store is down.');
+    }
+}
+
+/**
+ * Keyring's sessions, running something once just before the next
+ * rotation: after a change has signed out the other sessions, and before
+ * it gives this one its new record.
+ */
+class SessionsRunningFirst extends Sessions
+{
+    public static ?Closure $beforeRotating = null;
+
+    public function rotate(Request $request): void
+    {
+        if (($before = static::$beforeRotating) !== null) {
+            static::$beforeRotating = null;
+            $before();
+        }
+
+        parent::rotate($request);
     }
 }

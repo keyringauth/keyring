@@ -224,6 +224,15 @@ class SignIn
         // fails is thrown on, but never leaves the browser signed in with no
         // record, for the next request to register afresh.
         try {
+            // A sign-out the user asked for, as a request sent alongside
+            // gave the session a new record (Sessions::rotate), follows it
+            // there. Ending only the record this request started on would
+            // leave the browser signed in on the new one: its answer, sent
+            // with the session from before, isn't saved (ReplacedSessions).
+            if (! $onlyThisBrowser && $user !== null && ($session = $this->sessions->current($request))?->replacedBy !== null) {
+                $this->sessions->endLatest($user, $session);
+            }
+
             $this->sessions->end($request);
         } finally {
             $onlyThisBrowser && $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();

@@ -192,18 +192,26 @@ class ReplacedSessions
      * destroyed that session meanwhile, and saving would bring it back. A
      * record written since by another request, one that outlived the
      * first, is left alone.
+     *
+     * A record this request wrote counts as its own even when the store
+     * didn't say it was written, as when the write timed out after it
+     * landed: the nonce it was written with says whose it is.
      */
     public function settle(Request $request, string $id, string $current): bool
     {
         $noted = $this->replacedBy($request)[$id] ?? null;
 
-        if ($noted === null || ! $noted['first']) {
+        if ($noted === null) {
             return false;
         }
 
         $key = $this->key($id);
         $stored = $this->quietly(fn () => $this->store()->get($key), null);
         $ours = is_array($stored) && ($stored['nonce'] ?? null) === $noted['nonce'];
+
+        if (! $noted['first'] && ! $ours) {
+            return false;
+        }
 
         $record = ['at' => Date::now()->getTimestamp(), 'keyring' => $noted['keyring'], 'open' => false, 'nonce' => $noted['nonce']];
 
@@ -240,21 +248,6 @@ class ReplacedSessions
         foreach ($served !== $request ? [$request, $served] : [$request] as $each) {
             $each->attributes->set(self::REPLACED, [...$this->replacedBy($each), $id => $noted]);
         }
-    }
-
-    /**
-     * Whether another request replaced the ID this one was sent with before
-     * this one could: this request started on a session that has moved on
-     * without it. Asked after replace(). A store that's down says nothing
-     * either way, so it's false then, as for a request that sent no ID.
-     */
-    public function replacedElsewhere(Request $request): bool
-    {
-        $id = $this->sentId($request) ?? $this->sentId(app('request'));
-
-        return $id !== null
-            && ($this->replacedFirst($request, $id) ?? $this->replacedFirst(app('request'), $id)) === false
-            && $this->find($id) !== null;
     }
 
     /**
