@@ -72,9 +72,10 @@ enum SessionEndReason: string
     case Reused = 'reused';
 
     /**
-     * Two requests holding the same session were seen giving it a new ID at
-     * once, so it ended for both (SessionContested): a stolen copy, or a
-     * form sent twice to a route without the session lock.
+     * A change that moves the session to a new record found that another
+     * request holding it moved its record on first, so it ended for both
+     * (SessionContested): a stolen copy, a form sent twice to a route
+     * without the session lock, or a rotation sent alongside a risk step-up.
      */
     case Contested = 'contested';
 

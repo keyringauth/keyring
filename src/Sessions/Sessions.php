@@ -597,11 +597,12 @@ class Sessions
     /**
      * Give the current session a new ID, so a copy of it made before now
      * stops working: after a step-up, a password change, signing out
-     * everywhere else, a new sign-in method. Regenerating destroys the old
-     * session on the server, but a copy can outlive that: a cookie session
-     * lives in the browser, and on the other drivers a request sent with
-     * the old ID can save it again after it's destroyed, or an app's own
-     * regenerate() can have given a copy an ID of its own. So the registry
+     * everywhere else, an applied email change, a new sign-in method.
+     * Regenerating destroys the old session on the server, but a copy can
+     * outlive that: a cookie session lives in the browser, and on the other
+     * drivers a request sent with the old ID can save it again after it's
+     * destroyed, or an app's own regenerate() can have given a copy an ID
+     * of its own. So the registry
      * record is swapped for a new one too, on every driver, and the old one
      * revoked. Only this request's new session knows the new record: a
      * change that keeps "this session" (a password change's sign-out of
@@ -653,8 +654,9 @@ class Sessions
 
     /**
      * Remember the ID the browser sent as replaced (ReplacedSessions), as a
-     * step-up, a password change, "sign out everywhere else" or a new
-     * sign-in method is about to give the session a new one.
+     * step-up, a password change, "sign out everywhere else", an applied
+     * email change or a new sign-in method is about to give the session a
+     * new one.
      *
      * Two requests holding the session are told apart by its record alone
      * (reregister), not by which of them replaced the ID first. Each of
@@ -670,8 +672,8 @@ class Sessions
     }
 
     /**
-     * End the session a record has become by now, as two requests holding
-     * it were seen giving it a new ID at once, and say so
+     * End the session a record has become by now, as a rotation found that
+     * another request holding it moved it on first, and say so
      * (SessionContested). Nothing says which of the two is the owner's, so
      * neither carries on. Nothing is said when the session had already
      * ended some other way: there was no contest left to settle.

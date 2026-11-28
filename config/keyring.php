@@ -363,7 +363,8 @@ return [
     | its cookie, so it almost never undoes it ("Requests That Overlap a
     | Sign In" in the docs says when it can). It covers every route that
     | starts the session, Sanctum's stateful API included. False leaves
-    | Laravel's.
+    | Laravel's. Either way, a change that moves the session to a new
+    | record finds a copy that moved it first by the record, not the ID.
     |
     | A browser whose session has ended is sent to log in. On the routes in
     | "continue_as_guest" (names as routeIs() takes them, "docs.*" say) a

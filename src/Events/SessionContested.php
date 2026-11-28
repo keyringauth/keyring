@@ -11,14 +11,16 @@ use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\Sessions;
 
 /**
- * Two requests holding the same session were seen giving it a new ID at
- * once (a step-up, a password change, "sign out everywhere else", a new
- * sign-in method), and nothing says which is the owner's, so the session
- * was ended for both. It may be a stolen copy of the session cookie, or
- * something harmless: a form sent twice to a route of the app's own that
- * doesn't take the session lock, or a request that held the lock past its
- * expiry. The record is the one that was ended: wherever the session had
- * got to by then.
+ * A change that moves the session to a new registry record (a step-up, a
+ * password change, "sign out everywhere else", an applied email change, a
+ * new sign-in method, or the app's own Sessions::rotate()) found that
+ * another request holding the same session had moved the record on first.
+ * Nothing says which is the owner's, so the session was ended for both. It
+ * may be a stolen copy of the session cookie, or something harmless: a form
+ * sent twice to a route of the app's own that doesn't take the session
+ * lock, a request that held the lock past its expiry, or a rotation sent
+ * alongside a risk step-up, which moves the record too. The record is the
+ * one that was ended: wherever the session had got to by then.
  *
  * Registry IDs stay in this request, as they do everywhere else. Queued,
  * the event keeps the rest of the record without its registry IDs
