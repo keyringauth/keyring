@@ -499,6 +499,8 @@ describe('enrolling', function () {
     });
 
     it('hands back a page saved just under an hour ago', function () {
+        // Frozen, so the page's age is exactly its lifetime, whatever the run's speed.
+        $this->freezeTime();
         signIn();
         $this->get('/invoices/42', NAVIGATE);
 
