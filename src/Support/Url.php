@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Keyring\Support;
 
 use DateTimeInterface;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\UrlGenerator;
 use Keyring\Facades\Keyring;
@@ -16,8 +17,8 @@ use Keyring\Facades\Keyring;
  * in what a signed link signs. Signed links sign only the path and query, so
  * routes check them with `signed:relative`.
  *
- * Where to come back to is checked against the request's own origin: its
- * scheme, host and port.
+ * Where to come back to is checked against the app's own origins: the
+ * request's, APP_URL's and keyring.domain's.
  */
 final class Url
 {
@@ -47,50 +48,111 @@ final class Url
     }
 
     /**
-     * Whether a URL is on the origin of this request: the same scheme, host
-     * and port, followed by nothing, a path or a query. Anything else is
-     * another site, including a lookalike host (localhost.evil.example) and
-     * userinfo before another host (localhost@evil.example).
+     * Whether a URL is on one of the app's own origins: the same scheme,
+     * host and port as this request, APP_URL, or the host Keyring's routes
+     * are on (keyring.domain), followed by nothing, a path or a query. With Keyring's routes on a host of their own, a page of the
+     * app's was left on another of these than the request that comes back
+     * to it. Anything else is another site, including a lookalike host
+     * (localhost.evil.example) and userinfo before another host
+     * (localhost@evil.example).
      */
     public static function isOwnOrigin(Request $request, string $url): bool
     {
-        $root = $request->getSchemeAndHttpHost();
-
-        return $url === $root || str_starts_with($url, $root.'/') || str_starts_with($url, $root.'?');
+        return array_any(self::ownOrigins($request), fn (string $root) => $url === $root || str_starts_with($url, $root.'/') || str_starts_with($url, $root.'?'));
     }
 
     /**
-     * The page url.intended says to come back to, as a full URL, or null.
-     * Laravel keeps any Referer there for a guest's request that isn't a
-     * plain page visit (a HEAD, a form post, JSON), whatever site it names,
-     * so only a URL on this request's origin, or a path on it, counts. A
-     * page anywhere else is dropped from the session. Pulled, it's used up
-     * as Laravel's redirect()->intended() uses it.
+     * The page url.intended says to come back to, as a full URL, or null
+     * when there's none on the app's own origins (isOwnOrigin()) or no
+     * session. The session is left as it is.
+     *
+     * Laravel keeps a guest's Referer there when it stops a form post or a
+     * HEAD, whatever site that names, so a page anywhere else doesn't count.
+     * A path counts, such as an app's own setIntendedUrl('/billing'), and is
+     * made a full URL on this request's origin, as Laravel's
+     * redirect()->intended() makes it.
      */
-    public static function intended(Request $request, bool $pull = false): ?string
+    public static function intended(Request $request): ?string
     {
-        $session = $request->session();
-        $url = $pull ? $session->pull('url.intended') : $session->get('url.intended');
+        return $request->hasSession() ? self::ownPage($request, $request->session()->get('url.intended')) : null;
+    }
 
+    /**
+     * As intended(), using url.intended up: it's forgotten whatever it was.
+     */
+    public static function pullIntended(Request $request): ?string
+    {
+        return $request->hasSession() ? self::ownPage($request, $request->session()->pull('url.intended')) : null;
+    }
+
+    /**
+     * Laravel's redirect()->intended($default), only going on to a page on
+     * the app's own origins: see intended().
+     */
+    public static function redirectToIntended(Request $request, string $default = '/'): RedirectResponse
+    {
+        return redirect()->to(self::pullIntended($request) ?? $default);
+    }
+
+    /**
+     * An intended URL as a full URL on the app's own origins, or null.
+     */
+    protected static function ownPage(Request $request, mixed $url): ?string
+    {
         if (! is_string($url)) {
-            $session->forget('url.intended');
-
             return null;
         }
 
-        // A path, such as an app's own setIntendedUrl('/billing'), but not
-        // //host or /\host, which browsers take for another host.
-        if (preg_match('#^/(?![/\\\\])#', $url) === 1) {
-            return url()->to($url);
+        // A path, but not //host or /\host, which browsers take for another
+        // host. Or one without the leading slash, as setIntendedUrl('billing')
+        // leaves, when nothing before its first slash could be a scheme.
+        if (preg_match('#^/(?![/\\\\])#', $url) === 1 || preg_match('#^[^/\\\\:?\#]+(?:[/?\#]|$)#', $url) === 1) {
+            return url()->to('/'.ltrim($url, '/'));
         }
 
-        if (self::isOwnOrigin($request, $url)) {
-            return $url;
+        return self::isOwnOrigin($request, $url) ? $url : null;
+    }
+
+    /**
+     * The origins isOwnOrigin() accepts. Not the link root's, which for a
+     * frontend Laravel doesn't serve is the frontend's: its pages are the
+     * frontend's to come back to.
+     *
+     * @return list<string>
+     */
+    protected static function ownOrigins(Request $request): array
+    {
+        $domain = config('keyring.domain');
+        // Laravel matches a route's domain on the host alone, and one with
+        // {parameters} names no single host.
+        $routes = is_string($domain) && ! str_contains($domain, '{')
+            ? $request->getScheme().'://'.preg_replace('#^https?://#', '', $domain).':'.$request->getPort()
+            : null;
+
+        return array_values(array_filter([
+            $request->getSchemeAndHttpHost(),
+            self::originOf(config('app.url')),
+            self::originOf($routes),
+        ]));
+    }
+
+    /**
+     * A URL's scheme, host and port, as getSchemeAndHttpHost() gives them:
+     * lowercase, and without the scheme's default port.
+     */
+    protected static function originOf(mixed $url): ?string
+    {
+        $parts = is_string($url) ? parse_url($url) : false;
+
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return null;
         }
 
-        $session->forget('url.intended');
+        $scheme = strtolower($parts['scheme']);
+        $port = $parts['port'] ?? null;
+        $default = ['http' => 80, 'https' => 443][$scheme] ?? null;
 
-        return null;
+        return $scheme.'://'.strtolower($parts['host']).($port === null || $port === $default ? '' : ':'.$port);
     }
 
     /**

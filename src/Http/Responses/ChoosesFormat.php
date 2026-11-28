@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Keyring\Http\Responses;
 
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Keyring\Support\Url;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,8 +22,8 @@ trait ChoosesFormat
     /**
      * Where to come back to once signed in or confirmed: a page visit comes
      * back to itself, anything else to the page it came from. The Referer
-     * header is the caller's to set, so a page on another site is swapped
-     * for home.
+     * header is the caller's to set, so a page off the app's own origins
+     * (Url::isOwnOrigin()) is swapped for home.
      */
     protected function intendedUrl(Request $request): string
     {
@@ -35,16 +34,6 @@ trait ChoosesFormat
         $previous = url()->previous();
 
         return Url::isOwnOrigin($request, $previous) ? $previous : url()->to(config('keyring.home'));
-    }
-
-    /**
-     * A redirect to the page url.intended says to come back to, or to the
-     * default, using it up as Laravel's redirect()->intended() does. Only
-     * a page on this site counts: see Url::intended().
-     */
-    protected function redirectToIntended(Request $request, string $default): RedirectResponse
-    {
-        return redirect()->to(Url::intended($request, pull: true) ?? $default);
     }
 
     /**

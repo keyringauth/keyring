@@ -240,8 +240,8 @@ class Detours
     }
 
     /**
-     * Whether a URL is on the origin of this request, as every page Keyring
-     * comes back to is checked.
+     * Whether a URL is on the app's own origins, as every page Keyring comes
+     * back to is checked: see Url::isOwnOrigin().
      */
     protected function isOwnOrigin(Request $request, string $url): bool
     {

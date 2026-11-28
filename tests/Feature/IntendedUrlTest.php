@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Illuminate\Http\Request;
+use Illuminate\Routing\RouteCollection;
+use Illuminate\Support\Facades\Route;
+use Keyring\Facades\Keyring;
 use Keyring\Support\Url;
 use Keyring\Tests\Fixtures\User;
 
@@ -50,6 +53,36 @@ function stopGuestWithReferer(string $referer): void
     test()->call('HEAD', '/user/sessions', server: ['HTTP_REFERER' => $referer])->assertRedirect('/login');
 
     expect(session('url.intended'))->toBeString();
+}
+
+/**
+ * A request to the URL with the test's session, as a response of an app's
+ * own would get it.
+ */
+function requestWithSession(string $url = 'http://localhost/'): Request
+{
+    $request = Request::create($url);
+    $request->setLaravelSession(app('session.store'));
+
+    return $request;
+}
+
+/**
+ * Keyring's routes on a host of their own, sharing the session with the
+ * app's pages on another: /billing for the signed in, /account for a fresh
+ * verification. Emailed links start on Keyring's host, as they must for
+ * its routes to answer them.
+ */
+function routesOnTheirOwnHost(): void
+{
+    config(['keyring.domain' => 'auth.example.test', 'app.url' => 'http://app.example.test']);
+    Keyring::linkRootUsing(fn () => 'http://auth.example.test');
+
+    app('router')->setRoutes(new RouteCollection);
+    Route::domain('auth.example.test')->group(fn () => Keyring::routes());
+    Route::domain('app.example.test')->middleware(['web', 'auth'])->get('/billing', fn () => 'billing');
+    Route::domain('app.example.test')->middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/account', fn () => 'account');
+    app('router')->getRoutes()->refreshNameLookups();
 }
 
 beforeEach(function () {
@@ -129,15 +162,32 @@ it('signs in to a path with a control character, on this site', function () {
     expect($location)->toStartWith('http://localhost/');
 });
 
-it('forgets a value that is not a string when it is read without being pulled', function () {
-    $this->withSession(['url.intended' => ['https://evil.example/phish']]);
+it('signs in to a path the app left without its leading slash, as laravel does', function (string $path, string $url) {
+    redirect()->setIntendedUrl($path);
 
-    $request = Request::create('/');
-    $request->setLaravelSession(app('session.store'));
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect($url);
+})->with([
+    'a page' => ['billing', 'http://localhost/billing'],
+    'a page and a query' => ['billing/plans?compare=a:b', 'http://localhost/billing/plans?compare=a:b'],
+    'a dot in the first part' => ['evil.example/phish', 'http://localhost/evil.example/phish'],
+]);
 
-    expect(Url::intended($request))->toBeNull()
-        ->and($request->session()->has('url.intended'))->toBeFalse();
-});
+it('signs in to home, not a path without its leading slash that could be a scheme', function (string $url) {
+    redirect()->setIntendedUrl($url);
+
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect('/dashboard');
+})->with(['evil.example:443/phish', 'mailto:taylor@example.com', '?tab=keys', '#top', '']);
+
+it('confirms to home, not a page on another site left in url.intended', function (mixed $url) {
+    Route::middleware(['web', 'auth', 'keyring.fresh:15m'])->get('/account', fn () => 'account');
+    $this->actingAs(User::sole())->get('/account')->assertRedirect(route('keyring.confirm.challenge'));
+    session()->put('url.intended', $url);
+
+    $this->inertia()->get(route('keyring.confirm.challenge'))->assertOk();
+    $this->post(route('keyring.confirm.verify', 'password'), ['password' => 'password'])
+        ->assertRedirect('/dashboard')
+        ->assertSessionMissing('url.intended');
+})->with('foreign intended urls');
 
 it('keeps a page on this site with only a query after the host', function () {
     $this->withSession(['url.intended' => 'http://localhost?tab=keys']);
@@ -168,4 +218,130 @@ describe('a verified address', function () {
 
         $this->getJson('/email/verify')->assertJsonPath('redirect', 'http://localhost/settings');
     });
+});
+
+describe('reading url.intended in a response of your own', function () {
+    it('gives the page on this site, a path as a full URL, and leaves the session alone', function () {
+        session()->put('url.intended', '/billing');
+
+        expect(Url::intended(requestWithSession()))->toBe('http://localhost/billing')
+            ->and(session('url.intended'))->toBe('/billing');
+    });
+
+    it('gives null for a page on another site and leaves the session alone', function (mixed $url) {
+        session()->put('url.intended', $url);
+
+        expect(Url::intended(requestWithSession()))->toBeNull()
+            ->and(session('url.intended'))->toBe($url);
+    })->with('foreign intended urls');
+
+    it('pulls the page on this site', function () {
+        session()->put('url.intended', 'http://localhost/settings');
+
+        expect(Url::pullIntended(requestWithSession()))->toBe('http://localhost/settings')
+            ->and(session()->has('url.intended'))->toBeFalse();
+    });
+
+    it('pulls a page on another site and gives null', function (mixed $url) {
+        session()->put('url.intended', $url);
+
+        expect(Url::pullIntended(requestWithSession()))->toBeNull()
+            ->and(session()->has('url.intended'))->toBeFalse();
+    })->with('foreign intended urls');
+
+    it('redirects to the page on this site, as redirect()->intended() would', function () {
+        session()->put('url.intended', '/billing');
+
+        expect(Url::redirectToIntended(requestWithSession(), '/welcome-back')->getTargetUrl())->toBe('http://localhost/billing')
+            ->and(session()->has('url.intended'))->toBeFalse();
+    });
+
+    it('redirects to the default instead of a page on another site', function () {
+        session()->put('url.intended', 'https://evil.example/phish');
+
+        expect(Url::redirectToIntended(requestWithSession(), '/welcome-back')->getTargetUrl())->toBe('http://localhost/welcome-back')
+            ->and(Url::redirectToIntended(requestWithSession())->getTargetUrl())->toBe('http://localhost');
+    });
+
+    it('gives null without a session, and redirects to the default', function () {
+        $request = Request::create('/');
+
+        expect(Url::intended($request))->toBeNull()
+            ->and(Url::pullIntended($request))->toBeNull()
+            ->and(Url::redirectToIntended($request, '/welcome-back')->getTargetUrl())->toBe('http://localhost/welcome-back');
+    });
+});
+
+describe("the app's own origins", function () {
+    it('counts APP_URL, written in any case and with its default port', function () {
+        config(['app.url' => 'HTTPS://App.Example.test:443/']);
+
+        expect(Url::isOwnOrigin(Request::create('http://localhost/'), 'https://app.example.test/billing'))->toBeTrue()
+            ->and(Url::isOwnOrigin(Request::create('http://localhost/'), 'https://app.example.test.evil.example/'))->toBeFalse();
+    });
+
+    it("counts APP_URL's port when it isn't the default", function () {
+        config(['app.url' => 'http://app.example.test:8000']);
+
+        expect(Url::isOwnOrigin(Request::create('http://localhost/'), 'http://app.example.test:8000/billing'))->toBeTrue()
+            ->and(Url::isOwnOrigin(Request::create('http://localhost/'), 'http://app.example.test/billing'))->toBeFalse();
+    });
+
+    it('counts nothing for an APP_URL without a scheme', function () {
+        config(['app.url' => 'app.example.test']);
+
+        expect(Url::isOwnOrigin(Request::create('http://localhost/'), 'http://app.example.test/billing'))->toBeFalse();
+    });
+
+    it("counts the host keyring's routes are on, with the request's scheme and port", function () {
+        config(['keyring.domain' => 'https://auth.example.test']);
+
+        expect(Url::isOwnOrigin(Request::create('http://app.example.test:8000/'), 'http://auth.example.test:8000/confirm'))->toBeTrue()
+            ->and(Url::isOwnOrigin(Request::create('http://app.example.test:8000/'), 'https://auth.example.test/confirm'))->toBeFalse();
+    });
+
+    it('counts no host for a domain with parameters', function () {
+        config(['keyring.domain' => '{tenant}.example.test']);
+
+        expect(Url::isOwnOrigin(Request::create('http://app.example.test/'), 'http://{tenant}.example.test/'))->toBeFalse();
+    });
+
+    it("doesn't count the link root, which can be a frontend's", function () {
+        Keyring::linkRootUsing(fn () => 'https://app.example.test/account/');
+
+        expect(Url::isOwnOrigin(Request::create('http://localhost/'), 'https://app.example.test/billing'))->toBeFalse();
+    });
+});
+
+describe("keyring's routes on a host of their own", function () {
+    beforeEach(function () {
+        routesOnTheirOwnHost();
+    });
+
+    it('signs in to the page on the app\'s host the guest was stopped on', function () {
+        $this->get('http://app.example.test/billing')->assertRedirect('http://auth.example.test/login');
+
+        $this->post('http://auth.example.test/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+            ->assertRedirect('http://app.example.test/billing');
+    });
+
+    it('confirms back to the page on the app\'s host that asked for it', function () {
+        $this->actingAs(User::sole())->get('http://app.example.test/account')->assertRedirect('http://auth.example.test/confirm');
+
+        $this->inertia()->get('http://auth.example.test/confirm')->assertOk();
+        $this->post('http://auth.example.test/confirm/password', ['password' => 'password'])
+            ->assertRedirect('http://app.example.test/account');
+    });
+
+    it('still signs in to home, not a page on another site', function (string $referer) {
+        $this->call('HEAD', 'http://app.example.test/billing', server: ['HTTP_REFERER' => $referer])->assertRedirect('http://auth.example.test/login');
+
+        $this->post('http://auth.example.test/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+            ->assertRedirect('http://auth.example.test/dashboard')
+            ->assertSessionMissing('url.intended');
+    })->with([
+        'another site' => 'https://evil.example/phish',
+        'a sibling subdomain' => 'http://evil.example.test/phish',
+        'a lookalike of the app' => 'http://app.example.test.evil.example/phish',
+    ]);
 });

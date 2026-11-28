@@ -284,11 +284,18 @@ class ChallengeController
 
     /**
      * The page a confirm is for: where ConfirmationRequiredResponse said to
-     * come back to, when it's on this site.
+     * come back to, when it's on the app's own origins. One anywhere else
+     * is dropped, so nothing after goes on to it either.
      */
     protected function confirmingFor(Request $request): ?string
     {
-        return Url::intended($request);
+        $url = Url::intended($request);
+
+        if ($url === null) {
+            $request->session()->forget('url.intended');
+        }
+
+        return $url;
     }
 
     /**
