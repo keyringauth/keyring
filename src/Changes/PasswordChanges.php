@@ -27,6 +27,7 @@ use Keyring\Support\RowLock;
 use Keyring\Support\Throttle;
 use LogicException;
 use RuntimeException;
+use Throwable;
 
 /**
  * What always happens around a new password, whatever the app's action does
@@ -74,15 +75,22 @@ class PasswordChanges
      *
      * Once the action has saved, the other sessions are signed out even if
      * something after it throws, such as cancelling the email changes or
-     * clearing the account's limits: the failure is thrown after them.
-     * PasswordChanged is only dispatched when everything before it worked.
+     * clearing the account's limits: the failure is thrown after them, and
+     * a sign-out that fails as well, as one inside a PostgreSQL transaction
+     * the failure aborted would, is reported rather than thrown in its
+     * place. $then runs after the sign-out, the same way, and only once the
+     * password has changed: not for a save that was rolled back, refused,
+     * or that stored the same password again. Keyring's route gives the
+     * session its new ID there (Sessions::rotate). PasswordChanged is only
+     * dispatched when everything before it worked.
      *
      * @param  Closure(): void  $save
+     * @param  (Closure(): void)|null  $then
      *
      * @throws ValidationException
      * @throws AuthenticationException
      */
-    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null): void
+    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null, ?Closure $then = null): void
     {
         $checked = (string) $user->getAuthPassword();
 
@@ -112,6 +120,24 @@ class PasswordChanges
             $wrote = true;
         };
 
+        // $then runs whether or not the sign-out fails part way, and the
+        // sign-out's failure is the one thrown.
+        $changedOver = function () use ($signOutOthers, $user, $currentSession, $then): void {
+            try {
+                if ($signOutOthers) {
+                    $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
+                }
+            } catch (Throwable $e) {
+                if ($then !== null) {
+                    rescue($then);
+                }
+
+                throw $e;
+            }
+
+            $then?->__invoke();
+        };
+
         try {
             $changed = $this->save($user, $save, old: $current, hold: $hold);
 
@@ -121,14 +147,19 @@ class PasswordChanges
 
             $this->sessions->distrustDevices($user);
             $this->throttle->clearAccount($user);
-        } finally {
+        } catch (Throwable $e) {
             // Whatever failed after the save, whoever knew the old password
             // doesn't stay signed in with it. Not when nothing was saved, or
-            // the same password was saved again, which changed nothing.
-            if ($signOutOthers && ($changed ?? ($wrote && $this->savedOver($user, $checked)))) {
-                $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
+            // the same password was saved again, which changed nothing. The
+            // failure is the one thrown.
+            if ($changed ?? ($wrote && $this->savedOver($user, $checked))) {
+                rescue($changedOver);
             }
+
+            throw $e;
         }
+
+        $changedOver();
 
         PasswordChanged::dispatch($user);
     }

@@ -179,6 +179,48 @@ describe('a password change that fails after saving', function () {
         expectChangedAndMovedOn($this->user, $this->registered, $this->other);
     });
 
+    it('throws the failure itself when the sign-out after it fails too, and still moves this session to a new record', function () {
+        app()->bind(Throttle::class, ThrottleThatFailsToClear::class);
+        app()->bind(Sessions::class, SessionsThatFailToSignOut::class);
+        Exceptions::fake();
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The cache is down.');
+
+        Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The registry failed part way.');
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->not->toBeNull();
+    });
+
+    it('leaves every session as it was when the same password is saved again', function () {
+        $this->user->forceFill(['password' => Hash::make('a much longer passphrase 1')])->saveQuietly();
+        Auth::forgetGuards();
+
+        $this->putJson('/user/password', [
+            'current_password' => 'a much longer passphrase 1',
+            'password' => 'a much longer passphrase 1',
+            'password_confirmation' => 'a much longer passphrase 1',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_unchanged')]);
+
+        expect(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('leaves every session as it was when the save is rolled back', function () {
+        // Under the hold, after the action's write: the transaction the
+        // write was in is rolled back.
+        User::saved(fn () => throw new RuntimeException('The save failed.'));
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
     it('keeps the others signed in when asked to, and still moves this session to a new record', function () {
         Event::listen(fn (PasswordChanged $event) => throw new RuntimeException('The mail could not be sent.'));
 
@@ -924,6 +966,19 @@ describe('a sign-out the app does itself', function () {
 /**
  * Fails to clear the account's limits, as a cache store that's down would.
  */
+/**
+ * Keyring's sessions, with a sign-out everywhere that fails part way.
+ */
+class SessionsThatFailToSignOut extends Sessions
+{
+    public function signOutEverywhere(Authenticatable $user, #[SensitiveParameter] ?string $except = null): int
+    {
+        parent::signOutEverywhere($user, $except);
+
+        throw new RuntimeException('The registry failed part way.');
+    }
+}
+
 class ThrottleThatFailsToClear extends Throttle
 {
     public function clearAccount(Authenticatable&Model $user): void
