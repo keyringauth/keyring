@@ -39,6 +39,7 @@ use Keyring\Concerns\SkipsReplacedSessions;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Enums\Severity;
+use Keyring\Events\PasswordChanged;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\SessionContested;
 use Keyring\Facades\Keyring;
@@ -2072,6 +2073,56 @@ describe('a stolen copy on a session ID of its own', function () {
         $this->stolen = arrived($this->stolen, fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertOk());
 
         ownerChangesThePasswordOnceSignedInAgain();
+    })->with('session drivers');
+});
+
+/*
+ * A copy of the "remember me" cookies, sent with no session cookie, has its
+ * user loaded by Laravel's guard before the owner's password change cycles
+ * the remember token, and reaches Sessions::resume() after the change has
+ * signed out the other sessions, keeping the record the owner's browser is
+ * on, but before the change gives that browser its new record. The copy
+ * moves the record on first, so the change finds it gone, and ends it for
+ * both rather than leave the copy's record behind.
+ */
+describe('a copy of the "remember me" cookies resuming while a password change signs out the others', function () {
+    it('leaves the copy no session once the change is over', function (string $driver) {
+        openLoginPage();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/login', passwordForm(['remember' => true]))->assertOk());
+        $copy = rememberCookies($this->jar);
+        $before = $this->user->fresh()->only(['password', 'remember_token']);
+        $ran = false;
+
+        Event::listen(function (PasswordChanged $event) use ($copy, $before, &$ran) {
+            if ($ran) {
+                return;
+            }
+
+            $ran = true;
+
+            // The user as the guard read it, before the change saved the
+            // password and cycled the token.
+            $after = $event->user->fresh()->only(['password', 'remember_token']);
+            $event->user->newQuery()->whereKey($event->user->getKey())->update($before);
+
+            try {
+                test()->meanwhile = meanwhile(fn () => fromBrowser($copy, 'GET', '/home')->assertOk());
+            } finally {
+                $event->user->newQuery()->whereKey($event->user->getKey())->update($after);
+            }
+        });
+
+        $changed = fromBrowser($this->jar, 'PUT', '/user/password', newPassword())->assertOk();
+        $copy = arrived($copy, $this->meanwhile);
+        $this->jar = arrived($this->jar, $changed);
+
+        // The copy did resume, and the change's own move to a new record
+        // found it and ended it, for the owner's browser too.
+        expect($ran)->toBeTrue()
+            ->and(app(Sessions::class)->active($this->user))->toBeEmpty()
+            ->and(SecurityEvent::query()->where('type', 'session_contested')->count())->toBe(1);
+        fromBrowser($copy, 'GET', '/home')->assertUnauthorized();
+        fromBrowser($this->jar, 'GET', '/home')->assertUnauthorized();
     })->with('session drivers');
 });
 
