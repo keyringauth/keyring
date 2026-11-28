@@ -10,8 +10,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Uri;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Contracts\Responses\PasswordChangeRequiredResponse;
+use Keyring\Enums\Purpose;
 use Keyring\Factors\SingleSignOn;
 use Keyring\KeyringManager;
+use Keyring\Login\AttemptStore;
 use Keyring\Login\Detours;
 use Keyring\Sso\PendingAuthorizations;
 use Symfony\Component\HttpFoundation\Response;
@@ -70,18 +72,29 @@ class RequirePasswordChange
 
     /**
      * Whether this is an identity provider's callback for a confirm this
-     * browser started. Its callback for a link stays held, as starting one
-     * is: a link is a new sign-in method, and the password that might have
-     * let someone in is still the one they have.
+     * browser started. One whose request expired is let through too, as is
+     * one this browser has no request for (used already, or never its own)
+     * while a confirm is in progress, as the callback takes that for a
+     * confirm: none of them can finish, and the callback only answers them
+     * with a failure that sends the user back to the confirm page.
+     *
+     * Its callback for a link stays held, as starting one is: a link is a
+     * new sign-in method, and the password that might have let someone in
+     * is still the one they have.
      */
     protected function confirmsAtProvider(Request $request): bool
     {
         $state = $request->query('state');
 
-        return $request->routeIs('keyring.sso.callback')
-            && is_string($state)
-            && $state !== ''
-            && app(PendingAuthorizations::class)->find($state)?->purpose === SingleSignOn::CONFIRM;
+        if (! $request->routeIs('keyring.sso.callback') || ! is_string($state) || $state === '') {
+            return false;
+        }
+
+        $pending = app(PendingAuthorizations::class)->peek($state);
+
+        return $pending === null
+            ? app(AttemptStore::class)->current(Purpose::Confirm) !== null
+            : $pending->purpose === SingleSignOn::CONFIRM;
     }
 
     /**

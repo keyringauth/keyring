@@ -165,6 +165,28 @@ describe('with a link at an identity provider', function () {
         $this->get('/home')->assertRedirect('/settings/password');
     });
 
+    it('answers a held user\'s late or reused confirm callback as the confirm page would', function () {
+        Keyring::requirePasswordChange($this->user);
+        $this->travel(1)->hour();
+
+        $this->get('/settings/password')->assertRedirect(route('keyring.confirm.challenge'));
+
+        $late = $this->google->approve($this->get(route('keyring.sso.confirm', ['authenticator' => $this->link->id]))->headers->get('Location'));
+        $this->travel(11)->minutes();
+
+        $this->getJson($late)->assertUnprocessable()->assertJsonValidationErrors(['email' => __('keyring::keyring.expired')]);
+
+        // One that was used already, while the confirm is still in progress.
+        $this->get('/settings/password')->assertRedirect(route('keyring.confirm.challenge'));
+        $used = $this->google->approve($this->get(route('keyring.sso.confirm', ['authenticator' => $this->link->id]))->headers->get('Location'));
+        $this->google->signIn(['sub' => '43']);
+        $this->get($used)->assertRedirect(route('keyring.confirm.challenge'));
+
+        $this->getJson($used)->assertUnprocessable()->assertJsonValidationErrors(['email' => __('keyring::keyring.expired')]);
+        $this->get($late)->assertRedirect(route('keyring.confirm.challenge'))->assertSessionHasErrors(['email' => __('keyring::keyring.expired')]);
+        $this->get('/home')->assertRedirect('/settings/password');
+    });
+
     it('holds a callback for a link, and one this browser has no request for', function () {
         // Started just before the hold.
         $url = $this->postJson(route('keyring.authenticators.store', 'sso'), ['provider' => 'google', 'password' => 'password'])->assertOk()->json('enrollment.url');
