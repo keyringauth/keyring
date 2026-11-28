@@ -9,11 +9,13 @@ use App\Actions\Keyring\ResetUserPassword;
 use App\Actions\Keyring\UpdateUserPassword;
 use App\Actions\Keyring\ValidateEmailChange;
 use Carbon\CarbonImmutable;
+use ErrorException;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -68,7 +70,8 @@ abstract class TestCase extends Orchestra
         // While testing, Laravel drops deprecations without a word. Thrown,
         // they fail the test that hit one, so a removal can't arrive unseen.
         // Not on the oldest versions allowed, which raise ones only a newer
-        // release of theirs takes away.
+        // release of theirs takes away. Ones Laravel itself causes in
+        // Symfony are let through: see withoutDeprecationHandling() below.
         if (! getenv('KEYRING_TEST_LOWEST')) {
             $this->withoutDeprecationHandling();
         }
@@ -87,6 +90,74 @@ abstract class TestCase extends Orchestra
         // Laravel's own listener for new users, which an app's event service
         // provider registers and testbench leaves out.
         Event::listen(Registered::class, SendEmailVerificationNotification::class);
+    }
+
+    /**
+     * Throw deprecations, like Laravel's own version, except ones the
+     * framework causes in itself.
+     *
+     * Symfony 8.1 deprecated setting a response's header bag directly, and
+     * Laravel 13.44.1's Response constructor still does it on Symfony 8.2,
+     * so every response raises a deprecation Keyring can't fix. A deprecation
+     * raised in Symfony or Laravel is let through when the code that called
+     * the deprecated part is also Symfony's or Laravel's; one Keyring or a
+     * test causes still throws. Once Laravel stops raising it, this can go
+     * and Laravel's own version be used again.
+     *
+     * @return $this
+     */
+    protected function withoutDeprecationHandling(): static
+    {
+        if ($this->originalDeprecationHandler == null) {
+            $this->originalDeprecationHandler = set_error_handler(function (int $level, string $message, string $file = '', int $line = 0): bool {
+                if ($level === E_USER_DEPRECATED && $this->causedByFramework(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))) {
+                    return true;
+                }
+
+                if (in_array($level, [E_DEPRECATED, E_USER_DEPRECATED]) || (error_reporting() & $level)) {
+                    throw new ErrorException($message, 0, $level, $file, $line);
+                }
+
+                return true;
+            });
+        }
+
+        return $this;
+    }
+
+    /**
+     * Whether a deprecation was raised in Symfony or Laravel by a call that
+     * came from Symfony or Laravel too.
+     *
+     * @param  list<array{file?: string}>  $trace
+     */
+    private function causedByFramework(array $trace): bool
+    {
+        $vendor = realpath(__DIR__.'/../vendor').'/';
+        $framework = [$vendor.'symfony/', $vendor.'laravel/framework/'];
+
+        $files = array_values(array_filter(
+            array_column($trace, 'file'),
+            // Symfony's trigger_deprecation(), which only passes it on.
+            fn (string $file): bool => ! str_starts_with($file, $vendor.'symfony/deprecation-contracts/'),
+        ));
+
+        // Raised by Keyring, a test or another package.
+        if (! isset($files[0]) || ! Str::startsWith($files[0], $framework)) {
+            return false;
+        }
+
+        // The package whose deprecated code was used, as vendor/<name>/<package>/.
+        $package = $vendor.implode('/', array_slice(explode('/', substr($files[0], strlen($vendor))), 0, 2)).'/';
+
+        // The first code outside that package, which used the deprecated part.
+        foreach ($files as $file) {
+            if (! str_starts_with($file, $package)) {
+                return Str::startsWith($file, $framework);
+            }
+        }
+
+        return false;
     }
 
     /**
