@@ -211,7 +211,8 @@
         "keyring.fresh",
         "keyring.password",
         "keyring.session",
-        "keyring.signed"
+        "keyring.signed",
+        "keyring.throttle"
     ],
     "features": [
         "registration",
@@ -692,6 +693,11 @@
         ],
         "Keyring\\Events\\SessionsRevoked": [
             "count",
+            "user"
+        ],
+        "Keyring\\Events\\UnrecordedDeviceSignedIn": [
+            "device",
+            "handle",
             "user"
         ],
         "Keyring\\Events\\VerificationRefused": [

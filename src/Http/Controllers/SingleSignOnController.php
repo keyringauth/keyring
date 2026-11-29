@@ -167,7 +167,7 @@ class SingleSignOnController
         // taken as a link, a fresh verification it needs would send them to
         // confirm and back to a callback that can never finish.
         if ($pending === null && $this->keyring->guard()->check()) {
-            return $this->through($request, ['auth:'.$guard, 'throttle:keyring'], fn () => $this->unknown($request, $factor, $provider, is_string($state) ? $state : ''));
+            return $this->through($request, ['auth:'.$guard, 'keyring.throttle'], fn () => $this->unknown($request, $factor, $provider, is_string($state) ? $state : ''));
         }
 
         // A guest's callback can fail as often as it's sent, and each
@@ -175,8 +175,8 @@ class SingleSignOnController
         // as the redirect that started it. A confirm needs no recent
         // verification: it's how the user gets one.
         return match ($pending->purpose ?? SingleSignOn::LOGIN) {
-            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, ...Arr::wrap(config('keyring.changes_middleware')), 'throttle:keyring'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
-            SingleSignOn::CONFIRM => $this->through($request, ['auth:'.$guard, 'throttle:keyring'], fn () => $this->confirm($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to confirm is for one.'))),
+            SingleSignOn::LINK => $this->through($request, ['auth:'.$guard, ...Arr::wrap(config('keyring.changes_middleware')), 'keyring.throttle'], fn () => $this->link($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to link is for one.'))),
+            SingleSignOn::CONFIRM => $this->through($request, ['auth:'.$guard, 'keyring.throttle'], fn () => $this->confirm($request, $factor, $provider, $pending ?? throw new LogicException('Only a request started to confirm is for one.'))),
             default => $this->through($request, ['guest:'.$guard, 'throttle:keyring-login-options'], fn () => $this->login($request, $factor, $provider, $pending)),
         };
     }
@@ -352,7 +352,7 @@ class SingleSignOnController
             return $refuse();
         }
 
-        $enrollment = $this->enrollments->get($factor->key());
+        $enrollment = $this->enrollments->get($factor->key(), $user);
 
         if ($enrollment === null || $enrollment->id !== ($identity->request->data['enrollment'] ?? null)) {
             return $this->failed($request, $return, ['provider' => __('keyring::keyring.enrollment_expired')]);

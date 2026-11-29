@@ -17,6 +17,8 @@ use Keyring\Events\RememberMeReused;
 use Keyring\Events\SessionEnded;
 use Keyring\Events\SessionResumed;
 use Keyring\Events\SessionsRevoked;
+use Keyring\Events\UnrecordedDeviceSignedIn;
+use Keyring\Features;
 use Keyring\Http\Responses\ChoosesFormat;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
@@ -261,19 +263,29 @@ class AuthenticateSession
 
         // Recorded like a sign in, so a browser the account hasn't used is
         // announced as a new device. Only the request that resumed records
-        // one, so the session's device is the one it came from.
-        $device = $this->devices->signIn($request, $user);
+        // one, so the session's device is the one it came from. The cookie
+        // proved nothing, so it never makes room for one under the device
+        // limit. At the limit, a browser the account hasn't used gets none:
+        // its session is on no device, rather than the one its record named,
+        // and the owner is told all the same.
+        $device = $this->devices->signIn($request, $user, proved: false);
+        $unrecorded = $device === null && Features::enabled(Features::devices());
+        $deviceId = $unrecorded ? null : ($device->id ?? $current->deviceId);
 
-        if ($device !== null && $device->id !== $current->deviceId) {
-            $this->sessions->registry()->update($current->id, ['deviceId' => $device->id]);
+        if ($deviceId !== $current->deviceId) {
+            $this->sessions->registry()->update($current->id, ['deviceId' => $deviceId]);
         }
 
         $this->assurance->touch();
 
-        SessionResumed::dispatch($user, $current->with(['deviceId' => $device->id ?? $current->deviceId]), $this->sessions->handle($current));
+        $handle = $this->sessions->handle($current);
+
+        SessionResumed::dispatch($user, $current->with(['deviceId' => $deviceId]), $handle);
 
         if ($device?->wasRecentlyCreated) {
             NewDeviceSignedIn::dispatch($user, $device);
+        } elseif ($unrecorded) {
+            UnrecordedDeviceSignedIn::dispatch($user, $handle, $this->keyring->describeDevice($request->userAgent()));
         }
 
         return null;

@@ -64,14 +64,27 @@ class DeviceManager
      *
      * A sign in that proved a second factor gives the browser a new cookie,
      * and only one of those may mark the device trusted.
+     *
+     * Only a sign in that proved something ($proved) makes room for a new
+     * device under "devices.limit". One that proved nothing, a "remember
+     * me" cookie coming back, never signs another device out: on an account
+     * already at the limit, a browser it hasn't used gets no device (null).
      */
-    public function signIn(Request $request, Authenticatable&Model $user, bool $provedSecondFactor = false, bool $trust = false): ?Device
+    public function signIn(Request $request, Authenticatable&Model $user, bool $provedSecondFactor = false, bool $trust = false, bool $proved = true): ?Device
     {
         if (! Features::enabled(Features::devices())) {
             return null;
         }
 
-        $device = $this->find($request, $user) ?? $this->newDevice($request, $user);
+        $device = $this->find($request, $user);
+
+        if ($device === null) {
+            if (! $proved && $this->atLimit($user)) {
+                return null;
+            }
+
+            $device = $this->newDevice($request, $user);
+        }
 
         $device->fill([
             'name' => $this->keyring->describeDevice($request->userAgent()),
@@ -96,11 +109,20 @@ class DeviceManager
 
         $device->save();
 
-        if ($device->wasRecentlyCreated) {
+        if ($device->wasRecentlyCreated && $proved) {
             $this->forgetOldest($user, $device);
         }
 
         return $device;
+    }
+
+    /**
+     * Whether the account already has "devices.limit" devices, or more.
+     */
+    protected function atLimit(Authenticatable&Model $user): bool
+    {
+        return ($limit = config('keyring.devices.limit')) !== null
+            && $this->keyring->deviceModel()::query()->ownedBy($user)->active()->count() >= (int) $limit;
     }
 
     /**

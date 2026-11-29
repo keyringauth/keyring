@@ -2,12 +2,18 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Facades\Auth;
+use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Changes\FreezeSkips;
+use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Assurance;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\WebAuthn;
 use Keyring\Login\Requirement;
 use Keyring\Models\Authenticator;
+use Keyring\Testing\VirtualAuthenticator;
+use Keyring\Tests\Fixtures\User;
 
 beforeEach(function () {
     $this->user = taylor();
@@ -80,4 +86,110 @@ it('never makes recovery codes the default', function () {
     $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
         ->patchJson(route('keyring.authenticators.update', $codes->id), ['default' => true])
         ->assertJsonValidationErrors('default');
+});
+
+// An account can stop loading with no sign-out, deleted from another
+// browser say, which leaves whatever it had begun in the session for
+// whoever signs in on it next. What an enrollment remembers (the password
+// typed, a proof that let it past the freeze) was given by the account that
+// began it, and is no use to any other.
+describe('an enrollment begun by an account that has since gone', function () {
+    beforeEach(function () {
+        $this->mallory = User::create(['name' => 'Mallory', 'email' => 'mallory@example.com', 'password' => 'mallory password', 'email_verified_at' => now()]);
+    });
+
+    /**
+     * Mallory signs in with a key old enough to prove a change while an
+     * account is frozen, and an authenticator app.
+     */
+    function malloryWithAKey(): VirtualAuthenticator
+    {
+        $key = new VirtualAuthenticator(synced: true);
+        ['credential_id' => $id, 'credential' => $record] = passkeyRow(test()->mallory, $key);
+        Authenticator::factory()->passkey()->established()->for(test()->mallory, 'authenticatable')->create(['credential_id' => $id, 'public_key' => $record]);
+        $app = Authenticator::factory()->totp()->established()->for(test()->mallory, 'authenticatable')->default()->create();
+
+        test()->post('/login', ['email' => 'mallory@example.com', 'password' => 'mallory password']);
+        test()->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($app->secret)])->assertRedirect('/dashboard');
+
+        return $key;
+    }
+
+    /**
+     * Mallory is deleted elsewhere, and the browser's next request finds
+     * nobody signed in. Then the session is Taylor's: through Keyring's sign
+     * in, which forgets them, or some other way that keeps them.
+     */
+    function handOver(bool $throughKeyring): void
+    {
+        test()->mallory->delete();
+        Auth::forgetGuards();
+        test()->get('/login');
+        test()->assertGuest();
+
+        if ($throughKeyring) {
+            test()->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect();
+
+            if (($totp = test()->user->authenticators()->where('factor', 'totp')->first()) !== null) {
+                test()->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertRedirect('/dashboard');
+            }
+
+            expect(session()->has(EnrollmentStore::KEY))->toBeFalse()
+                ->and(session()->has(FreezeSkips::OPTIONS))->toBeFalse();
+        } else {
+            // Taylor's session from the start, and Mallory's enrollments in
+            // it all the same.
+            $enrollments = session(EnrollmentStore::KEY);
+            test()->flushSession();
+            test()->actingAs(test()->user)->withAssurance(Assurance::AAL2)->withSession([EnrollmentStore::KEY => $enrollments]);
+        }
+
+        test()->assertAuthenticatedAs(test()->user);
+    }
+
+    it('doesn\'t take the password typed for it as the next account\'s', function (bool $throughKeyring) {
+        $this->post('/login', ['email' => 'mallory@example.com', 'password' => 'mallory password'])->assertRedirect('/dashboard');
+        $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'mallory password'])->assertOk()->json('enrollment.secret');
+
+        handOver($throughKeyring);
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret)])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['code' => __('keyring::keyring.enrollment_expired')]);
+
+        expect($this->user->authenticators()->where('factor', 'totp')->exists())->toBeFalse();
+    })->with(['through Keyring\'s sign in' => true, 'kept some other way' => false]);
+
+    it('doesn\'t take a proof that let it past the freeze as the next account\'s', function (bool $throughKeyring) {
+        // Mallory proves a change with a key, as a frozen account would.
+        $key = malloryWithAKey();
+
+        $options = $this->postJson(route('keyring.authenticators.proof-options', 'passkey'), ['action' => 'replace', 'target' => 'recovery'])->assertOk()->json('options');
+        $this->postJson(route('keyring.authenticators.store', 'recovery'), ['proof' => ['factor' => 'passkey', 'credential' => $key->assert($options)]])->assertOk();
+
+        // Taylor's account is frozen by a passkey added just now.
+        $totp = Authenticator::factory()->totp()->established()->for($this->user, 'authenticatable')->default()->create();
+        $codes = Authenticator::factory()->recoveryCodes()->established()->for($this->user, 'authenticatable')->create();
+        Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create();
+        expect(app(AuthenticatorChanges::class)->frozen($this->user))->not->toBeNull();
+
+        handOver($throughKeyring);
+
+        $this->postJson(route('keyring.authenticators.confirm', 'recovery'))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['code' => __('keyring::keyring.enrollment_expired')]);
+
+        expect($codes->fresh())->not->toBeNull()
+            ->and($this->user->authenticators()->where('factor', 'recovery')->count())->toBe(1)
+            ->and($totp->fresh())->not->toBeNull();
+    })->with(['through Keyring\'s sign in' => true, 'kept some other way' => false]);
+
+    it('forgets a challenge for getting past the freeze when someone signs in', function () {
+        $key = malloryWithAKey();
+        $this->postJson(route('keyring.authenticators.proof-options', 'passkey'), ['action' => 'replace', 'target' => 'recovery'])->assertOk();
+
+        expect(session()->has(FreezeSkips::OPTIONS.'.passkey'))->toBeTrue();
+
+        handOver(throughKeyring: true);
+    });
 });

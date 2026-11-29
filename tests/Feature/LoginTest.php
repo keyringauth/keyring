@@ -5,16 +5,19 @@ declare(strict_types=1);
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Hashing\BcryptHasher;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Category;
 use Keyring\Enums\Purpose;
 use Keyring\Events\Authenticated;
 use Keyring\Events\FactorFailed;
+use Keyring\Events\FactorVerified;
 use Keyring\Events\RecoveryCodeUsed;
 use Keyring\Exceptions\UnregisteredFactor;
 use Keyring\Facades\Keyring;
@@ -619,6 +622,24 @@ it('ends a half-finished sign in when the password changes meanwhile', function 
         ->assertRedirect(route('login'))
         ->assertSessionHasErrors('email');
     $this->assertGuest();
+});
+
+it('ends a sign in the password changed under, even if its devices can\'t be distrusted', function () {
+    $user = taylor();
+
+    // The owner resets their password somewhere else, as this sign in
+    // completes, and stopping trusting the account's devices then fails.
+    Event::listen(FactorVerified::class, fn () => Keyring::withoutProtection(fn () => User::query()->whereKey($user->id)->sole()->update(['password' => 'a brand new passphrase'])));
+    DB::connection()->beforeExecuting(function (string $query) {
+        if (str_starts_with($query, 'update "keyring_devices" set "trusted_until"')) {
+            throw new RuntimeException('The database went away.');
+        }
+    });
+
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertServerError();
+
+    $this->assertGuest();
+    expect(app(SessionRegistry::class)->forUser($user))->toHaveCount(0);
 });
 
 it('signs in when checking the password rehashes it', function () {

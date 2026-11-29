@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Keyring\Enrollment;
 
 use Illuminate\Container\Attributes\Scoped;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Database\Eloquent\Model;
 use Keyring\Support\EncryptedSession;
 use TypeError;
 
@@ -16,17 +18,32 @@ use TypeError;
 #[Scoped]
 class EnrollmentStore
 {
+    /** Where they're kept in the session, by factor. */
+    public const string KEY = 'keyring.enrollment';
+
     public function __construct(
         protected EncryptedSession $session,
         protected CacheFactory $cache,
     ) {}
 
-    public function put(Enrollment $enrollment): void
+    /**
+     * Keep the enrollment for the account that began it. What it remembers
+     * (the password typed, a proof that let it past the freeze) was given
+     * by that account, and holds for no other.
+     */
+    public function put(Enrollment $enrollment, Authenticatable&Model $user): void
     {
-        $this->session->put($this->key($enrollment->factor), $enrollment->toArray());
+        $this->session->put($this->key($enrollment->factor), [...$enrollment->toArray(), 'user' => $this->owner($user)]);
     }
 
-    public function get(string $factor): ?Enrollment
+    /**
+     * The user's enrollment of this factor, if one is in progress. One begun
+     * by another account reads as gone, as does one kept before enrollments
+     * were kept with their account: an account can stop loading without a
+     * sign-out (deleted from another browser, say), and leave its
+     * enrollment behind in the session for whoever signs in on it next.
+     */
+    public function get(string $factor, Authenticatable&Model $user): ?Enrollment
     {
         $data = $this->session->get($this->key($factor));
 
@@ -38,7 +55,7 @@ class EnrollmentStore
             $enrollment = null;
         }
 
-        if ($enrollment?->expired) {
+        if ($enrollment !== null && ($enrollment->expired || ($data['user'] ?? null) !== $this->owner($user))) {
             $this->forget($factor);
 
             return null;
@@ -72,6 +89,11 @@ class EnrollmentStore
 
     protected function key(string $factor): string
     {
-        return 'keyring.enrollment.'.$factor;
+        return static::KEY.'.'.$factor;
+    }
+
+    protected function owner(Authenticatable&Model $user): string
+    {
+        return $user->getMorphClass().':'.$user->getAuthIdentifier();
     }
 }

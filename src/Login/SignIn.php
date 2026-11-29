@@ -11,7 +11,9 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Keyring\Activity\SecurityLog;
+use Keyring\Changes\FreezeSkips;
 use Keyring\Devices\DeviceManager;
+use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Purpose;
 use Keyring\Events\Authenticated;
 use Keyring\Events\Confirmed;
@@ -61,16 +63,23 @@ class SignIn
         // find it gone without finding it remembered (ReplacedSessions).
         app(ReplacedSessions::class)->replace($request);
 
-        $this->keyring->guard()->login($user, $attempt->remember);
-
-        // All of it or none: the guard is signed in from here, and a sign
-        // in that failed before its session was registered and looked at
-        // again would otherwise be left signed in, for the session
-        // middleware to take up as one the app started itself.
+        // All of it or none: the guard is signed in from the moment its
+        // login() writes the session, before its own remember token save
+        // and Login listeners have run, and a sign in that failed before
+        // its session was registered and looked at again would otherwise
+        // be left signed in, for the session middleware to take up as one
+        // the app started itself.
         try {
+            $this->keyring->guard()->login($user, $attempt->remember);
+
             $request->session()->regenerate(true);
             $this->assurance->reset($attempt->verifications);
             $this->detours->forget($request);
+
+            // Sign-in methods being added, and challenges for getting past a
+            // freeze, were begun by whoever was signed in before, if anyone:
+            // nothing of theirs is carried over to this account.
+            $request->session()->forget([EnrollmentStore::KEY, FreezeSkips::OPTIONS]);
 
             $device = $this->devices->signIn(
                 $request,
@@ -108,9 +117,13 @@ class SignIn
         // here.
         if ($ended) {
             // The change stopped trusting every device before this one was
-            // recorded, so whatever trust it was just given goes too.
-            $this->sessions->distrustDevices($user);
-            $this->out($request, onlyThisBrowser: true);
+            // recorded, so whatever trust it was just given goes too. Signed
+            // out whatever happens to that.
+            try {
+                $this->sessions->distrustDevices($user);
+            } finally {
+                $this->out($request, onlyThisBrowser: true);
+            }
 
             throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
         }
