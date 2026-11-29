@@ -47,7 +47,7 @@ A provider's [`freshness`](sso.md#freshness) says how much a sign in or confirm 
 - It sends `auth_time`, when the user last signed in there, in its ID tokens. Keyring asks for it with the `claims` parameter when discovery lists `claims_parameter_supported`. Otherwise the provider has to send it unasked, or at least for `max_age`.
 - It makes the user sign in again when a confirm asks, with `prompt=login` and `max_age=0`, and sends an `auth_time` from then.
 
-A provider that does neither should use `'freshness' => 'never'`. With `reauthenticate`, no sign in is fresh and the confirm page offers a link that always fails with `StaleAuthentication`. Only opt a provider into `round_trip` after reading [what that gives away](sso.md#freshness).
+A provider that doesn't do both of these should use `'freshness' => 'never'`. With `reauthenticate`, no sign in is fresh and the confirm page offers a link that always fails with `StaleAuthentication`. Only opt a provider into `round_trip` after reading [what that gives away](sso.md#freshness).
 
 A broker, such as Okta, Auth0, Keycloak, or Cognito, also needs the user to type their credentials at the broker itself. When users sign in through a federated connection, the upstream provider may let them straight through on its own session, and the broker still stamps a new `auth_time`. So keep `reauthenticate` for a broker only when every user signs in with the broker's own credentials, or when every upstream connection makes the user sign in again. Otherwise use `never`.
 
@@ -449,9 +449,8 @@ class BitbucketProvider extends OAuth2Provider
 
 Check these against Bitbucket's current docs:
 
-- Keyring sends a PKCE challenge, a `scope`, and a `redirect_uri` with every request. Bitbucket's OAuth guide documents none of them, and is expected to ignore the PKCE parameters, so try a sign in before you ship.
+- Keyring sends a PKCE challenge, a `scope`, and a `redirect_uri` with every request. Bitbucket's OAuth guide documents none of them. It's expected to ignore the PKCE parameters, so try a sign in before you ship.
 - The `is_primary` and `is_confirmed` fields aren't in Bitbucket's current API reference, though the API has long answered with them.
-- The driver keeps the `uuid` as the subject, which Bitbucket's reference documents for every account.
 
 ### Facebook
 
@@ -637,7 +636,7 @@ Check these against LinkedIn's current docs:
 
 - The issuer is the one in LinkedIn's live discovery document, `https://www.linkedin.com/oauth`. Its docs still show `https://www.linkedin.com`. This driver reads no ID token, so the issuer is only the name its links are kept under. Pick it once and leave it.
 - LinkedIn documents PKCE only for native apps. Keyring always sends a challenge, and the token endpoint mentions the code verifier in its errors, so it's expected to check it. Try a sign in.
-- LinkedIn requires HTTPS redirect URLs, so you may need a tunnel while developing.
+- LinkedIn's guide says to register HTTPS redirect URLs, so you may need a tunnel while developing.
 
 ### Writing Your Own
 
