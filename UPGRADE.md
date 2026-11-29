@@ -13,6 +13,8 @@ If you published `config/keyring.php`, you may add these, and the `sso` section.
 ```php
 'pages' => true,
 'password_change_except' => [],
+'authenticator_changes' => ['established_after' => '7d', 'skip_with_totp' => false],
+'authenticators_url' => null,
 ```
 
 ### Single Sign-On Routes
@@ -40,6 +42,31 @@ Confirming through Keyring now sets Laravel's `auth.password_confirmed_at` to th
 `StepUp::unlessMet()` and `meets()` with both a level and a moment ask for the two in turn, the level first, when the account can't freshly prove the level, rather than sending the user to enroll.
 
 Laravel's `Failed` event now only takes the username from the request for a factor whose `identificationRules()` ask for it, such as the password. For another, such as a passkey nobody has, its credentials hold `null` for the username unless the user was found.
+
+### Frozen Sign-In Methods
+
+Keyring now freezes an account's sign-in methods for a while after one is added, so a stolen copy of a session that has just signed in can't add a passkey and then remove the owner's. See [Frozen Sign-In Methods](docs/authenticators.md#frozen-sign-in-methods).
+
+Run `keyring:install` again to publish the new `keyring_sign_in_changes` migration, then run it. If you copy migrations instead, copy `database/migrations/*_create_keyring_sign_in_changes_table.php` from the package:
+
+```bash
+php artisan keyring:install
+php artisan migrate
+```
+
+It holds, per user, when the account last removed or replaced an established sign-in method, and when a first password was set from a session. Loading the keyring of an account with a password reads it, so until the migration runs, password sign in breaks: `POST /login` with a correct password, `GET /confirm`, and adding an authenticator app all fail with a database error. So do adding, removing, renaming and replacing sign-in methods, a password change or reset, deleting a user and `keyring:prune`. Run the migration as part of the deploy, before the new code serves traffic.
+
+Adding a second factor (an authenticator app, a passkey, a security key, or a factor of your own) to an account with no established second factor, such as a password-only account, now takes the current password as `password` when the enrollment begins, and `linkProvider()` takes it on the same terms. Without it, or with a wrong one, beginning is a `422` on `password`. A frontend that calls `enroll()` must send it. Accounts without a password, and apps that don't register the `Password` factor, are unchanged. See [The Password for a First Second Factor](docs/authenticators.md#the-password-for-a-first-second-factor).
+
+While an account is frozen, removing, renaming or replacing an established authenticator, and replacing established recovery codes, are refused with a `422` on `authenticator`. JSON clients get `frozen` in the body, with the `reason`, `until` and `skip`, the factors that could make the change now. A frontend that removes or renames authenticators, or begins new recovery codes, should show the message, and can offer to repeat the request with a `proof` from `proveWithKey()`, see [Making a Change With an Established Key](docs/authenticators.md#making-a-change-with-an-established-key). The proof's challenge comes from a new route, `POST /user/authenticators/{factor}/proof-options`, named `keyring.authenticators.proof-options`.
+
+Your own code that calls `AuthenticatorChanges::remove()`, `add()` or `update()` can now get a `SignInChangesFrozen` exception, and can pass `ignoreFreeze: true` for a support tool. `add()` throws `PasswordRequired` unless you pass `passwordConfirmed: true`, when the authenticator is a real factor (not recovery codes or a step like an emailed code) and the account has an established password and no established second factor. `AuthenticatorRemovalRefused` and `EnrollmentRefused` have a `reason`, which can be `frozen`, and for `EnrollmentRefused` also `password`.
+
+An authenticator is established once the account has had it for `authenticator_changes.established_after`, 7 days by default, counted from its `created_at`. So an account that added one in the 7 days before you upgrade is frozen until then. Setting it to `0` turns the freeze off, and the password is then only asked for while the account has no second factor at all. `authenticator_changes.skip_with_totp` lets an established authenticator app make the one change a frozen account allows, as a passkey or security key already can. It's `false` by default, since a code can be phished as it's typed. Only established authenticators now decide what `noDowngrade()` and an `ifEnrolled()` policy ask for, so a passkey added in the last 7 days signs in like any other but isn't asked for by `noDowngrade()`, or as a phishing-resistant, device-bound or attested factor, until it's established. An account with an established password and no established second factor is the exception under `ifEnrolled()`: a factor added there with the password is asked for straight away, see [Frozen Sign-In Methods](docs/authenticators.md#frozen-sign-in-methods).
+
+The `authenticator_added` and `recovery_codes_generated` emails now say what to do if it wasn't the user. Set `authenticators_url` to your page for sign-in methods, a path after `APP_URL` or a full URL, and they link there. Left `null`, they have no link.
+
+The new `frozen_new_authenticator`, `frozen_recent_change`, `freeze_proof_invalid`, `freeze_proof_not_established` and `password_to_add_factor` messages are in `lang/en/keyring.php`. If you published Keyring's translations, Keyring's English lines are used until you add them to yours.
 
 ### Pages Asked For With JSON or an XHR
 
