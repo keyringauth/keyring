@@ -338,6 +338,7 @@ it('keeps a name that isn\'t valid text as what can be read of it, however it is
 });
 
 it('limits password guesses when removing the last second factor', function () {
+    $this->freezeTime();
     Event::fake([FactorFailed::class, Lockout::class]);
     $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
 
