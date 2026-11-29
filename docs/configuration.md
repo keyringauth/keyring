@@ -91,7 +91,7 @@ If you set `reveal_taken` to `true`, the form answers "has already been taken" a
 'home' => '/dashboard',
 ```
 
-`home` is where users go after they sign in or confirm, when there's no intended URL. Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
+`home` is where users go after they sign in or confirm, when there's no intended URL, or when the intended URL is on another site (see [Where They Go Next](sign-in-flow.md#where-they-go-next)). Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
 
 Users who are signed out are sent to the route named `login`.
 
@@ -109,13 +109,15 @@ Users who are signed out are sent to the route named `login`.
 
 Keyring registers its routes inside a group that uses this prefix, domain, and middleware. The `Keyring\Http\Middleware\AddSecurityHeaders` middleware sends `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, and `Referrer-Policy: same-origin` on every Keyring response. It sends `Referrer-Policy: no-referrer` on the pages that emailed links open. It leaves `X-Frame-Options` off a response that already says who may frame it, either with a header of its own or with a `frame-ancestors` directive. That means a middleware listed after it here can allow framing. See [Links and Headers](security.md#links-and-headers). If your application sets those headers itself, you may take this middleware out of the list. In that case, you still need to keep the URLs of emailed links out of `Referer` headers some other way, because they carry their token.
 
+With `domain` set to a host of Keyring's own, such as `auth.example.com`, a user stopped on a page on `APP_URL`'s host still goes back to it after signing in or confirming, since both hosts are among the app's own origins (see [Where They Go Next](sign-in-flow.md#where-they-go-next)). A page on any other host isn't gone back to.
+
 If you set `routes` to `false`, Keyring registers nothing. Instead, you call `Keyring::routes()` wherever you want them. For example, you may call it inside your own group:
 
 ```php
 Route::prefix('account')->middleware('throttle:60,1')->group(fn () => Keyring::routes());
 ```
 
-The `Keyring::routes` method adds the `middleware` option, but it doesn't add `prefix` or `domain`. Your group decides those. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your application instead, and keep the route names. Keyring's controllers, emails, and middleware link to routes by name, such as `login`, `keyring.confirm.challenge`, and `keyring.devices.report`.
+The `Keyring::routes` method adds the `middleware` option, but it doesn't add `prefix` or `domain`. Your group decides those. If your group puts the routes on a host of their own, set `domain` to that host as well, so that Keyring counts it among the app's own origins. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your application instead, and keep the route names. Keyring's controllers, emails, and middleware link to routes by name, such as `login`, `keyring.confirm.challenge`, and `keyring.devices.report`.
 
 The browser package uses Keyring's default paths. If you change the prefix, tell the package with [`configureRoutes({ prefix })`](frontend.md#changing-routes).
 
@@ -206,6 +208,12 @@ This is your page where users see and remove their sign-in methods. The `authent
 This is where a user who must choose a new password is sent from every other page, until they've done so. If the value is `null`, Keyring answers with a `403`. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
 
 ```php
+'password_change_except' => [],
+```
+
+You may list more routes that those users can still reach in the meantime, by route name. Use `*` as a wildcard, such as `['api.user', 'help.*']`. Only route names are matched, so a route without a name is never let through. List only routes that are safe to reach while the password is known to be compromised, such as read-only endpoints like the one a frontend calls on every page to learn who's signed in. Listing `keyring.*` would let whoever has the password add sign-in methods, change the email address, and sign out sessions and devices, and a passkey added during the hold still works after the password changes. The change-password page, `PUT /user/password`, the confirm routes, signing out, and email verification are always let through. Keyring's other routes aren't, unless you list them here.
+
+```php
 'support_contact' => null,
 ```
 
@@ -262,6 +270,7 @@ The `locator` option is the class that works out a request's location. See [Devi
     ],
     'end_on_lapse' => false,
     'middleware' => true,
+    'overlapping_requests' => true,
     'remember_cookie' => null,
     'remember_grace' => '10s',
     'continue_as_guest' => [],
@@ -281,7 +290,8 @@ The `locator` option is the class that works out a request's location. See [Devi
 | `absolute` | The longest a session can last, however active it is. |
 | `levels` | How long each assurance level keeps counting, as `idle` and `absolute` limits. The keys are `aal1`, `aal2`, or `aal3`. By default, these follow NIST's limits: AAL2 is 1h and 24h, and AAL3 is 15m and 12h. |
 | `end_on_lapse` | Whether a session ends when the level it signed in at runs out. Otherwise, the session carries on at a lower level. See [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level). |
-| `middleware` | Whether Keyring adds its session middleware to the `web` group for you. |
+| `middleware` | Whether Keyring adds its session middleware to the `web` group for you. With `false`, add `keyring.session` yourself, to Keyring's own routes as well, `POST /logout` above all: see [The Session Middleware](devices-and-sessions.md#the-session-middleware). |
+| `overlapping_requests` | Whether Keyring's `StartSession` stands in for Laravel's, so a request sent before a sign in, step-up or sign-out (one through an identity provider's callback included) gave the session a new ID doesn't save the old session or send its cookie, so it almost never undoes it. That covers every route that starts the session, Sanctum's stateful API included. `false` leaves Laravel's own. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
 | `remember_cookie` | The name of the cookie that ties ["remember me"](devices-and-sessions.md#remember-me) to the session it was ticked for. `null` is `remembered_session`, prefixed over HTTPS like the device cookie, with `__Secure-` when `session.domain` is set or `session.path` isn't `/`. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies). |
 | `remember_grace` | How long after that cookie is used the browser's other requests, sent with it, still get in on the same session. Each cookie works once. After this grace period, [sending a used one again](devices-and-sessions.md#a-cookie-used-twice) ends the session. A `0` leaves no room at all, so requests that a browser sends together end the session too. |
 | `continue_as_guest` | Route names, as `Request::routeIs()` takes them, where a page visit whose session has ended is asked for again as a guest instead of being sent to log in. The `signed-out` status is flashed for the page to show. JSON requests still get a `401`. A list with an entry that isn't a non-empty string is ignored. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
@@ -393,7 +403,7 @@ The `levels` option sets the score thresholds. The `recent_change` option sets h
     'context_key' => 'trace_id',
     'refusals' => 20,
     'refusals_per' => '1h',
-    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
     'unlisted' => [],
 ],
 
@@ -460,11 +470,13 @@ RateLimiter::for('keyring', fn (Request $request) => Limit::perMinute(10)
     ->response(new TooManyAttempts('keyring')));
 ```
 
+Changing the password and signing out everywhere else (`PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices`) use their own limiter, `keyring-session-changes`. It allows 6 requests a minute for each session, per user, and 30 a minute for all of the user's sessions together. The 30 is the ceiling for guesses at `current_password`, which a thief signing in on many sessions would otherwise get 6 of each. The per-session count goes by the session's first [registry record](devices-and-sessions.md#the-session-registry), so it carries on across the new records the session moves to. It's kept apart from `keyring` because it's what the owner reaches for when someone else is signed in. Another session of the user's can't spend the six on the cheap form routes and keep the owner from changing the password or signing it out. The limiter runs before Keyring's session middleware, so a request on a registry record that has ended, such as an old copy of a `cookie` driver session sent again, is counted before it's signed out. It's counted apart, at 6 a minute for all of the user's ended records together, so it doesn't spend the owner's six or the thirty. To change it, define the same limiter. It may return a list of limits, as Keyring's does. `Sessions::current($request)?->origin()` gives the session's first record ID, which is what Keyring's own limiter keys on.
+
 `GET /login/{factor}/options` uses its own limiter, `keyring-login-options`, which allows 60 requests a minute per IP address. Login pages fetch the options on every load for passkey autofill. When the limit is hit, autofill stops offering passkeys until the next minute. To change it, define the same limiter.
 
-The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use a third limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
+The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use another limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
 
-`TooManyAttempts` is the response that Keyring's own three limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
+`TooManyAttempts` is the response that Keyring's own four limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
 
 ## Messages and Translations
 

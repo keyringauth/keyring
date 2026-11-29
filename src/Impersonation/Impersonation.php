@@ -27,6 +27,7 @@ use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
 use Keyring\Login\Verification;
 use Keyring\Sessions\RegisteredSession;
+use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Duration;
@@ -714,9 +715,13 @@ class Impersonation
 
         assert($guard instanceof SessionGuard);
 
-        $session = $request->session();
+        // The ID the browser sent is remembered as replaced first, so a
+        // request of its own sent alongside, on that ID, doesn't save the
+        // session back after it's destroyed (ReplacedSessions): as the
+        // impersonator at the start, or as the user on the way back.
+        app(ReplacedSessions::class)->regenerate($request);
 
-        $session->regenerate(true);
+        $session = $request->session();
         $session->forget(['keyring', 'auth.password_confirmed_at', 'url.intended', $this->passwordHashKey()]);
         $session->put($guard->getName(), $user->getAuthIdentifier());
 

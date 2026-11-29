@@ -8,7 +8,19 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Published Config
 
-If you published `config/keyring.php`, you may add `'pages' => true`, the `sso` section, and the `impersonation` section. Leaving them out is the same.
+If you published `config/keyring.php`, you may add these, the `sso` section, and the `impersonation` section. Leaving them out is the same.
+
+```php
+'pages' => true,
+'password_change_except' => [],
+'authenticator_changes' => ['established_after' => '7d', 'skip_with_totp' => false],
+'authenticators_url' => null,
+
+'sessions' => [
+    // ...
+    'overlapping_requests' => true,
+],
+```
 
 ### Single Sign-On Routes
 
@@ -36,11 +48,76 @@ Confirming through Keyring now sets Laravel's `auth.password_confirmed_at` to th
 
 Laravel's `Failed` event now only takes the username from the request for a factor whose `identificationRules()` ask for it, such as the password. For another, such as a passkey nobody has, its credentials hold `null` for the username unless the user was found.
 
+### Frozen Sign-In Methods
+
+Keyring now freezes an account's sign-in methods for a while after one is added, so a stolen copy of a session that has just signed in can't add a passkey and then remove the owner's. See [Frozen Sign-In Methods](docs/authenticators.md#frozen-sign-in-methods).
+
+Run `keyring:install` again to publish the new `keyring_sign_in_changes` migration, then run it. If you copy migrations instead, copy `database/migrations/*_create_keyring_sign_in_changes_table.php` from the package:
+
+```bash
+php artisan keyring:install
+php artisan migrate
+```
+
+It holds, per user, when the account last removed or replaced an established sign-in method, and when a first password was set from a session. Loading the keyring of an account with a password reads it, so until the migration runs, password sign in breaks: `POST /login` with a correct password, `GET /confirm`, and adding an authenticator app all fail with a database error. So do adding, removing, renaming and replacing sign-in methods, a password change or reset, deleting a user and `keyring:prune`. Run the migration as part of the deploy, before the new code serves traffic.
+
+Adding a second factor (an authenticator app, a passkey, a security key, or a factor of your own) to an account with no established second factor, such as a password-only account, now takes the current password as `password` when the enrollment begins, and `linkProvider()` takes it on the same terms. Without it, or with a wrong one, beginning is a `422` on `password`. A frontend that calls `enroll()` must send it. Accounts without a password, and apps that don't register the `Password` factor, are unchanged. See [The Password for a First Second Factor](docs/authenticators.md#the-password-for-a-first-second-factor).
+
+While an account is frozen, removing, renaming or replacing an established authenticator, and replacing established recovery codes, are refused with a `422` on `authenticator`. JSON clients get `frozen` in the body, with the `reason`, `until` and `skip`, the factors that could make the change now. A frontend that removes or renames authenticators, or begins new recovery codes, should show the message, and can offer to repeat the request with a `proof` from `proveWithKey()`, see [Making a Change With an Established Key](docs/authenticators.md#making-a-change-with-an-established-key). The proof's challenge comes from a new route, `POST /user/authenticators/{factor}/proof-options`, named `keyring.authenticators.proof-options`.
+
+Your own code that calls `AuthenticatorChanges::remove()`, `add()` or `update()` can now get a `SignInChangesFrozen` exception, and can pass `ignoreFreeze: true` for a support tool. `add()` throws `PasswordRequired` unless you pass `passwordConfirmed: true`, when the authenticator is a real factor (not recovery codes or a step like an emailed code) and the account has an established password and no established second factor. `AuthenticatorRemovalRefused` and `EnrollmentRefused` have a `reason`, which can be `frozen`, and for `EnrollmentRefused` also `password`.
+
+An authenticator is established once the account has had it for `authenticator_changes.established_after`, 7 days by default, counted from its `created_at`. So an account that added one in the 7 days before you upgrade is frozen until then. Setting it to `0` turns the freeze off, and the password is then only asked for while the account has no second factor at all. `authenticator_changes.skip_with_totp` lets an established authenticator app make the one change a frozen account allows, as a passkey or security key already can. It's `false` by default, since a code can be phished as it's typed. Only established authenticators now decide what `noDowngrade()` and an `ifEnrolled()` policy ask for, so a passkey added in the last 7 days signs in like any other but isn't asked for by `noDowngrade()`, or as a phishing-resistant, device-bound or attested factor, until it's established. An account with an established password and no established second factor is the exception under `ifEnrolled()`: a factor added there with the password is asked for straight away, see [Frozen Sign-In Methods](docs/authenticators.md#frozen-sign-in-methods).
+
+The `authenticator_added` and `recovery_codes_generated` emails now say what to do if it wasn't the user. Set `authenticators_url` to your page for sign-in methods, a path after `APP_URL` or a full URL, and they link there. Left `null`, they have no link.
+
+The new `frozen_new_authenticator`, `frozen_recent_change`, `freeze_proof_invalid`, `freeze_proof_not_established` and `password_to_add_factor` messages are in `lang/en/keyring.php`. If you published Keyring's translations, Keyring's English lines are used until you add them to yours.
+
+### Keyring's Session Middleware
+
+Keyring now binds `Keyring\Http\Middleware\StartSession` in place of Laravel's `StartSession`, so every route that starts the session uses it, Sanctum's stateful API included. A request sent with a session ID that a sign in, step-up, sign-out (an identity provider's callback included) or your own `regenerate()` replaced just before, or while it ran, no longer saves the session or sends its cookies, and a request sent with that ID more than 10 seconds later, while Keyring still remembers it (five minutes), gets a fresh, empty session. On the `cookie` session driver, that empties the browser's copy of the old session too, where Laravel carried it on. Keyring warns in the log when `cache.limiter` is an `array` store outside your tests: once a day where the default cache store is shared, otherwise once per process. Keyring keeps a record open while the request that replaced the ID runs, for a minute at most, so the requests sent meanwhile are covered, and the 10 seconds start as its answer leaves. A replacing request still running after that minute lapses like one that died: its record counts from when it was opened. Each request with a session cookie reads the rate limiter's cache store twice, and a request whose session ID changed writes to it once or twice. See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
+
+If you bind a subclass of Laravel's `StartSession` yourself, Keyring leaves it alone and logs a warning: once a day where the default cache store is shared, otherwise once per process. Extend `Keyring\Http\Middleware\StartSession` instead, and call the parent from any of `handle()`, `startSession()` or `saveSession()` you override, or use the `Keyring\Concerns\SkipsReplacedSessions` trait in a class that has to extend another package's `StartSession`. An instance you put in the container with `app()->instance()` is left alone, and warned about once Keyring replaces a session it started. To keep Laravel's own middleware, and log neither warning, set `sessions.overlapping_requests` to `false`.
+
+`PUT /user/password`, `DELETE /user/sessions`, `DELETE /user/devices` and `POST /email-changes/{change}/confirm` now take Laravel's session lock, as the sign in routes already did, so requests in one session to them wait for each other, for up to 10 seconds. Your `session.block_store`, or the default cache store, already has to give locks for those, and has to be [one every server and process shares](docs/security.md#a-shared-lock-store): an `array` store under PHP-FPM, the `null` store, or a `file` store on each server's own disk gives no exclusion, and nothing says so. `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices` are now behind a new `keyring-session-changes` rate limiter, 6 requests a minute for each session and 30 a minute for the user's sessions together by default, instead of the shared `keyring` limiter for the password change, as the last two each leave a revoked registry record behind until the session would have expired. To change it, define your own `keyring-session-changes` limiter, as for [the others](docs/configuration.md#pending-logins-timebox-and-rate-limits). A step-up, password change, "sign out other sessions", applied email change or new sign-in method whose registry record another request holding the session moved on first now revokes the record wherever it has moved to, signing out the browser that made it as well as the other (below). That other request can be a change made with a stolen copy of the session cookie, the same form sent twice to a route of yours that rotates the session without the lock, a request that held the lock for longer than its 10 seconds, or a risk step-up Keyring made on a request sent alongside. Keyring's own routes for those take the lock, so two sent with one session ID run one after the other; give a route of yours that calls `Sessions::rotate()` `->block()` too. A risk step-up is never contested itself: one that finds another request from the same browser stepped up first joins the record it moved to, when a risk step-up made that record (noted in the rate limiter's store) and it was stepped up to the same address and browser, which differ from the ones the record had, and otherwise carries on as before. A record a rotation moved to is never joined.
+
+### A New Registry Record on Every Rotation
+
+`Sessions::rotate()` now moves the session to a new registry record, and revokes the old one, on every session driver. It used to do that only on the `cookie` driver, and kept the record on `database`, `file`, `redis` and the rest. Keyring calls it on a step-up, a password change, "sign out other sessions", an applied email change, and now on adding a sign-in method too. Only the request that rotated knows the new record, so a stolen copy of the session can't stay on the record a change keeps as "this session". See [Requests That Overlap a Sign In](docs/devices-and-sessions.md#requests-that-overlap-a-sign-in).
+
+> [!WARNING]
+> Run the 0.3 `origin` migration before you deploy this, if you haven't (see [Run the New Sessions Migration](#run-the-new-sessions-migration)). On the `database` registry driver a new record can't be saved without the `origin` column. Until now only "remember me", a risk response and, on the `cookie` session driver, a rotation moved a session, so an app on the `file`, `redis` or `database` session driver could run without the column. Now every step-up, password change, "sign out other sessions", applied email change and new sign-in method moves it, on every session driver. Without the column each of those throws `Keyring\Exceptions\MissingMigration`, which names the migration, and the browser that made it is signed out: a password change is saved, and signs out every session, that one included. `php artisan migrate:status` lists `add_origin_to_keyring_sessions_table` as run once it has. The `cache` registry driver needs no migration.
+
+The session keeps its [handle](docs/devices-and-sessions.md#listing-and-ending-sessions), so the sessions list, `Sessions::find()`, `Sessions::stillSignedIn()` and any handle you stored carry on as before. What changes:
+
+- The session's registry ID, `session(Sessions::KEY)`, is a new one after each of those. A record you looked up by its ID before is revoked afterwards, and its `replacedBy` names the new one, which `Sessions::latest()` follows. Keep the handle rather than the ID.
+- A remembered session's "remember me" cookie is set again on that response, for the new record, on every driver.
+- Each rotation is one more registry write, and the old record is kept, revoked, until the session would have expired, like the ones "remember me" moves on from. `keyring:prune` removes them then.
+- No `RegisteredSessionEnded` goes out for the old record, as for any move to a new record.
+- A copy of the session from before that still has its data, such as one a request on the old ID saved again, is signed out with a `SessionEnded` for `revoked`, where it used to stay signed in on the server drivers. A copy of a `cookie` session already was.
+- A rotation that finds another request already moved its record on revokes the record it moved to, signing out both browsers. That's announced as `contested` (below). One whose session handler fails to destroy the old session revokes the new record too, so that browser is signed out at once rather than after a few seconds.
+- A route of yours that calls `Sessions::signOutEverywhere($user, except: ...)` with the current record keeps that record for whoever holds it. Call `Sessions::signOutOthers()` instead, or `rotate()` after it, so only this browser carries on.
+
+### Contested Sessions
+
+When a step-up, password change, "sign out other sessions", applied email change, new sign-in method or `Sessions::rotate()` of your own finds that another request holding the same session moved its registry record on first, the session is ended for both with the new `SessionEndReason::Contested` (`contested`), where it was `revoked`. A `match` of yours over `SessionEndReason` without a `default` arm needs a case for it. A `RegisteredSessionEnded` listener that treats `revoked` as "ended from the sessions list" no longer sees these. The new `SessionContested` event is dispatched for each, and logged as `session_contested`, a warning.
+
+`session_contested` is now one of the default `security_log.alerts`. If you published `config/keyring.php`, add it to yours to show it:
+
+```php
+'security_log' => [
+    // ...
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
+],
+```
+
+It isn't always someone else: a form sent twice to a route of yours that rotates the session without `->block()`, a request that held the lock for longer than its 10 seconds, or a rotation sent alongside a risk step-up can cause it too, so word the alert as a question. See [A Contested Session](docs/devices-and-sessions.md#a-contested-session).
+
 ### Impersonation
 
 Impersonation is a new feature, off until you add `Features::impersonation()` and register `Keyring::allowImpersonationWhen()`. See [Impersonation](docs/impersonation.md), which also covers moving from `lab404/laravel-impersonate`.
 
-Before you turn it on with the `database` session driver, run `keyring:install` to publish the new `*_add_impersonation_to_keyring_sessions_table.php` migration, then `php artisan migrate`. It adds three nullable columns. Nothing else writes them, so the upgrade itself needs no migration, and the `cache` driver never does. Without them, starting an impersonation throws a `LogicException` that says so.
+Before you turn it on with the `database` session driver, run `keyring:install` to publish the new `*_add_impersonation_to_keyring_sessions_table.php` migration, then `php artisan migrate`. It adds three nullable columns. Nothing else writes them, so the upgrade itself needs no migration, and the `cache` driver never does. Without them, starting an impersonation throws `Keyring\Exceptions\MissingMigration`, which says so.
 
 With the feature on, Keyring registers `POST /impersonate/{user}` and `POST|DELETE /impersonate`. A route of your own at either path, such as an impersonation package's, needs to move or go first.
 
@@ -66,8 +143,16 @@ These only matter to code that reads Keyring's JSON, such as tests that compare 
 - The challenge response, the `423` for step-up, and a status response whose `redirect` is one of Keyring's pages have a new `page` key. The `401` for a session Keyring ended has new `page` and `redirect` keys. See [Responses](docs/sign-in-flow.md#responses).
 - A JSON request to a sign in or step-up that ran out, or used up its code guesses, gets a `422` with the error, `page` and `redirect`, where it used to be redirected to the login or confirm page.
 - The default `VerifiedResponse` answers JSON requests with `{"status": "email-verified", "message": "...", "justNow": ..., "redirect": "..."}`, where it always redirected. A response of your own bound with `Keyring::respondWith` is unchanged.
+- The default `200` `authenticated` answer has a new `alerts` key when it completes a sign in, after a password, a challenge, a passkey, an identity provider's callback or registering: the sign in's ["was this you?" alerts](docs/security-log-and-emails.md#was-this-you-alerts), or `[]`. A step-up confirmation's answer doesn't have it. A response of your own bound with `Keyring::respondWith` is unchanged.
+- Where registration hides who has an account, a JSON request to an email verification link while signed out gets `{"status": "sign-in-to-verify", "message": "...", "page": "login", "redirect": "..."}` with its `401`, where it got Laravel's `{"message": "Unauthenticated."}`. The status is no longer flashed for that request either. Both answers now come from the new `SignInToVerifyResponse`, which you may swap with `Keyring::respondWith`. Page visits are still redirected to the login page with the status flashed, though by that response rather than by throwing an `AuthenticationException`, so a render callback of yours for that exception no longer sees them. Apps that say when an address is taken are unchanged.
 
 The new `email-verified` status has its message in `lang/en/status.php`. If you published Keyring's translations, Keyring's English line is used until you add `'email-verified'` to yours.
+
+### Intended URLs Stay on Your Origin
+
+After signing in, confirming or verifying an address, Keyring now only goes on to an intended URL on one of the app's own origins: the request's, `APP_URL`'s or that of the `keyring.domain` host. A path goes on as before. One anywhere else is dropped from the session, and the user goes to `home`. If your app calls `redirect()->setIntendedUrl()` with a URL on another host, such as a separate billing site, users now land on `home` instead. So do users who come back to a path without its leading slash that could start with a scheme, such as `setIntendedUrl('billing:annual')`, or that starts with `?` or `#`. See [Where They Go Next](docs/sign-in-flow.md#where-they-go-next).
+
+A response of your own bound with `Keyring::respondWith` that calls `redirect()->intended($default)` still goes wherever `url.intended` says, which can be another site a guest's `Referer` named. Use `Keyring\Support\Url::redirectToIntended($request, $default)` instead, as in [Responses](docs/sign-in-flow.md#responses).
 
 ### Detours Keep the Requirement
 
@@ -112,7 +197,7 @@ php artisan migrate
 
 `keyring:install` only adds the migrations you don't have yet, and it leaves your config and provider alone. You may copy `database/migrations/*_add_origin_to_keyring_sessions_table.php` from the package instead. The migration uses `sessions.table` and `sessions.connection` from your config.
 
-On the `database` driver, every session move fails until you do. Signing in still works, but a browser that "remember me" brings back, a risk response that asks a session to verify again, and a step-up on the `cookie` session driver all fail with a database error. The `cache` driver needs no migration.
+On the `database` driver, every session move fails until you do. Signing in still works, but a browser that "remember me" brings back, a risk response that asks a session to verify again, and a step-up on the `cookie` session driver all fail with a database error. From the release after 0.3, every step-up, password change, "sign out other sessions", applied email change and new sign-in method moves the session too, on every session driver, and fails with a `Keyring\Exceptions\MissingMigration` that names this migration (see [A New Registry Record on Every Rotation](#a-new-registry-record-on-every-rotation)). The `cache` driver needs no migration.
 
 Existing rows need nothing. A record with no `origin` is the record its session started on, so sessions keep the handles they had.
 

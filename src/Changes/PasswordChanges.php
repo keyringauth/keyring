@@ -27,6 +27,7 @@ use Keyring\Support\RowLock;
 use Keyring\Support\Throttle;
 use LogicException;
 use RuntimeException;
+use Throwable;
 
 /**
  * What always happens around a new password, whatever the app's action does
@@ -72,12 +73,26 @@ class PasswordChanges
      * also refused once the request's session has been signed out, as a
      * reset does.
      *
+     * Once the action has saved, the other sessions are signed out even if
+     * something after it throws, such as something set to run after the
+     * commit, cancelling the email changes or clearing the account's limits,
+     * and pending email changes, reset links, a hold and trusted devices
+     * still go, each tried on its own: the failure is thrown after them, and
+     * a sign-out that fails as well, as one inside a PostgreSQL transaction
+     * the failure aborted would, is reported rather than thrown in its
+     * place. $then runs after the sign-out, the same way, and only once the
+     * password has changed: not for a save that was rolled back, refused,
+     * or that stored the same password again. Keyring's route gives the
+     * session its new ID there (Sessions::rotate). PasswordChanged is only
+     * dispatched when everything before it worked.
+     *
      * @param  Closure(): void  $save
+     * @param  (Closure(): void)|null  $then
      *
      * @throws ValidationException
      * @throws AuthenticationException
      */
-    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null): void
+    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null, ?Closure $then = null): void
     {
         $checked = (string) $user->getAuthPassword();
 
@@ -94,20 +109,69 @@ class PasswordChanges
             }
         };
 
-        $hold = fn (Closure $write) => $request === null
-            ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $overChecked($stored, $write) : throw new AuthenticationException)
-            : $this->sessions->whileSignedIn($request, $user, fn (Authenticatable&Model $stored) => $overChecked($stored, $write));
+        // Whether the action's write ran: set inside the hold, as soon as it
+        // returns. Something run after the commit (an observer or a job set
+        // to wait for it) can still throw once the password is saved, and
+        // the others mustn't stay signed in for it. A write rolled back
+        // after that reads as unchanged in savedOver().
+        $wrote = false;
+        $changed = null;
 
-        if (! $this->save($user, $save, old: $current, hold: $hold)) {
-            throw ValidationException::withMessages(['password' => __('keyring::keyring.password_unchanged')]);
+        $hold = function (Closure $write) use ($request, $user, $overChecked, &$wrote): void {
+            $written = function (Authenticatable&Model $stored) use ($overChecked, $write, &$wrote): void {
+                $overChecked($stored, $write);
+                $wrote = true;
+            };
+
+            $request === null
+                ? RowLock::hold($user, fn (?Model $stored) => $stored instanceof Authenticatable ? $written($stored) : throw new AuthenticationException)
+                : $this->sessions->whileSignedIn($request, $user, $written);
+        };
+
+        // $then runs whether or not the sign-out fails part way, and the
+        // sign-out's failure is the one thrown.
+        $changedOver = function () use ($signOutOthers, $user, $currentSession, $then): void {
+            try {
+                if ($signOutOthers) {
+                    $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
+                }
+            } catch (Throwable $e) {
+                if ($then !== null) {
+                    rescue($then);
+                }
+
+                throw $e;
+            }
+
+            $then?->__invoke();
+        };
+
+        try {
+            $changed = $this->save($user, $save, old: $current, hold: $hold);
+
+            if (! $changed) {
+                throw ValidationException::withMessages(['password' => __('keyring::keyring.password_unchanged')]);
+            }
+
+            $this->sessions->distrustDevices($user);
+            $this->throttle->clearAccount($user);
+        } catch (Throwable $e) {
+            // Whatever failed after the save, whoever knew the old password
+            // doesn't keep what they started with it: the email change and
+            // reset links it could have begun, the devices it trusted, and
+            // the sessions it signed in. A hold waiting for a new password is
+            // let go. Each is tried even when one before it fails. Not when
+            // nothing was saved, or the same password was saved again, which
+            // changed nothing. The failure is the one thrown.
+            if ($changed ?? ($wrote && $this->savedOver($user, $checked, $current))) {
+                $this->changedAfterFailure($user);
+                rescue($changedOver);
+            }
+
+            throw $e;
         }
 
-        $this->sessions->distrustDevices($user);
-        $this->throttle->clearAccount($user);
-
-        if ($signOutOthers) {
-            $this->sessions->because(SessionEndReason::PasswordChanged, fn () => $this->sessions->signOutEverywhere($user, except: $currentSession));
-        }
+        $changedOver();
 
         PasswordChanged::dispatch($user);
     }
@@ -151,6 +215,37 @@ class PasswordChanges
         $this->throttle->clearAccount($user);
 
         PasswordReset::dispatch($user);
+    }
+
+    /**
+     * Whether the stored password is no longer the one the change started
+     * from, for a change that failed part way after its write: an action
+     * that returned without saving a new one left it as it was, and one
+     * that saved $current again changed nothing. One that can't be read
+     * counts as saved, so the other sessions go.
+     */
+    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked, #[\SensitiveParameter] ?string $current): bool
+    {
+        return rescue(function () use ($user, $checked, $current) {
+            $stored = (string) $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword();
+
+            return ! hash_equals($checked, $stored) && ! $this->matches($current, $stored);
+        }, true);
+    }
+
+    /**
+     * What a change does once the password is saved, for one that failed
+     * before it got there, such as something set to run after the commit
+     * throwing: save() and change() stopped short of it. Done again for one
+     * that got part of the way, which changes nothing. Each is tried on its
+     * own, and a failure is reported, not thrown in place of the change's.
+     */
+    protected function changedAfterFailure(Authenticatable&Model $user): void
+    {
+        rescue(fn () => $this->emailChanges->cancel($user));
+        rescue(fn () => $this->resetTokens->forget($user));
+        rescue(fn () => $this->holds->lift($user));
+        rescue(fn () => $this->sessions->distrustDevices($user));
     }
 
     /**

@@ -242,7 +242,7 @@ Synced passkeys usually report a counter of zero every time, so this check doesn
 
 Passkeys can sign in on their own, without a username:
 
-1. The browser fetches `GET /login/passkey/options`, which answers with `{ "options": { ... } }`. The options have an empty `allowCredentials` and require user verification. Keyring keeps the challenge in the session.
+1. The browser fetches `GET /login/passkey/options`, which answers with `{ "options": { ... } }`. The options have an empty `allowCredentials` and require user verification. Keyring keeps the challenge in the session. The request takes the session lock, and its response coming back after the password form has signed in doesn't undo the sign in. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in).
 2. The user picks a passkey, and the browser posts the response to `POST /login/passkey` as `credential`.
 3. Keyring finds the passkey by its credential ID, among those belonging to the model behind its guard. It checks the signature, then continues with the [policy](policies.md), as it does for any login.
 
@@ -265,7 +265,7 @@ Keyring's passkey routes are driven by [`@keyringjs/keyring`](frontend.md). `@la
 | What the Client Does | What Keyring Does |
 |---|---|
 | When signing in, it reads `options` from the JSON of `GET /passkeys/login/options`. | The same. `GET /login/passkey/options` answers `{ "options": { ... } }`. |
-| It posts `{ credential, remember }` to `/passkeys/login` and reads `redirect`. | The same. `POST /login/passkey` answers `{ "status": "authenticated", "redirect": "..." }`. |
+| It posts `{ credential, remember }` to `/passkeys/login` and reads `redirect`. | The same. `POST /login/passkey` answers `{ "status": "authenticated", "redirect": "...", "alerts": [] }`. |
 | When adding a passkey, it reads `options` from `GET /user/passkeys/options`. | Enrolling begins with a `POST` to `/user/authenticators/passkey`, with `password` while the account has no [established](authenticators.md#the-password-for-a-first-second-factor) second factor, and the options are under `enrollment.options`. |
 | It posts `{ name, credential }` to `/user/passkeys`. `usePasskeyRegister()` doesn't pass the response on. | `POST /user/authenticators/passkey/confirm` takes those fields, but its response can carry [recovery codes](authenticators.md#recovery-codes) that are only shown once. |
 | When confirming, it reads `options` from `GET /passkeys/confirm/options`. | [Step-up](step-up.md) has no options route. The confirm page gets the options as props, for whichever of the user's authenticators comes next. |

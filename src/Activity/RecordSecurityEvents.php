@@ -44,6 +44,7 @@ class RecordSecurityEvents
             Events\SessionsRevoked::class => 'sessionsRevoked',
             Events\SessionEnded::class => 'sessionEnded',
             Events\RememberMeReused::class => 'rememberMeReused',
+            Events\SessionContested::class => 'sessionContested',
             Events\SessionResumed::class => 'sessionResumed',
             Events\EmailChangeRequested::class => 'emailChangeRequested',
             Events\EmailChanged::class => 'emailChanged',
@@ -184,6 +185,18 @@ class RecordSecurityEvents
     public function rememberMeReused(Events\RememberMeReused $event): void
     {
         $this->log->record('remember_me_reused', $event->user, device: $event->session->deviceId, meta: [
+            'device' => $this->keyring->describeDevice($event->session->userAgent),
+        ]);
+    }
+
+    /**
+     * The entry's own address and browser are the request that found the
+     * session given a new ID elsewhere. The device is the one the ended
+     * session was on.
+     */
+    public function sessionContested(Events\SessionContested $event): void
+    {
+        $this->log->record('session_contested', $event->user, device: $event->session->deviceId, meta: [
             'device' => $this->keyring->describeDevice($event->session->userAgent),
         ]);
     }

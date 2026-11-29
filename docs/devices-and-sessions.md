@@ -20,6 +20,7 @@
     - [How Many Sessions](#how-many-sessions)
     - [The Session Middleware](#the-session-middleware)
     - [Pages That Also Serve Guests](#pages-that-also-serve-guests)
+    - [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)
     - ["Remember Me"](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Keyring's Cookies](#keyrings-cookies)
@@ -53,14 +54,14 @@ When devices are on, Keyring sets its cookie at sign in, offers "don't ask again
 |---|---|---|---|---|
 | `GET` | `/user/sessions` | `keyring.sessions.index` | `auth:{guard}` | Lists the user's sessions as JSON. |
 | `DELETE` | `/user/sessions/{session}` | `keyring.sessions.destroy` | `auth:{guard}`, `changes_middleware` | Ends one session. |
-| `DELETE` | `/user/sessions` | `keyring.sessions.destroy-others` | `auth:{guard}`, `changes_middleware` | Signs out every other session. |
+| `DELETE` | `/user/sessions` | `keyring.sessions.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring-session-changes` limiter, session lock | Signs out every other session. |
 | `GET` | `/user/devices` | `keyring.devices.index` | `auth:{guard}` | Lists the user's devices as JSON. |
 | `DELETE` | `/user/devices/{device}` | `keyring.devices.destroy` | `auth:{guard}`, `changes_middleware` | Signs one device out. |
-| `DELETE` | `/user/devices` | `keyring.devices.destroy-others` | `auth:{guard}`, `changes_middleware` | Signs out every other session. |
+| `DELETE` | `/user/devices` | `keyring.devices.destroy-others` | `auth:{guard}`, `changes_middleware`, `keyring-session-changes` limiter, session lock | Signs out every other session. |
 | `GET` | `/devices/{device}/report` | `keyring.devices.report` | signed, `keyring-pages` limiter | The "this wasn't me" link: a page with a button. |
 | `POST` | `/devices/{device}/report` | `keyring.devices.report.store` | signature in the body, `keyring` limiter | Signs the device out. |
 
-The three session routes are always registered, but the device routes need `Features::devices()`. Looking at a list needs only a signed-in user. Ending a session or a device also needs `changes_middleware`, which is a [fresh verification](step-up.md#fresh-verification) by default.
+The three session routes are always registered, but the device routes need `Features::devices()`. Looking at a list needs only a signed-in user. Ending a session or a device also needs `changes_middleware`, which is a [fresh verification](step-up.md#fresh-verification) by default. Signing out every other session gives this one a new ID, so those two routes take the session lock (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)).
 
 ## Devices
 
@@ -242,9 +243,11 @@ app(Sessions::class)->signOutEverywhere($user, except: app(Sessions::class)->cur
 app(Sessions::class)->rotate($request);
 ```
 
+A sign-out that fails part way still rotates, and the failure is thrown. The session is rotated before `SessionsRevoked` is dispatched, so a listener that throws doesn't keep it on its old record.
+
 A user can also ask for this [along with adding or removing a sign-in method](authenticators.md#signing-out-other-sessions). A [password change](protected-changes.md#changing-the-password) does it too, unless you tell it not to.
 
-`rotate` regenerates the session, which destroys the old one on the server. Laravel's `cookie` session driver has nothing on the server to destroy. With that driver, `rotate` also moves the session to a new registry record and revokes the old one. Keyring calls it after every step-up as well. A browser that signs in while it's already signed in has the session it was on revoked. So on any driver, a copy of the session from before is signed out on its next request.
+`rotate` regenerates the session, which destroys the old one on the server. It also moves the session to a new registry record, on every session driver, and revokes the old one. Only the request that rotated knows the new record. Destroying the old session isn't always enough on its own: Laravel's `cookie` session driver has nothing on the server to destroy, a request sent with the old ID can save the old session again after it was destroyed, and a route that calls Laravel's own `regenerate()` gives a copy an ID of its own without touching the record. The new record is what signs a copy out in each of those cases. The session keeps its [handle](#listing-and-ending-sessions). That's one more registry write per rotation, and the old record is kept, revoked, until the session would have expired, like the ones "remember me" moves on from. Keyring calls `rotate` after every step-up, and when a sign-in method is added, as well. A browser that signs in while it's already signed in has the session it was on revoked. So on any driver, a copy of the session from before is signed out on its next request.
 
 Laravel keeps one "remember me" token per user. Changing it signs out every remembered browser at once, including the current one the next time its session ends. Signing out on purpose changes the token, as it does in any Laravel application. A session that ends on its own (through an idle or absolute timeout, a risk response, or a revoked record) leaves the token alone, so other remembered browsers stay signed in. That browser's cookies stop working because its record has ended. See ["Remember Me"](#remember-me).
 
@@ -418,7 +421,7 @@ Running `keyring:sweep` on the `cache` driver, or on a driver of your own that d
 
 Every signed-in session gets a record in Keyring's registry. Each record has its own random ID, along with the user, the device, the assurance level, the IP address, the user agent, whether "remember me" was ticked, and its timestamps. Laravel's session ID is never stored. The registry ID lives inside the session.
 
-A session can move to a new record. This happens when ["remember me"](#remember-me) carries it on, when a [risk response](risk.md#actions) asks it to verify again, and with `rotate` on the `cookie` session driver, which includes every step-up. The old record then names the new one (`replacedBy`, `replacedAt`) and stops being a session. It isn't listed, counted, or revoked with the user's sessions. Every record a session moves to also names the record it started on (`origin`). The session's [handle](#listing-and-ending-sessions) comes from that, so it stays the same. The first record has no `origin` of its own, and `$session->origin()` returns its ID.
+A session can move to a new record. This happens when ["remember me"](#remember-me) carries it on, when a [risk response](risk.md#actions) asks it to verify again, and with [`rotate`](#listing-and-revoking-devices), which includes every step-up, password change, "sign out other sessions", applied email change and new sign-in method. The old record then names the new one (`replacedBy`, `replacedAt`) and stops being a session. It isn't listed, counted, or revoked with the user's sessions. Every record a session moves to also names the record it started on (`origin`). The session's [handle](#listing-and-ending-sessions) comes from that, so it stays the same. The first record has no `origin` of its own, and `$session->origin()` returns its ID.
 
 Because Keyring checks the registry on every request, revoking a session takes effect on its next request, whichever session driver you use.
 
@@ -434,7 +437,7 @@ Because Keyring checks the registry on every request, revoking a session takes e
 ],
 ```
 
-- **`database`** (the default) uses the `keyring_sessions` table on `connection`. Its `origin` column comes from a migration of its own. If you installed Keyring before that migration came, see the [upgrade guide](../UPGRADE.md).
+- **`database`** (the default) uses the `keyring_sessions` table on `connection`. Its `origin` column comes from a migration of its own. Without it a session can still sign in, but every move to a new record, which every step-up, password change and sign-out of the other sessions makes, throws `Keyring\Exceptions\MissingMigration` and signs that browser out. If you installed Keyring before that migration came, see the [upgrade guide](../UPGRADE.md#run-the-new-sessions-migration).
 - **`cache`** uses the cache store named in `store`, and it needs no table. Use a persistent store. If the cache is cleared, every session's record is gone, and everyone is signed out on their next request. Revocations are kept under their own keys, so a request that saves a stale copy of a session can't undo one.
 
 ### Writing a Driver
@@ -484,7 +487,7 @@ Only sessions count. A record that was revoked, has expired, or that its session
 
 ### The Session Middleware
 
-`Keyring\Http\Middleware\AuthenticateSession` does the checking. Keyring adds it to the `web` middleware group for you. To add it yourself, set `sessions.middleware` to `false`, and then use the `keyring.session` alias.
+`Keyring\Http\Middleware\AuthenticateSession` does the checking. Keyring adds it to the `web` middleware group for you. To add it yourself, set `sessions.middleware` to `false`, and then use the `keyring.session` alias. Give it to Keyring's own routes too, `POST /logout` above all. Keyring's sign-out follows a session to the record it moved to, so a browser signed out while a rotation sent alongside ran is signed out of that record too. Without the middleware in front of it, an old copy of a `cookie` driver session, still holding a record a rotation moved on from, is never signed out on its way there, and can sign the owner out of the new record at any later time.
 
 The middleware only checks routes it runs on, and it needs Laravel's session to have started. A route that reads cookies and uses `auth` without `StartSession` lets a "remember me" cookie through with none of Keyring's checks. If signed-in sessions reach other groups, add `keyring.session` there too. Otherwise, revoked and timed-out sessions keep working on those routes until Laravel's own session lifetime runs out. The most common case is Sanctum's stateful `api` routes for a single-page app:
 
@@ -535,6 +538,77 @@ An Inertia visit gets a `409` with an `X-Inertia-Location` header instead of a r
 
 Only list pages that render for a guest. The route has to let guests in, because one behind `auth` sends the guest to log in anyway. A broad pattern like `*` also matches Keyring's own pages. A route without a name can't be listed. If any entry in the list isn't a non-empty string, Keyring ignores the whole list, and the visit goes to log in as before.
 
+### Requests That Overlap a Sign In
+
+A browser sends requests together. The login page asks for its [passkey options](passkeys.md#signing-in-without-a-username) as it loads, and someone quick can submit the password form before the options come back. Signing in gives the session a new ID and destroys the old one. Laravel saves the session at the end of every request, and sends its cookie again, whatever the request did with it. So a request sent with the old ID that finishes after the sign in would save the old session again and send the browser its cookie. The browser would be back in the session from before the sign in: signed out, or with nothing waiting for its second factor.
+
+Keyring binds its own `StartSession` middleware, `Keyring\Http\Middleware\StartSession`, in place of Laravel's. It's Laravel's middleware with one change: a request doesn't save a session that another request replaced after it was sent, or send that session's cookies. Everything else is Laravel's own code: the session lock, garbage collection, how the session starts and the cookie it sends. Every route that resolves Laravel's `StartSession` from the container gets it: the `web` group, Keyring's routes, [Sanctum's stateful API](headless.md#sanctum), and the panels of packages such as Filament and Livewire that list `StartSession`. It keeps nothing about a request on itself, so it's safe under Octane, where one instance serves every request.
+
+Keyring remembers, for five minutes, each session ID it replaces, and when: on signing in, after a factor that leaves a second one to prove, on a step-up, on adding a sign-in method, on each of those through an [identity provider's](sso.md) callback (a sign in, a link or a confirm), after a password change, on signing out everywhere else, on an email change being applied, on following an email verification link, and on signing out. It remembers the ID before it destroys the old session. A request sent with a replaced ID, one that started while the request replacing it was still running or up to 10 seconds after its answer left (`ReplacedSessions::SENT_WITHIN`), doesn't save the session. Its answer doesn't send the session cookie, the `XSRF-TOKEN` cookie or the "remember me" cookies either. The browser keeps the new ID. That holds when the request changes the ID itself, too: a copy of a signed-in session that Keyring's session middleware signs out on its way, say. A "remember me" cookie isn't allowed to sign such a request in either. The request that replaced the ID is saved as usual, and so is a guest that signs in on its own, such as a second press of the sign in button. Keyring keeps the record open while the replacing request runs, so a sign in that takes a while, sending mail as it goes say, covers the requests sent meanwhile, and the 10 seconds start as its answer leaves with the new cookie. A record is only open for a minute (`ReplacedSessions::OPEN_FOR`). After that it counts from when it was opened, whether the request that opened it died or is still running, so a request that started more than 10 seconds into a sign in, and is looked at once the sign in has run for over a minute, isn't covered. A rotation always gives the session a new ID. One whose registry write fails still does, and revokes the old record if the registry can be reached at all, so a copy of the cookie is cut off, and so is that browser, which signs in again. Only a session handler whose `destroy()` throws leaves the ID as it was. The session had already moved to its new record, which no browser holds then, so that is revoked too, and the browser signs in again. The ID stays remembered and that request isn't saved, so the browser's next requests aren't saved either, and after the few seconds it gets a fresh session: another request may have destroyed that session meanwhile, and saving it would bring it back. The IDs are kept in the rate limiter's cache store (`cache.limiter`), hashed, so every server needs to share that store, as it already does for [rate limits](security.md#rate-limiting). An `array` store is kept by each process alone, so outside your tests Keyring logs a warning when `cache.limiter` is one, or when it's `null` and your default store is one. It's logged once a day where your default cache store is shared, and otherwise once per process, which under PHP-FPM is once per request. A tenancy package that switches the cache's prefix after the session has started makes Keyring look in the wrong place, and requests that overlap a sign in are saved as Laravel would save them. Each request with a session cookie looks its ID up there as the session starts, and again just before it's saved. Use a store that never evicts a key before it expires, such as Redis with a `maxmemory-policy` of `noeviction` or one of the `volatile-*` policies: a record evicted early is a replaced ID Keyring has forgotten, and requests sent with it are saved as Laravel would save them. While the store is down, sessions are saved as Laravel saves them, and the failure is reported at most once a minute in each process. Under PHP-FPM, where each request is a process of its own, that's once per request.
+
+A session ID that changes without Keyring, through your own `$request->session()->regenerate()`, a Fortify or Breeze sign in, or another package's, is remembered too, as that request ends. It only stops requests that kept the old ID, such as a page still loading, from being saved. A request that changed the ID itself is saved as Laravel would save it, so another request's ID change that your app or a package made can't undo your app's sign-out, sign in or impersonation. One that Keyring made can. When Keyring replaced the ID first, a signed-in request sent with the old ID isn't saved even when it changes the ID itself, as it would otherwise sign the browser out. So a step-up, followed by your app's own sign-out sent with the ID from before it, leaves the browser signed in, with the step-up's session. Two things aren't covered. A request that reads the session after your code destroys it but before that request ends isn't stopped, since the ID isn't remembered yet. And an ID that doesn't change, such as a sign-out that calls `Auth::logout()` without `invalidate()`, can't be told apart from a slow request that saves the session from before. Laravel's docs already ask for `invalidate()` and `regenerate()` there.
+
+Two requests that each give the session a new ID can be sent with the same one: the owner's password change, say, and "sign out other sessions" from someone who stole a copy of the cookie. Each new ID comes with a new [registry record](#the-session-registry) that only the request that made it knows, so whichever runs first leaves the other browser on a revoked record. If the copy's request ran first, the owner's change is refused and the owner's browser is signed out. Signing in again and changing the password then signs the copy out. If the change ran first, the copy is signed out with the other sessions. That holds whatever session ID each browser ends up with, so it also covers a copy that got an ID of its own: from a request on the old ID that saved the old session again after the copy's request destroyed it (Laravel saves every request with `sessions.overlapping_requests` off, and so does Keyring while its store is down), or from a route of yours that calls Laravel's `regenerate()`. On top of that, the session lock goes by the session ID. The routes that sign the other sessions out and give this session a new ID take it, as the sign in routes do: `PUT /user/password`, `DELETE /user/sessions`, `DELETE /user/devices`, `POST /email-changes/{change}/confirm`, the challenge's verify route for a step-up, and the routes that add and remove sign-in methods. So two of them sent with one ID run one after the other, as long as the lock store is [one every server shares](security.md#a-shared-lock-store). And a step-up, password change, "sign out other sessions", applied email change or new sign-in method that finds another request moved its record on first ends the session wherever its record has moved to, which signs out both browsers rather than leave the copy signed in. That's announced as a [contested session](#a-contested-session). Only the record counts, not which request replaced the session ID first: every rotation moves the record, so one that lost to another always finds it moved, and a request that gives the session a new ID and keeps the record, as your own `regenerate()` or following an email verification link does, leaves the record for the rotation to revoke, which signs out whichever browser stays on it. A [risk step-up](risk.md#checkpoints) that Keyring makes on its own is never contested itself: several requests from one browser can step up together after its address changes, and each that finds the record already moved joins the record another moved it to, when a risk step-up made that one and it has the same address and user agent, which differ from the ones the record had before, or otherwise carries on and finds its record ended on its next request. Keyring notes each record a risk step-up makes in the rate limiter's store, for five minutes, and with the store down nothing is joined. A record a rotation moved the session to is never joined, even by a step-up that a signal of your own made on its address and user agent, and even when another request updated the old record's in place while the rotation ran: a copy of the cookie can't carry on past a password change or "sign out other sessions" that way. A step-up does move the record, though, so a rotation sent alongside it finds the record moved on, and is contested. Keyring's own sign-out (`POST /logout`, or ending the current session from the sessions list) that runs while a request sent alongside rotates the session follows it to its new record, so the browser is signed out rather than left on the record only the rotation's answer knows.
+
+#### A Contested Session
+
+When a step-up, password change, "sign out other sessions", applied email change, new sign-in method or your own call to `Sessions::rotate()` finds that another request holding the same session moved its registry record on first, Keyring can't tell which of them is the owner's. So the session ends for both:
+
+- the record the session has moved to, wherever that is by now, is revoked with `contested` as the [reason](events.md#why-a-registered-session-ended). Both browsers are signed out on their next request (`revoked`),
+- `Keyring\Events\SessionContested` is dispatched with the `user` and the `session` that was ended, and it's logged as `session_contested`. This is one of the default ["was this you?" alerts](security-log-and-emails.md#was-this-you-alerts).
+
+The other request may be from someone with a stolen copy of the session cookie, making a change of their own. But it isn't always someone else. A form sent twice to a route of yours that calls `Sessions::rotate()` without the [session lock](#requests-that-overlap-a-sign-in), a request that held the lock for longer than its 10 seconds, or a rotation sent alongside a request that Keyring stepped up for a [risk response](risk.md#checkpoints) can be seen the same way. So word an alert for it as a question, and say that submitting a form twice can cause it. Nothing is announced when the session had already ended some other way, such as a sign-out everywhere that landed first.
+
+A browser can be left holding a replaced ID: the answer to its sign in never arrived, or it kept a copy of the cookie. For the first 10 seconds its requests are answered, but nothing they put in the session is kept unless they sign in. If the request that replaced the ID died before it answered, that lasts until a minute after the ID was replaced instead, and for that minute the browser can't sign in with a password, as each form it loads gets a `419`. A form's errors aren't flashed, the login page it loads doesn't keep its CSRF token, so posting the form gets a `419`, and a passkey sign in fails with a `422` because the options' challenge wasn't kept. After that, and for as long as Keyring remembers the ID (five minutes, `ReplacedSessions::REMEMBER_FOR`), a request with the old ID gets a fresh, empty session under a new ID, with a new CSRF token, saved as usual. Nothing the old session held comes back in those minutes, on any session driver: the `cookie` driver's copy of the old session in the browser is emptied too, and the old ID isn't saved again, even if your code sets it back. Once the ID is forgotten, it's an ID Laravel doesn't know, and on the `cookie` driver the browser's copy is carried on as Laravel would, with only the [session registry](#the-session-registry) to sign it out. So a form's errors are flashed, and the login page and its passkey options work. A request that the browser sent before the ID changed but that the server only started on more than 10 seconds later is treated the same way, and gives the browser that fresh session. The time a request waits for the session lock doesn't count: it's noted as the request arrives.
+
+To turn all of this off and use Laravel's own `StartSession`, set `sessions.overlapping_requests` to `false`:
+
+```php
+// config/keyring.php
+'sessions' => [
+    'overlapping_requests' => false,
+],
+```
+
+Keyring then remembers nothing, and a request that overlaps a sign in, step-up or sign-out can undo it, as it can in any Laravel app.
+
+#### A StartSession of Your Own
+
+If your app binds its own subclass of Laravel's `StartSession`, Keyring leaves it alone and logs a warning that requests to it can undo a sign in: once a day where your default cache store is shared, and otherwise once per process, which under PHP-FPM is once per request. Keyring logs the same warning when it replaces a session that a `StartSession` other than its own started. With `sessions.overlapping_requests` off, neither is logged. To keep your changes and Keyring's, extend Keyring's class instead, and bind that:
+
+```php
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Session\SessionManager;
+
+// App\Http\Middleware\StartSession extends Keyring\Http\Middleware\StartSession
+
+// AppServiceProvider::register()
+$this->app->singleton(StartSession::class, fn ($app) => new \App\Http\Middleware\StartSession(
+    $app->make(SessionManager::class),
+    fn () => $app->make(CacheFactory::class),
+));
+```
+
+Keyring's class overrides `handle()`, `startSession()` and `saveSession()`, and calls Laravel's in each. If yours overrides one of them too, call the parent. A route that lists your class by name rather than `StartSession` gets the warning as well.
+
+Keyring can't read whether an override calls its parent, so it goes by where each of `handle()`, `startSession()`, `handleStatefulRequest()`, `saveSession()`, `shouldSave()` and `removeCookies()` is declared, once for each class. A class that uses Keyring's trait mustn't declare any of them itself: its own method wins over the trait's and hides it, and Keyring warns about it, even if it calls the trait's method under an alias (`use SkipsReplacedSessions { handle as keyringHandle; }`). Move that override into a subclass and call `parent::handle()` instead. One declared in a class below the one that uses the trait, as a subclass of Keyring's class is, is fine, and so is one in a class above it: the trait's own methods win over those, and the trait calls `handleStatefulRequest()` through, so a package's own version of it still runs. An override below that doesn't call the parent isn't caught. `getSession()` isn't looked at: an override of it that still reads the session cookie, as Laravel's does, is fine.
+
+Where your middleware has to extend another package's subclass of Laravel's `StartSession`, use Keyring's trait in it instead. The trait holds everything Keyring's class adds, and Keyring doesn't warn about a class that uses it:
+
+```php
+use Keyring\Concerns\SkipsReplacedSessions;
+
+class StartSession extends \Vendor\Package\StartSession
+{
+    use SkipsReplacedSessions;
+}
+```
+
+Bind it as above. The trait's methods call the parent's, so the other package's own changes still run, inside Keyring's.
+
+Keyring puts its class in place, and looks for one of your own, as the container builds `StartSession`. An instance you hand the container yourself, with `app()->instance(StartSession::class, ...)`, is never built, so Keyring doesn't replace it. It only warns, as above, once it replaces a session that instance started. Use `singleton()` or `bind()`, as above.
+
 ### "Remember Me"
 
 Laravel's "remember me" cookie holds a token. That token is the same in every browser the user ticked the box in, and nothing on the server makes it run out. On its own, it would sign a browser back in for as long as the browser kept sending it, whatever had happened to the session it came with.
@@ -548,7 +622,7 @@ The "remember me" sign in is also refused while the account is [risk locked](ris
 
 A session carried on this way dispatches `Keyring\Events\SessionResumed` and is logged as `session_resumed`. As a result, the [security log](security-log-and-emails.md#entry-types) shows every time a browser was signed in, with a proof or without.
 
-Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. A session given a new registry record (during a mid-session [step-up](risk.md#actions), or with `rotate` on the `cookie` session driver) gets a new cookie for it.
+Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. A session given a new registry record (during a mid-session [step-up](risk.md#actions), or with [`rotate`](#listing-and-revoking-devices)) gets a new cookie for it.
 
 If Laravel's cookie first reaches a route without the middleware, Laravel signs the user in there, and Keyring notes that in the session. The next request the middleware sees is checked the same way.
 
@@ -733,6 +807,7 @@ The events are in `Keyring\Events`:
 | `EveryoneSignedOut` | `at`. Every user's sessions ended at once. |
 | `RememberMeReused` | `user`, `session` (the `RegisteredSession` that was ended), `handle` |
 | `ImpersonationStarted`, `ImpersonationEnded` | `handle` (the impersonated session's), among others. See [Impersonation](impersonation.md#security-log-and-events). |
+| `SessionContested` | `user`, `session` (the `RegisteredSession` that was ended), `handle`. See [A Contested Session](#a-contested-session). |
 | `SessionResumed` | `user`, `session` (the `RegisteredSession` a remembered browser carries on as), `handle` |
 | `AccessRefused` | `user`, `resource` (`device`, `session`, `authenticator`, or `email_verification`), `id`. A request for a device, session or authenticator that isn't the user's, answered with a 404, or a verification link made for another account. |
 | `LinkRefused` | `link` (the route's name), `reason` (`signature` or `expired`). A "this wasn't me" link that was refused. |

@@ -40,6 +40,7 @@ use Keyring\Events\ImpersonationStarted;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Exceptions\ImpersonationRefused;
+use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
@@ -2593,7 +2594,7 @@ describe('the session record', function () {
         adminSignsIn();
         $this->withoutExceptionHandling();
 
-        expect(fn () => impersonate($this->user))->toThrow(LogicException::class, 'The [keyring_sessions] table is missing the columns Keyring keeps an impersonation in (impersonator_id, impersonator_type, impersonator_session). Publish and run Keyring\'s migrations: php artisan keyring:install, then php artisan migrate.')
+        expect(fn () => impersonate($this->user))->toThrow(MissingMigration::class, 'The [keyring_sessions] table is missing the columns Keyring keeps an impersonation in (impersonator_id, impersonator_type, impersonator_session). Publish and run Keyring\'s migrations: php artisan keyring:install, then php artisan migrate.')
             ->and(Auth::id())->toBe($this->admin->getKey())
             ->and(Keyring::impersonating())->toBeFalse()
             ->and(SecurityEvent::query()->where('type', 'impersonation_started')->count())->toBe(0);
@@ -2641,8 +2642,8 @@ describe('the session record', function () {
         $this->travel(Sweep::SCHEMA_CACHED_FOR + 1)->seconds();
         app()->forgetInstance(SessionRegistryManager::class);
 
-        expect(fn () => $become())->toThrow(LogicException::class)
-            ->and(fn () => $become())->toThrow(LogicException::class)
+        expect(fn () => $become())->toThrow(MissingMigration::class)
+            ->and(fn () => $become())->toThrow(MissingMigration::class)
             ->and($schema)->toBe(2);
     });
 });

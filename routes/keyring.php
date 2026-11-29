@@ -25,9 +25,18 @@ $guard = config('keyring.guard');
 $sso = is_array(config('keyring.sso.providers')) && config('keyring.sso.providers') !== [];
 
 // Routes that read and then write Keyring's session state (pending logins,
-// code guesses, WebAuthn challenges, and the challenge pages that save them)
-// call block() to take the session lock, so parallel requests can't each
-// spend the same state or write back a stale copy of it.
+// code guesses, WebAuthn challenges, and the challenge pages and passkey
+// options that save them) call block() to take the session lock, so
+// parallel requests can't each spend the same state or write back a stale
+// copy of it. One that waited for a sign in to replace the session doesn't
+// save it at all (see ReplacedSessions).
+//
+// So do the routes that keep this session while signing others out, or
+// give it a new ID after a change (a password, an email address, signing
+// out everywhere else): two of them sent with one session ID, a stolen
+// copy's and the owner's say, run one after the other, and the second
+// finds the session the first replaced already gone, rather than both
+// changing the same session at once.
 
 // One challenge controller serves signing in and step-up alike.
 $challenge = function () {
@@ -58,6 +67,7 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
     Route::get('/login/{factor}/options', [AuthenticatedSessionController::class, 'options'])
         ->where('factor', '(?!challenge$)[a-z0-9-]+')
         ->middleware('throttle:keyring-login-options')
+        ->block()
         ->name('keyring.login.options');
     Route::post('/login/{factor}', [AuthenticatedSessionController::class, 'store'])
         ->where('factor', '(?!challenge$)[a-z0-9-]+')
@@ -102,18 +112,18 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
         }
 
         // Sessions are kept whatever the features, so ending them is always there.
-        Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->name('keyring.sessions.destroy-others');
+        Route::delete('/user/sessions', [SessionController::class, 'destroyOthers'])->middleware('throttle:keyring-session-changes')->block()->name('keyring.sessions.destroy-others');
         // Only something shaped like a handle gets as far as being looked for
         // or logged. A registry ID isn't.
         Route::delete('/user/sessions/{session}', [SessionController::class, 'destroy'])->where('session', '[0-9a-f]{64}')->name('keyring.sessions.destroy');
 
         if (Features::enabled(Features::devices())) {
-            Route::delete('/user/devices', [DeviceController::class, 'destroyOthers'])->name('keyring.devices.destroy-others');
+            Route::delete('/user/devices', [DeviceController::class, 'destroyOthers'])->middleware('throttle:keyring-session-changes')->block()->name('keyring.devices.destroy-others');
             Route::delete('/user/devices/{device}', [DeviceController::class, 'destroy'])->name('keyring.devices.destroy');
         }
 
         if (Features::enabled(Features::updatePasswords())) {
-            Route::put('/user/password', [PasswordController::class, 'update'])->middleware('throttle:keyring')->name('user-password.update');
+            Route::put('/user/password', [PasswordController::class, 'update'])->middleware('throttle:keyring-session-changes')->block()->name('user-password.update');
         }
 
         if (Features::enabled(Features::emailChanges())) {
@@ -186,7 +196,7 @@ if (Features::enabled(Features::emailVerification())) {
 // the few tries their buttons get.
 if (Features::enabled(Features::emailChanges())) {
     Route::get('/email-changes/{change}/confirm/{token}', [EmailChangeController::class, 'page'])->middleware('throttle:keyring-pages')->name('keyring.email.confirm');
-    Route::post('/email-changes/{change}/confirm', [EmailChangeController::class, 'confirm'])->middleware('throttle:keyring')->name('keyring.email.confirm.store');
+    Route::post('/email-changes/{change}/confirm', [EmailChangeController::class, 'confirm'])->middleware('throttle:keyring')->block()->name('keyring.email.confirm.store');
     Route::get('/email-changes/{change}/revert/{token}', [EmailChangeController::class, 'page'])->middleware('throttle:keyring-pages')->name('keyring.email.revert');
     Route::post('/email-changes/{change}/revert', [EmailChangeController::class, 'revert'])->middleware('throttle:keyring')->name('keyring.email.revert.store');
 }

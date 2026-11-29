@@ -1,14 +1,15 @@
 {
   "name": "@keyringjs/keyring",
   "version": "0.2.0",
-  "description": "Browser helpers for Keyring: WebAuthn ceremonies and Inertia bindings for Vue and React.",
+  "description": "Browser helpers for Keyring: WebAuthn ceremonies, and Vue and React bindings for Inertia or a headless frontend.",
   "license": "MIT",
   "keywords": [
     "laravel",
     "authentication",
     "webauthn",
     "passkeys",
-    "inertia"
+    "inertia",
+    "headless"
   ],
   "homepage": "https://keyringphp.com/docs/0.x/frontend",
   "repository": {
@@ -41,6 +42,18 @@
     "./react": {
       "types": "./dist/react.d.ts",
       "import": "./dist/react.js"
+    },
+    "./headless": {
+      "types": "./dist/headless.d.ts",
+      "import": "./dist/headless.js"
+    },
+    "./react-headless": {
+      "types": "./dist/react-headless.d.ts",
+      "import": "./dist/react-headless.js"
+    },
+    "./vue-headless": {
+      "types": "./dist/vue-headless.d.ts",
+      "import": "./dist/vue-headless.js"
     }
   },
   "scripts": {

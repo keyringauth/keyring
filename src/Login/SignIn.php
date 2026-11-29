@@ -21,6 +21,7 @@ use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Throwable;
@@ -32,6 +33,13 @@ use Throwable;
  */
 class SignIn
 {
+    /**
+     * Where the "was this you?" alerts of a sign in are kept: flashed to the
+     * session under this key, and set on the request's attributes too, for
+     * the response to the request that signed in.
+     */
+    public const string ALERTS = 'keyring.alerts';
+
     public function __construct(
         protected KeyringManager $keyring,
         protected SessionAssurance $assurance,
@@ -63,6 +71,11 @@ class SignIn
 
             throw $e;
         }
+
+        // Remembered as replaced before the guard gives the session a new
+        // ID and destroys the old one, so a request sent alongside can't
+        // find it gone without finding it remembered (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
 
         $this->keyring->guard()->login($user, $attempt->remember);
 
@@ -122,12 +135,20 @@ class SignIn
         // them, so they wait for one it has: one the account had already
         // used when they happened. A browser first seen since could be
         // whoever caused those, on its second visit.
-        $request->session()->flash('keyring.alerts', $new ? [] : $this->log->pullAlerts($user, since: $device?->created_at)->map(fn (SecurityEvent $event) => [
+        $alerts = $new ? [] : $this->log->pullAlerts($user, since: $device?->created_at)->map(fn (SecurityEvent $event) => [
             'type' => $event->type,
             'factor' => $event->factor,
             'at' => $event->created_at->toIso8601String(),
             'ip' => $event->ip,
-        ])->all());
+        ])->all();
+
+        // Flashed for the next page, JSON requests included: a client such
+        // as @laravel/passkeys signs in with JSON and then loads a page that
+        // reads the session. The JSON answer carries them too, from the
+        // request, so a frontend Laravel doesn't serve has them without a
+        // second request.
+        $request->session()->flash(static::ALERTS, $alerts);
+        $request->attributes->set(static::ALERTS, $alerts);
 
         if ($new) {
             NewDeviceSignedIn::dispatch($user, $device);
@@ -201,7 +222,7 @@ class SignIn
      */
     public function enrolled(Request $request, Authenticator $authenticator, ?Verification $verification = null): void
     {
-        $request->session()->regenerate(true);
+        $this->sessions->rotate($request);
         $this->assurance->record([$verification ?? Verification::of($authenticator)]);
         $this->sessions->elevate($request, $this->assurance->level());
     }
@@ -230,6 +251,11 @@ class SignIn
         // the user's own "remember me" token is left alone.
         $onlyThisBrowser = $onlyThisBrowser || $impersonating;
 
+        // Before the record is revoked, which would sign out a copy of a
+        // cookie session sent alongside, and before the session is emptied
+        // (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
+
         // Signed out whatever happens to the registry: a revocation that
         // fails is thrown on, but never leaves the browser signed in with no
         // record, for the next request to register afresh. The
@@ -237,6 +263,16 @@ class SignIn
         try {
             if ($impersonating) {
                 app(Impersonation::class)->signedOut($request);
+            }
+
+            // A sign-out the user asked for, as a request sent alongside
+            // gave the session a new record (Sessions::rotate), follows it
+            // there. Ending only the record this request started on would
+            // leave the browser signed in on the new one: its answer, sent
+            // with the session from before, isn't saved (ReplacedSessions).
+            // Not while impersonating, which only signs out this browser.
+            if (! $onlyThisBrowser && $user !== null && ($session = $this->sessions->current($request))?->replacedBy !== null) {
+                $this->sessions->endLatest($user, $session);
             }
 
             $this->sessions->end($request);

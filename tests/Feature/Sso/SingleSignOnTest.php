@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Facades\Route;
+use Keyring\Activity\SecurityLog;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\PasswordChanges;
 use Keyring\Contracts\SessionRegistry;
@@ -48,6 +49,7 @@ use Keyring\Notifications\SecondFactorFailed;
 use Keyring\Risk\RiskLocks;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
+use Keyring\Sessions\Sessions;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
 use Keyring\Sso\PendingAuthorizations;
@@ -512,7 +514,7 @@ describe('a frontend Laravel does not serve', function () {
     it('passes the callback on and gets the answer as json', function () {
         linkFor($this->user);
 
-        $this->getJson(signInAtProvider($this->idp))->assertOk()->assertExactJson(['status' => 'authenticated', 'redirect' => 'http://localhost/dashboard']);
+        $this->getJson(signInAtProvider($this->idp))->assertOk()->assertExactJson(['status' => 'authenticated', 'redirect' => 'http://localhost/dashboard', 'alerts' => []]);
 
         $this->assertAuthenticatedAs($this->user);
     });
@@ -522,6 +524,44 @@ describe('a frontend Laravel does not serve', function () {
         Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
 
         $this->getJson(signInAtProvider($this->idp))->assertStatus(202)->assertJsonPath('page', 'challenge');
+    });
+
+    it('gets the sign in\'s "was this you?" alerts with the answer that completes it', function () {
+        linkFor($this->user);
+        $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $this->getJson(signInAtProvider($this->idp))->assertStatus(202);
+        $device = $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])->assertOk()->getCookie('known_device');
+        $this->postJson('/logout');
+
+        $this->travel(1)->minutes();
+        // JSON requests only send cookies with credentials, as fetch() does.
+        $this->withCredentials()->withCookie('known_device', $device->getValue())->getJson(signInAtProvider($this->idp))->assertStatus(202);
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => '000000'])->assertUnprocessable();
+
+        $this->postJson(route('keyring.login.verify', 'totp'), ['code' => totpCode($totp->secret)])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonCount(1, 'alerts')
+            ->assertJsonPath('alerts.0.type', 'second_factor_failed')
+            ->assertJsonPath('alerts.0.factor', 'totp');
+    });
+
+    it('gets a sign in\'s "was this you?" alerts on the callback\'s own answer', function () {
+        linkFor($this->user);
+        $device = $this->getJson(signInAtProvider($this->idp))->assertOk()->assertJsonPath('alerts', [])->getCookie('known_device');
+        $this->postJson('/logout');
+
+        $this->travel(1)->minutes();
+        app(SecurityLog::class)->record('device_reported', $this->user);
+
+        // JSON requests only send cookies with credentials, as fetch() does.
+        $this->withCredentials()->withCookie('known_device', $device->getValue())->getJson(signInAtProvider($this->idp))
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonCount(1, 'alerts')
+            ->assertJsonPath('alerts.0.type', 'device_reported');
+
+        $this->assertAuthenticatedAs($this->user);
     });
 
     it('gets refusals as validation errors', function () {
@@ -925,6 +965,35 @@ describe('linking from a session', function () {
             ->and(session()->has('keyring.enrollment.sso'))->toBeFalse();
         Event::assertDispatched(EnrollmentRefused::class, fn (EnrollmentRefused $event) => $event->reason === 'password');
         Event::assertNotDispatched(AuthenticatorAdded::class);
+    });
+
+    it('still counts the link as proved, on a new session record, when a listener fails once it\'s saved', function () {
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        // The session ID changes on every request here, so the registry
+        // says whether the session rotated: its record moved on.
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
+    it('leaves the session as it was when the link\'s save is rolled back', function () {
+        // Thrown inside add()'s transaction, after the insert: the model
+        // still says it exists, but nothing was saved.
+        Authenticator::saved(fn (Authenticator $authenticator) => $authenticator->factor === 'sso' ? throw new RuntimeException('The save failed.') : null);
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty()
+            ->and(session(Sessions::KEY))->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBeNull();
     });
 
     it('freezes the account, so the owner\'s established methods stay until the link goes', function () {

@@ -414,7 +414,7 @@ class AuthenticateSession
         // saves after it, holds the old one and is signed out.
         if ($action->stepUp) {
             $this->assurance->flush();
-            $this->sessions->reregister($request, $seen);
+            $this->sessions->reregisterQuietly($request, $seen);
         } else {
             $this->sessions->registry()->update($session->id, $seen);
         }

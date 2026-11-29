@@ -71,6 +71,14 @@ enum SessionEndReason: string
     /** Its "remember me" cookie was used twice. */
     case Reused = 'reused';
 
+    /**
+     * A change that moves the session to a new record found that another
+     * request holding it moved its record on first, so it ended for both
+     * (SessionContested): a stolen copy, a form sent twice to a route
+     * without the session lock, or a rotation sent alongside a risk step-up.
+     */
+    case Contested = 'contested';
+
     /** The app no longer lets the user sign in (Keyring::allowSignInWhen). */
     case NotAllowed = 'not_allowed';
 

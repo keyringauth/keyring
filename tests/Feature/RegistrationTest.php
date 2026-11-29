@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Timebox;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
+use Keyring\Contracts\Responses\SignInToVerifyResponse;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Exceptions\EmailVerificationRequired;
@@ -575,6 +576,23 @@ describe('hiding who has an account', function () {
         $this->assertAuthenticatedAs($user);
     });
 
+    it('remembers the link to return to, but never a page on another site named in the referer', function () {
+        $this->post('/register', registrationForm());
+        $link = verificationLinkSentTo(User::sole());
+
+        $this->flushSession();
+        $this->get($link);
+
+        expect(session('url.intended'))->toBe(url($link));
+
+        $this->flushSession();
+        $this->get($link, ['X-Inertia' => 'true', 'Accept' => 'application/json', 'Referer' => 'https://evil.example/x'])
+            ->assertRedirect(route('login'));
+
+        expect(session('url.intended'))->not->toContain('evil.example')
+            ->and(session('url.intended'))->toBe(url(config('keyring.home')));
+    });
+
     it('shows the login page why it was sent there from the link', function () {
         $this->post('/register', registrationForm());
         $link = verificationLinkSentTo(User::sole());
@@ -583,6 +601,26 @@ describe('hiding who has an account', function () {
         $this->get($link);
 
         $this->inertia()->get('/login')->assertJsonPath('props.status', __('keyring::status.sign-in-to-verify'));
+    });
+
+    it('answers with the app\'s own response when the link is opened signed out', function () {
+        Keyring::respondWith(SignInToVerifyResponse::class, fn () => new class implements SignInToVerifyResponse
+        {
+            public function toResponse($request)
+            {
+                return response('sign in first', 418);
+            }
+        });
+        $this->post('/register', registrationForm());
+        $link = verificationLinkSentTo(User::sole());
+
+        $this->flushSession();
+        $this->get($link)->assertStatus(418)->assertSee('sign in first');
+        $this->getJson($link)->assertStatus(418);
+
+        // The link is still remembered, so signing in verifies the address.
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'correct horse battery staple'])->assertRedirect('/dashboard');
+        expect(User::sole()->hasVerifiedEmail())->toBeTrue();
     });
 
     it('does not verify an address for whoever holds the link but not the password', function () {
@@ -796,6 +834,16 @@ describe('saying when an address is taken', function () {
             ->and(app(SessionRegistry::class)->forUser($user))->toHaveCount(1);
     });
 
+    // A new account has nothing to be alerted about, but the answer has the
+    // same shape as any other that completes a sign in.
+    it('answers json with the sign in\'s alerts, like any other login', function () {
+        $this->postJson('/register', registrationForm())
+            ->assertOk()
+            ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []]);
+
+        $this->assertAuthenticatedAs(User::sole());
+    });
+
     it('says an address is taken, and creates and mails nothing', function (string $case) {
         $address = addressesToRegister()[$case]();
         $users = User::query()->withoutGlobalScopes()->count();
@@ -876,7 +924,8 @@ describe('saying when an address is taken', function () {
         $url = URL::temporarySignedRoute('verification.verify', now()->addHour(), ['id' => $user->id, 'hash' => sha1($user->email)], absolute: false);
 
         $this->get($url)->assertRedirect(route('login'))->assertSessionMissing('status');
-        $this->getJson($url)->assertUnauthorized();
+        // Laravel's own answer: only hiding who has an account says why.
+        $this->getJson($url)->assertUnauthorized()->assertExactJson(['message' => 'Unauthenticated.'])->assertSessionMissing('status');
         postSignedLink($url)->assertRedirect(route('login'));
 
         // Signing in verifies nothing here: the page's button does.

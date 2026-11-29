@@ -13,8 +13,8 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Collection;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Exceptions\MissingMigration;
 use Keyring\Support\WithoutBindings;
-use LogicException;
 
 class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
 {
@@ -61,14 +61,16 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
         if ($row['impersonator_id'] === null) {
             unset($row['impersonator_id'], $row['impersonator_type'], $row['impersonator_session']);
         } elseif (! $this->canImpersonate()) {
-            throw new LogicException(sprintf(
-                'The [%s] table is missing the columns Keyring keeps an impersonation in (%s). Publish and run Keyring\'s migrations: php artisan keyring:install, then php artisan migrate.',
-                $this->table,
-                implode(', ', self::IMPERSONATION_COLUMNS),
-            ));
+            throw MissingMigration::impersonation($this->table, self::IMPERSONATION_COLUMNS);
         }
 
-        $this->withoutBindings(fn () => $this->query()->upsert([$row], ['id'], array_values(array_diff(array_keys($row), ['id', 'revoked_at', 'replaced_by', 'replaced_at']))));
+        try {
+            $this->withoutBindings(fn () => $this->query()->upsert([$row], ['id'], array_values(array_diff(array_keys($row), ['id', 'revoked_at', 'replaced_by', 'replaced_at']))));
+        } catch (QueryException $e) {
+            // Every move to a new record writes one, so say which migration
+            // is missing rather than leave a database error to puzzle over.
+            throw isset($row['origin']) && $this->lostColumns($e, ['origin']) ? MissingMigration::origin($this->table, $e) : $e;
+        }
     }
 
     public function find(#[\SensitiveParameter] string $id): ?RegisteredSession
@@ -420,20 +422,22 @@ class DatabaseSessionRegistry implements SessionRegistry, SweepsSessions
     }
 
     /**
-     * Whether a query failed for naming one of the sweep's columns that the
-     * table doesn't have: MySQL's and PostgreSQL's "undefined column", or
-     * SQLite's words for it. Read from the database's own error, not the
-     * exception's message, which has the SQL in it and so always names the
-     * columns.
+     * Whether a query failed for naming one of the columns (the sweep's,
+     * unless others are given) that the table doesn't have: MySQL's and
+     * PostgreSQL's "undefined column", or SQLite's words for it. Read from
+     * the database's own error, not the exception's message, which has the
+     * SQL in it and so always names the columns.
+     *
+     * @param  list<string>  $columns
      */
-    protected function lostColumns(QueryException $e): bool
+    protected function lostColumns(QueryException $e, array $columns = self::SWEEP_COLUMNS): bool
     {
         $message = (string) $e->getPrevious()?->getMessage();
         $undefined = in_array($e->errorInfo[0] ?? null, ['42S22', '42703'], true)
             || str_contains($message, 'no such column')
             || str_contains($message, 'has no column named');
 
-        return $undefined && array_any(self::SWEEP_COLUMNS, fn (string $column) => str_contains($message, $column));
+        return $undefined && array_any($columns, fn (string $column) => str_contains($message, $column));
     }
 
     /**

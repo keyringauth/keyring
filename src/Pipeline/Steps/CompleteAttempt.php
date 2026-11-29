@@ -13,6 +13,7 @@ use Keyring\Login\AttemptStore;
 use Keyring\Login\SignIn;
 use Keyring\Pipeline\Context;
 use Keyring\Pipeline\Outcome;
+use Keyring\Sessions\ReplacedSessions;
 
 /**
  * Signs the user in (or confirms them) once the requirement is met, or saves
@@ -38,7 +39,7 @@ class CompleteAttempt
         if (! $attempt->complete) {
             // A factor was just proved, so whoever planted or copied the old
             // session ID mustn't share the progress.
-            $context->request->session()->regenerate(true);
+            app(ReplacedSessions::class)->regenerate($context->request);
 
             $this->attempts->save($attempt);
             $context->outcome = Outcome::Challenge;

@@ -69,7 +69,8 @@ abstract class TestCase extends Orchestra
         // While testing, Laravel drops deprecations without a word. Thrown,
         // they fail the test that hit one, so a removal can't arrive unseen.
         // Not on the oldest versions allowed, which raise ones only a newer
-        // release of theirs takes away.
+        // release of theirs takes away. One Laravel itself causes in
+        // Symfony is let through: see withoutDeprecationHandling() below.
         if (! getenv('KEYRING_TEST_LOWEST')) {
             $this->withoutDeprecationHandling();
         }
@@ -91,25 +92,75 @@ abstract class TestCase extends Orchestra
     }
 
     /**
-     * Throw deprecations, as Laravel's own version does, except one Laravel
-     * itself raises on Symfony 8.2 and has fixed for its next release
-     * (laravel/framework#62654). Remove this once that release is out.
+     * Throw deprecations, like Laravel's own version, except one.
+     *
+     * Symfony 8.1 deprecated setting a response's header bag directly, and
+     * Laravel 13.44.1's Response constructor still does it on Symfony 8.2,
+     * so every response raises a deprecation Keyring can't fix. Only that
+     * one is let through: raised in symfony/http-foundation, with a message
+     * about directly setting the "headers" property, by a call whose first
+     * caller outside Symfony is in laravel/framework. Everything else
+     * throws, including this same deprecation when Keyring or a test sets
+     * the property. Remove this override once Laravel stops setting the
+     * property; DeprecationHandlingTest fails when that happens.
+     *
+     * @return $this
      */
     protected function withoutDeprecationHandling(): static
     {
-        $this->originalDeprecationHandler ??= set_error_handler(function (int $level, string $message, string $file = '', int $line = 0): bool {
-            if (str_contains($message, 'Directly setting property "headers" of "Illuminate\\Http\\')) {
+        if ($this->originalDeprecationHandler == null) {
+            $this->originalDeprecationHandler = set_error_handler(function (int $level, string $message, string $file = '', int $line = 0): bool {
+                if ($level === E_USER_DEPRECATED && $this->isLaravelsHeadersDeprecation($message, debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS))) {
+                    return true;
+                }
+
+                if (in_array($level, [E_DEPRECATED, E_USER_DEPRECATED]) || (error_reporting() & $level)) {
+                    throw new ErrorException($message, 0, $level, $file, $line);
+                }
+
                 return true;
-            }
-
-            if (in_array($level, [E_DEPRECATED, E_USER_DEPRECATED], true) || (error_reporting() & $level)) {
-                throw new ErrorException($message, 0, $level, $file, $line);
-            }
-
-            return true;
-        });
+            });
+        }
 
         return $this;
+    }
+
+    /**
+     * Whether this is the headers deprecation Symfony raises for the way
+     * Laravel's Response constructor sets the property.
+     *
+     * @param  list<array{file?: string}>  $trace
+     */
+    private function isLaravelsHeadersDeprecation(string $message, array $trace): bool
+    {
+        if (! str_contains($message, 'Directly setting property "headers"')) {
+            return false;
+        }
+
+        $sep = DIRECTORY_SEPARATOR;
+        $vendor = realpath(__DIR__.'/../vendor').$sep;
+        $symfony = $vendor.'symfony'.$sep;
+        $httpFoundation = $symfony.'http-foundation'.$sep;
+        $laravel = $vendor.'laravel'.$sep.'framework'.$sep;
+
+        $files = array_values(array_filter(
+            array_column($trace, 'file'),
+            // Symfony's trigger_deprecation(), which only passes it on.
+            fn (string $file): bool => ! str_starts_with($file, $symfony.'deprecation-contracts'.$sep),
+        ));
+
+        if (! isset($files[0]) || ! str_starts_with($files[0], $httpFoundation)) {
+            return false;
+        }
+
+        // The first code outside Symfony, which used the deprecated part.
+        foreach ($files as $file) {
+            if (! str_starts_with($file, $symfony)) {
+                return str_starts_with($file, $laravel);
+            }
+        }
+
+        return false;
     }
 
     /**

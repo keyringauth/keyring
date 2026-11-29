@@ -357,6 +357,19 @@ it('has nothing to compare when the session signed in without a user agent', fun
     $this->assertAuthenticatedAs($this->user);
 });
 
+// The session keeps only the first 500 characters of its user agent, so
+// it's what the request's first 500 name that counts, not a longer tail.
+it('compares the user agent the session kept with the request\'s, trimmed the same way', function () {
+    $long = FIREFOX.' '.str_repeat('x', 500);
+    Keyring::risk()->signals([SessionFingerprintChanged::class])->respond(fn ($risk, $at) => $risk->isElevated() ? Action::reauthenticate() : Action::allow());
+    signInAs(agent: $long)->assertRedirect('/dashboard');
+
+    $this->withHeader('User-Agent', substr($long, 0, 500).' Edg/1')->get('/home')->assertOk();
+    $this->assertAuthenticatedAs($this->user);
+
+    $this->withHeader('User-Agent', CHROME)->get('/home')->assertRedirect('/login');
+});
+
 it('can sign a hijacked session out', function () {
     Keyring::risk()->signals([SessionFingerprintChanged::class])->respond(fn ($risk, $at) => $risk->isElevated() ? Action::reauthenticate() : Action::allow());
     signInAs();

@@ -53,6 +53,7 @@
         "enrollment_except": [],
         "authenticators_url": null,
         "password_change_url": null,
+        "password_change_except": [],
         "support_contact": null,
         "devices": {
             "cookie": null,
@@ -85,6 +86,7 @@
             },
             "end_on_lapse": false,
             "middleware": true,
+            "overlapping_requests": true,
             "remember_cookie": null,
             "remember_grace": "10s",
             "continue_as_guest": [],
@@ -139,7 +141,8 @@
                 "device_reported",
                 "email_change_reverted",
                 "clone_suspected",
-                "remember_me_reused"
+                "remember_me_reused",
+                "session_contested"
             ],
             "unlisted": []
         },
@@ -491,6 +494,9 @@
         "Keyring\\Contracts\\Responses\\RegisterResponse": [
             "toResponse($request)"
         ],
+        "Keyring\\Contracts\\Responses\\SignInToVerifyResponse": [
+            "toResponse($request)"
+        ],
         "Keyring\\Contracts\\Responses\\SignedOutResponse": [
             "toResponse($request)"
         ],
@@ -703,6 +709,11 @@
             "action",
             "checkpoint",
             "risk",
+            "user"
+        ],
+        "Keyring\\Events\\SessionContested": [
+            "handle",
+            "session",
             "user"
         ],
         "Keyring\\Events\\SessionEnded": [

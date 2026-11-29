@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Keyring\Events\Authenticated;
 use Keyring\Events\PasswordReset;
 use Keyring\KeyringManager;
+use Keyring\Sessions\ReplacedSessions;
 
 /**
  * A verification link followed by a browser that isn't signed in, which is
@@ -40,7 +41,7 @@ class VerificationLink
      */
     public function remember(Request $request, string $id, string $hash): void
     {
-        $request->session()->regenerate(true);
+        app(ReplacedSessions::class)->regenerate($request);
         $request->session()->put(self::KEY, ['id' => $id, 'hash' => $hash, 'expires' => $request->integer('expires')]);
     }
 

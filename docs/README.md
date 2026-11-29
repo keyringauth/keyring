@@ -38,7 +38,7 @@ The pages below are grouped by topic.
 
 ## Building Your Application
 
-- [Frontend](frontend.md): the Inertia pages, and the `@keyringjs/keyring` browser package.
+- [Frontend](frontend.md): the Inertia pages, and the `@keyringjs/keyring` browser package, with bindings for Inertia and for headless frontends.
 - [Headless Frontends](headless.md): a frontend Laravel doesn't serve, such as a Nuxt app on another subdomain, signing in with Sanctum's session cookies.
 - [Example Application](https://github.com/keyringphp/example): every page, written in React.
 - [Extending Keyring](extending.md): every option and hook in one place, and what stays fixed.

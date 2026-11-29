@@ -48,12 +48,23 @@ it('takes the session lock on routes that spend session state', function (string
     'keyring.confirm.challenge', 'keyring.confirm.verify', 'keyring.confirm.send', 'keyring.authenticators.confirm',
 ]);
 
+it('takes the session lock on routes that sign the other sessions out, or give this one a new ID after a change', function (string $name) {
+    expect(Route::getRoutes()->getByName($name)->locksFor())->toBeGreaterThan(0);
+})->with([
+    'keyring.sessions.destroy-others', 'keyring.devices.destroy-others', 'user-password.update', 'keyring.email.confirm.store',
+    'keyring.authenticators.store', 'keyring.authenticators.destroy',
+]);
+
 it('limits routes that check a secret outside the sign in limits', function (string $name) {
     expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('throttle:keyring');
 })->with([
-    'register.store', 'password.email', 'password.update', 'user-password.update',
+    'register.store', 'password.email', 'password.update',
     'keyring.authenticators.confirm', 'keyring.authenticators.destroy', 'keyring.email.store', 'keyring.email.revert.store',
 ]);
+
+it('limits the changes a session makes with their own limiter', function (string $name) {
+    expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('throttle:keyring-session-changes');
+})->with(['user-password.update', 'keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
 
 it('keeps one of each service for the app\'s lifetime, or the request\'s', function (string $service, bool $perRequest) {
     $first = app($service);
@@ -204,6 +215,7 @@ it('boots before the cache store its rate limits are kept in is registered', fun
     Cache::extend('late', fn () => Cache::repository(new ArrayStore));
 
     expect(RateLimiter::limiter('keyring')(request())->maxAttempts)->toBe(6)
+        ->and(collect(RateLimiter::limiter('keyring-session-changes')(request()))->map->maxAttempts->all())->toBe([6, 30])
         ->and(RateLimiter::limiter('keyring-pages')(request())->maxAttempts)->toBe(60)
         ->and(RateLimiter::limiter('keyring-login-options')(request())->maxAttempts)->toBe(60);
 });
