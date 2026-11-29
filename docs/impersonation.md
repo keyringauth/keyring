@@ -1,5 +1,6 @@
 # Impersonation
 
+- [Introduction](#introduction)
 - [Turning It On](#turning-it-on)
 - [Who May Impersonate Whom](#who-may-impersonate-whom)
 - [Routes](#routes)
@@ -17,6 +18,8 @@
 - [Security Log and Events](#security-log-and-events)
 - [How It Works](#how-it-works)
 - [Migrating From Another Package](#migrating-from-another-package)
+
+## Introduction
 
 Impersonation lets support staff or an administrator sign in as another user, see the app as they do, then go back to their own account. Keep these in mind:
 
