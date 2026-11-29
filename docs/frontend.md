@@ -19,19 +19,21 @@
 - [Frontends on Another Origin](#frontends-on-another-origin)
     - [Cookies and CSRF](#cookies-and-csrf)
     - [Signing In Without Inertia](#signing-in-without-inertia)
+    - [Headless Vue and React](#headless-vue-and-react)
+    - [Headless Helpers](#headless-helpers)
     - [Rendering on the Server](#rendering-on-the-server)
 - [Flash Messages and Alerts](#flash-messages-and-alerts)
 - [Without Inertia](#without-inertia)
 
 ## Introduction
 
-Keyring is headless. It renders [pages](sign-in-flow.md#pages) with props and answers JSON requests, and your application owns every page. `@keyringjs/keyring` is a small browser package that handles the tricky parts for you: WebAuthn, enrollment, and Vue and React bindings for Inertia v3.
+Keyring is headless. It renders [pages](sign-in-flow.md#pages) with props and answers JSON requests, and your application owns every page. `@keyringjs/keyring` is a small browser package that handles the tricky parts for you: WebAuthn, enrollment, and Vue and React bindings, for Inertia v3 or for a [frontend Laravel doesn't serve](#headless-vue-and-react).
 
 ```bash
 npm install @keyringjs/keyring
 ```
 
-The package is plain ES modules, so it works with any bundler. Its main entry point has no dependencies, so a Blade application without a bundler can copy its `dist` folder into `public/` and import it from a `<script type="module">` tag. The package has four entry points:
+The package is plain ES modules, so it works with any bundler. Its main entry point has no dependencies, so a Blade application without a bundler can copy its `dist` folder into `public/` and import it from a `<script type="module">` tag. The package has seven entry points:
 
 | Import | Contains |
 |---|---|
@@ -39,6 +41,11 @@ The package is plain ES modules, so it works with any bundler. Its main entry po
 | `@keyringjs/keyring/inertia` | The [challenge helpers](#challenge-helpers-without-vue-or-react), for Inertia with any framework. |
 | `@keyringjs/keyring/vue` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for Vue. |
 | `@keyringjs/keyring/react` | Everything above, plus `useChallenge()` and `usePasskeyLogin()` for React. |
+| `@keyringjs/keyring/headless` | The [headless helpers](#headless-helpers): the challenge page and passkey sign in posting with `json()`, for a frontend that doesn't use Inertia. No framework code. |
+| `@keyringjs/keyring/vue-headless` | The main entry point and the headless helpers, plus `useForm()`, `useChallenge()` and `usePasskeyLogin()` for Vue without Inertia. |
+| `@keyringjs/keyring/react-headless` | The same for React without Inertia. |
+
+The `inertia`, `vue` and `react` entry points need Inertia. The others don't, and Vue or React is only needed by the entry point named after it.
 
 ## Building the Pages
 
@@ -285,6 +292,8 @@ The Vue and React bindings are thin layers over these helpers, which are exporte
 | `isAbort(error)` | Whether the error means the user closed the prompt (or it timed out), or that a newer request replaced it. |
 | `errorMessage(error)` | A readable message for any thrown value. |
 
+`challengeFields()`, `keyCredential()`, `keyPrompt()`, `errorMessage()`, `passkeyCredential()` and `isAbort()` post nothing, so the [headless helpers](#headless-helpers) export them too.
+
 > [!NOTE]
 > Browsers report a closed prompt and a timeout as `NotAllowedError`. They also throw that error when WebAuthn isn't allowed at all, such as in a cross-origin iframe without the `publickey-credentials-get` permission. If a prompt never appears, check that first.
 
@@ -423,6 +432,8 @@ Route::get('/settings/security', SecuritySettingsController::class)
 
 The same applies to your own routes protected by `keyring:aal2` or `keyring.fresh` that you call with `fetch` or `json`.
 
+Without Inertia, `destination(error)` from the [headless helpers](#headless-helpers) reads the `page` and `redirect` of the `423`, and the headless [`useForm()`](#headless-vue-and-react) goes to the confirm page by itself.
+
 ## JSON Requests
 
 The `json(method, url, body?)` function is a small `fetch` wrapper that the helpers use. It sends `Accept: application/json`, `X-Requested-With`, and Laravel's `XSRF-TOKEN` cookie as `X-XSRF-TOKEN`. This way, Keyring answers with JSON, and CSRF protection passes. The token only goes to the page's own origin, or to the [`baseUrl`](#frontends-on-another-origin) when you set one, never to a full URL on some other origin. You may use it for Keyring's other JSON routes:
@@ -435,7 +446,7 @@ const { pending } = await json('GET', '/user/email')
 await json('PUT', '/user/password', { current_password, password, password_confirmation })
 ```
 
-On a non-2xx response, it throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), and `data` (the whole body).
+On a non-2xx response, it throws a `KeyringRequestError` with `status`, `message`, `errors` (Laravel's validation errors), and `data` (the whole body). A `GET` can't have a body, so `json('GET', url, body)` throws a `TypeError` before sending anything: put a `GET`'s fields in the URL's query string.
 
 The requests use `credentials: 'same-origin'`, which is what an application Laravel serves needs. A frontend on another origin can change that with [`configureRequests()`](#frontends-on-another-origin).
 
@@ -530,7 +541,9 @@ Laravel sends a fresh `XSRF-TOKEN` cookie with its responses, so once it exists,
 
 ### Signing In Without Inertia
 
-The `inertia`, `vue`, and `react` entry points post with Inertia's router, so a frontend that doesn't use Inertia uses the main entry point and `json()`. `passkeyCredential()` and `isAbort()` are in the main entry point too, so a passkey sign in looks like this:
+The `inertia`, `vue`, and `react` entry points post with Inertia's router. A frontend that doesn't use Inertia uses the `vue-headless` or `react-headless` entry point instead, which post with `json()`, so `configureRequests()` applies to them. They have the same `useChallenge()` and `usePasskeyLogin()`, and a `useForm()` in place of Inertia's. See [Headless Vue and React](#headless-vue-and-react).
+
+With another framework, the [`headless` entry point](#headless-helpers) has the same pieces without the state, and the main entry point has what they're built on. A passkey sign in by hand looks like this:
 
 ```ts
 import { isAbort, json, passkeyCredential, routes } from '@keyringjs/keyring'
@@ -544,9 +557,168 @@ try {
 }
 ```
 
-The challenge page works the same way. Run `getCredential(challenge.options)` for a passkey or security key, then post the `code` or `password` the factor needs, `trust`, the `authenticator` ID, and any `credential` to `routes.verify(purpose, factor)` with `json()`. [Headless Frontends](headless.md#pages-as-json) describes what each of Keyring's pages answers with JSON.
+For the challenge page, `challengeFlow()` from the [headless helpers](#headless-helpers) keeps the page's state for any framework: it loads the props with `loadChallenge()`, posts the proof, and loads them again after "try another way" or sending a code. The headless [`useChallenge()`](#headless-vue-and-react) hooks are built on it. [Headless Frontends](headless.md#pages-as-json) describes what each of Keyring's pages answers with JSON.
 
 To decide which of your pages comes next, go by an answer's `page` when there is one, then its `redirect`. A `redirect`, such as the one in a step-up `423`, is a URL on Laravel's side, so point it at the matching page of your frontend rather than sending the browser to `api.example.com`. See [Where Each Answer Goes](headless.md#where-each-answer-goes). Keyring only remembers pages the browser navigates to on its own origin, so a frontend on another origin never gets `continue` and keeps track of where the user was itself.
+
+### Headless Vue and React
+
+The `vue-headless` and `react-headless` entry points give a frontend that doesn't use Inertia the same hooks as the `vue` and `react` ones, so its pages look much the same. What Inertia did for them, the app does through one callback, `navigate`. It gets a `Destination` whenever an answer goes somewhere: `page` (the name of one of Keyring's pages, such as `challenge`, `confirm` or `login`), `redirect`, `status` (such as `authenticated`), `httpStatus` (the HTTP status of a request that failed, such as `423` or `401`, and `null` for one that worked) and `answer`, the whole body. Map the page to a route of your own, and send the user back to where they were going once `status` is `authenticated`:
+
+```ts
+// keyring/navigate.ts, for TanStack Router
+import type { Destination } from '@keyringjs/keyring/react-headless'
+import { useRouter } from '@tanstack/react-router'
+
+const pages: Record<string, string> = {
+  login: '/auth/login',
+  challenge: '/auth/login/challenge',
+  confirm: '/auth/confirm',
+  // ...every page in Headless Frontends' table
+}
+
+export function useKeyringNavigate() {
+  const router = useRouter()
+
+  return (to: Destination) => {
+    const here = router.state.location
+    const redirect = localPath(new URLSearchParams(here.searchStr).get('redirect'))
+
+    // Full paths, a query string included, so `href` rather than `to`.
+    if (to.status === 'authenticated') {
+      return router.navigate({ href: redirect ?? '/dashboard' })
+    }
+
+    if (to.page && pages[to.page]) {
+      // Step-up, and a guest's 401, come back here afterwards. Anything
+      // else only carries `redirect` on, never the rest of this page's
+      // query, such as a signed link's `signature`.
+      const back = to.page === 'confirm' || to.httpStatus === 401 ? here.href : redirect
+
+      return router.navigate({ href: back ? `${pages[to.page]}?${new URLSearchParams({ redirect: back })}` : pages[to.page] })
+    }
+
+    if (to.redirect) {
+      // enrollment_url and password_change_url, full URLs on the frontend.
+      window.location.assign(to.redirect)
+    }
+  }
+}
+
+// Only a path on this site, never another site's URL. Control characters
+// are refused too: browsers strip a tab, so "/\t/evil.example" becomes "//evil.example".
+function localPath(value: string | null): string | undefined {
+  return value !== null && /^\/(?![/\\])[^\u0000-\u001f\u007f]*$/.test(value) ? value : undefined
+}
+```
+
+Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no page, so `navigate` gets it as `page: 'login'` with `httpStatus` `401`, and your login page is where it lands. It goes by the body alone, whatever URL answered: a `401` whose body is only a `message` goes to `login`, from your own API too. Any other `401`, such as one with more in its body, names no page and stays put, with its message shown as `error`. A `401` that names its own `page`, such as Keyring's `signed-out`, goes there. [Building the Frontend With Nuxt](headless.md#building-the-frontend-with-nuxt) has the same for Nuxt.
+
+`useForm(fields, { navigate? })` is a form shaped like Inertia's, posting with `json()`. It sends JSON, so it can't upload files: send those with `FormData` and `fetch` of your own. In Vue, the fields sit on the form for `v-model`, so a field can't be named after one of the form's own properties, such as `errors`, `error`, `processing` or `data`: that throws. In React, they're in `form.data`, set with `form.setData(key, value)` or `form.setData({ ... })`. Both have `errors` (the first message for each field of a `422`), `hasErrors`, `error`, `processing`, `setError()`, `clearErrors(...fields)`, `reset(...fields)`, and `get()`, `post()`, `put()`, `patch()` and `delete()`, which take a URL and options: `transform` (the body to send in place of the fields), `formError` (`false` leaves `error` alone, as `useChallenge()` does, true by default), `onSuccess(answer)`, `onError(errors, answer)` and `onFinish()`. `get()` sends the fields in the query string, as Inertia does. With `navigate`, the form goes where the answer says, as an Inertia form follows a redirect: the `202` challenge after a password, the `423` for step-up, the page a status sends you on to. A failure with no field errors and nowhere to go, such as a `419`, a `500`, a `429` without `errors`, or a request that got no answer, puts its message in `error`. So does a failure that names a page or redirect, such as a `423`, when the form has no `navigate`. The next submit clears `error`, and so does `clearErrors()` without fields. Vue sets it by hand with `form.error = message`, React with `form.setFormError(message)`. Each resolves, once navigating is done, to an `Answer`: `ok`, `data` (the body), `errors`, `message`, `error` (the `KeyringRequestError`, when it failed) and `to` (the `Destination`, or `null`). A request that got no answer at all, a network failure, or one aborted or timed out, such as by an `AbortSignal.timeout()` your [`fetch`](#frontends-on-another-origin) adds, resolves too, with `ok` false, `error` null and the reason in `message`. Anything else that throws, such as a body JSON can't hold, rejects.
+
+A login page in React:
+
+```tsx
+import { routes, useForm, usePasskeyLogin } from '@keyringjs/keyring/react-headless'
+import { useKeyringNavigate } from '../keyring/navigate'
+
+export function LoginPage() {
+  const navigate = useKeyringNavigate()
+  const form = useForm({ email: '', password: '', remember: false }, { navigate })
+  const passkey = usePasskeyLogin({ autofill: true, remember: () => form.data.remember, navigate })
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); form.post(routes.login) }}>
+      <input type="email" autoComplete="username webauthn" value={form.data.email} onChange={e => form.setData('email', e.target.value)} />
+      {form.errors.email && <p>{form.errors.email}</p>}
+      <input type="password" autoComplete="current-password" value={form.data.password} onChange={e => form.setData('password', e.target.value)} />
+      <button disabled={form.processing}>Sign in</button>
+      {form.error && <p>{form.error}</p>}
+
+      {passkey.supported && <button type="button" disabled={passkey.processing} onClick={() => passkey.signIn()}>Sign in with a passkey</button>}
+      {passkey.error && <p>{passkey.error}</p>}
+    </form>
+  )
+}
+```
+
+`usePasskeyLogin({ autofill?, factor?, remember?, navigate? })` is the [Inertia one](#signing-in-with-a-passkey), posting with `json()` and going where the answer says with `navigate`.
+
+[Identity providers](#signing-in-with-an-identity-provider) are in the login page's `providers` prop, which `loadPage(routes.login)` loads. Offer each with a button that calls `signInWithProvider(provider.name, { remember })` rather than a link to its `url`. The provider sends the user back to a callback page of your frontend, which passes the query on to Laravel with `request('GET', routes.ssoCallback(provider) + location.search)` and hands `answer.to` to `navigate` only for the `423` of a link's step-up, which comes back to the callback. A link's other answers redirect to the page it started from, or `home`, so go to your own settings page, and a `confirm` or `login` answer goes to that page without coming back to the callback, whose `state` is spent. Keep the login and confirm pages' `?redirect=` in `sessionStorage` over the trip to the provider. [Signing In](headless.md#signing-in) in Headless Frontends has the page.
+
+`useChallenge(purpose, factors, { navigate?, props? })` takes the purpose, `login` or `confirm`, where the Inertia one takes the page's props, and loads the props itself once mounted, so only in the browser. That's where they must be loaded: the challenge belongs to the browser that signed in. Pass `props` if you loaded them already. It returns what the Inertia hook does, with `form` a headless form, plus:
+
+| | |
+|---|---|
+| `props` | The page's props, `null` until they're loaded. |
+| `loading` | Whether props are on their way. The last ones stay in `props` meanwhile. Without `props` given, it starts `true`, on the server too, so the first render shows the page loading rather than empty. |
+| `error` | A failure that's neither a field's error nor a page something took, such as a `419`, a network error, or a `401` with no `navigate` to follow it. Without `navigate`, a sign in that ran out shows here too, since its reason is on the login page's field. Field errors are on `form.errors`. A failed `submit()` puts its message here only, not in `form.error`. |
+| `reload()` | Loads the props again. |
+
+`switchTo()` and `send()` load the props again where Inertia would visit the page again, so a code factor sees `sent` once the code is on its way. So does an answer that names this same page: a challenge for one more factor, or a confirm that ran out, which starts again with the reason on the next factor's field. Every other answer goes to `navigate`, such as `authenticated`, or a sign in that ran out, which names `login` with the reason in `to.answer.errors`, for your login page to show. `submit()`, `verifyKey()`, `switchTo()` and `send()` return promises.
+
+```tsx
+import { useChallenge } from '@keyringjs/keyring/react-headless'
+import { Suspense } from 'react'
+import factors from '../keyring/factors'
+import { useKeyringNavigate } from '../keyring/navigate'
+
+export function ChallengePage() {
+  const challenge = useChallenge('login', factors, { navigate: useKeyringNavigate() })
+  const error = challenge.error && <p>{challenge.error}</p>
+
+  if (!challenge.props) {
+    return challenge.loading ? <p>Loading…</p> : error
+  }
+
+  const { Component, form, props } = challenge
+
+  return (
+    <>
+      {error}
+
+      <Suspense fallback={null}>
+        {Component && <Component key={`${props.factor}:${props.authenticator.id}`} challenge={challenge} />}
+      </Suspense>
+
+      {props.canTrustDevice && (
+        <label>
+          <input type="checkbox" checked={form.data.trust} onChange={e => form.setData('trust', e.target.checked)} />
+          Don't ask again on this device
+        </label>
+      )}
+
+      {props.alternatives.map(option => (
+        <button key={`${option.factor}:${option.id}`} onClick={() => challenge.switchTo(option)}>{option.name}</button>
+      ))}
+    </>
+  )
+}
+```
+
+On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`, which sends the browser to the provider. It comes back through the same callback page, which gets `authenticated`.
+
+Once `props` is checked, `challenge` is typed `Challenge`, which is what factor components receive. Factor components written for the Inertia hooks work with these too when they only use `challenge.props`, `challenge.form`'s fields, `errors` and `processing`, `submit()`, `send()` and `verifyKey()`. Import the `Challenge` type from the headless entry point. The confirm page is the same with `useChallenge('confirm', ...)`.
+
+### Headless Helpers
+
+The headless hooks keep state on top of these, exported from `@keyringjs/keyring/headless` and re-exported by `vue-headless` and `react-headless`. Use them with another framework. Every request goes through `json()`.
+
+| Function | Does |
+|---|---|
+| `destination(answer)` | The `Destination` an answer, or a `KeyringRequestError` such as a step-up `423`, sends the browser to, or `null` when it names no `page` or `redirect`. Laravel's own `401` for a guest, a body with only a `message`, goes to `page: 'login'`. |
+| `request(method, url, body?)` | `json()`, resolving to an `Answer` for an error status too. A `GET` sends `body` in the query string. A request that got no answer, such as a network failure, still rejects. |
+| `fieldErrors(errors)` | Laravel's validation errors, the first message for each field. |
+| `submitForm(method, url, data, options, { setErrors, setProcessing, setFormError? })` | What `useForm()` does on submit, with the form's state kept by your callbacks. `setFormError` gets `null` on submit, then the message of a failure with no field errors and nowhere to go, or no `navigate` to take it there, or of a request that got no answer (a network failure, or an `AbortError` or `TimeoutError`). The `formError: false` option leaves it alone. Resolves to an `Answer` once navigating is done, a request that got no answer included. Anything else that throws, such as a body JSON can't hold or a callback, rejects. |
+| `loadPage(url)` | `GET` a page as JSON: `{ page, props }`, or the status a page answers instead, such as `email-verified`. |
+| `loadChallenge(purpose, option?)` | The challenge or confirm page's props, for one `{ factor, id }` or the default. An answer without props, such as a status that sends you on, throws a `KeyringRequestError` holding it, for `destination()`. |
+| `switchTo(props, option)` | Resolves to the props for one of `props.alternatives`. |
+| `sendCode(props)` | Asks the server to send a code. Resolves to an `Answer`. |
+| `signInWith(factor, credential, remember, { onError, onFinish, navigate? })` | Posts a credential from `passkeyCredential()` to sign in, and goes where the answer says. |
+| `passkeyLogin({ navigate?, ...options }, onChange)` | The state behind the headless `usePasskeyLogin()`, as the Inertia [`passkeyLogin()`](#challenge-helpers-without-vue-or-react). |
+| `challengeFlow(purpose, { navigate?, props? }, form, onChange)` | The state behind the headless `useChallenge()`. `form` returns your form's `submit()`, `setError()`, `clearErrors()` and `reset()`, and `onChange` gets `{ props, loading, error }`. `navigate` is read from the options object each time an answer comes, so you may replace it. An answer that leaves the page with no `navigate` shows its message as `error`. Call `start()` once mounted and `stop()` when unmounting. `start()` never rejects: a failed load, or a `navigate` that threw, becomes `error`. A send that fails after the user switched, or after `stop()`, only follows an answer that leaves the page. |
+
+The shared `challengeFields()`, `keyCredential()`, `keyPrompt()`, `errorMessage()`, `passkeyCredential()` and `isAbort()` are there too.
 
 ### Rendering on the Server
 
@@ -593,4 +765,4 @@ After a user was sent to enroll, `Keyring::result('continue')` holds the page th
 
 ## Without Inertia
 
-Without Inertia, Keyring renders Blade views named `auth.login`, `auth.challenge`, and so on, with the props passed as view data. You may write those views yourself, or point pages anywhere you like with [`Keyring::page`](sign-in-flow.md#pages). The browser package's WebAuthn, enrollment, session, passkey sign in, and single sign-on helpers work without Inertia. The challenge helpers and the `vue` and `react` entry points do need it. A frontend that Laravel doesn't serve at all is covered in [Frontends on Another Origin](#frontends-on-another-origin).
+Without Inertia, Keyring renders Blade views named `auth.login`, `auth.challenge`, and so on, with the props passed as view data. You may write those views yourself, or point pages anywhere you like with [`Keyring::page`](sign-in-flow.md#pages). The browser package's WebAuthn, enrollment, session, passkey sign in, and single sign-on helpers work without Inertia. The `inertia`, `vue` and `react` entry points do need it. A frontend that Laravel doesn't serve at all is covered in [Frontends on Another Origin](#frontends-on-another-origin), and has [headless bindings](#headless-vue-and-react) of its own.
