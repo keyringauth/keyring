@@ -16,7 +16,7 @@ The [Quick Start](quick-start.md) gives you the short version. This page covers 
 ## Requirements
 
 - PHP 8.5 or later
-- Laravel 13.31 or later
+- Laravel 13.43 or later
 - Inertia v3 (optional). Without Inertia, Keyring renders Blade views instead. See [Pages](sign-in-flow.md#pages).
 - The `sodium` PHP extension, if you want passkeys and security keys that sign with Ed25519. Without it, Keyring only offers ES256 keys by default.
 
@@ -67,6 +67,7 @@ The `keyring:install` command publishes the following files:
 | `database/migrations/*_create_keyring_*_table.php` | Eight tables: `keyring_authenticators`, `keyring_devices`, `keyring_sessions`, `keyring_pending_changes`, `keyring_events`, `keyring_failure_counts`, `keyring_password_holds`, and `keyring_sign_in_changes`. They're all created now, so you won't need a new migration to turn on a feature later. Tables for features you don't use stay empty. |
 | `database/migrations/*_add_origin_to_keyring_sessions_table.php` | Adds the `origin` column to `keyring_sessions`, which lets a session keep its [handle](devices-and-sessions.md#listing-and-ending-sessions) when it moves to a new record. |
 | `database/migrations/*_add_announcements_to_keyring_sessions_table.php` | Adds `announced_at`, `end_reason`, `announce_attempts`, and `announce_after` to `keyring_sessions`, which let [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) announce every session that ends. |
+| `database/migrations/*_add_password_to_keyring_password_holds_table.php` | Adds `password` and `lifted_at` to `keyring_password_holds`, so a [hold](protected-changes.md#requiring-a-password-change) remembers the password it was placed over after the password changes. |
 | `app/Providers/KeyringServiceProvider.php` | Where you register sign-in methods, the policy, the risk signals, and your actions. It lists every sign-in method, with the ones you didn't pick commented out. It does the same for the `keyring.enrolled` middleware, which requires a second factor, and for the [risk signals](risk.md) that your features can't feed yet. To add one later, uncomment its line. The provider is added to `bootstrap/providers.php` for you. |
 | `app/Actions/Keyring/*.php` | Your code for the features that need it. All of these are published and registered, so a feature works as soon as you turn it on: registration (`CreateNewUser`), password resets (`ResetUserPassword`), password changes (`UpdateUserPassword`), email change requests (`ValidateEmailChange`), and the password rules they share (`PasswordValidationRules`). Keyring does the security work around them. |
 
@@ -137,7 +138,7 @@ If you want to change the prefix, domain, or middleware, or turn the routes off,
 - Build your [pages](quick-start.md#your-pages). If you required a second factor, you'll also need the page at `enrollment_url`.
 - If your queue isn't `sync`, run a queue worker. [Security emails](security-log-and-emails.md#security-emails) are queued, so they wait for the worker, while sign-in codes go out straight away.
 - You may add [features](quick-start.md#adding-features) and [sign-in methods](quick-start.md#adding-sign-in-methods) as you need them.
-- Run Laravel's scheduler (`* * * * * php artisan schedule:run`) if you don't already. Keyring adds `keyring:prune` to the schedule, and it runs daily. That command clears out old devices, finished email changes, old security log entries, ended sessions, and old sign-in changes. See [Pruning](devices-and-sessions.md#pruning).
+- Run Laravel's scheduler (`* * * * * php artisan schedule:run`) if you don't already. Keyring adds `keyring:prune` to the schedule, and it runs daily. That command clears out old devices, finished email changes, old security log entries, ended sessions, old sign-in changes, and password holds lifted a year ago. See [Pruning](devices-and-sessions.md#pruning).
 - Sessions end after two hours of inactivity, whatever `session.lifetime` says, unless the browser ticked "remember me". To change that, set `sessions.idle`. See [Timeouts](devices-and-sessions.md#timeouts).
 - If you have signed-in routes outside the `web` group, they need the `keyring.session` middleware. Otherwise, a revoked or timed-out session keeps working on those routes. See [The Session Middleware](devices-and-sessions.md#the-session-middleware).
 - To hear about every session that ends, including ones that time out with no request, set `sessions.sweep_every`. Keyring then schedules `keyring:sweep`. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).

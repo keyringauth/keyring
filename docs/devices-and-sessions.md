@@ -67,7 +67,7 @@ The three session routes are always registered, but the device routes need `Feat
 
 With `Features::devices()` on, Keyring looks for its device cookie on every sign in. If the cookie is missing or unknown, Keyring creates a device with a new random token and sets the cookie. The cookie is httpOnly, `SameSite=Lax`, and lasts 400 days. Only a SHA-256 hash of the token is stored. See [Keyring's Cookies](#keyrings-cookies) for its name and for when it's `Secure`.
 
-An account keeps its 50 most recently seen devices (`devices.limit`). When a sign in comes from another new browser, the device seen longest ago is forgotten and signed out, so it counts as a new device if it comes back. Without a limit, one account could fill the table, and its own devices page, by signing in from browsers that send no cookie.
+An account keeps its 50 most recently seen devices (`devices.limit`). When a sign in comes from another new browser, the device seen longest ago is forgotten and signed out, so it counts as a new device if it comes back. Without a limit, one account could fill the table, and its own devices page, by signing in from browsers that send no cookie. Only a sign in that proved something makes room this way. A browser that comes back on ["remember me"](#remember-me) proved nothing, so it never forgets another device: it gets a device of its own while the account is under the limit. Once the account is at the limit, a browser the account hasn't used gets no device, and its session is on none, rather than on the device it came back from. The owner is still told, as `UnrecordedDeviceSignedIn`, a `new_device` log entry with no device, and the `new_device` email without a ["this wasn't me" link](#the-this-wasnt-me-link), as there's no device for it to sign out. Ending the session, or [signing out everywhere](#listing-and-ending-sessions), signs it out. Otherwise a copy of those cookies, sent from browsers that keep no cookies, could sign the owner's other devices out, trusted ones included.
 
 Each device records a readable name built from the user agent (the browser and the operating system, as in ":browser on :platform"), the last IP address and location, and when it was first and last seen. The user agent is never a factor. It's only a weak risk signal. `SessionFingerprintChanged` notices when a session's browser or platform changes.
 
@@ -98,14 +98,19 @@ Risk detected at login leaves the owner's sessions and trusted devices alone, wh
 
 ### New Device Sign Ins
 
-A sign in from a new device dispatches `Keyring\Events\NewDeviceSignedIn`. The `new_device` [security email](security-log-and-emails.md#security-emails) tells the user about it. Keyring sends it by default, unless the app sets `new_device` to `null` in `Keyring::notifications()`. `keyring:install` only turns on the `NewDevice` risk signal when devices are on. Alternatively, you may write your own listener to send a message:
+A sign in from a new device dispatches `Keyring\Events\NewDeviceSignedIn`. The `new_device` [security email](security-log-and-emails.md#security-emails) tells the user about it. Keyring sends it by default, unless the app sets `new_device` to `null` in `Keyring::notifications()`. `keyring:install` only turns on the `NewDevice` risk signal when devices are on. Alternatively, you may write your own listener to send a message. Listen for `Keyring\Events\UnrecordedDeviceSignedIn` too: it's what a browser coming back on ["remember me"](#remember-me) to an account at `devices.limit` dispatches instead, with no device recorded and so no "this wasn't me" link, only `device`, a readable name for the browser:
 
 ```php
 use Illuminate\Support\Facades\Event;
 use Keyring\Events\NewDeviceSignedIn;
+use Keyring\Events\UnrecordedDeviceSignedIn;
 
 Event::listen(function (NewDeviceSignedIn $event) {
     $event->user->notify(new NewSignIn($event->device->description(), $event->revokeUrl()));
+});
+
+Event::listen(function (UnrecordedDeviceSignedIn $event) {
+    $event->user->notify(new NewSignIn($event->device ?? 'An unknown browser', null));
 });
 ```
 
@@ -611,7 +616,7 @@ Laravel's "remember me" cookie holds a token. That token is the same in every br
 
 So a remembered sign in also sets a Keyring cookie that holds that session's registry ID. It's httpOnly, `SameSite=Lax`, and lasts as long as the record does. See [Keyring's Cookies](#keyrings-cookies) for its name and for when it's `Secure`. When Laravel's cookie signs a browser back in, the middleware looks up the record that the Keyring cookie names:
 
-- If the record belongs to the user, hasn't been revoked, is inside its `absolute` limit, and was last used within `remember_idle`, the new session carries it on. This happens under a new record and a new cookie. The new record is a copy of the old one with the same start and the same expiry, so coming back never starts the `absolute` limit again. Its device, IP address, and browser are those of the request that came back. Its level starts from nothing, so routes that need a level ask the user to verify. The carried-on session is recorded like a sign in, so a browser the account hasn't used before is announced as a [new device](#new-device-sign-ins).
+- If the record belongs to the user, hasn't been revoked, is inside its `absolute` limit, and was last used within `remember_idle`, the new session carries it on. This happens under a new record and a new cookie. The new record is a copy of the old one with the same start and the same expiry, so coming back never starts the `absolute` limit again. Its device, IP address, and browser are those of the request that came back. Its level starts from nothing, so routes that need a level ask the user to verify. The carried-on session is recorded like a sign in, so a browser the account hasn't used before is announced as a [new device](#new-device-sign-ins). It never makes room under [`devices.limit`](#devices) the way a sign in does, though: on an account already at the limit, a browser the account hasn't used gets no device, its session is on none, and it's announced with `UnrecordedDeviceSignedIn` instead.
 - Otherwise, the request is signed out like any other ended session, with both cookies cleared. This happens when there was no Keyring cookie, when its record is gone or was never issued (`expired`), or when the record was revoked, timed out, or belongs to someone else. A client that kept the cookies after a timeout or a risk response gets nowhere with them.
 
 The "remember me" sign in is also refused while the account is [risk locked](risk.md#actions).
@@ -766,6 +771,7 @@ That isn't enough where the whole application is meant to be AAL2, or where you 
 - email changes that ended (expired, cancelled, reverted, or past their revert window) more than 30 days ago (`email_changes.keep_ended_for`), since they hold both addresses,
 - security log entries older than `security_log.keep_for`,
 - when an account last removed or replaced an established sign-in method, once that no longer [freezes](authenticators.md#frozen-sign-in-methods) anything (`authenticator_changes.established_after`),
+- [password holds](protected-changes.md#requiring-a-password-change) lifted more than a year ago (`PasswordHold::KEEP_LIFTED_FOR`),
 - registered sessions that have expired or been revoked, through the registry's `prune` method. A record "remember me" replaced stays until it would have expired, so its cookie is still recognised as used. Once the [sweep's migration](#sweeping-ended-sessions) has run, a session waits until a sweep has ended and announced it, or for a day, and one the sweep ended for timing out waits until a day after it expired. The cache driver's records expire on their own.
 
 Keyring adds the prune task to Laravel's scheduler itself, every day at 03:00. That means it runs wherever your application's `schedule:run` does, and nothing is kept past its time because a line was left out of `routes/console.php`. `php artisan schedule:list` shows it. To run it at another time, change `prune_at`:
@@ -795,6 +801,7 @@ The events are in `Keyring\Events`:
 | Event | Properties |
 |---|---|
 | `NewDeviceSignedIn` | `user`, `device`, and `revokeUrl($days = null)` |
+| `UnrecordedDeviceSignedIn` | `user`, `handle` (the session's), `device` (a readable name for the browser). A browser came back on ["remember me"](#remember-me) on an account at `devices.limit`, so no device was recorded for it. |
 | `DeviceRevoked` | `user`, `device`, `reported` (whether it came from the "this wasn't me" link) |
 | `SessionsRevoked` | `user`, `count`. After signing out everywhere else, ending one session, an administrator's `keyring:sign-out` for one user, or the first request refused for an account the application keeps out. |
 | `SessionEnded` | `user`, `reason` (`revoked`, `expired`, `idle`, `other_user`, `reused`, `risk`, or `not_allowed`) |

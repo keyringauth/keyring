@@ -80,7 +80,7 @@ How long those lines are kept, and who can read them, is up to that channel. The
 | `authenticator_added`, `authenticator_removed` | notice | | `name` |
 | `recovery_codes_generated` | info | | |
 | `recovery_code_used` | notice | | `remaining` |
-| `new_device` | notice | A sign in from a new device. | `device` |
+| `new_device` | notice | A sign in from a new device. With no `device_id` when ["remember me"](devices-and-sessions.md#remember-me) brought back a browser on an account at `devices.limit`, and no device was recorded for it. | `device` |
 | `device_revoked` | info | A device was signed out. | `device` |
 | `device_reported` | warning | A device was signed out from the "this wasn't me" link. | `device` |
 | `sessions_revoked` | info | "Sign out everywhere else" was used, one session was ended from the sessions list, an administrator ran `keyring:sign-out` for the user, or the first request was refused for an account [the application keeps out](sign-in-flow.md#who-may-sign-in). | `count` |
@@ -310,7 +310,7 @@ The security notices, each sent to the user:
 
 | Type | Sent When | Passes |
 |---|---|---|
-| `new_device` | A sign in from a new device. | `url`, the ["this wasn't me" link](devices-and-sessions.md#the-this-wasnt-me-link) |
+| `new_device` | A sign in from a new device. | `url`, the ["this wasn't me" link](devices-and-sessions.md#the-this-wasnt-me-link), except for a browser ["remember me"](devices-and-sessions.md#remember-me) brought back on an account at `devices.limit`, which has no device to sign out |
 | `password_changed` | The password was changed or reset. | |
 | `authenticator_added` | A sign-in method was added. | `name`, and `url`, your page for sign-in methods ([`authenticators_url`](configuration.md#account-changes-and-enrollment)), when you set one |
 | `authenticator_removed` | A sign-in method was removed. | `name` |
