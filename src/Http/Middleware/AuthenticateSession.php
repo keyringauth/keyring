@@ -15,7 +15,6 @@ use Keyring\Devices\UserAgent;
 use Keyring\Enums\ImpersonationEndReason;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\NewDeviceSignedIn;
-use Keyring\Events\RememberMeReused;
 use Keyring\Events\SessionEnded;
 use Keyring\Events\SessionResumed;
 use Keyring\Events\SessionsRevoked;
@@ -352,7 +351,7 @@ class AuthenticateSession
      * alongside, or as a session still open on it. Two browsers held the
      * same cookies, and nothing says which is the owner's, so the session
      * ends for both: this request is signed out, and the record the other
-     * one holds now is revoked.
+     * one holds now is revoked (Sessions::reused()).
      *
      * The user's remember token is left alone. Neither browser's cookies
      * lead to a record that works any more, and changing the token would
@@ -360,23 +359,7 @@ class AuthenticateSession
      */
     protected function reused(Request $request, Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): Response
     {
-        // Null when it had already ended some other way: there's nothing
-        // left to end.
-        if ($current = $this->sessions->because(SessionEndReason::Reused, fn () => $this->sessions->endLatest($user, $session))) {
-            // The used one too, so sending it again is refused as revoked,
-            // and the reuse is said once.
-            $this->sessions->registry()->revoke($session->id);
-
-            RememberMeReused::dispatch($user, $current, $this->sessions->handle($current));
-        } elseif (($latest = $this->sessions->latest($this->sessions->registry()->find($session->id))) !== null && $this->sessions->timedOut($latest)) {
-            // The session it was carried on to has since timed out, maybe
-            // ended by the sweep, which is no reason to keep quiet: the
-            // cookie was still used twice. The used one is revoked, so
-            // sending it again is refused as revoked and said only once.
-            $this->sessions->registry()->revoke($session->id);
-
-            RememberMeReused::dispatch($user, $latest, $this->sessions->handle($latest));
-        }
+        $this->sessions->reused($user, $session);
 
         return $this->signOut($request, 'reused');
     }

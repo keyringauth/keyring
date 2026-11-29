@@ -53,7 +53,9 @@ use Throwable;
  *   being someone who may sign in, on the password they had when it
  *   started, and the browser's session still being the impersonation it
  *   started. Otherwise the browser is signed out, and
- *   the parked record ends with it. An impersonator who may no longer
+ *   the parked record ends with it, or where a copy of the impersonator's
+ *   "remember me" cookies carried it on, the session ends there, as a
+ *   cookie used twice (endParked()). An impersonator who may no longer
  *   impersonate the user ends it too, and goes back. They come back at
  *   AAL1 at most, with nothing counting as fresh: a page of the user's
  *   could have sent them back, so anything behind keyring:aal2 asks for
@@ -280,7 +282,7 @@ class Impersonation
         // registry that fails leaves the end for the next request to claim.
         if ($back === null && $own !== null) {
             try {
-                $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($own));
+                $this->endParked($own, $impersonator);
             } catch (Throwable $e) {
                 $this->unclaim($handle);
 
@@ -327,7 +329,7 @@ class Impersonation
                     // out, rather than left as the user on a record that has
                     // ended, for the next request to end again, or as the
                     // impersonator on one a copy could come back to.
-                    rescue(fn () => $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($back[1]->id)));
+                    rescue(fn () => $this->endParked($back[1]->id, $back[0]));
                     rescue(fn () => app(SignIn::class)->out($request, onlyThisBrowser: true));
 
                     throw $e;
@@ -437,7 +439,7 @@ class Impersonation
         $announce = ($parked['announced'] ?? false) !== true && ($impersonator !== null || $user !== null);
 
         try {
-            $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($parked['session']));
+            $this->endParked($parked['session'], $impersonator);
         } catch (Throwable $e) {
             if ($impersonator !== null) {
                 rescue(fn () => $this->sessions->cycleRememberToken($impersonator));
@@ -459,6 +461,30 @@ class Impersonation
         if ($announce && $this->claim($parked['handle'] ?? null, $parked['expires_at'])) {
             ImpersonationEnded::dispatch($impersonator, $user, ImpersonationEndReason::SignedOut, false, $parked['handle'] ?? null);
         }
+    }
+
+    /**
+     * End the impersonator's parked session, where it is now. A record
+     * that moved on without being revoked was carried on by "remember me"
+     * (only that moves one and leaves it good): the impersonator's cookies
+     * were used in another browser while this one impersonated. That's a
+     * cookie used twice, as when the session middleware finds a record
+     * "remember me" carried on from, so the session ends where it moved to,
+     * and the reuse is said (Sessions::reused()). Otherwise the record
+     * itself ends: one that moved and was revoked, a step-up on a copy of
+     * the session say, is left as it is.
+     */
+    protected function endParked(string $id, (Authenticatable&Model)|null $impersonator): void
+    {
+        $own = $impersonator === null ? null : $this->sessions->registry()->find($id);
+
+        if ($impersonator !== null && $own !== null && $own->replacedBy !== null && $own->revokedAt === null && $own->belongsTo($impersonator)) {
+            $this->sessions->reused($impersonator, $own);
+
+            return;
+        }
+
+        $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($id));
     }
 
     /**

@@ -22,6 +22,7 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Devices\UserAgent;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Events\RememberMeReused;
 use Keyring\Events\SessionContested;
 use Keyring\Events\SessionsRevoked;
 use Keyring\Features;
@@ -593,6 +594,31 @@ class Sessions
 
             return $current;
         });
+    }
+
+    /**
+     * A record "remember me" already carried on from has turned up again:
+     * its cookie, or a session still open on it. Two browsers held the same
+     * cookies, and nothing says which is the owner's, so the session ends
+     * for both: the record the other one holds now is revoked, for the
+     * reuse, and so is the used one, so sending it again is refused as
+     * revoked and the reuse is said once (RememberMeReused).
+     *
+     * A session it was carried on to that has since timed out, maybe ended
+     * by the sweep, is no reason to keep quiet: the cookie was still used
+     * twice. Nothing is said when it had already ended some other way.
+     */
+    public function reused(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
+    {
+        if ($current = $this->because(SessionEndReason::Reused, fn () => $this->endLatest($user, $session))) {
+            $this->registry->revoke($session->id);
+
+            RememberMeReused::dispatch($user, $current, $this->handle($current));
+        } elseif (($latest = $this->latest($this->registry->find($session->id))) !== null && $this->timedOut($latest)) {
+            $this->registry->revoke($session->id);
+
+            RememberMeReused::dispatch($user, $latest, $this->handle($latest));
+        }
     }
 
     /**

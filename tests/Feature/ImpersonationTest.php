@@ -40,6 +40,7 @@ use Keyring\Events\ImpersonationEnded;
 use Keyring\Events\ImpersonationStarted;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\RegisteredSessionEnded;
+use Keyring\Events\RememberMeReused;
 use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
@@ -64,6 +65,7 @@ use Keyring\Sessions\Sweep;
 use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\PlainFormRequest;
 use Keyring\Tests\Fixtures\User;
+use Keyring\Tests\TestCase;
 use Monolog\Handler\AbstractProcessingHandler;
 use Monolog\Logger;
 use Monolog\LogRecord;
@@ -1994,6 +1996,84 @@ describe('two requests ending it', function () {
             ->and($ended[0]->reason)->toBe(ImpersonationEndReason::Stopped)
             ->and(record(record($own)->replacedBy)->isActive(now()->getTimestamp()))->toBeTrue();
     });
+});
+
+/**
+ * A browser holding this session and these cookies.
+ *
+ * @param  array<string, mixed>  $session
+ * @param  array<string, string>  $cookies
+ */
+function browserWith(array $session, array $cookies, string $agent = FIREFOX): TestCase
+{
+    session()->flush();
+    session()->replace($session);
+
+    return browser($cookies, $agent);
+}
+
+describe('a copy of the admin\'s "remember me" cookies', function () {
+    // The admin's parked session carried on in another browser, by cookies
+    // kept from it, is a cookie used twice, as it is when nobody is
+    // impersonating: the session ends where it moved to, and the reuse is
+    // said, rather than only the parked record ending.
+    it('ends the session the copy resumed, and says so, when the impersonation ends', function (string $driver, Closure $next) {
+        config(['keyring.sessions.driver' => $driver]);
+        $reuses = new ArrayObject;
+        Event::listen(fn (RememberMeReused $event) => $reuses->append($event));
+
+        $this->flushSession();
+        $login = browser()->post('/login', ['email' => 'admin@example.com', 'password' => 'password', 'remember' => true]);
+        $verify = $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])->assertRedirect('/dashboard');
+        $cookies = [...keptCookies($login), ...keptCookies($verify)];
+        $own = session(Sessions::KEY);
+
+        browser($cookies)->post(route('keyring.impersonation.store', $this->user->getKey()))->assertRedirect('/dashboard');
+        $impersonating = session()->all();
+
+        // Another browser, with only the cookies.
+        $this->flushSession();
+        $copy = browser($cookies, CHROME)->get('/whoami')->assertOk()->assertSee((string) $this->admin->getKey());
+        $copyCookies = [...$cookies, ...keptCookies($copy)];
+        $copySession = session()->all();
+        $resumed = session(Sessions::KEY);
+
+        expect(record($own)->replacedBy)->toBe($resumed);
+
+        $this->travel(30)->seconds();
+        $next(browserWith($impersonating, $cookies));
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($resumed)->revokedAt)->not->toBeNull()
+            ->and($reuses)->toHaveCount(1)
+            ->and($reuses[0]->user->is($this->admin))->toBeTrue()
+            ->and($reuses[0]->session->id)->toBe($resumed)
+            ->and(SecurityEvent::query()->where('type', 'remember_me_reused')->whereMorphedTo('authenticatable', $this->admin)->count())->toBe(1);
+
+        // The other browser's next request, and its cookies alone.
+        browserWith($copySession, $copyCookies, CHROME)->get('/whoami')->assertRedirect();
+
+        expect(Auth::guard('web')->check())->toBeFalse();
+
+        $this->flushSession();
+        browser($copyCookies, CHROME)->get('/whoami')->assertRedirect();
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and($reuses)->toHaveCount(1);
+    })->with(['database', 'cache'])->with([
+        'a page' => [fn (TestCase $browser) => $browser->get('/whoami')->assertRedirect()],
+        'stopping' => [fn (TestCase $browser) => $browser->delete(route('keyring.impersonation.destroy'))->assertRedirect()],
+        'signing out' => [fn (TestCase $browser) => $browser->post('/logout')->assertRedirect()],
+        'the app signing out where Keyring\'s session middleware isn\'t' => [function (TestCase $browser) {
+            Route::middleware(['web', 'auth'])->withoutMiddleware(AuthenticateSession::class)->post('/my-logout', function () {
+                Auth::logout();
+
+                return 'bye';
+            });
+
+            $browser->post('/my-logout')->assertOk();
+        }],
+    ]);
 });
 
 describe('signing out while impersonating', function () {
