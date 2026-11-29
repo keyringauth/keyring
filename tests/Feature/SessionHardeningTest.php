@@ -258,7 +258,7 @@ describe('a password change that fails after saving', function () {
         expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
             ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
             ->and($change->fresh()->cancelled_at)->not->toBeNull()
-            ->and(PasswordHold::query()->exists())->toBeFalse()
+            ->and(PasswordHold::query()->whereNull('lifted_at')->exists())->toBeFalse()
             ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
     });
 

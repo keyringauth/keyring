@@ -3,18 +3,22 @@
 declare(strict_types=1);
 
 use Illuminate\Contracts\Validation\UncompromisedVerifier;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
+use Keyring\Changes\PasswordChanges;
 use Keyring\Changes\PasswordHolds;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Severity;
 use Keyring\Events\PasswordChanged;
 use Keyring\Events\PasswordChangeRequired;
 use Keyring\Events\RiskAssessed;
+use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password as PasswordFactor;
 use Keyring\Factors\RecoveryCodes;
@@ -23,6 +27,7 @@ use Keyring\Factors\Totp;
 use Keyring\Login\Requirement;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PasswordHold;
+use Keyring\Models\SignInChange;
 use Keyring\Risk\Action;
 use Keyring\Risk\Assessment;
 use Keyring\Risk\Checkpoint;
@@ -103,8 +108,9 @@ it('holds a user on the change-password page until they choose a new password', 
 
     chooseNewPassword();
 
+    // Lifted, and kept a while for the password it was placed over.
     expect(Keyring::requiresPasswordChange($this->user))->toBeFalse()
-        ->and(PasswordHold::query()->exists())->toBeFalse();
+        ->and(PasswordHold::query()->sole()->lifted_at)->not->toBeNull();
     $this->get('/home')->assertOk();
 });
 
@@ -390,8 +396,176 @@ it('can be called off without a new password', function () {
     Keyring::requirePasswordChange($this->user);
     Keyring::cancelPasswordChange($this->user);
 
+    expect(PasswordHold::query()->exists())->toBeFalse();
     signInWithPassword();
     $this->get('/home')->assertOk();
+});
+
+describe('the password a hold was placed over', function () {
+    beforeEach(function () {
+        $this->user->forceFill(['password' => Hash::make('the leaked passphrase')])->saveQuietly();
+        Keyring::requirePasswordChange($this->user);
+    });
+
+    it('is refused on a change back to it after a stopgap, before the action saves it', function () {
+        Event::fake([PasswordChanged::class]);
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+
+        expect(Keyring::requiresPasswordChange($this->user))->toBeFalse();
+
+        $this->putJson(route('user-password.update'), [
+            'current_password' => 'a stopgap passphrase',
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_held')]);
+
+        expect(Hash::check('a stopgap passphrase', $this->user->fresh()->password))->toBeTrue();
+        Event::assertDispatchedTimes(PasswordChanged::class, 1);
+
+        // Anything else is a new password.
+        chooseNewPassword('a stopgap passphrase', 'another passphrase altogether');
+
+        expect(Hash::check('another passphrase altogether', $this->user->fresh()->password))->toBeTrue();
+    });
+
+    it('holds the account again on a reset back to it, answered like any other', function (string $stopgap) {
+        $reset = fn (string $password) => $this->post(route('password.update'), [
+            'token' => Password::broker()->createToken($this->user),
+            'email' => 'taylor@example.com',
+            'password' => $password,
+            'password_confirmation' => $password,
+        ]);
+
+        if ($stopgap === 'change') {
+            signInWithPassword('the leaked passphrase');
+            chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+            $this->post('/logout');
+            $this->flushSession();
+        } else {
+            $reset('a stopgap passphrase')->assertSessionHasNoErrors();
+        }
+
+        expect(Keyring::requiresPasswordChange($this->user))->toBeFalse();
+
+        Event::fake([PasswordChangeRequired::class]);
+        $this->travel(2)->minutes();
+        $reset('the leaked passphrase')->assertSessionHasNoErrors()->assertRedirect(route('login'));
+
+        expect(Keyring::requiresPasswordChange($this->user->fresh()))->toBeTrue()
+            ->and(PasswordHold::query()->count())->toBe(1);
+        Event::assertDispatchedTimes(PasswordChangeRequired::class, 1);
+
+        signInWithPassword('the leaked passphrase');
+        $this->get('/home')->assertRedirect('/settings/password');
+    })->with(['after a change' => 'change', 'after a reset' => 'reset']);
+
+    it('is let through once the lifted hold is old enough to be pruned, and pruned', function () {
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+
+        $this->travel(PasswordHold::KEEP_LIFTED_FOR - 1)->days();
+        $this->artisan('keyring:prune')->assertSuccessful();
+
+        expect(PasswordHold::query()->exists())->toBeTrue();
+
+        $this->travel(2)->days();
+        $this->artisan('keyring:prune')->assertSuccessful();
+
+        expect(PasswordHold::query()->exists())->toBeFalse();
+
+        $this->flushSession();
+        $this->actingAs($this->user->fresh())->freshAt(now())->putJson(route('user-password.update'), [
+            'current_password' => 'a stopgap passphrase',
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertOk();
+    });
+
+    it('stops being refused when the lifted hold is old enough, before it\'s pruned', function () {
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+
+        $this->travel(PasswordHold::KEEP_LIFTED_FOR + 1)->days();
+
+        $this->flushSession();
+        $this->actingAs($this->user->fresh())->freshAt(now())->putJson(route('user-password.update'), [
+            'current_password' => 'a stopgap passphrase',
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertOk();
+    });
+
+    it('can be held again once lifted, over the password the account has now', function () {
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+        Event::fake([PasswordChangeRequired::class]);
+
+        expect(Keyring::requirePasswordChange($this->user->fresh(), 'Leaked again.'))->toBeTrue()
+            ->and(Keyring::requiresPasswordChange($this->user))->toBeTrue()
+            ->and(app(PasswordHolds::class)->reason($this->user))->toBe('Leaked again.')
+            ->and(PasswordHold::query()->count())->toBe(1);
+        Event::assertDispatchedTimes(PasswordChangeRequired::class, 1);
+        $this->get('/home')->assertRedirect('/settings/password');
+
+        // Held over the stopgap now, so that's the one refused.
+        $this->putJson(route('user-password.update'), [
+            'current_password' => 'a stopgap passphrase',
+            'password' => 'a stopgap passphrase',
+            'password_confirmation' => 'a stopgap passphrase',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_unchanged')]);
+    });
+
+    it('is forgotten when the hold is called off', function () {
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+        Keyring::cancelPasswordChange($this->user);
+
+        expect(PasswordHold::query()->exists())->toBeFalse();
+        chooseNewPassword('a stopgap passphrase', 'the leaked passphrase');
+    });
+
+    it('is the current password, refused as unchanged, while the hold is in force', function () {
+        signInWithPassword('the leaked passphrase');
+
+        $this->putJson(route('user-password.update'), [
+            'current_password' => 'the leaked passphrase',
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_unchanged')]);
+    });
+
+    // Holds placed before they kept a password have none: the password the
+    // account had while one was in force is the held one, kept as it lifts.
+    it('is kept from the change that lifts a hold placed without it', function () {
+        PasswordHold::query()->update(['password' => null]);
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+
+        $this->putJson(route('user-password.update'), [
+            'current_password' => 'a stopgap passphrase',
+            'password' => 'the leaked passphrase',
+            'password_confirmation' => 'the leaked passphrase',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_held')]);
+
+        expect(Hash::check('a stopgap passphrase', $this->user->fresh()->password))->toBeTrue();
+    });
+
+    // A hash can't be checked against another hash, so code of the app's
+    // own that leaves out new: isn't stopped.
+    it('isn\'t caught by a change that isn\'t given the new password', function () {
+        signInWithPassword('the leaked passphrase');
+        chooseNewPassword('the leaked passphrase', 'a stopgap passphrase');
+        $user = $this->user->fresh();
+
+        app(PasswordChanges::class)->change($user, fn () => $user->forceFill(['password' => Hash::make('the leaked passphrase')])->save(), currentSession: null, current: 'a stopgap passphrase');
+
+        expect(Hash::check('the leaked passphrase', $user->fresh()->password))->toBeTrue();
+    });
+
+    it('is never shown with the hold', function () {
+        expect(PasswordHold::query()->sole()->toArray())->not->toHaveKey('password');
+    });
 });
 
 it('never holds an account that has no password to change', function () {
@@ -579,5 +753,65 @@ describe('as a risk response', function () {
             ->name()->toBe('password_change')
             ->and(Action::deny()->requirePasswordChange()->name())->toBe('denied')
             ->and(Action::allow()->changePassword)->toBeFalse();
+    });
+});
+
+it('forgets lifted holds when the migration that keeps the held password is rolled back', function () {
+    $other = taylor(['email' => 'abigail@example.com']);
+    Keyring::requirePasswordChange($this->user);
+    Keyring::requirePasswordChange($other);
+    app(PasswordHolds::class)->lift($other);
+
+    (require __DIR__.'/../../database/migrations/2026_11_29_000001_add_password_to_keyring_password_holds_table.php')->down();
+
+    expect(PasswordHold::query()->pluck('authenticatable_id')->all())->toBe([$this->user->id]);
+});
+
+it('only names the holds migration for a column it adds', function (string $state, string $message, bool $named) {
+    $pdo = new PDOException($message);
+    $pdo->errorInfo = [$state, 1, $message];
+    $error = new QueryException('testing', 'select 1', [], $pdo);
+
+    expect(MissingMigration::lostColumns($error, ['password', 'lifted_at']))->toBe($named);
+
+    if (! $named) {
+        expect(fn () => PasswordHold::migrated(fn () => throw $error))->toThrow(fn (QueryException $e) => expect($e)->toBe($error));
+    }
+})->with([
+    'password' => ['HY000', 'SQLSTATE[HY000]: General error: 1 no such column: keyring_password_holds.password', true],
+    'lifted_at' => ['42S22', 'SQLSTATE[42S22]: Column not found: 1054 Unknown column \'lifted_at\' in \'where clause\'', true],
+    'another column of the table' => ['HY000', 'SQLSTATE[HY000]: General error: 1 no such column: keyring_password_holds.reason', false],
+    'another column named like one' => ['42703', 'SQLSTATE[42703]: Undefined column: 7 ERROR:  column "old_password" does not exist', false],
+]);
+
+describe('before the migration that keeps the held password', function () {
+    beforeEach(function () {
+        (require __DIR__.'/../../database/migrations/2026_11_29_000001_add_password_to_keyring_password_holds_table.php')->down();
+    });
+
+    it('says which migration to run, rather than failing with a database error', function () {
+        $missing = fn (MissingMigration $e) => expect($e->getMessage())->toContain('add_password_to_keyring_password_holds_table')
+            ->and($e->getPrevious())->toBeInstanceOf(QueryException::class);
+
+        expect(fn () => Keyring::requirePasswordChange($this->user))->toThrow($missing)
+            ->and(fn () => Keyring::requiresPasswordChange($this->user))->toThrow($missing)
+            ->and(fn () => app(PasswordHolds::class)->reason($this->user))->toThrow($missing)
+            ->and(fn () => app(PasswordHolds::class)->lift($this->user))->toThrow($missing);
+
+        $this->withoutExceptionHandling();
+        expect(fn () => $this->actingAs($this->user)->get('/home'))->toThrow($missing);
+    });
+
+    it('prunes everything else before it says so', function () {
+        $changes = SignInChange::query()->forceCreate(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->id]);
+
+        expect(fn () => $this->artisan('keyring:prune')->run())->toThrow(MissingMigration::class)
+            ->and(SignInChange::query()->whereKey($changes->getKey())->exists())->toBeFalse();
+    });
+
+    it('fails as the database does for anything else', function () {
+        Schema::drop('keyring_password_holds');
+
+        expect(fn () => Keyring::requiresPasswordChange($this->user))->toThrow(QueryException::class);
     });
 });

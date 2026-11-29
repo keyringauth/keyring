@@ -20,6 +20,7 @@ use Keyring\Models\PasswordHold;
  * A hold is a row, not something in the session or the cache, so signing
  * out and in again doesn't shake it off and clearing the cache doesn't lift
  * it. Only a new password does, however it's set: a change, or a reset.
+ * Not the password it was placed over, chosen again after another.
  */
 #[Scoped]
 class PasswordHolds
@@ -38,10 +39,14 @@ class PasswordHolds
      * Hold the user until their password changes. Returns whether they're
      * held: an account with no password has nothing to change, and a hold
      * on one would only lock it out.
+     *
+     * The hold keeps the hash of the password it was placed over, so a
+     * change back to that password isn't taken for a new one, even once a
+     * change to another has lifted it (see PasswordHold::KEEP_LIFTED_FOR).
      */
     public function place(Authenticatable&Model $user, ?string $reason = null): bool
     {
-        if (blank($user->getAuthPassword())) {
+        if (blank($password = $user->getAuthPassword())) {
             return false;
         }
 
@@ -50,12 +55,21 @@ class PasswordHolds
 
         // One hold is enough, however often the evidence turns up, and two
         // requests finding it at once make one between them.
-        $hold = PasswordHold::query()->firstOrCreate(
-            ['authenticatable_type' => $user->getMorphClass(), 'authenticatable_id' => $user->getKey()],
-            ['reason' => $reason],
-        );
+        $placed = PasswordHold::migrated(function () use ($user, $reason, $password) {
+            $hold = PasswordHold::query()->firstOrCreate(
+                ['authenticatable_type' => $user->getMorphClass(), 'authenticatable_id' => $user->getKey()],
+                ['reason' => $reason, 'password' => $password],
+            );
 
-        if ($hold->wasRecentlyCreated) {
+            // A lifted one is put back in force over the password the
+            // account has now, once, however many requests find it at once.
+            return $hold->wasRecentlyCreated || PasswordHold::query()
+                ->whereKey($hold->getKey())
+                ->whereNotNull('lifted_at')
+                ->update(['reason' => $reason, 'password' => $password, 'lifted_at' => null, 'created_at' => now(), 'updated_at' => now()]) > 0;
+        });
+
+        if ($placed) {
             PasswordChangeRequired::dispatch($user, $reason);
         }
 
@@ -64,7 +78,7 @@ class PasswordHolds
 
     public function holds(Authenticatable&Model $user): bool
     {
-        return filled($user->getAuthPassword()) && $this->query($user)->exists();
+        return filled($user->getAuthPassword()) && PasswordHold::migrated(fn () => $this->query($user)->exists());
     }
 
     /**
@@ -97,22 +111,73 @@ class PasswordHolds
      */
     public function reason(Authenticatable&Model $user): ?string
     {
-        return $this->query($user)->value('reason');
+        return PasswordHold::migrated(fn () => $this->query($user)->value('reason'));
     }
 
     /**
-     * Let the user go: their password changed, or the hold was a mistake.
+     * The hash of the password the user was held over, by a hold in force
+     * or one lifted less than PasswordHold::KEEP_LIFTED_FOR ago: choosing
+     * it again changes nothing, however many passwords came in between.
      */
-    public function lift(Authenticatable&Model $user): void
+    public function heldPassword(Authenticatable&Model $user): ?string
     {
-        $this->query($user)->delete();
+        $held = PasswordHold::migrated(fn () => PasswordHold::query()->ownedBy($user)
+            ->where(fn (Builder $query) => $query->whereNull($query->qualifyColumn('lifted_at'))->orWhere($query->qualifyColumn('lifted_at'), '>=', now()->subDays(PasswordHold::KEEP_LIFTED_FOR)))
+            ->value((new PasswordHold)->qualifyColumn('password')));
+
+        return is_string($held) ? $held : null;
     }
 
     /**
+     * Let the user go: their password changed. The hold is kept, lifted,
+     * so the password it was placed over is still known for a while.
+     * $before is the hash the password had until it changed, which while
+     * the hold was in force is the held one: it's kept for a hold placed
+     * before holds kept their password, which has none.
+     */
+    public function lift(Authenticatable&Model $user, ?string $before = null): void
+    {
+        PasswordHold::migrated(function () use ($user, $before) {
+            if (filled($before)) {
+                $this->query($user)->whereNull((new PasswordHold)->qualifyColumn('password'))->update(['password' => $before]);
+            }
+
+            $this->query($user)->update(['lifted_at' => now()]);
+        });
+    }
+
+    /**
+     * Put a lifted hold back in force, as a reset to the password it was
+     * placed over leaves the account where it was.
+     */
+    public function restore(Authenticatable&Model $user): void
+    {
+        $hold = PasswordHold::migrated(fn () => PasswordHold::query()->ownedBy($user)->whereNotNull((new PasswordHold)->qualifyColumn('lifted_at'))->first());
+
+        if ($hold !== null && PasswordHold::query()->whereKey($hold->getKey())->whereNotNull('lifted_at')->update(['lifted_at' => null]) > 0) {
+            $this->session->forget(static::CLEAR);
+
+            PasswordChangeRequired::dispatch($user, $hold->reason);
+        }
+    }
+
+    /**
+     * Forget the hold altogether: it was a mistake.
+     */
+    public function cancel(Authenticatable&Model $user): void
+    {
+        PasswordHold::query()->ownedBy($user)->delete();
+    }
+
+    /**
+     * The user's hold, if one is in force. The column is named with its
+     * table, so SQLite fails without it, as other databases do, rather
+     * than reading the name as a string.
+     *
      * @return Builder<PasswordHold>
      */
     protected function query(Authenticatable&Model $user): Builder
     {
-        return PasswordHold::query()->ownedBy($user);
+        return PasswordHold::query()->ownedBy($user)->whereNull((new PasswordHold)->qualifyColumn('lifted_at'));
     }
 }

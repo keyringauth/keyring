@@ -520,11 +520,13 @@ class KeyringManager
     /**
      * Stop holding a user for a new password without one being set, when
      * the evidence turned out to be wrong. An app that saves passwords
-     * outside Keyring's flows calls this once it has saved a new one.
+     * outside Keyring's flows calls this once it has saved a new one. The
+     * hold is deleted, with the password it was placed over, so nothing
+     * refuses that password afterwards.
      */
     public function cancelPasswordChange(Authenticatable&Model $user): void
     {
-        app(PasswordHolds::class)->lift($user);
+        app(PasswordHolds::class)->cancel($user);
     }
 
     /**

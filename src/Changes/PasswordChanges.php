@@ -56,7 +56,12 @@ class PasswordChanges
      *
      * $current is the password they proved to get here, when they have one.
      * Saving it again as the new one is refused: nothing would have changed,
-     * and a user held until they change it would be let go.
+     * and a user held until they change it would be let go. $new is the
+     * password they chose, when it's known: one a hold was placed over is
+     * refused too (password_held), before the action runs, even after a
+     * change to another lifted the hold (PasswordHolds::heldPassword()), so
+     * a change away and straight back doesn't get rid of it. Without $new
+     * that isn't caught: a hash can't be checked against another hash.
      *
      * An account that had no password had nothing to prove, so whoever holds
      * a copy of the session could have chosen the first one. Like any new
@@ -92,9 +97,14 @@ class PasswordChanges
      * @throws ValidationException
      * @throws AuthenticationException
      */
-    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null, ?Closure $then = null): void
+    public function change(Authenticatable&Model $user, Closure $save, ?string $currentSession, bool $signOutOthers = true, #[\SensitiveParameter] ?string $current = null, ?Request $request = null, ?Closure $then = null, #[\SensitiveParameter] ?string $new = null): void
     {
         $checked = (string) $user->getAuthPassword();
+
+        // The current password again is refused as unchanged, below.
+        if ($new !== null && $this->matches($new, $this->holds->heldPassword($user)) && ! $this->matches($new, $checked)) {
+            throw ValidationException::withMessages(['password' => __('keyring::keyring.password_held')]);
+        }
 
         $overChecked = function (Authenticatable&Model $stored, Closure $write) use ($checked, $user): void {
             if (! hash_equals($checked, (string) $stored->getAuthPassword())) {
@@ -164,7 +174,7 @@ class PasswordChanges
             // nothing was saved, or the same password was saved again, which
             // changed nothing. The failure is the one thrown.
             if ($changed ?? ($wrote && $this->savedOver($user, $checked, $current))) {
-                $this->changedAfterFailure($user);
+                $this->changedAfterFailure($user, $checked);
                 rescue($changedOver);
             }
 
@@ -186,30 +196,52 @@ class PasswordChanges
      * proves the address and must not be a way around one.
      *
      * $new is the password they sent. When it's the one the account already
-     * had, the reset goes through like any other, so the form doesn't tell a
-     * link's holder that a guess was right, but a hold stays: the password
-     * it's waiting to see the back of is still the password.
+     * had, or the one a hold was placed over, the reset goes through like
+     * any other, so the form doesn't tell a link's holder that a guess was
+     * right, but the hold stays, or is put back in force: the password it's
+     * waiting to see the back of is still the password.
+     *
+     * Once the action has saved, the sessions are signed out and the links
+     * unlinked even if something after it throws, such as cancelling the
+     * email changes or forgetting the reset links, before the failure is
+     * thrown. Noting that the password is now established is best effort.
      *
      * @param  Closure(): void  $save
      */
     public function reset(Authenticatable&Model $user, Closure $save, #[\SensitiveParameter] ?string $new = null): void
     {
-        $this->save($user, $save, new: $new, keepHold: true);
+        $before = (string) $user->getAuthPassword();
+
+        // Whether the action's write returned, as in change().
+        $wrote = false;
+
+        try {
+            $this->save($user, $save, new: $new, keepHold: true, hold: function (Closure $write) use (&$wrote): void {
+                $write();
+                $wrote = true;
+            });
+        } catch (Throwable $e) {
+            // Once the action's write has landed, whoever knew the old
+            // password is signed out and unlinked whatever failed after it.
+            // A stored password that can't be read counts as saved once the
+            // write returned, and not before: one that threw, such as one
+            // refusing the password, has usually saved nothing. The failure
+            // is the one thrown.
+            if ($this->savedOver($user, $before, null, unreadable: $wrote)) {
+                rescue(fn () => $this->signOutAfterReset($user));
+            }
+
+            throw $e;
+        }
 
         // Whoever chose it proved the address: it's the owner's, and
-        // established, whoever set the one before it.
-        $this->datePassword($user, null);
+        // established, whoever set the one before it. Only noted, and on
+        // its own, so a failure here, or a statement that fails inside a
+        // transaction of the caller's, keeps nobody signed in: an account
+        // left with the date stays not established, the safer of the two.
+        rescue(fn () => (new SignInChange)->getConnection()->transaction(fn () => $this->datePassword($user, null)));
 
-        // The links go before the sessions, so a sign in with one of them
-        // that's under way either lands before the sign-out, which ends it,
-        // or finds the link gone.
-        $this->unlinkIdentityProviders($user);
-        $this->sessions->because(SessionEndReason::PasswordReset, fn () => $this->sessions->signOutEverywhere($user));
-
-        // Once more, now no session is left to make another. A link that was
-        // being added while the first look ran, by a session that's now
-        // signed out, was saved after it, and is found here.
-        $this->unlinkIdentityProviders($user);
+        $this->signOutAfterReset($user);
 
         $this->locks->unlock($user);
         $this->throttle->clearAccount($user);
@@ -218,19 +250,58 @@ class PasswordChanges
     }
 
     /**
+     * What a reset takes away once the password is saved. The links go
+     * before the sessions, so a sign in with one of them that's under way
+     * either lands before the sign-out, which ends it, or finds the link
+     * gone. Then once more, now no session is left to make another: a link
+     * that was being added while the first look ran, by a session that's
+     * now signed out, was saved after it, and is found here. Each is tried
+     * even when one before it fails, and the first failure is thrown.
+     */
+    protected function signOutAfterReset(Authenticatable&Model $user): void
+    {
+        $this->eachThenThrow(
+            fn () => $this->unlinkIdentityProviders($user),
+            fn () => $this->sessions->because(SessionEndReason::PasswordReset, fn () => $this->sessions->signOutEverywhere($user)),
+            fn () => $this->unlinkIdentityProviders($user),
+        );
+    }
+
+    /**
+     * Run each step, even when one before it fails, and throw the first
+     * failure once they've all run. Any after it are reported.
+     */
+    protected function eachThenThrow(Closure ...$steps): void
+    {
+        $failure = null;
+
+        foreach ($steps as $step) {
+            try {
+                $step();
+            } catch (Throwable $e) {
+                $failure === null ? $failure = $e : report($e);
+            }
+        }
+
+        if ($failure !== null) {
+            throw $failure;
+        }
+    }
+
+    /**
      * Whether the stored password is no longer the one the change started
      * from, for a change that failed part way after its write: an action
      * that returned without saving a new one left it as it was, and one
      * that saved $current again changed nothing. One that can't be read
-     * counts as saved, so the other sessions go.
+     * counts as $unreadable: saved, by default, so the other sessions go.
      */
-    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked, #[\SensitiveParameter] ?string $current): bool
+    protected function savedOver(Authenticatable&Model $user, #[\SensitiveParameter] string $checked, #[\SensitiveParameter] ?string $current, bool $unreadable = true): bool
     {
         return rescue(function () use ($user, $checked, $current) {
             $stored = (string) $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword();
 
             return ! hash_equals($checked, $stored) && ! $this->matches($current, $stored);
-        }, true);
+        }, $unreadable);
     }
 
     /**
@@ -240,11 +311,11 @@ class PasswordChanges
      * that got part of the way, which changes nothing. Each is tried on its
      * own, and a failure is reported, not thrown in place of the change's.
      */
-    protected function changedAfterFailure(Authenticatable&Model $user): void
+    protected function changedAfterFailure(Authenticatable&Model $user, #[\SensitiveParameter] string $before): void
     {
         rescue(fn () => $this->emailChanges->cancel($user));
         rescue(fn () => $this->resetTokens->forget($user));
-        rescue(fn () => $this->holds->lift($user));
+        rescue(fn () => $this->holds->lift($user, $before));
         rescue(fn () => $this->sessions->distrustDevices($user));
     }
 
@@ -287,7 +358,8 @@ class PasswordChanges
      * time. So the answer is whether the password itself changed, as far as
      * can be told: from $old, a password said to have been the account's,
      * checked against the old hash and the new, or from $new, the one that
-     * was sent, checked against the old hash. An account that had no
+     * was sent, checked against the old hash and the one a hold was placed
+     * over (PasswordHolds::heldPassword()). An account that had no
      * password has nothing to be the same as. With $keepHold the rest still
      * happens for a password that didn't change, and only the hold is kept.
      *
@@ -302,6 +374,10 @@ class PasswordChanges
         $before = $user->getAuthPassword();
         $write = fn () => $this->protection->changing($save, only: [$user->getAuthPasswordName()]);
 
+        // Read before the write, so a failure reading it can't come between
+        // the write and what has to follow it.
+        $held = $new !== null ? $this->holds->heldPassword($user) : null;
+
         $hold === null ? $write() : $hold($write);
 
         $after = $user->newQuery()->whereKey($user->getKey())->first()?->getAuthPassword();
@@ -310,20 +386,26 @@ class PasswordChanges
             throw new LogicException('The password action returned without saving a new password. Throw a ValidationException to refuse it.');
         }
 
-        $same = ($this->matches($old, $before) && $this->matches($old, $after)) || $this->matches($new, $before);
+        $heldOver = $this->matches($new, $held);
+        $same = ($this->matches($old, $before) && $this->matches($old, $after)) || $this->matches($new, $before) || $heldOver;
         $changed = blank($before) || ! $same;
 
         if (! $changed && ! $keepHold) {
             return false;
         }
 
-        $this->emailChanges->cancel($user);
-        $this->resetTokens->forget($user);
-
-        // A user held until they chose a new password just did.
-        if ($changed) {
-            $this->holds->lift($user);
-        }
+        // Each is tried even when one before it fails. A user held until
+        // they chose a new password just did, and one who went back to the
+        // password they were held over is held again.
+        $this->eachThenThrow(
+            fn () => $this->emailChanges->cancel($user),
+            fn () => $this->resetTokens->forget($user),
+            fn () => match (true) {
+                $changed => $this->holds->lift($user, $before),
+                $heldOver => $this->holds->restore($user),
+                default => null,
+            },
+        );
 
         return $changed;
     }
