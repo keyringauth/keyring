@@ -2102,6 +2102,8 @@ describe('the user\'s sessions list', function () {
 
     // They'd be the support staff's own: where they are, and what they use.
     it('shows no ip address, browser or device for it, whatever its record holds, keeping the times', function () {
+        // The times are compared to the second, which a slow run can tick past.
+        $this->freezeSecond();
         impersonating();
         $impersonated = session(Sessions::KEY);
         app(SessionRegistry::class)->update($impersonated, ['ip' => '198.51.100.9', 'userAgent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0', 'deviceId' => 'the admins']);
