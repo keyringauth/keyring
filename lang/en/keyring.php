@@ -15,6 +15,7 @@ return [
     'password_common' => 'That password is too common. Choose another.',
     'password_context' => 'Your password can\'t be made up of your name, your email address or the name of this site. Add some words of your own.',
     'password_unchanged' => 'That is your current password. Choose another.',
+    'password_held' => 'You can\'t go back to that password. Choose another.',
     'password_unchecked' => 'We couldn\'t check that password against known data breaches just now. Please try again in a moment.',
     'frozen_new_authenticator' => 'A sign-in method was added recently. To keep your account safe, your other sign-in methods and your recovery codes can\'t be removed, replaced or renamed for another :time. The new one can still be removed.',
     'frozen_recent_change' => 'A sign-in method or your recovery codes were removed or replaced recently. To keep your account safe, your other sign-in methods and recovery codes can\'t be removed, replaced or renamed for another :time.',

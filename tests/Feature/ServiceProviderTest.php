@@ -56,14 +56,14 @@ it('takes the session lock on routes that sign the other sessions out, or give t
 ]);
 
 it('limits routes that check a secret outside the sign in limits', function (string $name) {
-    expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('throttle:keyring');
+    expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('keyring.throttle');
 })->with([
     'register.store', 'password.email', 'password.update',
     'keyring.authenticators.confirm', 'keyring.authenticators.destroy', 'keyring.email.store', 'keyring.email.revert.store',
 ]);
 
 it('limits the changes a session makes with their own limiter', function (string $name) {
-    expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('throttle:keyring-session-changes');
+    expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->toContain('keyring.throttle:keyring-session-changes');
 })->with(['user-password.update', 'keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
 
 it('keeps one of each service for the app\'s lifetime, or the request\'s', function (string $service, bool $perRequest) {

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Foundation\Testing\RefreshDatabaseState;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Markdown;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -66,6 +67,26 @@ function staff(): Staff
 function databaseIgnoresAccents(): bool
 {
     return in_array(DB::connection()->getDriverName(), ['mysql', 'mariadb'], true);
+}
+
+/**
+ * Change the schema part way through a test, as a migration rolled back or
+ * never run leaves it. On MySQL the change commits the test's own
+ * transaction, and a savepoint made after it would have nothing to roll
+ * back to. A transaction is begun again in its place, and the tables are
+ * made afresh for the next test, since what the test wrote before the
+ * change is kept.
+ */
+function changeSchema(Closure $change): void
+{
+    $change();
+
+    $pdo = DB::connection()->getPdo();
+
+    if (! $pdo->inTransaction()) {
+        $pdo->beginTransaction();
+        RefreshDatabaseState::$migrated = false;
+    }
 }
 
 /**

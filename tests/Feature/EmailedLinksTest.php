@@ -318,14 +318,14 @@ describe('an email verification link', function () {
 it('keeps the rate limit and the CSRF check on the routes that act', function (string $name) {
     $middleware = Route::getRoutes()->getByName($name)->gatherMiddleware();
 
-    expect($middleware)->toContain('throttle:keyring')->toContain('web')
+    expect($middleware)->toContain('keyring.throttle')->toContain('web')
         ->and(app('router')->getMiddlewareGroups()['web'])->toContain(PreventRequestForgery::class);
 })->with(['keyring.email.confirm.store', 'keyring.email.revert.store', 'keyring.devices.report.store', 'verification.verify.store']);
 
 it('holds the pages the links open to their own, looser limit', function (string $name) {
     expect(Route::getRoutes()->getByName($name)->gatherMiddleware())
         ->toContain('throttle:keyring-pages')
-        ->not->toContain('throttle:keyring');
+        ->not->toContain('keyring.throttle');
 })->with(['keyring.email.confirm', 'keyring.email.revert', 'keyring.devices.report', 'verification.verify']);
 
 it('leaves the six a minute for the buttons, however often the pages are opened', function () {

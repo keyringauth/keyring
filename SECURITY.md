@@ -34,11 +34,11 @@ A fix ships in a new release, along with a GitHub security advisory that names t
 
 ## Dependencies
 
-Every pull request and every push to `main` runs `composer audit` on the PHP dependencies and `bun audit` on the browser package's dependencies. Both checks run again every week, because advisories come out between pushes. A known vulnerability fails the build.
+Every pull request and every push to `main` runs `composer audit` on the PHP dependencies and `bun audit` on the browser package's dependencies. Both checks run again every week, because advisories come out between pushes. A known vulnerability fails the build. Each pull request and push to `main` also audits the oldest versions Keyring allows, so a minimum version that falls behind a fix fails the build. The weekly run only audits the newest versions.
 
 Acting on an advisory means one of the following:
 
-- raising the version Keyring requires, so the vulnerable versions can no longer be installed with it, and releasing that,
+- raising the version Keyring requires, so the vulnerable versions can no longer be installed with it, and releasing that. For a package Keyring only gets through another one, such as a Symfony component Laravel requires, that's a `conflict` entry in Keyring's `composer.json`,
 - replacing the dependency, when no fixed version is coming,
 - saying in a security advisory why Keyring isn't affected, when the vulnerable code is something it never calls.
 

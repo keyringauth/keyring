@@ -2318,12 +2318,10 @@ describe('an old copy of a cookie session sent again to the routes with their ow
         $this->travel(ReplacedSessions::REMEMBER_FOR + 1)->seconds();
 
         // The copy, sent again with the same cookies each time, is signed
-        // out each time, until its own count runs out.
-        foreach (range(1, 6) as $ignored) {
+        // out each time, before the limiter counts it.
+        foreach (range(1, 7) as $ignored) {
             fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertUnauthorized();
         }
-
-        fromBrowser($this->stolen, 'DELETE', '/user/sessions')->assertTooManyRequests();
 
         // The owner still has all of the session's six.
         foreach (range(1, 5) as $ignored) {

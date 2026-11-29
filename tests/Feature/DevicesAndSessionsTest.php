@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Database\Eloquent\Attributes\Table;
@@ -383,6 +384,34 @@ describe('a sign in that fails after the guard is signed in', function () {
         app()->forgetInstance(SessionRegistry::class);
         $this->get('/home')->assertRedirect('/login');
     });
+
+    it('leaves nobody signed in, and nothing kept, when an app\'s Login listener throws', function (bool $remember) {
+        // Fails once, for this sign in: the guard has written the session
+        // (and queued the "remember me" cookie) by the time it tells them.
+        $failed = false;
+        Event::listen(Login::class, function () use (&$failed) {
+            if (! $failed) {
+                $failed = true;
+
+                throw new RuntimeException('The mail could not be sent.');
+            }
+        });
+
+        $response = browser()->post('/login', ['email' => 'taylor@example.com', 'password' => 'password', 'remember' => $remember])->assertServerError();
+
+        $this->assertGuest();
+        expect(keptCookies($response))->toBe([])
+            ->and(DB::table('keyring_sessions')->count())->toBe(0)
+            ->and(Device::query()->count())->toBe(0);
+
+        // The cookies that response left the browser with sign nobody in.
+        $session = $response->getCookie(config('session.cookie'))?->getValue();
+        $this->flushSession();
+        browser(array_filter([config('session.cookie') => $session]))->get('/home')->assertRedirect('/login');
+
+        $this->assertGuest();
+        expect(DB::table('keyring_sessions')->count())->toBe(0);
+    })->with(['without "remember me"' => false, 'with "remember me"' => true]);
 
     it('does not fail on a device describer of the app\'s that throws, or names a browser at length', function (Closure $describer, ?string $name) {
         Keyring::describeDevicesUsing($describer);

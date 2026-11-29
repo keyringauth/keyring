@@ -184,6 +184,41 @@ Single sign-on changes some classes that apps don't usually touch, and that an i
 
 The browser package's `json()` no longer sends `X-XSRF-TOKEN` to a full URL on another origin. It sends it to the page's own origin, and to the `baseUrl` set with [`configureRequests()`](docs/frontend.md#frontends-on-another-origin). If you called Laravel on another origin by passing `json()` full URLs, set `baseUrl` to that origin instead and pass paths.
 
+### Laravel 13.43 and Newer Dependencies
+
+Keyring now requires Laravel 13.43 or later and `web-auth/webauthn-lib` 5.3.13 or later. Symfony Serializer has to be 6.4.51, 7.4.24 or 8.1.12 or later: 7.0 to 7.3 and 8.0 are no longer allowed. Its `composer.json` also conflicts with older releases of Guzzle (below 7.15.2, or 8.0.0), PSR-7 (below 2.12.3), CommonMark (below 2.10.2), Flysystem (below 3.35.3), `paragonie/random_compat` (below 2.0), `symfony/polyfill-intl-idn` (below 1.38.1), and Symfony HttpFoundation, HttpKernel, Mailer, Mime and Routing below these 7.4 and 8.1 releases. None of them allow 8.0, so an app on Symfony 8.0 components has to move to 8.1. If Composer refuses to install, update those packages along with Keyring: `composer update -W keyring/keyring`.
+
+### Form Rate Limits
+
+Keyring's routes now apply the `keyring` and `keyring-session-changes` limiters with its own `keyring.throttle` middleware (`keyring.throttle:{limiter}` for another limiter) instead of `throttle:keyring`. It runs where the route lists it, after the session middleware and the route's other checks, and uses your app's `throttle` middleware underneath, so the 429 response and headers are unchanged and a limiter you defined is still used. If you list Keyring's limiter on routes of your own, use `keyring.throttle` there for the same ordering. Requests that are signed out, or refused for a recent verification, are no longer counted. The default limiters now key a signed-in user as `user:{morph class}:{id}` instead of the bare ID, so counts in the cache start over once when you deploy.
+
+### Typed Username Counts Outlast a Sign In
+
+The failures counted under a username as it was typed are no longer reset when the account's owner signs in under that name. They're counted over `limits.remember_names_for` (30 days by default) from the first one, whoever has the name. So after `limits.consecutive_elsewhere` failures (80 by default) from browsers the account hasn't signed in from, or `limits.consecutive` (100) from ones it has, or 100 from any browser without `Features::devices()`, which is what tells them apart, within that time, every later wrong password under that name is answered `429` with the `keyring::keyring.locked` message until the count runs out. The right password still signs in under the name. A completed password reset, a new password or `Keyring::unlock()` doesn't clear the name's count, as before: it clears the account's own limits, and a name keeps being answered from its own history, as a name with no account would be. If those numbers are too low for how your users sign in, raise `consecutive_elsewhere` or lower `remember_names_for`.
+
+### Password Holds Remember the Password
+
+Run `keyring:install` again to publish the new `keyring_password_holds` migration, then run it. If you copy migrations instead, copy `database/migrations/*_add_password_to_keyring_password_holds_table.php` from the package:
+
+```bash
+php artisan keyring:install
+php artisan migrate
+```
+
+It adds `password` and `lifted_at` to `keyring_password_holds`. Run it as part of the deploy, before the new code serves traffic: until it has, every signed-in request, placing a hold, a password change or reset and `keyring:prune` throw `Keyring\Exceptions\MissingMigration`, which names the migration. `keyring:prune` prunes everything else first, ended sessions included, and throws once it reaches the holds.
+
+A hold is now marked lifted when the password changes rather than deleted, and kept for a year, so the password it was placed over can't simply be chosen again. Code of your own that counts rows in `keyring_password_holds` should count those whose `lifted_at` is `null`, or use `Keyring::requiresPasswordChange()`. `Keyring::cancelPasswordChange()` still deletes the row. If you call `PasswordHolds::lift()` yourself, it now leaves a lifted row too: call `PasswordHolds::cancel()` to delete it. `PasswordChanges::change()` takes the new password as `new:`; pass it if you call the method yourself, or a change back to a held password isn't caught. A hold placed before the migration has no password kept until the change that lifts it, which keeps the password the account had until then.
+
+Code from before this release reads a lifted row as a hold in force, so going back to it without the migration, or older servers still running during a rolling deploy, holds every user whose hold was lifted. Roll the migration back too when you roll the code back, which deletes the lifted rows, or delete rows whose `lifted_at` is set yourself.
+
+The new `password_held` message is in `lang/en/keyring.php`: `PUT /user/password` answers a change back to the password a hold was placed over with it, on `password`. If you published Keyring's translations, Keyring's English line is used until you add it to yours.
+
+### Sign In, Devices and Enrollments
+
+- An app `Login` listener that runs in the request and throws now fails the sign in outright (a 500 with the user signed out) instead of leaving a half-registered session.
+- On an account at `devices.limit`, a "remember me" resume from a browser the account hasn't used gets no device row, and its session is on no device. It dispatches the new `Keyring\Events\UnrecordedDeviceSignedIn` instead of `NewDeviceSignedIn`, so a listener of yours that sends its own new-device message should listen for both. Keyring's own `new_device` email goes out without a `url`, so a `new_device` notification of your own should cope with that.
+- Enrollments started before the upgrade aren't tied to an account, so confirming one fails with `enrollment_expired` and the user starts again. That only affects enrollments in progress during the deploy, which expire after 15 minutes anyway. `EnrollmentStore::put()` and `get()` now take the user.
+
 ## From 0.2 to 0.3
 
 ### Run the New Sessions Migration

@@ -40,6 +40,7 @@ class RecordSecurityEvents
             Events\RecoveryCodeUsed::class => 'recoveryCodeUsed',
             Events\RecoveryCodesGenerated::class => 'recoveryCodesGenerated',
             Events\NewDeviceSignedIn::class => 'newDevice',
+            Events\UnrecordedDeviceSignedIn::class => 'unrecordedDevice',
             Events\DeviceRevoked::class => 'deviceRevoked',
             Events\SessionsRevoked::class => 'sessionsRevoked',
             Events\SessionEnded::class => 'sessionEnded',
@@ -161,6 +162,14 @@ class RecordSecurityEvents
     public function newDevice(Events\NewDeviceSignedIn $event): void
     {
         $this->log->record('new_device', $event->user, device: $event->device->id, meta: ['device' => $event->device->description()]);
+    }
+
+    /**
+     * A new browser with no device of its own: the entry names none.
+     */
+    public function unrecordedDevice(Events\UnrecordedDeviceSignedIn $event): void
+    {
+        $this->log->record('new_device', $event->user, meta: ['device' => $event->device]);
     }
 
     public function deviceRevoked(Events\DeviceRevoked $event): void

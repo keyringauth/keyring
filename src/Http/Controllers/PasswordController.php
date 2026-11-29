@@ -54,6 +54,9 @@ class PasswordController
             // Only one that was checked: an account with no password has none.
             current: filled($user->getAuthPassword()) && is_string($current = $request->input('current_password')) ? $current : null,
             request: $request,
+            // So a password a hold was placed over is refused before the
+            // action saves it.
+            new: is_string($new = Input::get($request, 'password')) ? $new : null,
             // Once the password has changed, whatever fails after it, a
             // PasswordChanged listener say: the session moves on from the
             // record the sign-out kept, so a copy of its cookie doesn't stay

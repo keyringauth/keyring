@@ -57,6 +57,7 @@ Keyring's other events don't put a password hash, a secret, or a "remember me" v
 | Event | When | Properties |
 |---|---|---|
 | `NewDeviceSignedIn` | Someone signed in from a device the account hasn't used before. | `user`, `device`, and `revokeUrl($days = null)`. The link is valid for `devices.report_link_for` unless you pass a number of days. It's the ["this wasn't me" link](devices-and-sessions.md#the-this-wasnt-me-link). |
+| `UnrecordedDeviceSignedIn` | ["Remember me"](devices-and-sessions.md#remember-me) signed in a browser the account hasn't used, while the account was at [`devices.limit`](devices-and-sessions.md#devices), so no device was recorded for it and its session is on none. Keyring logs it as `new_device` and sends the `new_device` email, without a "this wasn't me" link. | `user`, `handle` (the session's handle), `device` (a readable name for the browser, such as "Firefox on Windows") |
 | `DeviceRevoked` | A device was signed out. | `user`, `device`, `reported` (true when it came from the "this wasn't me" link) |
 | `SessionsRevoked` | Sessions were signed out. This happens with "sign out everywhere else", when one session is ended from the sessions list, when an administrator runs `keyring:sign-out` for the user, or on the first request refused for an account [the application keeps out](sign-in-flow.md#who-may-sign-in). | `user`, `count` |
 | `SessionEnded` | Keyring signed a session out on its own. | `user`, `reason`: `revoked`, `expired`, `idle`, `other_user`, `reused`, `risk`, or `not_allowed` |
@@ -185,7 +186,7 @@ Event::listen(fn (RateLimited $event) => Metrics::increment('auth.rate_limited',
 
 ## Laravel's Auth Events
 
-Keyring signs users in and out through the guard, so Laravel's `Login`, `Logout`, `Registered`, and `Verified` events fire as usual. `Registered` is dispatched once the response has been sent, unless [`registration.reveal_taken`](sign-in-flow.md#registration) is on. That way, the verification email it sends doesn't show up in how long a new address takes to get an answer. Keyring also dispatches these events alongside its own, so listeners and packages built for them keep working:
+Keyring signs users in and out through the guard, so Laravel's `Login`, `Logout`, `Registered`, and `Verified` events fire as usual. A sign in is all or nothing, so a `Login` listener that runs in the request and throws fails the sign in outright: the user is left signed out, with no session registered and no "remember me" cookies set. `Registered` is dispatched once the response has been sent, unless [`registration.reveal_taken`](sign-in-flow.md#registration) is on. That way, the verification email it sends doesn't show up in how long a new address takes to get an answer. Keyring also dispatches these events alongside its own, so listeners and packages built for them keep working:
 
 | Laravel Event | Dispatched With |
 |---|---|

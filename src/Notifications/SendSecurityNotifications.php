@@ -35,6 +35,7 @@ class SendSecurityNotifications
     {
         return [
             Events\NewDeviceSignedIn::class => 'newDevice',
+            Events\UnrecordedDeviceSignedIn::class => 'unrecordedDevice',
             Events\PasswordChanged::class => 'passwordChanged',
             Events\PasswordReset::class => 'passwordReset',
             Events\AuthenticatorAdded::class => 'authenticatorAdded',
@@ -53,6 +54,15 @@ class SendSecurityNotifications
     public function newDevice(Events\NewDeviceSignedIn $event): void
     {
         $this->send($event->user, 'new_device', ['url' => $event->revokeUrl()]);
+    }
+
+    /**
+     * The same notice, with no "this wasn't me" link: there's no device for
+     * it to sign out.
+     */
+    public function unrecordedDevice(Events\UnrecordedDeviceSignedIn $event): void
+    {
+        $this->send($event->user, 'new_device');
     }
 
     public function passwordChanged(Events\PasswordChanged $event): void

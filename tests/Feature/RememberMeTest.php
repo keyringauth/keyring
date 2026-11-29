@@ -14,16 +14,21 @@ use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Keyring\Contracts\SessionRegistry;
+use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
+use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Events\RememberMeReused;
+use Keyring\Events\UnrecordedDeviceSignedIn;
 use Keyring\Facades\Keyring;
 use Keyring\Models\Device;
 use Keyring\Models\SecurityEvent;
+use Keyring\Notifications\NewDevice;
 use Keyring\Risk\Action;
 use Keyring\Risk\RiskLocks;
 use Keyring\Risk\Signals\SessionFingerprintChanged;
@@ -1311,6 +1316,115 @@ describe('replacing a session\'s record', function () {
         $this->artisan('keyring:prune')->assertSuccessful();
 
         expect($registry->find('old'))->toBeNull();
+    });
+});
+
+describe('a "remember me" cookie brought back by a browser the account has not used', function () {
+    /**
+     * Sign in with the password from a browser that sends no cookies, a
+     * minute after the last, and return its session's registry ID.
+     */
+    function passwordFromNewBrowser(): string
+    {
+        test()->travel(1)->minutes();
+        test()->flushSession();
+        browser(agent: CHROME)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect();
+
+        return session(Sessions::KEY);
+    }
+
+    it('never signs out or forgets another device to make room for one', function (string $driver) {
+        config(['keyring.devices.limit' => 3, 'keyring.sessions.driver' => $driver]);
+
+        $cookies = rememberedSignIn();
+        $remembered = Device::query()->sole();
+        $remembered->forceFill(['trusted_until' => now()->addMonth()])->save();
+        $others = [passwordFromNewBrowser(), passwordFromNewBrowser()];
+        $devices = Device::query()->orderBy('id')->get()->toArray();
+        Event::fake([NewDeviceSignedIn::class, UnrecordedDeviceSignedIn::class]);
+
+        // The account is at its limit. A copy of the cookies, sent again and
+        // again from browsers that keep nothing.
+        $cookies = Arr::except($cookies, 'known_device');
+
+        foreach (range(1, 4) as $copy) {
+            $this->travel(1)->minutes();
+            $response = comeBack($cookies, CHROME)->assertOk();
+            $cookies = [...$cookies, ...keptCookies($response)];
+            $record = app(SessionRegistry::class)->find(session(Sessions::KEY));
+
+            // It carries on, on no device: not the owner's, which its
+            // record named, and the owner is told.
+            expect($record->deviceId)->toBeNull()
+                ->and($response->getCookie('known_device'))->toBeNull();
+
+            Event::assertDispatchedTimes(UnrecordedDeviceSignedIn::class, $copy);
+            Event::assertDispatched(UnrecordedDeviceSignedIn::class, fn (UnrecordedDeviceSignedIn $event) => $event->user->is($this->user)
+                && $event->handle === app(Sessions::class)->handle($record)
+                && $event->device === 'Chrome on macOS');
+        }
+
+        expect(Device::query()->orderBy('id')->get()->toArray())->toBe($devices)
+            ->and(collect($others)->map(fn (string $id) => app(SessionRegistry::class)->find($id)->revokedAt)->all())->toBe([null, null])
+            ->and(sessionEndedReasons())->toBeEmpty()
+            ->and(app(DeviceManager::class)->list(request(), $this->user)->sum('sessions'))->toBe(2);
+
+        Event::assertNotDispatched(NewDeviceSignedIn::class);
+        $resumed = session(Sessions::KEY);
+
+        // A sign in from a new browser still makes room, by forgetting the
+        // device seen longest ago and signing its sessions out.
+        passwordFromNewBrowser();
+
+        expect(Device::query()->whereKey($remembered->id)->exists())->toBeFalse()
+            ->and(Device::query()->count())->toBe(3)
+            ->and(app(SessionRegistry::class)->find($resumed)->revokedAt)->toBeNull()
+            ->and(collect($others)->map(fn (string $id) => app(SessionRegistry::class)->find($id)->revokedAt)->all())->toBe([null, null]);
+    })->with('session registries');
+
+    it('tells the owner of a browser it records no device for, in the log and by email', function () {
+        config(['keyring.devices.limit' => 1]);
+        Notification::fake();
+        sendNotifications(['new_device']);
+
+        $cookies = rememberedSignIn();
+        $device = Device::query()->sole();
+        SecurityEvent::query()->delete();
+
+        comeBack(Arr::except($cookies, 'known_device'), CHROME)->assertOk();
+
+        expect(SecurityEvent::query()->where('type', 'new_device')->sole())
+            ->device_id->toBeNull()
+            ->meta->toBe(['device' => 'Chrome on macOS'])
+            ->and(SecurityEvent::query()->where('type', 'session_resumed')->sole()->device_id)->toBeNull()
+            ->and(Device::query()->sole()->is($device))->toBeTrue();
+
+        Notification::assertSentTo($this->user, NewDevice::class, fn (NewDevice $notice) => $notice->url === null && $notice->device === 'Chrome on macOS');
+    });
+
+    it('still gets a device of its own, and is announced, while there\'s room', function () {
+        config(['keyring.devices.limit' => 2]);
+
+        $cookies = rememberedSignIn();
+        $first = Device::query()->sole();
+        Event::fake([NewDeviceSignedIn::class, UnrecordedDeviceSignedIn::class]);
+
+        $cookies = Arr::except($cookies, 'known_device');
+        $response = comeBack($cookies, CHROME)->assertOk()->assertCookie('known_device');
+
+        $device = Device::query()->whereKeyNot($first->id)->sole();
+
+        expect(app(SessionRegistry::class)->find(session(Sessions::KEY))->deviceId)->toBe($device->id);
+        Event::assertDispatchedTimes(NewDeviceSignedIn::class, 1);
+        Event::assertNotDispatched(UnrecordedDeviceSignedIn::class);
+
+        // Now at the limit, the next browser to bring a copy back gets none.
+        comeBack(Arr::except([...$cookies, ...keptCookies($response)], 'known_device'), CHROME)->assertOk();
+
+        expect(Device::query()->pluck('id')->sort()->values()->all())->toBe(collect([$first->id, $device->id])->sort()->values()->all())
+            ->and(app(SessionRegistry::class)->find(session(Sessions::KEY))->deviceId)->toBeNull();
+        Event::assertDispatchedTimes(NewDeviceSignedIn::class, 1);
+        Event::assertDispatchedTimes(UnrecordedDeviceSignedIn::class, 1);
     });
 });
 

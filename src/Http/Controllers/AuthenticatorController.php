@@ -106,7 +106,7 @@ class AuthenticatorController
 
         $enrollment = $factor->beginEnrollment($this->keyring->user(), $request);
 
-        $this->enrollments->put($enrollment->with(static::PROVED, $proved)->with(static::PASSWORD_CONFIRMED, $passwordConfirmed));
+        $this->enrollments->put($enrollment->with(static::PROVED, $proved)->with(static::PASSWORD_CONFIRMED, $passwordConfirmed), $user);
 
         return $this->status('enrollment-started', ['factor' => $factor->key(), 'enrollment' => $enrollment->props]);
     }
@@ -121,7 +121,8 @@ class AuthenticatorController
     {
         $factor = $this->enrollable($request, $factor);
 
-        $enrollment = $this->enrollments->get($factor->key())
+        // Only one this user began: what it remembers was given by them.
+        $enrollment = $this->enrollments->get($factor->key(), $this->keyring->user())
             ?? throw ValidationException::withMessages([$factor->errorKey() => __('keyring::keyring.enrollment_expired')]);
 
         Input::validate($request, [...$factor->enrollmentRules(), 'sign_out_others' => ['sometimes', 'boolean']]);

@@ -14,6 +14,7 @@ use SpomkyLabs\Pki\X509\CertificationPath\Exception\PathValidationException;
 use SpomkyLabs\Pki\X509\CertificationPath\PathValidation\PathValidationConfig;
 use Symfony\Component\Uid\Uuid;
 use Throwable;
+use UnexpectedValueException;
 use Webauthn\AttestationStatement\AttestationStatement;
 use Webauthn\Exception\CertificateChainException;
 use Webauthn\MetadataService\CertificateChain\CertificateChainValidator;
@@ -81,7 +82,7 @@ class Attestation implements CertificateChainValidator, MetadataStatementReposit
     }
 
     /**
-     * @param  array<string>  $untrustedCertificates  the statement's, PEM encoded, the key's own first
+     * @param  array<string>  $untrustedCertificates  the statement's, each one PEM block and nothing else, the key's own first
      * @param  array<string>  $trustedCertificates  the roots, PEM encoded
      *
      * @throws CertificateChainException when they chain to none of the roots
@@ -93,7 +94,7 @@ class Attestation implements CertificateChainValidator, MetadataStatementReposit
         }
 
         try {
-            $path = array_map($this->certificate(...), array_reverse(array_values($untrustedCertificates)));
+            $path = array_map($this->sent(...), array_reverse(array_values($untrustedCertificates)));
         } catch (Throwable $e) {
             throw CertificateChainException::create($untrustedCertificates, $trustedCertificates, previous: $e);
         }
@@ -191,6 +192,20 @@ class Attestation implements CertificateChainValidator, MetadataStatementReposit
         } catch (Throwable $e) {
             throw new LogicException('Keyring could not read a root certificate to check attestation against. Each one has to be a single PEM encoded certificate.', $e->getCode(), previous: $e);
         }
+    }
+
+    /**
+     * A certificate the key sent. It has to be one PEM block and nothing
+     * else: text with more in it can be read as one certificate here and as
+     * another by OpenSSL, which checks the statement's signature.
+     */
+    protected function sent(string $pem): Certificate
+    {
+        if (preg_match('/\A-----BEGIN CERTIFICATE-----\r?\n(?:[A-Za-z0-9+\/=]+\r?\n)+-----END CERTIFICATE-----(?:\r?\n)?\z/', $pem) !== 1) {
+            throw new UnexpectedValueException('Not a single PEM encoded certificate.');
+        }
+
+        return $this->certificate($pem);
     }
 
     protected function certificate(string $pem): Certificate
