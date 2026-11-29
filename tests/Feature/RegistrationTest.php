@@ -319,7 +319,7 @@ describe('hiding who has an account', function () {
         withFeatures(array_values(array_diff(Features::all(), [Features::resetPasswords()])));
         taylor();
 
-        $this->withServerVariables(['HTTP_HOST' => 'evil.test'])->post('/register', registrationForm());
+        $this->post('http://evil.test/register', registrationForm());
 
         Notification::assertSentOnDemand(AlreadyRegistered::class, fn (AlreadyRegistered $notice) => $notice->loginUrl === 'https://app.example.com/login' && $notice->resetUrl === null);
     });

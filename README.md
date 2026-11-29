@@ -37,7 +37,7 @@ Every way a user can prove who they are is a **factor**. Users may hold as many 
 
 ## Installation
 
-Keyring requires PHP 8.5+ and Laravel 13.31+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
+Keyring requires PHP 8.5+ and Laravel 13.43+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
 
 To get started, install Keyring using the Composer package manager, then run the `keyring:install` Artisan command and your migrations:
 

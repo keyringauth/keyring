@@ -19,8 +19,9 @@ beforeEach(function () {
 it('builds the "this wasn\'t me" link from APP_URL, not the Host header', function () {
     $user = taylor();
 
-    $this->withServerVariables(['HTTP_HOST' => 'evil.test'])
-        ->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    // The test client takes the Host header from the URL.
+    $this->post('http://evil.test/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    expect(request()->getHost())->toBe('evil.test');
 
     $url = null;
     Notification::assertSentTo($user, NewDevice::class, function (NewDevice $notice) use (&$url) {
@@ -41,9 +42,8 @@ it('builds email verification links from APP_URL, not the Host header', function
     revealTakenAddresses();
     $user = User::create(['name' => 'Taylor', 'email' => 'taylor@example.com', 'password' => 'password']);
 
-    $this->actingAs($user)
-        ->withServerVariables(['HTTP_HOST' => 'evil.test'])
-        ->post('/email/verification-notification');
+    $this->actingAs($user)->post('http://evil.test/email/verification-notification');
+    expect(request()->getHost())->toBe('evil.test');
 
     $url = null;
     Notification::assertSentTo($user, VerifyEmail::class, function (VerifyEmail $notification) use ($user, &$url) {

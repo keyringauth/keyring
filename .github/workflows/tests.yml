@@ -73,7 +73,14 @@ jobs:
           coverage: none
       # Without the analyser, which needs a newer Laravel than Keyring does.
       - run: composer remove --dev calebdw/phpstan-laravel --no-update --no-interaction
+      # Composer would otherwise step over a version with a known vulnerability
+      # and resolve something newer than the floors.
+      - run: composer config audit.block-insecure false
       - run: composer update --prefer-lowest --prefer-stable --no-interaction --prefer-dist
+      # Fails when a floor, or a version a conflict lets in, has a known
+      # vulnerability, so the floors are raised when one falls behind. Only
+      # what an app installs with Keyring: the dev tools' floors aren't ours.
+      - run: composer audit --no-dev --abandoned=report
       # Deprecations aren't failures here: the old versions raise them.
       - run: vendor/bin/pest --parallel
         env:
