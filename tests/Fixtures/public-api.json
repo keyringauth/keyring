@@ -86,6 +86,7 @@
             },
             "end_on_lapse": false,
             "middleware": true,
+            "overlapping_requests": true,
             "remember_cookie": null,
             "remember_grace": "10s",
             "continue_as_guest": [],
@@ -129,7 +130,8 @@
                 "device_reported",
                 "email_change_reverted",
                 "clone_suspected",
-                "remember_me_reused"
+                "remember_me_reused",
+                "session_contested"
             ],
             "unlisted": []
         },
@@ -672,6 +674,11 @@
             "action",
             "checkpoint",
             "risk",
+            "user"
+        ],
+        "Keyring\\Events\\SessionContested": [
+            "handle",
+            "session",
             "user"
         ],
         "Keyring\\Events\\SessionEnded": [

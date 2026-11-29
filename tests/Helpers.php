@@ -12,11 +12,13 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\SsoFailure;
 use Keyring\Exceptions\SsoFailed;
 use Keyring\Factors\Totp;
 use Keyring\KeyringManager;
 use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\Sessions;
 use Keyring\Sso\Identity;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\Staff;
@@ -121,6 +123,22 @@ function sendBackSession(array $earlier): void
     test()->flushSession();
     app('auth')->forgetGuards();
     test()->withSession($earlier);
+}
+
+/**
+ * As sendBackSession(), for a copy that names the registry record the
+ * session is on now ($record, from session(Sessions::KEY) as the change that
+ * moved it left it). Each time Keyring gives a signed-in session a new ID it
+ * moves it to a new record too, which signs a plain earlier copy out before
+ * anything else looks at it. This reaches the check behind that.
+ *
+ * @param  array<string, mixed>  $earlier
+ */
+function sendBackSessionOnItsRecord(array $earlier, string $record): void
+{
+    expect(app(SessionRegistry::class)->find($record)?->isActive(now()->getTimestamp()))->toBeTrue('The copy should go back on a record still in use.');
+
+    sendBackSession([...$earlier, Sessions::KEY => $record]);
 }
 
 /**

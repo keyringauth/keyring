@@ -27,6 +27,15 @@ jobs:
           - php: '8.6'
             name: tests (php 8.6)
     name: ${{ matrix.name }}
+    # For the replaced session IDs and sessions kept in Redis. Elsewhere,
+    # those tests are skipped without a server; here they fail.
+    env:
+      KEYRING_REQUIRE_REDIS: 1
+    services:
+      redis:
+        image: valkey/valkey:8
+        ports: ['6379:6379']
+        options: --health-cmd="valkey-cli ping" --health-interval=5s --health-retries=10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +43,7 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: ${{ matrix.php }}
-          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
+          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl, redis
           coverage: pcov
           # Assertions on, so the checks they make run too.
           ini-values: zend.assertions=1

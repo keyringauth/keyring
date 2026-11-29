@@ -43,10 +43,10 @@ Once Keyring handles password changes with `updatePasswords()`, or email changes
 | `GET` | `/user/email` | `keyring.email.show` | `auth` |
 | `DELETE` | `/user/email` | `keyring.email.destroy` | `auth` |
 | `GET` | `/email-changes/{change}/confirm/{token}` | `keyring.email.confirm` | limited by `keyring-pages` |
-| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited |
+| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
 | `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
 | `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
-| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, limited |
+| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
 | `GET` | `/forgot-password` | `password.request` | guest |
 | `POST` | `/forgot-password` | `password.email` | guest, limited |
 | `GET` | `/reset-password/{token}` | `password.reset` | guest |
@@ -118,7 +118,7 @@ The new address must always confirm. The current address must confirm too, unles
 
 The change applies once every required confirmation is in. When it's time to apply it, Keyring checks that the address is still the one the change was requested from, and that nobody else has taken the new address in the meantime. If either has changed, the pending change is cancelled. Applying the change also sets `email_verified_at`, when the model has that attribute loaded, and stops trusting the user's devices.
 
-Applying the change also signs out the account's other sessions and changes the "remember me" token, in the same way as `Sessions::signOutEverywhere` does. Set `email_changes.sign_out_others` to `false` to keep them. Devices stop being trusted either way. The browser that confirmed keeps its session, under a new ID, only if it was signed in as this account. With `email_changed` and `email_change_reverted` turned on (see [Security Emails](security-log-and-emails.md#email-types)), both addresses are told when the change applies and when an applied change is reverted.
+Applying the change also signs out the account's other sessions and changes the "remember me" token, in the same way as `Sessions::signOutEverywhere` does. Set `email_changes.sign_out_others` to `false` to keep them. Devices stop being trusted either way. The browser that confirmed keeps its session, under a new ID and [registry record](devices-and-sessions.md#the-session-registry), only if it was signed in as this account. With `email_changed` and `email_change_reverted` turned on (see [Security Emails](security-log-and-emails.md#email-types)), both addresses are told when the change applies and when an applied change is reverted.
 
 ### The Emailed Links
 
@@ -223,9 +223,9 @@ Keyring runs your action as one of its own flows, so the action may change the p
 
 The action runs while holding the user's row. The save only goes ahead if the session is still signed in and the stored password is still the one `current_password` was checked against. A change that a reset, or a change from another session, overtook is refused, and the reset's password stays in place.
 
-Your action's validation and hashing run in that transaction, while the row is held. So anything else it does, such as dispatching an event or queueing an email, happens before the save commits. On PostgreSQL, a query error that the action catches still leaves the save undone. A sign in that rehashes the same password at that exact moment makes the change fail as a wrong current password, and sending it again works. If your own code calls `PasswordChanges::change()`, don't call it inside a transaction of your own. The lock would then be held through whatever comes after the save, which takes other rows.
+Your action's validation and hashing run in that transaction, while the row is held. So anything else it does, such as dispatching an event or queueing an email, happens before the save commits. On PostgreSQL, a query error that the action catches still leaves the save undone. A sign in that rehashes the same password at that exact moment makes the change fail as a wrong current password, and sending it again works. If your own code calls `PasswordChanges::change()`, don't call it inside a transaction of your own. The lock would then be held through whatever comes after the save, which takes other rows. Pass it `then:` for what should happen once the password has changed, even when something after the save fails (something set to run after the commit included), such as `fn () => app(Sessions::class)->rotate($request)`, which Keyring's own route passes. It runs after the other sessions are signed out, and not when the save was rolled back or the same password was saved again.
 
-Afterwards, Keyring regenerates the session ID, which destroys the old one. It cancels any pending email change, ends any reset links still outstanding, and stops trusting the user's devices, including this one. It also starts the account's sign-in limits over, as a reset does, so a password that too many wrong guesses had got refused works again. With `sign_out_others` on, it also revokes every other session and changes the "remember me" token. The response is the `password-updated` [status response](sign-in-flow.md#status-responses).
+Afterwards, Keyring regenerates the session ID, which destroys the old one, and moves the session to a new [registry record](devices-and-sessions.md#the-session-registry), revoking the old one, so a copy of the session from before is signed out. It cancels any pending email change, ends any reset links still outstanding, and stops trusting the user's devices, including this one. It also starts the account's sign-in limits over, as a reset does, so a password that too many wrong guesses had got refused works again. With `sign_out_others` on, it also revokes every other session and changes the "remember me" token. When something fails once the new password is saved, such as something set to run after the commit, the pending email change, the reset links, a hold and the trusted devices still go, and the other sessions are still signed out, before the failure is thrown. Each is tried even when one before it fails, and those failures are reported. A save of the same password again leaves them all as they were. The response is the `password-updated` [status response](sign-in-flow.md#status-responses).
 
 ## Requiring a Password Change
 

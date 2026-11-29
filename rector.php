@@ -60,8 +60,9 @@ return RectorConfig::configure()
         ApplyDefaultInsteadOfNullCoalesceRector::class,
         // A plain if reads better than throw_unless(preg_match(...)).
         ThrowIfRector::class,
-        // The provider it registers is the app's, which only exists once published.
-        StringClassNameToClassConstantRector::class => [__DIR__.'/src/Console/InstallCommand.php'],
+        // The provider it registers is the app's, which only exists once
+        // published, and Sanctum is only a dev dependency.
+        StringClassNameToClassConstantRector::class => [__DIR__.'/src/Console/InstallCommand.php', __DIR__.'/src/Testing/KeyringConformance.php'],
         // Pest datasets treat closures and first-class callables differently.
         ArrowFunctionDelegatingCallToFirstClassCallableRector::class => [__DIR__.'/tests'],
     ]);

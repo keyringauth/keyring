@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
@@ -885,9 +886,32 @@ describe('applying a change', function () {
 
         expect($this->user->fresh()->email)->toBe('new@example.com')
             ->and(app(SessionRegistry::class)->find($other)->revokedAt)->not->toBeNull()
-            ->and(app(SessionRegistry::class)->find($current)->revokedAt)->toBeNull();
+            ->and(app(Sessions::class)->latest(app(SessionRegistry::class)->find($current))->id)->toBe(session(Sessions::KEY))
+            ->and(app(SessionRegistry::class)->find(session(Sessions::KEY))->revokedAt)->toBeNull();
 
         $this->assertAuthenticatedAs($this->user->fresh());
+    });
+
+    it('still moves the confirming browser to a new record when signing out the others fails part way', function () {
+        app()->singleton(Sessions::class, FailingSignOutSessions::class);
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+        $this->postJson(route('keyring.email.store'), ['email' => 'new@example.com'])->assertOk();
+        $change = PendingChange::sole();
+        $tokens = tokensFor('new@example.com', 'taylor@example.com');
+        $current = app(Sessions::class)->current(request())->id;
+        $other = otherSession($this->user);
+
+        $this->post(route('keyring.email.confirm.store', $change->id), ['token' => $tokens['current']]);
+        $this->post(route('keyring.email.confirm.store', $change->id), ['token' => $tokens['confirm']])->assertServerError();
+
+        $moved = app(Sessions::class)->latest(app(SessionRegistry::class)->find($current));
+
+        expect($this->user->fresh()->email)->toBe('new@example.com')
+            ->and(app(SessionRegistry::class)->find($other)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($current)->revokedAt)->not->toBeNull()
+            ->and($moved->id)->not->toBe($current)
+            ->and($moved->id)->toBe(session(Sessions::KEY))
+            ->and($moved->revokedAt)->toBeNull();
     });
 
     it('gives the confirming browser a new session id', function () {
@@ -1073,5 +1097,19 @@ class OwnEmailChanged extends Illuminate\Notifications\Notification
     public function via(object $notifiable): array
     {
         return ['mail'];
+    }
+}
+
+/**
+ * Signs the others out, and then fails, as a registry that fails part way
+ * does once the sessions it reached have ended.
+ */
+class FailingSignOutSessions extends Sessions
+{
+    public function signOutEverywhere(Authenticatable $user, #[SensitiveParameter] ?string $except = null): int
+    {
+        parent::signOutEverywhere($user, $except);
+
+        throw new RuntimeException('The registry failed part way.');
     }
 }

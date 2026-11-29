@@ -30,6 +30,7 @@ use Keyring\Models\Authenticator;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Input;
 use Keyring\Support\Throttle;
+use Throwable;
 
 /**
  * Adding, renaming, choosing the default and removing authenticators. One
@@ -142,16 +143,22 @@ class AuthenticatorController
                 ignoreFreeze: $enrollment->state(static::PROVED) === true,
                 passwordConfirmed: $enrollment->state(static::PASSWORD_CONFIRMED) === true,
             ));
+        } catch (Throwable $e) {
+            // Saved, and then something failed, an AuthenticatorAdded
+            // listener say: the other sessions still go, if asked, and the
+            // session still gets its new ID. The failure is the one thrown.
+            // Asked of the database: a model keeps saying it exists after
+            // the transaction that inserted it was rolled back.
+            if ($this->stored($authenticator)) {
+                rescue(fn () => $this->added($request, $factor, $authenticator));
+            }
+
+            throw $e;
         } finally {
             $this->enrollments->forget($factor->key());
         }
-        $this->signOutOthers($request);
 
-        // New recovery codes prove nothing: confirming only says they were
-        // saved. Anything else was just proved to work.
-        if ($factor->key() !== RecoveryCodes::KEY) {
-            $this->signIn->enrolled($request, $authenticator);
-        }
+        $this->added($request, $factor, $authenticator);
 
         // Where they were going when sent here, as data rather than a
         // redirect: a page with new recovery codes on it has to stay up
@@ -203,7 +210,22 @@ class AuthenticatorController
         // past the freeze.
         $proved = $this->skips->proves($this->keyring->user(), $request, 'remove', $authenticator);
 
-        $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), ignoreFreeze: $proved));
+        // Owned before, and gone after a failure: removed, and then
+        // something failed, an AuthenticatorRemoved listener say. The other
+        // sessions still go, if asked. The failure is the one thrown.
+        $owned = fn () => $request->boolean('sign_out_others') && $this->keyring->authenticatorModel()::query()->ownedBy($this->keyring->user())->whereKey($authenticator)->exists();
+        $before = $owned();
+
+        try {
+            $this->skippable($request, fn () => $this->changes->remove($this->keyring->user(), $authenticator, Input::get($request, 'password'), ignoreFreeze: $proved));
+        } catch (Throwable $e) {
+            if ($before && ! $owned()) {
+                rescue(fn () => $this->signOutOthers($request));
+            }
+
+            throw $e;
+        }
+
         $this->signOutOthers($request);
 
         return $this->status('authenticator-removed');
@@ -247,6 +269,29 @@ class AuthenticatorController
     }
 
     /**
+     * What follows a sign-in method being saved: the other sessions signed
+     * out, if asked, and the new method counted as verified in this
+     * session. New recovery codes prove nothing: confirming only says they
+     * were saved. Anything else was just proved to work. Either way the
+     * session gets one new ID: enrolled() gives it one, so the sign-out
+     * leaves that to it, and runs it whatever becomes of the sign-out.
+     */
+    protected function added(Request $request, Enrollable $factor, Authenticator $authenticator): void
+    {
+        if ($factor->key() === RecoveryCodes::KEY) {
+            $this->signOutOthers($request);
+
+            return;
+        }
+
+        $enrolled = fn () => $this->signIn->enrolled($request, $authenticator);
+
+        $request->boolean('sign_out_others')
+            ? $this->sessions->signOutOthersThen($request, $this->keyring->user(), $enrolled)
+            : $enrolled();
+    }
+
+    /**
      * Someone else being signed in is often why a user changes how they
      * sign in, so the change can take the other sessions out with it
      * ("sign_out_others"), keeping this one. Unlike a password change it has
@@ -258,6 +303,14 @@ class AuthenticatorController
         if ($request->boolean('sign_out_others')) {
             $this->sessions->signOutOthers($request, $this->keyring->user());
         }
+    }
+
+    /**
+     * Whether the authenticator is saved, as the database has it.
+     */
+    protected function stored(Authenticator $authenticator): bool
+    {
+        return $authenticator->getKey() !== null && $this->keyring->authenticatorModel()::query()->whereKey($authenticator->getKey())->exists();
     }
 
     /**

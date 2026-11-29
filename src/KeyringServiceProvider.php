@@ -14,17 +14,21 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Auth\CanResetPassword;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Http\Request;
+use Illuminate\Session\Middleware\StartSession;
+use Illuminate\Session\SessionManager;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Keyring\Activity\DispatchLaravelEvents;
 use Keyring\Activity\RecordSecurityEvents;
+use Keyring\Concerns\SkipsReplacedSessions;
 use Keyring\Contracts\LocatesIps;
 use Keyring\Contracts\Responses;
 use Keyring\Contracts\SessionRegistry;
@@ -37,6 +41,7 @@ use Keyring\Http\Middleware\RequireAssurance;
 use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequirePasswordChange;
+use Keyring\Http\Middleware\StartSession as KeyringStartSession;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
 use Keyring\Login\VerificationLink;
@@ -50,6 +55,8 @@ use Keyring\Support\PasswordRules;
 use Keyring\Support\TooManyAttempts;
 use Keyring\Support\Url;
 use Keyring\WebAuthn\ConfiguredRoots;
+use ReflectionClass;
+use ReflectionMethod;
 
 class KeyringServiceProvider extends ServiceProvider
 {
@@ -64,6 +71,14 @@ class KeyringServiceProvider extends ServiceProvider
         Contracts\UpdatesUserPasswords::class => 'updateUserPasswordsUsing',
         Contracts\ValidatesEmailChanges::class => 'validateEmailChangesUsing',
     ];
+
+    /**
+     * For each session middleware class looked at, whether it runs
+     * SkipsReplacedSessions.
+     *
+     * @var array<class-string, bool>
+     */
+    protected array $runsTrait = [];
 
     /**
      * Keyring's own answer for each response contract, until the app swaps
@@ -102,6 +117,8 @@ class KeyringServiceProvider extends ServiceProvider
         foreach (self::ACTIONS as $contract => $method) {
             $this->app->bindIf($contract, fn () => throw MissingAction::for($contract, $method));
         }
+
+        $this->registerSessionMiddleware();
     }
 
     public function boot(): void
@@ -156,6 +173,74 @@ class KeyringServiceProvider extends ServiceProvider
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', RequirePasswordChange::class);
+        }
+    }
+
+    /**
+     * Keyring's StartSession in place of Laravel's, wherever it's resolved:
+     * the "web" group, Sanctum's stateful API, and any package that lists
+     * Laravel's class. So no route's session is saved by a request sent
+     * before another replaced it. An app's own subclass of Laravel's is
+     * left as it is, with a warning unless it runs SkipsReplacedSessions,
+     * as is Laravel's own with "overlapping_requests" off. An instance the
+     * app puts in the container itself skips both, and is only warned
+     * about once Keyring replaces a session it started (ReplacedSessions).
+     */
+    protected function registerSessionMiddleware(): void
+    {
+        $this->app->extend(StartSession::class, fn (StartSession $middleware, Application $app) => $middleware::class === StartSession::class && config('keyring.sessions.overlapping_requests')
+            ? new KeyringStartSession($app->make(SessionManager::class), fn () => $app->make(CacheFactory::class))
+            : $middleware);
+
+        $this->app->afterResolving(StartSession::class, function (StartSession $middleware) {
+            if (config('keyring.sessions.overlapping_requests') && ! $this->skipsReplacedSessions($middleware)) {
+                $this->warnOfOwnSessionMiddleware($middleware);
+            }
+        });
+    }
+
+    /**
+     * Whether the middleware runs Keyring's SkipsReplacedSessions, once for
+     * each class. It has to use the trait, and no class that uses the trait
+     * may declare one of the methods the trait adds or relies on itself: a
+     * class's own method wins over its trait's, and hides it. One declared
+     * in a class below, which can call it as its parent, or in a class
+     * above, which the trait's wins over or, for handleStatefulRequest(),
+     * which the trait calls through, is fine. Whether an override calls its
+     * parent isn't looked at.
+     */
+    protected function skipsReplacedSessions(StartSession $middleware): bool
+    {
+        return $this->runsTrait[$middleware::class] ??= (function () use ($middleware) {
+            if (! in_array(SkipsReplacedSessions::class, class_uses_recursive($middleware), true)) {
+                return false;
+            }
+
+            $trait = new ReflectionClass(SkipsReplacedSessions::class)->getFileName();
+
+            foreach (['handle', 'startSession', 'handleStatefulRequest', 'saveSession', 'shouldSave', 'removeCookies'] as $name) {
+                $method = new ReflectionMethod($middleware, $name);
+
+                if ($method->getFileName() !== $trait && in_array(SkipsReplacedSessions::class, class_uses($method->getDeclaringClass()->getName()), true)) {
+                    return false;
+                }
+            }
+
+            return true;
+        })();
+    }
+
+    /**
+     * Say in the log that the app starts its sessions with a StartSession
+     * of its own: once a day where the default cache store is shared by
+     * every process, and otherwise once in each process.
+     */
+    protected function warnOfOwnSessionMiddleware(StartSession $middleware): void
+    {
+        $class = $middleware::class;
+
+        if (rescue(fn () => cache()->add('keyring:own-start-session:'.sha1($class), true, 86400), true, report: false)) {
+            rescue(fn () => logger()->warning("The app starts sessions with its own {$class}, so Keyring can't stop a request sent before a sign in, step-up or sign-out from undoing it. Extend Keyring\\Http\\Middleware\\StartSession instead, or use Keyring\\Concerns\\SkipsReplacedSessions in it. See \"Requests That Overlap a Sign In\" in Keyring's docs."), report: false);
         }
     }
 
@@ -229,8 +314,9 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * The limit on Keyring's form routes (registration, resets, enrollment),
-     * on the pages emailed links open, and on usernameless login options.
-     * Define your own "keyring", "keyring-pages" or "keyring-login-options"
+     * on a password change and signing out everywhere else, on the pages emailed links open, and
+     * on usernameless login options. Define your own "keyring",
+     * "keyring-session-changes", "keyring-pages" or "keyring-login-options"
      * limiter to change them. Each answers a refused
      * request with TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
@@ -244,6 +330,42 @@ class KeyringServiceProvider extends ServiceProvider
             $limiter->for('keyring', fn (Request $request) => Limit::perMinute(6)
                 ->by($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip())
                 ->response(new TooManyAttempts('keyring')));
+
+            // The changes a signed-in session makes to the account: a password
+            // change, and signing out everywhere else (which leaves a revoked
+            // record behind for each session it ends). They're what the owner
+            // reaches for when someone else is signed in, so they don't draw
+            // on the six a minute another session of the user's can spend on
+            // the cheap routes: each session gets its own six, kept across the
+            // new records it moves to. A thief could get more by signing in
+            // again and again, though, and a password change takes guesses at
+            // the current password. So the user also has a ceiling for all
+            // their sessions together, thirty a minute: five sessions' worth,
+            // more than an owner makes by hand, and low enough to keep
+            // guessing slow.
+            //
+            // The limiter runs before the session middleware, so a request
+            // on a record that has ended, such as an old copy of a cookie
+            // session sent again until the cookie runs out, is counted before
+            // it's signed out. It draws on a count of its own, so it can't
+            // spend the owner's six, or the thirty. It never gets as far as a
+            // change: the session middleware signs it out. Where an app left
+            // that middleware off these routes, its count still holds it to
+            // six a minute, for every ended record of the user's together.
+            $limiter->for('keyring-session-changes', function (Request $request) {
+                $session = $request->hasSession() ? $this->app->make(Sessions::class)->current($request) : null;
+                $user = (string) ($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip());
+                $response = new TooManyAttempts('keyring-session-changes');
+
+                if ($request->hasSession() && is_string($request->session()->get(Sessions::KEY)) && ! $session?->isActive(now()->getTimestamp())) {
+                    return Limit::perMinute(6)->by($user.'|ended')->response($response);
+                }
+
+                return [
+                    Limit::perMinute(6)->by($user.'|'.($session?->origin() ?? 'none'))->response($response),
+                    Limit::perMinute(30)->by($user)->response($response),
+                ];
+            });
 
             // The pages emailed links open. They only show a button, and one
             // person can open several at once (both ends of an email change),

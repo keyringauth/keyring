@@ -6,7 +6,7 @@ use Illuminate\Auth\GenericUser;
 use Illuminate\Cache\Events\CacheMissed;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
@@ -17,7 +17,6 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password as Broker;
 use Illuminate\Support\Facades\Route;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Changes\EmailChanges;
@@ -25,10 +24,13 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Contracts\Signal;
 use Keyring\Devices\DeviceManager;
 use Keyring\Enums\Assurance;
+use Keyring\Events\AuthenticatorAdded;
+use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\DeviceRevoked;
 use Keyring\Events\LoggedOut;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Events\SessionsRevoked;
+use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
@@ -50,6 +52,7 @@ use Keyring\Risk\Finding;
 use Keyring\Risk\RiskLocks;
 use Keyring\Sessions\DatabaseSessionRegistry;
 use Keyring\Sessions\RegisteredSession;
+use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Keyring\Tests\Fixtures\AdminUser;
 use Keyring\Tests\Fixtures\SingleSignOn;
@@ -480,8 +483,10 @@ it('signs out everywhere else', function (string $driver) {
 
     $this->deleteJson(route('keyring.devices.destroy-others'))->assertOk();
 
+    // This session carries on, moved to a new record along with its new ID.
     expect($registry->find($other->id)->revokedAt)->not->toBeNull()
-        ->and($registry->find($current)->revokedAt)->toBeNull();
+        ->and($registry->find($current)->replacedBy)->toBe(session(Sessions::KEY))
+        ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull();
 
     $this->get('/home')->assertOk();
 })->with('registries');
@@ -1242,9 +1247,12 @@ describe('ending other sessions along with a change to how the user signs in', f
         $this->expectOnlyThisSessionLeft = function () {
             $registry = app(SessionRegistry::class);
 
+            // This session carries on, moved to a new record along with
+            // its new ID, under the same handle.
             expect($registry->find('elsewhere')->revokedAt)->not->toBeNull()
-                ->and($registry->forUser($this->user)->map->id->all())->toBe([$this->here])
-                ->and(session(Sessions::KEY))->toBe($this->here);
+                ->and($registry->forUser($this->user)->map->id->all())->toBe([session(Sessions::KEY)])
+                ->and(app(Sessions::class)->latest($registry->find($this->here))->id)->toBe(session(Sessions::KEY))
+                ->and(app(Sessions::class)->handle($registry->find(session(Sessions::KEY))))->toBe(app(Sessions::class)->handle($registry->find($this->here)));
 
             Event::assertDispatched(SessionsRevoked::class, fn (SessionsRevoked $event) => $event->count === 1 && $event->user->is($this->user));
             $this->get('/home')->assertOk();
@@ -1261,9 +1269,12 @@ describe('ending other sessions along with a change to how the user signs in', f
             ->assertOk()
             ->assertJsonPath('status', 'authenticator-added');
 
-        // This session carries on under a new ID, as after "sign out everywhere else".
+        // This session carries on under a new ID, as after "sign out
+        // everywhere else", moved to a new record once, not once for the
+        // sign-out and again for the new method's proof.
         expect(session()->getId())->not->toBe($id)
-            ->and($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+            ->and($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1)
+            ->and(app(SessionRegistry::class)->find($this->here)->replacedBy)->toBe(session(Sessions::KEY));
         ($this->expectOnlyThisSessionLeft)();
     })->with('registries');
 
@@ -1279,6 +1290,29 @@ describe('ending other sessions along with a change to how the user signs in', f
         expect($backup->fresh())->toBeNull();
         ($this->expectOnlyThisSessionLeft)();
     })->with('registries');
+
+    it('still ends them, and moves this session on, when a listener fails once the authenticator is added', function () {
+        ($this->signInTwice)();
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($secret), 'sign_out_others' => true])->assertServerError();
+
+        expect($this->user->authenticators()->where('factor', 'totp')->count())->toBe(1);
+        ($this->expectOnlyThisSessionLeft)();
+    });
+
+    it('still ends them when a listener fails once the authenticator is removed', function () {
+        ($this->signInTwice)();
+        Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        $backup = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+        Event::listen(fn (AuthenticatorRemoved $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->deleteJson(route('keyring.authenticators.destroy', $backup->id), ['sign_out_others' => true])->assertServerError();
+
+        expect($backup->fresh())->toBeNull();
+        ($this->expectOnlyThisSessionLeft)();
+    });
 
     it('ends them when new recovery codes ask it to', function () {
         ($this->signInTwice)();
@@ -1337,6 +1371,160 @@ describe('ending other sessions along with a change to how the user signs in', f
     });
 });
 
+/*
+ * A SessionsRevoked listener that throws, synchronously, once a new
+ * sign-in method has signed out the other sessions, or a save that's rolled
+ * back after its insert, leaves the session where it should be.
+ */
+describe('a failure around the sign-out that comes with a new sign-in method', function () {
+    beforeEach(function () {
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)->get('/home')->assertOk();
+        $this->here = session(Sessions::KEY);
+
+        $now = now()->getTimestamp();
+        app(SessionRegistry::class)->save(new RegisteredSession('elsewhere', (string) $this->user->id, RegisteredSession::typeOf($this->user), 'web', null, Assurance::AAL1, null, null, $now, $now, $now + 3600));
+
+        $this->secret = $this->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])->assertOk()->json('enrollment.secret');
+        $this->id = session()->getId();
+
+        /** The other session ended, and this one moved to a new record with the new method counted as proved. */
+        $this->expectRotated = function () {
+            $registry = app(SessionRegistry::class);
+            $totp = $this->user->authenticators()->where('factor', 'totp')->sole();
+
+            expect(session()->getId())->not->toBe($this->id)
+                ->and($registry->find('elsewhere')->revokedAt)->not->toBeNull()
+                ->and($registry->find($this->here)->replacedBy)->toBe(session(Sessions::KEY))
+                ->and($registry->forUser($this->user)->map->id->all())->toBe([session(Sessions::KEY)])
+                ->and(session(SessionAssurance::KEY))->toHaveKey($totp->id);
+            $this->get('/home')->assertOk();
+        };
+    });
+
+    it('still gives the session its new record when a SessionsRevoked listener throws', function () {
+        Event::listen(fn (SessionsRevoked $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        ($this->expectRotated)();
+    });
+
+    it('still gives the session its new record when a SessionsRevoked listener throws after an AuthenticatorAdded one did', function () {
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+        Event::listen(fn (SessionsRevoked $event) => throw new RuntimeException('Nor could this.'));
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        ($this->expectRotated)();
+    });
+
+    it('signs nobody out and keeps the session as it was when the save is rolled back', function () {
+        // Thrown inside add()'s transaction, after the insert: the model
+        // still says it exists, but nothing was saved.
+        Authenticator::saved(fn (Authenticator $authenticator) => $authenticator->factor === 'totp' ? throw new RuntimeException('The save failed.') : null);
+
+        $this->postJson(route('keyring.authenticators.confirm', 'totp'), ['code' => totpCode($this->secret), 'sign_out_others' => true])->assertServerError();
+
+        expect($this->user->authenticators()->where('factor', 'totp')->exists())->toBeFalse()
+            ->and(session(Sessions::KEY))->toBe($this->here)
+            ->and(app(SessionRegistry::class)->find($this->here)->replacedBy)->toBeNull()
+            ->and(app(SessionRegistry::class)->find('elsewhere')->revokedAt)->toBeNull();
+    });
+});
+
+it('limits signing out everywhere else with its own limiter, as each leaves a revoked record behind', function (string $route) {
+    Event::fake([SessionsRevoked::class]);
+    login();
+
+    // The six a minute the form routes share are spent, as another session
+    // of the user's could spend them, and this doesn't draw on those.
+    foreach (range(1, 6) as $ignored) {
+        $this->postJson(route('verification.send'));
+    }
+
+    $this->postJson(route('verification.send'))->assertTooManyRequests();
+
+    // Each moves this session to a new record, and the count goes with it.
+    foreach (range(1, 6) as $ignored) {
+        $this->deleteJson(route($route))->assertOk();
+    }
+
+    $this->deleteJson(route($route))->assertTooManyRequests();
+    Event::assertDispatchedTimes(SessionsRevoked::class, 6);
+    expect(SecurityEvent::query()->where('type', 'rate_limited')->pluck('meta')->map(fn (array $meta) => [$meta['limiter'], $meta['route']])->all())
+        ->toBe([['keyring', 'verification.send'], ['keyring-session-changes', $route]]);
+})->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
+
+it('counts signing out everywhere else for each session, so a copy signed in elsewhere can\'t use up the owner\'s', function (string $route) {
+    login();
+
+    // Someone else signed in as the user spends their session's six.
+    foreach (range(1, 6) as $ignored) {
+        $this->deleteJson(route($route))->assertOk();
+    }
+
+    $this->deleteJson(route($route))->assertTooManyRequests();
+
+    // The owner, signed in on a session of their own.
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    $this->deleteJson(route($route))->assertOk();
+})->with(['keyring.sessions.destroy-others', 'keyring.devices.destroy-others']);
+
+function guessAtThePassword(): TestResponse
+{
+    return test()->putJson(route('user-password.update'), [
+        'current_password' => 'wrong',
+        'password' => 'a much longer passphrase',
+        'password_confirmation' => 'a much longer passphrase',
+    ]);
+}
+
+it('counts password changes for each session, so a copy signed in elsewhere can\'t use up the owner\'s', function () {
+    login();
+
+    // The six a minute the form routes share are spent, as another session
+    // of the user's could spend them, and this doesn't draw on those.
+    foreach (range(1, 6) as $ignored) {
+        $this->postJson(route('verification.send'));
+    }
+
+    foreach (range(1, 6) as $ignored) {
+        guessAtThePassword()->assertJsonValidationErrors('current_password');
+    }
+
+    guessAtThePassword()->assertTooManyRequests();
+
+    // The owner, signed in on a session of their own.
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    guessAtThePassword()->assertJsonValidationErrors('current_password');
+});
+
+it('holds a user\'s sessions to thirty password changes a minute together, so signing in again gets no more guesses', function () {
+    // Five sessions use their six, and a sixth gets as far as the ceiling.
+    foreach (range(1, 5) as $ignored) {
+        $this->flushSession();
+        Auth::forgetGuards();
+        login();
+
+        foreach (range(1, 6) as $ignored) {
+            guessAtThePassword()->assertJsonValidationErrors('current_password');
+        }
+    }
+
+    $this->flushSession();
+    Auth::forgetGuards();
+    login();
+
+    // Fresh session, so its own six aren't spent, but the user's thirty are.
+    guessAtThePassword()->assertTooManyRequests();
+});
+
 describe('signing out other sessions without the devices feature', function () {
     beforeEach(function () {
         withFeatures(array_values(array_diff(Features::all(), [Features::devices()])));
@@ -1360,7 +1548,8 @@ describe('signing out other sessions without the devices feature', function () {
         $this->deleteJson(route('keyring.sessions.destroy-others'))->assertOk()->assertJsonPath('status', 'sessions-revoked');
 
         expect($registry->find('elsewhere')->revokedAt)->not->toBeNull()
-            ->and($registry->find($here)->revokedAt)->toBeNull()
+            ->and($registry->find($here)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull()
             ->and($this->user->fresh()->remember_token)->not->toBe('remembered')
             ->and(session()->getId())->not->toBe($id);
 
@@ -1845,18 +2034,52 @@ describe('the record a session started on', function () {
     });
 
     // An app that updated Keyring and hasn't run the migration that adds the
-    // column yet: sessions start, but none can move to another record.
+    // column yet (sessions_without_origin, a test migration): sessions
+    // start, but none can move to another record, and the failure says why.
     it('is only written by the database driver when there is one, so signing in works before the migration', function () {
-        Schema::table('keyring_sessions', fn (Blueprint $table) => $table->dropColumn('origin'));
+        config(['keyring.sessions.table' => 'sessions_without_origin']);
 
         login()->assertRedirect('/dashboard');
-        $session = app(SessionRegistry::class)->find(session(Sessions::KEY));
+        $registry = app(SessionRegistry::class);
+        $session = $registry->find(session(Sessions::KEY));
 
-        // A QueryException in an app. On MySQL the test's own transaction
-        // ended when the column was dropped, so rolling back the failed move
-        // throws the PDOException it extends.
         expect($session->origin)->toBeNull()
-            ->and(fn () => app(SessionRegistry::class)->replace($session->id, $session->with(['id' => 'moved', 'origin' => $session->id])))->toThrow(PDOException::class);
+            ->and(fn () => $registry->replace($session->id, $session->with(['id' => 'moved', 'origin' => $session->id])))
+            ->toThrow(MissingMigration::class, 'The [sessions_without_origin] table has no origin column')
+            ->and($registry->find($session->id)->replacedBy)->toBeNull()
+            ->and($registry->find('moved'))->toBeNull();
+
+        expect(fn () => $registry->save($session->with(['id' => 'moved', 'origin' => $session->id])))
+            ->toThrow(fn (MissingMigration $e) => expect($e->getMessage())->toContain('php artisan keyring:install, then php artisan migrate')
+                ->and($e->getPrevious())->toBeInstanceOf(QueryException::class));
+    });
+
+    it('is not blamed for a failed save that has nothing to do with it', function () {
+        $registry = new DatabaseSessionRegistry(DB::connection(), 'no_such_sessions');
+
+        expect(fn () => $registry->save($this->record))->toThrow(QueryException::class);
+    });
+
+    // Every rotation moves the session to a new record, on every session
+    // driver, so without the column each fails, and the record the session
+    // was on is revoked: a password change is saved, and signs out every
+    // session, this one included.
+    it('is needed by every rotation, so a password change without it signs out every session', function () {
+        config(['keyring.sessions.table' => 'sessions_without_origin']);
+        login()->assertRedirect('/dashboard');
+        $registered = session(Sessions::KEY);
+        $now = now()->getTimestamp();
+        app(SessionRegistry::class)->save(new RegisteredSession('another-device', (string) $this->user->id, RegisteredSession::typeOf($this->user), 'web', null, Assurance::AAL1, null, CHROME, $now, $now, $now + 3600));
+
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->withHeader('User-Agent', FIREFOX)->putJson('/user/password', ['current_password' => 'password', 'password' => 'a-brand-new-long-password-1', 'password_confirmation' => 'a-brand-new-long-password-1']))
+            ->toThrow(MissingMigration::class);
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find('another-device')->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($registered)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($registered)->replacedBy)->toBeNull();
     });
 });
 

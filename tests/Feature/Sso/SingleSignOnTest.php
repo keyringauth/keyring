@@ -49,6 +49,7 @@ use Keyring\Notifications\SecondFactorFailed;
 use Keyring\Risk\RiskLocks;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
+use Keyring\Sessions\Sessions;
 use Keyring\Sso\AuthorizationRequest;
 use Keyring\Sso\Identity;
 use Keyring\Sso\PendingAuthorizations;
@@ -964,6 +965,35 @@ describe('linking from a session', function () {
             ->and(session()->has('keyring.enrollment.sso'))->toBeFalse();
         Event::assertDispatched(EnrollmentRefused::class, fn (EnrollmentRefused $event) => $event->reason === 'password');
         Event::assertNotDispatched(AuthenticatorAdded::class);
+    });
+
+    it('still counts the link as proved, on a new session record, when a listener fails once it\'s saved', function () {
+        Event::listen(fn (AuthenticatorAdded $event) => throw new RuntimeException('The mail could not be sent.'));
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        // The session ID changes on every request here, so the registry
+        // says whether the session rotated: its record moved on.
+        $link = $this->user->keyring->refresh()->of('sso')->sole();
+        expect(session(Sessions::KEY))->toBeString()->not->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBe(session(Sessions::KEY))
+            ->and(session(SessionAssurance::KEY))->toHaveKey($link->id);
+    });
+
+    it('leaves the session as it was when the link\'s save is rolled back', function () {
+        // Thrown inside add()'s transaction, after the insert: the model
+        // still says it exists, but nothing was saved.
+        Authenticator::saved(fn (Authenticator $authenticator) => $authenticator->factor === 'sso' ? throw new RuntimeException('The save failed.') : null);
+        $callback = $this->idp->approve(beginLink());
+        $record = session(Sessions::KEY);
+
+        $this->get($callback)->assertServerError();
+
+        expect($this->user->keyring->refresh()->of('sso'))->toBeEmpty()
+            ->and(session(Sessions::KEY))->toBe($record)
+            ->and(app(SessionRegistry::class)->find($record)->replacedBy)->toBeNull();
     });
 
     it('freezes the account, so the owner\'s established methods stay until the link goes', function () {

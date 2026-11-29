@@ -11,6 +11,7 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Models\Authenticator;
+use Keyring\Sessions\Sessions;
 use Keyring\Testing\VirtualAuthenticator;
 use Keyring\WebAuthn\SpentChallenges;
 
@@ -148,8 +149,14 @@ describe('a browser that sends back an earlier copy of its session', function ()
 
         $this->post(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])->assertSessionHasNoErrors();
         $this->get('/billing')->assertOk();
+        $record = session(Sessions::KEY);
 
+        // The step-up moved the session to a new record, which signs the copy out.
         sendBackSession($unanswered);
+
+        $this->actingAs($this->user)->postJson(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])->assertUnauthorized();
+
+        sendBackSessionOnItsRecord($unanswered, $record);
 
         $this->actingAs($this->user)->post(route('keyring.confirm.verify', 'passkey'), ['credential' => $answer])
             ->assertSessionHasErrors(['credential' => __('keyring::keyring.invalid')]);
@@ -182,11 +189,19 @@ describe('a browser that sends back an earlier copy of its session', function ()
         $answer = $this->key->register($options);
 
         $this->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $answer])->assertOk();
+        $record = session(Sessions::KEY);
         // Removed again, with the recovery codes that came with it.
         Authenticator::query()->delete();
         $this->user->keyring->refresh();
 
+        // Adding it moved the session to a new record, which signs the copy out.
         sendBackSession($unconfirmed);
+
+        $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
+            ->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $answer])
+            ->assertUnauthorized();
+
+        sendBackSessionOnItsRecord($unconfirmed, $record);
 
         $this->actingAs($this->user)->withAssurance(Assurance::AAL2)
             ->postJson(route('keyring.authenticators.confirm', 'passkey'), ['credential' => $answer])

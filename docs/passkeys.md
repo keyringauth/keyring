@@ -242,7 +242,7 @@ Synced passkeys usually report a counter of zero every time, so this check doesn
 
 Passkeys can sign in on their own, without a username:
 
-1. The browser fetches `GET /login/passkey/options`, which answers with `{ "options": { ... } }`. The options have an empty `allowCredentials` and require user verification. Keyring keeps the challenge in the session.
+1. The browser fetches `GET /login/passkey/options`, which answers with `{ "options": { ... } }`. The options have an empty `allowCredentials` and require user verification. Keyring keeps the challenge in the session. The request takes the session lock, and its response coming back after the password form has signed in doesn't undo the sign in. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in).
 2. The user picks a passkey, and the browser posts the response to `POST /login/passkey` as `credential`.
 3. Keyring finds the passkey by its credential ID, among those belonging to the model behind its guard. It checks the signature, then continues with the [policy](policies.md), as it does for any login.
 

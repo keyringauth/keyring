@@ -54,9 +54,12 @@ class PasswordController
             // Only one that was checked: an account with no password has none.
             current: filled($user->getAuthPassword()) && is_string($current = $request->input('current_password')) ? $current : null,
             request: $request,
+            // Once the password has changed, whatever fails after it, a
+            // PasswordChanged listener say: the session moves on from the
+            // record the sign-out kept, so a copy of its cookie doesn't stay
+            // signed in there.
+            then: fn () => $sessions->rotate($request),
         );
-
-        $sessions->rotate($request);
 
         // Held, they carry on to where they were going when it stopped
         // them. A change they chose leaves them where they are, and drops

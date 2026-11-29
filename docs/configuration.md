@@ -268,6 +268,7 @@ The `locator` option is the class that works out a request's location. See [Devi
     ],
     'end_on_lapse' => false,
     'middleware' => true,
+    'overlapping_requests' => true,
     'remember_cookie' => null,
     'remember_grace' => '10s',
     'continue_as_guest' => [],
@@ -287,7 +288,8 @@ The `locator` option is the class that works out a request's location. See [Devi
 | `absolute` | The longest a session can last, however active it is. |
 | `levels` | How long each assurance level keeps counting, as `idle` and `absolute` limits. The keys are `aal1`, `aal2`, or `aal3`. By default, these follow NIST's limits: AAL2 is 1h and 24h, and AAL3 is 15m and 12h. |
 | `end_on_lapse` | Whether a session ends when the level it signed in at runs out. Otherwise, the session carries on at a lower level. See [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level). |
-| `middleware` | Whether Keyring adds its session middleware to the `web` group for you. |
+| `middleware` | Whether Keyring adds its session middleware to the `web` group for you. With `false`, add `keyring.session` yourself, to Keyring's own routes as well, `POST /logout` above all: see [The Session Middleware](devices-and-sessions.md#the-session-middleware). |
+| `overlapping_requests` | Whether Keyring's `StartSession` stands in for Laravel's, so a request sent before a sign in, step-up or sign-out (one through an identity provider's callback included) gave the session a new ID doesn't save the old session or send its cookie, so it almost never undoes it. That covers every route that starts the session, Sanctum's stateful API included. `false` leaves Laravel's own. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
 | `remember_cookie` | The name of the cookie that ties ["remember me"](devices-and-sessions.md#remember-me) to the session it was ticked for. `null` is `remembered_session`, prefixed over HTTPS like the device cookie, with `__Secure-` when `session.domain` is set or `session.path` isn't `/`. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies). |
 | `remember_grace` | How long after that cookie is used the browser's other requests, sent with it, still get in on the same session. Each cookie works once. After this grace period, [sending a used one again](devices-and-sessions.md#a-cookie-used-twice) ends the session. A `0` leaves no room at all, so requests that a browser sends together end the session too. |
 | `continue_as_guest` | Route names, as `Request::routeIs()` takes them, where a page visit whose session has ended is asked for again as a guest instead of being sent to log in. The `signed-out` status is flashed for the page to show. JSON requests still get a `401`. A list with an entry that isn't a non-empty string is ignored. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
@@ -373,7 +375,7 @@ The `levels` option sets the score thresholds. The `recent_change` option sets h
     'context_key' => 'trace_id',
     'refusals' => 20,
     'refusals_per' => '1h',
-    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+    'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
     'unlisted' => [],
 ],
 
@@ -440,11 +442,13 @@ RateLimiter::for('keyring', fn (Request $request) => Limit::perMinute(10)
     ->response(new TooManyAttempts('keyring')));
 ```
 
+Changing the password and signing out everywhere else (`PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices`) use their own limiter, `keyring-session-changes`. It allows 6 requests a minute for each session, per user, and 30 a minute for all of the user's sessions together. The 30 is the ceiling for guesses at `current_password`, which a thief signing in on many sessions would otherwise get 6 of each. The per-session count goes by the session's first [registry record](devices-and-sessions.md#the-session-registry), so it carries on across the new records the session moves to. It's kept apart from `keyring` because it's what the owner reaches for when someone else is signed in. Another session of the user's can't spend the six on the cheap form routes and keep the owner from changing the password or signing it out. The limiter runs before Keyring's session middleware, so a request on a registry record that has ended, such as an old copy of a `cookie` driver session sent again, is counted before it's signed out. It's counted apart, at 6 a minute for all of the user's ended records together, so it doesn't spend the owner's six or the thirty. To change it, define the same limiter. It may return a list of limits, as Keyring's does. `Sessions::current($request)?->origin()` gives the session's first record ID, which is what Keyring's own limiter keys on.
+
 `GET /login/{factor}/options` uses its own limiter, `keyring-login-options`, which allows 60 requests a minute per IP address. Login pages fetch the options on every load for passkey autofill. When the limit is hit, autofill stops offering passkeys until the next minute. To change it, define the same limiter.
 
-The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use a third limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
+The pages that emailed links open (for confirming or undoing an email change, verifying an address, or reporting a device) only show a button. So they use another limiter, `keyring-pages`, which allows 60 requests a minute per IP address. Pressing the button is held to the `keyring` limit. Opening both ends of an email change, or reloading a page, doesn't use up the attempts the buttons get. To change it, define the same limiter.
 
-`TooManyAttempts` is the response that Keyring's own three limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
+`TooManyAttempts` is the response that Keyring's own four limiters answer with. It sends Laravel's usual `429` after dispatching the `Keyring\Events\RateLimited` event, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). Laravel has no event of its own for a refused request. So a limiter you define without that `response()` still limits requests, but it writes nothing to the log.
 
 ## Messages and Translations
 

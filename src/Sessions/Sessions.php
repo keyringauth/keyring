@@ -14,7 +14,6 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
-use Illuminate\Session\CookieSessionHandler;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Str;
@@ -23,6 +22,7 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Devices\UserAgent;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Events\SessionContested;
 use Keyring\Events\SessionsRevoked;
 use Keyring\Features;
 use Keyring\KeyringManager;
@@ -597,18 +597,105 @@ class Sessions
     /**
      * Give the current session a new ID, so a copy of it made before now
      * stops working: after a step-up, a password change, signing out
-     * everywhere else. Regenerating destroys the old session on the server.
-     * A cookie session lives in the browser, where nothing can destroy a
-     * copy, so its registry record is swapped for a new one and the old one
-     * revoked.
+     * everywhere else, an applied email change, a new sign-in method.
+     * Regenerating destroys the old session on the server, but a copy can
+     * outlive that: a cookie session lives in the browser, and on the other
+     * drivers a request sent with the old ID can save it again after it's
+     * destroyed, or an app's own regenerate() can have given a copy an ID
+     * of its own. So the registry
+     * record is swapped for a new one too, on every driver, and the old one
+     * revoked. Only this request's new session knows the new record: a
+     * change that keeps "this session" (a password change's sign-out of
+     * the others) keeps nothing a copy holds, and a copy that rotated first
+     * leaves this request on a revoked record.
      */
     public function rotate(Request $request): void
     {
-        if ($request->session()->getHandler() instanceof CookieSessionHandler) {
+        // A new ID whatever happens to the registry, so the ID remembered
+        // as replaced always is. A failed swap or a failed regenerate is
+        // thrown on, after revoking the record the request is on if the
+        // registry lets it: a copy is cut off, and so is this browser,
+        // rather than both staying signed in, or a new record being left
+        // that no browser holds.
+        try {
+            // Before the record is swapped, which signs out a copy sent
+            // alongside, and before the old session is destroyed
+            // (ReplacedSessions).
+            $this->replacing($request);
             $this->reregister($request);
-        }
+        } catch (Throwable $e) {
+            $this->revokeCurrent($request);
 
-        $request->session()->regenerate(true);
+            throw $e;
+        } finally {
+            try {
+                $request->session()->regenerate(true);
+            } catch (Throwable $e) {
+                $this->revokeCurrent($request);
+
+                throw $e;
+            }
+        }
+    }
+
+    /**
+     * Revoke the record the request's session is on, after a rotation
+     * failed part way. A registry that fails as well is left to the
+     * failure already being thrown.
+     */
+    protected function revokeCurrent(Request $request): void
+    {
+        rescue(function () use ($request) {
+            if (($session = $this->current($request)) !== null) {
+                $this->registry->revoke($session->id);
+            }
+        }, report: false);
+    }
+
+    /**
+     * Remember the ID the browser sent as replaced (ReplacedSessions), as a
+     * step-up, a password change, "sign out everywhere else", an applied
+     * email change or a new sign-in method is about to give the session a
+     * new one.
+     *
+     * Two requests holding the session are told apart by its record alone
+     * (reregister), not by which of them replaced the ID first. Each of
+     * Keyring's rotations moves the record, so one that lost to another
+     * finds the record gone. A request that gave the ID a new one and kept
+     * the record, as an app's own regenerate() does, or following an email
+     * verification link, leaves nothing for a copy to carry on with: the
+     * rotation revokes the record that request is on.
+     */
+    protected function replacing(Request $request): void
+    {
+        app(ReplacedSessions::class)->replace($request);
+    }
+
+    /**
+     * End the session a record has become by now, as a rotation found that
+     * another request holding it moved it on first, and say so
+     * (SessionContested). Nothing says which of the two is the owner's, so
+     * neither carries on. Nothing is said when the session had already
+     * ended some other way: there was no contest left to settle.
+     */
+    protected function contested(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
+    {
+        $ended = $this->because(SessionEndReason::Contested, function () use ($user, $session) {
+            $ended = $this->endLatest($user, $session);
+
+            // The record the request was on too, when "remember me" carried
+            // it on rather than revoking it: left open, its browser's next
+            // request would be taken for a used cookie (reused).
+            if ($ended !== null && $ended->id !== $session->id) {
+                $this->registry->revoke($session->id);
+            }
+
+            return $ended;
+        });
+
+        if ($ended !== null) {
+            SessionContested::dispatch($user, $ended, $this->handle($ended));
+        }
     }
 
     /**
@@ -617,11 +704,46 @@ class Sessions
      * other copy from before now (an older cookie, a request that overlapped
      * and saves later) is signed out when it's next used. The old record
      * names the new one, so a "remember me" cookie used up before the swap
-     * can still be followed to the session it became (latest).
+     * can still be followed to the session it became (latest). The new
+     * record keeps the old one's origin, so the session keeps its handle.
+     *
+     * When the old record has moved on without this request, another
+     * request holding it swapped it first, and the record it moved to is
+     * ended too, signing out both (contested).
      *
      * @param  array<string, mixed>  $changes
      */
     public function reregister(Request $request, array $changes = []): void
+    {
+        $this->swapRecord($request, $changes, contest: true);
+    }
+
+    /**
+     * reregister(), for the risk step-up the session middleware makes on its
+     * own when the browser's address or user agent changes, which never
+     * finds a contest. A browser's requests that arrive together after such
+     * a change all step up, and only one of them moves the record. Each of
+     * the others joins the record it moved to, when that one was made by
+     * such a step-up, to the address and browser this request came from as
+     * well, as a request sent alongside one that "remember me" resumed does
+     * (overlapped). Otherwise it carries on without a new record, as it did
+     * before contests were looked for, and its browser's next request finds
+     * the record it's on ended.
+     *
+     * @param  array<string, mixed>  $changes
+     */
+    public function reregisterQuietly(Request $request, array $changes = []): void
+    {
+        $this->swapRecord($request, $changes, contest: false);
+    }
+
+    /**
+     * reregister(), contesting a record that moved on without this request,
+     * or not (reregisterQuietly).
+     *
+     * @param  array<string, mixed>  $changes
+     */
+    protected function swapRecord(Request $request, array $changes, bool $contest): void
     {
         $session = $this->current($request);
         $user = $this->keyring->guard()->user();
@@ -632,13 +754,85 @@ class Sessions
 
         $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), ...$changes]);
 
-        // One that has ended, or moved on without this request, isn't brought back.
+        // Noted before the record is stored, so a request stepping up
+        // alongside never finds it unmarked. One whose swap fails leaves a
+        // note for a record nobody holds.
+        if (! $contest) {
+            $this->markSteppedUp($current);
+        }
+
+        // One that has ended isn't brought back. One that moved on without
+        // this request was swapped by another request holding the same
+        // record, perhaps a stolen copy's on a session ID of its own, which
+        // the lock and the replaced IDs can't see: wherever the record went
+        // is revoked, so neither carries on, as when a used "remember me"
+        // cookie turns up again.
         if (! $this->holding($user, fn () => $this->registry->replace($session->id, $current, revoke: true))) {
+            if ($contest) {
+                $this->contested($user, $session);
+            } elseif (($joined = $this->steppedUpAlongside($session, $current)) !== null) {
+                $this->bind($request, $joined, $request->session()->get(self::REMEMBERED) === true);
+            }
+
             return;
         }
 
         // The browser's "remember me" moves to the new record with it.
         $this->bind($request, $current, $request->session()->get(self::REMEMBERED) === true);
+    }
+
+    /**
+     * The record another request moved the session to as it stepped up
+     * alongside this one, if it's still good, a risk step-up made it
+     * (markSteppedUp), and it was stepped up to the same address and
+     * browser this request's new record would have had, which differ from
+     * the record it moved on from. A record a rotation moved to (a password
+     * change, signing out the others) is never joined, even when a signal
+     * stepped this request up on the address and browser it has: a copy
+     * would otherwise carry on past the rotation. That's said by the mark,
+     * not by the address and browser, which a rotation copies from a read
+     * an update of them in place can land after. Nor is one "remember me"
+     * carried on to, which leaves the record it moved on from open: two
+     * browsers held that one.
+     */
+    protected function steppedUpAlongside(RegisteredSession $session, RegisteredSession $wanted): ?RegisteredSession
+    {
+        $moved = $this->registry->find($session->id);
+        $joined = $moved?->revokedAt === null || $moved->replacedBy === null ? null : $this->registry->find($moved->replacedBy);
+
+        return $joined !== null
+            && $joined->isActive(now()->getTimestamp())
+            && $joined->ip === $wanted->ip
+            && $joined->userAgent === $wanted->userAgent
+            && ($joined->ip !== $moved->ip || $joined->userAgent !== $moved->userAgent)
+            && $this->steppedUp($joined)
+            ? $joined
+            : null;
+    }
+
+    /**
+     * Note that a risk step-up made this record, for the requests stepping
+     * up alongside it to join (steppedUpAlongside). Kept in the rate
+     * limiter's store, like the session IDs replaced, for as long as those
+     * are. A store that's down notes nothing, and the requests alongside
+     * carry on without a new record, as they would without the note.
+     */
+    protected function markSteppedUp(#[\SensitiveParameter] RegisteredSession $session): void
+    {
+        rescue(fn () => cache()->store(config('cache.limiter'))->put($this->steppedUpKey($session), true, ReplacedSessions::REMEMBER_FOR), report: false);
+    }
+
+    protected function steppedUp(#[\SensitiveParameter] RegisteredSession $session): bool
+    {
+        return rescue(fn () => cache()->store(config('cache.limiter'))->get($this->steppedUpKey($session)) === true, false, report: false);
+    }
+
+    /**
+     * Hashed, so the cache holds no registry IDs.
+     */
+    protected function steppedUpKey(#[\SensitiveParameter] RegisteredSession $session): string
+    {
+        return 'keyring:stepped-up-session:'.hash('sha256', $session->id);
     }
 
     /**
@@ -850,6 +1044,23 @@ class Sessions
      */
     public function signOutOthers(Request $request, Authenticatable $user): int
     {
+        return $this->signOutOthersThen($request, $user, fn () => $this->rotate($request));
+    }
+
+    /**
+     * signOutOthers(), with what gives the session its new ID handed in, as
+     * adding a sign-in method counts the proof as it rotates
+     * (SignIn::enrolled()), so the session moves to a new record once and
+     * not twice. It runs whether or not the sign-out fails part way, and
+     * before SessionsRevoked is dispatched, so a listener that throws can't
+     * keep the session from its new ID.
+     *
+     * @internal
+     *
+     * @param  Closure(): void  $rotate
+     */
+    public function signOutOthersThen(Request $request, Authenticatable $user, Closure $rotate): int
+    {
         // A copy of this session's cookie is shut out even when the
         // registry fails part way, as the sessions it ended stay ended. The
         // registry's failure is the one thrown, so a deadlock still reaches
@@ -857,12 +1068,12 @@ class Sessions
         try {
             $count = $this->because(SessionEndReason::SignedOutEverywhere, fn () => $this->signOutEverywhere($user, except: $this->current($request)?->id));
         } catch (Throwable $e) {
-            rescue(fn () => $this->rotate($request));
+            rescue($rotate);
 
             throw $e;
         }
 
-        $this->rotate($request);
+        $rotate();
 
         SessionsRevoked::dispatch($user, $count);
 

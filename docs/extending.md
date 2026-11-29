@@ -33,7 +33,7 @@ This page lists all of them, along with where each one is explained. The [Recipe
 | Validation and status messages | The `keyring-lang` translation files | [Messages and Translations](configuration.md#messages-and-translations) |
 | The route prefix, domain, and middleware | `prefix`, `domain`, and `middleware` | [Routes](configuration.md#routes) |
 | The middleware on account changes | `changes_middleware` | [Account Changes and Enrollment](configuration.md#account-changes-and-enrollment) |
-| The form rate limits | The `keyring`, `keyring-pages`, and `keyring-login-options` rate limiters | [Rate Limits](configuration.md#pending-logins-timebox-and-rate-limits) |
+| The form rate limits | The `keyring`, `keyring-session-changes`, `keyring-pages`, and `keyring-login-options` rate limiters | [Rate Limits](configuration.md#pending-logins-timebox-and-rate-limits) |
 | Who may sign in at all | `Keyring::allowSignInWhen()` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | `Keyring::allowEnrollmentWhen()` | [Who May Enroll](authenticators.md#who-may-enroll) |
 | Whether registration says when an address is taken | `registration.reveal_taken` | [Registration](sign-in-flow.md#registration) |
@@ -44,6 +44,7 @@ This page lists all of them, along with where each one is explained. The [Recipe
 | How a browser is described | `Keyring::describeDevicesUsing()` | [Devices & Sessions](devices-and-sessions.md) |
 | Where sessions are registered | `sessions.driver`, your own `SessionRegistry` | [The Session Registry](devices-and-sessions.md#the-session-registry) |
 | Whether Keyring checks sessions on the `web` group | `sessions.middleware` | [The Session Middleware](devices-and-sessions.md#the-session-middleware) |
+| Whether a request sent with a replaced session ID can save it | `sessions.overlapping_requests`, your own subclass of `Keyring\Http\Middleware\StartSession` or the `SkipsReplacedSessions` trait | [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in) |
 | What's stored as an IP address | `Keyring::recordIpsUsing()` | [What's Stored](security-log-and-emails.md#whats-stored) |
 | Where emailed links start | `Keyring::linkRootUsing()` | [Emailed Links](security.md#emailed-links) |
 | The models | `Keyring::useAuthenticatorModel()` and the other four | [The Keyring Facade](configuration.md#the-keyring-facade) |

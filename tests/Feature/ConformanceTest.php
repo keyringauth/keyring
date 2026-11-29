@@ -34,6 +34,7 @@ use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Testing\KeyringConformance;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\TestCase;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\SkippedTest;
@@ -46,7 +47,7 @@ class ConformanceTest extends TestCase
     use KeyringConformance;
 
     /** What Sanctum's statefulApi() puts on the api group. */
-    private const string STATEFUL = 'Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful';
+    private const string STATEFUL = EnsureFrontendRequestsAreStateful::class;
 
     /** @var list<class-string> */
     private array $acknowledged = [];

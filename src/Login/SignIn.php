@@ -20,6 +20,7 @@ use Keyring\Features;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
+use Keyring\Sessions\ReplacedSessions;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
 use Throwable;
@@ -54,6 +55,11 @@ class SignIn
         if (! $this->keyring->belongsToGuard($user) || ! $this->keyring->allowsSignIn($user)) {
             throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
         }
+
+        // Remembered as replaced before the guard gives the session a new
+        // ID and destroys the old one, so a request sent alongside can't
+        // find it gone without finding it remembered (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
 
         $this->keyring->guard()->login($user, $attempt->remember);
 
@@ -190,7 +196,7 @@ class SignIn
      */
     public function enrolled(Request $request, Authenticator $authenticator, ?Verification $verification = null): void
     {
-        $request->session()->regenerate(true);
+        $this->sessions->rotate($request);
         $this->assurance->record([$verification ?? Verification::of($authenticator)]);
         $this->sessions->elevate($request, $this->assurance->level());
     }
@@ -209,10 +215,24 @@ class SignIn
         $guard = $this->keyring->guard();
         $user = $guard->user();
 
+        // Before the record is revoked, which would sign out a copy of a
+        // cookie session sent alongside, and before the session is emptied
+        // (ReplacedSessions).
+        app(ReplacedSessions::class)->replace($request);
+
         // Signed out whatever happens to the registry: a revocation that
         // fails is thrown on, but never leaves the browser signed in with no
         // record, for the next request to register afresh.
         try {
+            // A sign-out the user asked for, as a request sent alongside
+            // gave the session a new record (Sessions::rotate), follows it
+            // there. Ending only the record this request started on would
+            // leave the browser signed in on the new one: its answer, sent
+            // with the session from before, isn't saved (ReplacedSessions).
+            if (! $onlyThisBrowser && $user !== null && ($session = $this->sessions->current($request))?->replacedBy !== null) {
+                $this->sessions->endLatest($user, $session);
+            }
+
             $this->sessions->end($request);
         } finally {
             $onlyThisBrowser && $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();

@@ -332,7 +332,7 @@ Recovery codes are only offered when using one could finish the confirm. In othe
 
 Once the user has verified enough, Keyring does the following:
 
-1. regenerates the session ID, which destroys the old one,
+1. regenerates the session ID, which destroys the old one, and moves the session to a new [registry record](devices-and-sessions.md#the-session-registry), revoking the old one, so a copy of the session from before is signed out,
 2. records the new verifications, which resets the [level's clocks](devices-and-sessions.md#timeouts), and raises the registered session's assurance,
 3. sets Laravel's `auth.password_confirmed_at` to when the user proved what this confirm added (see [below](#laravels-password-confirmation)),
 4. dispatches `Keyring\Events\Confirmed`,

@@ -34,7 +34,7 @@ enum Severity: string
             'risk_password_change' => self::Notice,
 
             'factor_failed', 'second_factor_failed', 'locked_out', 'rate_limited', 'account_locked', 'device_reported',
-            'remember_me_reused', 'email_change_reverted', 'protection_bypassed', 'access_refused',
+            'remember_me_reused', 'session_contested', 'email_change_reverted', 'protection_bypassed', 'access_refused',
             'enrollment_refused', 'authenticator_removal_refused', 'link_refused', 'refusals_limited',
             'risk_denied', 'risk_locked', 'risk_revoked_sessions' => self::Warning,
 

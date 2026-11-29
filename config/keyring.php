@@ -357,6 +357,15 @@ return [
     | requests, sent with the one that used it, are still let in on the same
     | session. Used after that, the session ends for everyone holding it.
     |
+    | With "overlapping_requests", Keyring's StartSession stands in for
+    | Laravel's, so a request sent before a sign in, step-up or sign-out
+    | gave the session a new ID doesn't save the old session again, or send
+    | its cookie, so it almost never undoes it ("Requests That Overlap a
+    | Sign In" in the docs says when it can). It covers every route that
+    | starts the session, Sanctum's stateful API included. False leaves
+    | Laravel's. Either way, a change that moves the session to a new
+    | record finds a copy that moved it first by the record, not the ID.
+    |
     | A browser whose session has ended is sent to log in. On the routes in
     | "continue_as_guest" (names as routeIs() takes them, "docs.*" say) a
     | page visit is asked for again as a guest instead, for pages that also
@@ -386,6 +395,7 @@ return [
         ],
         'end_on_lapse' => false,
         'middleware' => true,
+        'overlapping_requests' => true,
         'remember_cookie' => null,
         'remember_grace' => '10s',
         'continue_as_guest' => [],
@@ -509,7 +519,7 @@ return [
         'refusals_per' => '1h',
 
         // Shown once as "was this you?" at the next sign in (keyring.alerts).
-        'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused'],
+        'alerts' => ['second_factor_failed', 'device_reported', 'email_change_reverted', 'clone_suspected', 'remember_me_reused', 'session_contested'],
 
         // Left out of Keyring::activity(): entries about a user that aren't
         // something they did. Still theirs, so they go when the user does.

@@ -5,23 +5,32 @@ declare(strict_types=1);
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\ApcStore;
 use Illuminate\Cache\ApcWrapper;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password as PasswordBroker;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
+use Keyring\Changes\EmailChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Contracts\Signal;
 use Keyring\Enums\Assurance;
+use Keyring\Events\PasswordChanged;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
 use Keyring\Models\Authenticator;
+use Keyring\Models\PasswordHold;
 use Keyring\Models\PendingChange;
 use Keyring\Risk\Action;
 use Keyring\Risk\Assessment;
@@ -34,7 +43,9 @@ use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\Throttle;
 use Keyring\Tests\Fixtures\SingleSignOn;
+use Keyring\Tests\Fixtures\User;
 
 class RevokesDuringAssessment implements Signal
 {
@@ -105,7 +116,7 @@ dataset('session rotations', [
     'signing out other sessions' => ['deleteJson', '/user/sessions', []],
 ]);
 
-it('stops the old session id working after :dataset, and keeps the user signed in', function (string $method, string $uri, array $data) {
+it('stops the old session id working after :dataset, and keeps the user signed in under the same handle', function (string $method, string $uri, array $data) {
     useFileSessions();
     signInWith();
     $this->inertia()->get(route('keyring.confirm.challenge')); // the step-up needs one in progress
@@ -126,11 +137,244 @@ it('stops the old session id working after :dataset, and keeps the user signed i
 
     requestWithSessionId($old)->assertUnauthorized();
 
+    // The session moved to a new record, which only the new ID knows, and
+    // the old one names it. Its handle is the same.
     requestWithSessionId($new)->assertOk();
-    expect(session(Sessions::KEY))->toBe($registered)
-        ->and(array_keys(session(SessionAssurance::KEY)))->toBe($verified)
-        ->and(app(SessionRegistry::class)->find($registered)->revokedAt)->toBeNull();
+    $registry = app(SessionRegistry::class);
+    $previous = $registry->find($registered);
+    $moved = $registry->find(session(Sessions::KEY));
+
+    expect($moved->id)->not->toBe($registered)
+        ->and($moved->revokedAt)->toBeNull()
+        ->and($previous->revokedAt)->not->toBeNull()
+        ->and($previous->replacedBy)->toBe($moved->id)
+        ->and(app(Sessions::class)->handle($moved))->toBe(app(Sessions::class)->handle($previous))
+        ->and(array_keys(session(SessionAssurance::KEY)))->toBe($verified);
 })->with('session rotations');
+
+/*
+ * Something that fails once a password change has saved, such as a
+ * synchronous listener whose mail can't be sent, doesn't leave the change
+ * saved with every session still signed in and this one on the record a
+ * copy of its cookie holds.
+ */
+describe('a password change that fails after saving', function () {
+    beforeEach(function () {
+        useFileSessions();
+        signInWith();
+        $this->registered = session(Sessions::KEY);
+        $this->other = sessionOnAnotherDevice($this->user);
+    });
+
+    it('still signs out the others and moves this session to a new record when a PasswordChanged listener throws', function () {
+        Event::listen(fn (PasswordChanged $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
+    });
+
+    it('still signs out the others and moves this session to a new record when something before the sign-out throws', function () {
+        app()->bind(Throttle::class, ThrottleThatFailsToClear::class);
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
+    });
+
+    it('throws the failure itself when the sign-out after it fails too, and still moves this session to a new record', function () {
+        app()->bind(Throttle::class, ThrottleThatFailsToClear::class);
+        app()->bind(Sessions::class, SessionsThatFailToSignOut::class);
+        Exceptions::fake();
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The cache is down.');
+
+        Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The registry failed part way.');
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->not->toBeNull();
+    });
+
+    it('leaves every session as it was when the same password is saved again', function () {
+        $this->user->forceFill(['password' => Hash::make('a much longer passphrase 1')])->saveQuietly();
+        Auth::forgetGuards();
+
+        $this->putJson('/user/password', [
+            'current_password' => 'a much longer passphrase 1',
+            'password' => 'a much longer passphrase 1',
+            'password_confirmation' => 'a much longer passphrase 1',
+        ])->assertUnprocessable()->assertJsonValidationErrors(['password' => __('keyring::keyring.password_unchanged')]);
+
+        expect(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('leaves every session as it was when the save is rolled back', function () {
+        // Under the hold, after the action's write: the transaction the
+        // write was in is rolled back.
+        User::saved(fn () => throw new RuntimeException('The save failed.'));
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('still signs out the others and moves this session to a new record when something run after the commit throws', function () {
+        // An observer or a job set to wait for the commit: the password is
+        // saved by the time it throws.
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->not->toBeNull();
+    });
+
+    it('still clears what the old password started when something run after the commit throws', function () {
+        // A reset link and an email change begun before the change, and a
+        // hold waiting for a new password.
+        $token = PasswordBroker::broker()->createToken($this->user);
+        $change = tap(new PendingChange([
+            'attribute' => 'email',
+            'value' => 'new@example.com',
+            'previous_value' => 'taylor@example.com',
+            'confirm_token' => PendingChange::hashToken('confirm'),
+            'revert_token' => PendingChange::hashToken('revert'),
+            'expires_at' => now()->addDay(),
+        ]), fn (PendingChange $change) => $change->authenticatable()->associate($this->user)->save());
+        PasswordHold::query()->forceCreate(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->getKey()]);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(Hash::check('a-brand-new-long-password-1', $this->user->fresh()->password))->toBeTrue()
+            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+            ->and($change->fresh()->cancelled_at)->not->toBeNull()
+            ->and(PasswordHold::query()->exists())->toBeFalse()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
+    });
+
+    it('still clears the rest, and throws the change\'s own failure, when one of them fails too', function () {
+        $token = PasswordBroker::broker()->createToken($this->user);
+        app()->bind(EmailChanges::class, EmailChangesThatFailToCancel::class);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        Exceptions::fake();
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'The email changes could not be cancelled.');
+        expect(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeFalse()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->not->toBeNull();
+    });
+
+    it('keeps a hold and every session when the same password is saved again and something run after the commit throws', function () {
+        $this->user->forceFill(['password' => Hash::make('a much longer passphrase 1')])->saveQuietly();
+        Auth::forgetGuards();
+        $token = PasswordBroker::broker()->createToken($this->user);
+        PasswordHold::query()->forceCreate(['authenticatable_type' => $this->user->getMorphClass(), 'authenticatable_id' => $this->user->getKey()]);
+        User::saved(fn () => DB::afterCommit(fn () => throw new RuntimeException('The job could not be queued.')));
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', [
+            'current_password' => 'a much longer passphrase 1',
+            'password' => 'a much longer passphrase 1',
+            'password_confirmation' => 'a much longer passphrase 1',
+        ]))->toThrow(RuntimeException::class, 'The job could not be queued.');
+
+        expect(PasswordHold::query()->exists())->toBeTrue()
+            ->and(PasswordBroker::broker()->tokenExists($this->user->fresh(), $token))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull();
+    });
+
+    it('leaves every session as it was when the action returns without saving', function () {
+        // The action's save is refused, so the password stays as it was.
+        User::saving(fn () => false);
+        $this->withoutExceptionHandling();
+
+        expect(fn () => $this->putJson('/user/password', newPasswordForm()))->toThrow(LogicException::class, 'without saving a new password');
+
+        expect(Hash::check('password', $this->user->fresh()->password))->toBeTrue()
+            ->and(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBeNull()
+            ->and(session(Sessions::KEY))->toBe($this->registered);
+    });
+
+    it('still signs out the others and moves this session to a new record when cancelling the email changes throws', function () {
+        // Inside the save, before it has said whether the password changed:
+        // the stored one is read again to tell.
+        app()->bind(EmailChanges::class, EmailChangesThatFailToCancel::class);
+
+        $this->putJson('/user/password', newPasswordForm())->assertServerError();
+
+        expectChangedAndMovedOn($this->user, $this->registered, $this->other);
+    });
+
+    it('keeps the others signed in when asked to, and still moves this session to a new record', function () {
+        Event::listen(fn (PasswordChanged $event) => throw new RuntimeException('The mail could not be sent.'));
+
+        $this->putJson('/user/password', [...newPasswordForm(), 'sign_out_others' => false])->assertServerError();
+
+        expect(app(SessionRegistry::class)->find($this->other)->revokedAt)->toBeNull()
+            ->and(app(SessionRegistry::class)->find($this->registered)->replacedBy)->toBe(session(Sessions::KEY));
+    });
+});
+
+/**
+ * @return array<string, string>
+ */
+function newPasswordForm(): array
+{
+    return ['current_password' => 'password', 'password' => 'a-brand-new-long-password-1', 'password_confirmation' => 'a-brand-new-long-password-1'];
+}
+
+/**
+ * A session of the user's on some other device.
+ */
+function sessionOnAnotherDevice(User $user): string
+{
+    $now = now()->getTimestamp();
+
+    app(SessionRegistry::class)->save(new RegisteredSession(
+        id: $id = Str::random(40),
+        userId: (string) $user->getKey(),
+        userType: RegisteredSession::typeOf($user),
+        guard: 'web',
+        deviceId: null,
+        assurance: Assurance::AAL1,
+        ip: '198.51.100.1',
+        userAgent: 'Other device',
+        authenticatedAt: $now,
+        lastActivityAt: $now,
+        expiresAt: $now + 86400,
+    ));
+
+    return $id;
+}
+
+/**
+ * The new password was saved, the other session ended, and this one moved
+ * on to a new record that only its new session ID knows.
+ */
+function expectChangedAndMovedOn(User $user, string $registered, string $other): void
+{
+    $registry = app(SessionRegistry::class);
+
+    expect(Hash::check('a-brand-new-long-password-1', $user->fresh()->password))->toBeTrue()
+        ->and($registry->find($other)->revokedAt)->not->toBeNull()
+        ->and($registry->find($registered)->revokedAt)->not->toBeNull()
+        ->and($registry->find($registered)->replacedBy)->toBe(session(Sessions::KEY))
+        ->and($registry->find(session(Sessions::KEY))->revokedAt)->toBeNull();
+}
 
 /**
  * The cookies a browser would hold after the response: the session cookie
@@ -816,3 +1060,39 @@ describe('a sign-out the app does itself', function () {
         expect(app(SessionRegistry::class)->find($registered)->revokedAt)->toBeNull();
     });
 });
+
+/**
+ * Keyring's sessions, with a sign-out everywhere that fails part way.
+ */
+class SessionsThatFailToSignOut extends Sessions
+{
+    public function signOutEverywhere(Authenticatable $user, #[SensitiveParameter] ?string $except = null): int
+    {
+        parent::signOutEverywhere($user, $except);
+
+        throw new RuntimeException('The registry failed part way.');
+    }
+}
+
+/**
+ * Fails to cancel the user's email changes, as a database that's gone away
+ * part way would.
+ */
+class EmailChangesThatFailToCancel extends EmailChanges
+{
+    public function cancel(Authenticatable&Model $user): void
+    {
+        throw new RuntimeException('The email changes could not be cancelled.');
+    }
+}
+
+/**
+ * Fails to clear the account's limits, as a cache store that's down would.
+ */
+class ThrottleThatFailsToClear extends Throttle
+{
+    public function clearAccount(Authenticatable&Model $user): void
+    {
+        throw new RuntimeException('The cache is down.');
+    }
+}
