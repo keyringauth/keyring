@@ -18,7 +18,7 @@ This page covers installing Keyring in detail. The [Quick Start](quick-start.md)
 - PHP 8.5 or later
 - Laravel 13.43 or later
 - Inertia v3, optional. Without it, Keyring renders Blade views. See [Pages](sign-in-flow.md#pages).
-- The `sodium` PHP extension, for passkeys and security keys that sign with Ed25519 (EdDSA). Without it, only ES256 keys work.
+- The `sodium` PHP extension, for passkeys and security keys that sign with Ed25519 (EdDSA). Without it, Keyring only offers ES256 keys by default.
 
 ## Installing Keyring
 
@@ -33,7 +33,7 @@ php artisan migrate
 
 The installer asks three questions:
 
-1. **Which sign-in methods besides the password?** None by default. Recovery codes come with any of them. Email codes are an extra step at sign in, not a second factor, so a password and an emailed code is still AAL1. See [Email Codes](factors.md#what-turning-email-codes-on-means).
+1. **Which sign-in methods besides the password?** None by default. Recovery codes come with any of them. Email codes are an extra step at sign-in, not a second factor, so a password and an emailed code is still AAL1. See [Email Codes](factors.md#what-turning-email-codes-on-means).
 2. **Require a second factor for everyone?** Asked when you pick an authenticator app, passkeys or security keys, and yes by default. Until a user sets one up, every page sends them to `/settings/security`. See [Requiring a Second Factor](policies.md#requiring-a-second-factor). It isn't asked with only the password or email codes, since nobody could meet the requirement.
 3. **Which features?** By default: registration, password resets, email verification, changing the password, and the security log. Picking a sign-in method also adds managing sign-in methods. Registration always brings email verification, because [new users sign in once they've verified their address](sign-in-flow.md#without-revealing-who-has-an-account).
 
@@ -53,7 +53,7 @@ php artisan keyring:install --factor=totp --factor=passkeys --feature=registrati
 
 The command doesn't overwrite existing files unless you pass `--force`. If `config/keyring.php` exists and you don't pass `--force`, the command keeps its features and doesn't ask.
 
-It's safe to run again. A migration you already have is never added a second time. Running it on an older install adds new actions, but leaves your provider alone, so register them there yourself. Until you do, the action's routes throw an exception naming the `Keyring::*Using()` call that's missing.
+It's safe to run again. A migration you already have is never added twice, and ones a later version adds are published. Running it on an older install adds new actions, but leaves your provider alone, so register them there yourself. Until you do, the action's routes throw an exception naming the `Keyring::*Using()` call that's missing.
 
 If you're moving from Fortify, read [Upgrading From Fortify](upgrading-from-fortify.md) before you migrate.
 
@@ -105,7 +105,7 @@ class User extends Authenticatable implements MustVerifyEmail
 The trait does three things:
 
 - It adds `$user->keyring`, `$user->authenticators()` and `$user->devices()`.
-- Once Keyring handles changes to `password` and `email`, it stops those attributes from changing outside Keyring's flows. See [Protected Changes](protected-changes.md).
+- Once you turn on `Features::updatePasswords()` (for `password`) or `Features::emailChanges()` (for `email`), it stops those attributes from changing outside Keyring's flows. See [Protected Changes](protected-changes.md).
 - When you delete a user, it revokes their sessions, ends their reset links, and deletes their authenticators, devices and pending changes. With soft deletes, sessions, reset links, "remember me" cookies, device trust and pending email changes end at once, and the rest waits for a force delete. A restored user keeps their sign-in methods.
 
 The published actions hash passwords themselves. With the `hashed` cast, a password that's already hashed isn't hashed again.
@@ -113,6 +113,7 @@ The published actions hash passwords themselves. With the `hashed` cast, a passw
 `MustVerifyEmail` and `Features::emailVerification()` go together:
 
 - With registration on and hiding taken addresses, the app won't boot unless email verification is on. [`registration.reveal_taken`](configuration.md#registration) turns that rule off.
+- Registering throws before anything is saved if the model lacks `MustVerifyEmail` while addresses are hidden, or has it while the feature is off.
 - With registration on, adding a sign-in method throws `EmailVerificationRequired` for a user who can't prove their address, such as one whose model lacks `MustVerifyEmail`. Users with the interface must verify before they add one. See [Managing Authenticators](authenticators.md#email-verification).
 - With hidden addresses, an unverified user can only sign in from the browser that followed their verification link.
 

@@ -29,7 +29,7 @@ You configure Keyring in two places:
 - `config/keyring.php` holds values: features, timeouts, limits and route options.
 - `app/Providers/KeyringServiceProvider.php` holds behaviour: factors, the policy, risk responses, swapped responses and pages. Put these calls in the provider's `boot()` method.
 
-`keyring:install` publishes a short config file with the options most apps change: `guard`, `username`, `home`, `features`, `registration`, `enrollment_url` and `support_contact`. Every other option keeps its default until you copy it in. Keyring merges your file over its defaults key by key, so `'sessions' => ['absolute' => '7d']` changes only that setting. Lists, such as `features`, are replaced whole. For the full file, run `php artisan vendor:publish --tag=keyring-config`.
+`keyring:install` publishes a short config file with the options most apps change: `guard`, `username`, `home`, `features`, `registration`, `enrollment_url`, `authenticators_url` and `support_contact`. Every other option keeps its default until you copy it in. Keyring merges your file over its defaults key by key, so `'sessions' => ['absolute' => '7d']` changes only that setting. For the full file, run `php artisan vendor:publish --tag=keyring-config`.
 
 ## Durations
 
@@ -46,7 +46,7 @@ Options that take a duration accept seconds, or a string such as `"30s"`, `"15m"
 ```
 
 - `guard` is the stateful guard users sign in with. Keyring keeps pending logins, step-up state and enrollments in the session, so it needs a guard that uses sessions.
-- `username` is the attribute users type at login. Keyring lowercases input before it looks users up, so store it in lowercase.
+- `username` is the attribute users type at login. The login form posts it as a field with this name. Keyring lowercases input before it looks users up, so store it in lowercase.
 - `email` holds the user's address. The [email change flow](protected-changes.md#changing-the-email-address) changes it, the password reset forms post to it, and email codes take their hint from it. Change it only if users sign in with something else, such as a handle. Then set `username` to that attribute and keep `email` on the address.
 
 ## Features
@@ -67,7 +67,7 @@ use Keyring\Features;
 ],
 ```
 
-Signing in and out, challenges and step-up are always on. Everything else is a feature, which adds its routes only once it's in this list. An unknown feature stops the application from booting. Without a config file, Keyring turns on registration, password resets, email verification, password changes and the security log, which are also the installer's defaults. Your list replaces that default list as a whole, so keep `Features::securityLog()` in it unless you want those events in [your application's log](security-log-and-emails.md#without-the-table). See [Adding Features](quick-start.md#adding-features).
+Signing in and out, challenges and step-up are always on. Everything else is a feature, which adds its routes only once it's in this list. An unknown feature stops the application from booting. Without a config file, Keyring turns on registration, password resets, email verification, password changes and the security log, which are also the installer's defaults. Your list replaces that default list as a whole, so keep `Features::securityLog()` in it unless you want those events in [your app's log](security-log-and-emails.md#without-the-table). See [Adding Features](quick-start.md#adding-features).
 
 `Features::enabled(Features::devices())` checks one feature in your own code, and `Features::all()` lists them all.
 
@@ -118,7 +118,7 @@ To register nothing and place the routes yourself, set `routes` to `false` and c
 Route::prefix('account')->middleware('throttle:60,1')->group(fn () => Keyring::routes());
 ```
 
-`Keyring::routes()` adds the `middleware` option, but not `prefix` or `domain`, so your group sets those. If the group is on its own host, set `domain` to that host too. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your application and keep the route names. Keyring's controllers, emails and middleware link to routes by name, such as `login` and `keyring.devices.report`. The browser package uses the default paths. If you change the prefix, tell it with [`configureRoutes({ prefix })`](frontend.md#changing-routes).
+`Keyring::routes()` adds the `middleware` option, but not `prefix` or `domain`, so your group sets those. If the group is on its own host, set `domain` to that host too. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your app and keep the route names. Keyring's controllers, emails and middleware link to routes by name, such as `login` and `keyring.devices.report`. The browser package uses the default paths. If you change the prefix, tell it with [`configureRoutes({ prefix })`](frontend.md#changing-routes).
 
 ## Pages
 
@@ -162,19 +162,7 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components or Blad
 ],
 ```
 
-`providers` lists the identity providers users can sign in with, by name. Keyring registers a provider's `/auth/{provider}` routes only when the provider is listed as the app boots, and the `SingleSignOn` factor is registered. Each provider needs a `driver`: `oidc` (with an `issuer`), `google`, `microsoft` (with a `tenant`: an ID or domain, `organizations`, `consumers` or `common`), `github`, or one you add with `Keyring::sso()->extend()`. It also needs a `client_id`, and a `client_secret` unless it's a public client. Optionally, `scopes` replaces the driver's, `name` sets the button label, `parameters` are sent with the user, and `token_endpoint_auth_method` is `client_secret_post` or `none`.
-
-Each provider's `freshness` sets how much its sign-ins and confirms count toward [fresh verification](step-up.md#fresh-verification):
-
-- `reauthenticate` counts a sign-in from the provider's `auth_time`, and a confirm signs in again there. It's the default for `oidc` and `microsoft`, and `microsoft` needs the `auth_time` optional claim on its app registration.
-- `round_trip` counts both as proved when the user comes back.
-- `never` (or `false`) never counts its sign-ins toward `keyring.fresh`. It's offered on the confirm page only, toward a level. It's the default for `google` and `github`.
-
-See [Freshness](sso.md#freshness).
-
-Every endpoint must use HTTPS, except on localhost. The token endpoint and key set can't be on a private address other than the issuer's host, unless the provider sets `private_endpoints` to `true`.
-
-`request_for` is how long a user sent to a provider has to come back. `cache_for` is how long discovery documents and signing keys are cached in `store`, where `null` is your default store. Both are [durations](#durations). See [Single Sign-On](sso.md#configuration) for every provider option.
+`providers` lists the identity providers users can sign in with, by name. Keyring registers the `/auth/{provider}` routes whenever this isn't empty. They answer `404` until the `SingleSignOn` factor is registered. `request_for` is how long a user sent to a provider has to come back. `cache_for` is how long discovery documents and signing keys are cached in `store`, where `null` is your default store. Both are [durations](#durations). Each provider's own options, such as `driver`, `client_id` and `freshness`, are in [Single Sign-On](sso.md#configuration).
 
 ## Account Changes and Enrollment
 
@@ -203,26 +191,21 @@ Every endpoint must use HTTPS, except on localhost. The token endpoint and key s
 ],
 ```
 
-`changes_middleware` is extra middleware for adding, renaming and removing sign-in methods, ending sessions, revoking devices, changing the password and starting an email change. It's added to `auth:{guard}`, so don't list `auth` here. By default these need a verification from the last 15 minutes, as [Step-Up](step-up.md#fresh-verification) explains. They also refuse a browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user, whatever this says.
-
-`authenticator_changes.established_after` sets how long an account must have had an authenticator, or a set of recovery codes, before it's [established](authenticators.md#established-authenticators). Until then, a new passkey doesn't make `noDowngrade()` ask for one. It also sets how long the account's sign-in methods stay [frozen](authenticators.md#frozen-sign-in-methods) after one is added, or after an established one is removed or replaced. And it sets how long a second factor added to an account with no older one takes [the password](authenticators.md#the-password-for-a-first-second-factor). At `0`, the first two are off. A stolen session that has just signed in could then lock the owner out again. This is separate from `email_changes.established_after`.
-
-While the account is frozen, the owner can still make one change by proving, in the same request, a passkey or security key the account has had for `established_after`, from before the session signed in. See [Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key). `skip_with_totp` lets an established authenticator app do that too. It's off because a six-digit code can be phished as it's typed, and then the phisher could make the change.
-
-`enrollment_url` is where the `keyring.enrolled` middleware sends users who still need a second factor. `null` answers with a `403`. The installer sets it to `/settings/security` when you require a second factor. See [Requiring a Second Factor](policies.md#requiring-a-second-factor). `enrollment_except` lists more route names those users may reach meanwhile. Use `*` as a wildcard, such as `['billing.*', 'support']`. The enrollment page, Keyring's own routes, signing out, email verification and changing the password are always allowed.
-
-`authenticators_url` is your page for seeing and removing sign-in methods. The `authenticator_added` and `recovery_codes_generated` emails link to it, so an owner can remove a method they didn't add. A path is put after `APP_URL`, or the root from `Keyring::linkRootUsing()`. A full URL is used as it is. `null` leaves the link out. See [Email Types](security-log-and-emails.md#email-types).
-
-`password_change_url` is where a user who must choose a new password is sent from every other page, until they do. `null` answers with a `403`. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
-
-`password_change_except` lists more route names those users may reach meanwhile, with `*` as a wildcard. Only route names are matched, so an unnamed route is never let through. The change-password page, `PUT /user/password`, the confirm routes, signing out and email verification are always allowed.
+| Key | Meaning |
+|---|---|
+| `changes_middleware` | Extra middleware for adding, renaming and removing sign-in methods, ending sessions, revoking devices, changing the password and starting an email change. It's added to `auth:{guard}`, so don't list `auth` here. By default these need a verification from the last 15 minutes ([Step-Up](step-up.md#fresh-verification)). They also refuse a browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user, whatever this says. |
+| `authenticator_changes.established_after` | How long an account must have had an authenticator, or a set of recovery codes, before it's [established](authenticators.md#established-authenticators). Until then a new passkey doesn't make `noDowngrade()` ask for one. It also sets how long sign-in methods stay [frozen](authenticators.md#frozen-sign-in-methods) after one is added, or after an established one is removed or replaced, and how long a second factor added to an account with no older one needs [the password](authenticators.md#the-password-for-a-first-second-factor). At `0` the first two are off, so a stolen session that has just signed in could lock the owner out again. Separate from `email_changes.established_after`. |
+| `authenticator_changes.skip_with_totp` | While an account is frozen, the owner can still make one change by proving, in the same request, a passkey or security key the account has had for `established_after`, from before the session signed in ([Making a Change With an Established Key](authenticators.md#making-a-change-with-an-established-key)). `true` lets an established authenticator app do that too. It's off because a six-digit code can be phished as it's typed. |
+| `enrollment_url` | Where the `keyring.enrolled` middleware sends users who still need a second factor, and where step-up sends users who lack what a route needs. `null` answers with a `403`. The installer sets `/settings/security` when you require a second factor. See [Requiring a Second Factor](policies.md#requiring-a-second-factor). |
+| `enrollment_except` | More route names those users may reach meanwhile, with `*` as a wildcard, such as `['billing.*', 'support']`. The enrollment page, Keyring's own routes, signing out, email verification and changing the password are always allowed. |
+| `authenticators_url` | Your page for seeing and removing sign-in methods. The `authenticator_added` and `recovery_codes_generated` emails link to it. A path is put after `APP_URL`, or the root from `Keyring::linkRootUsing()`, and a full URL is used as it is. `null` leaves the link out. See [Email Types](security-log-and-emails.md#email-types). |
+| `password_change_url` | Where a user who must choose a new password is sent from every other page, until they do. `null` answers with a `403`. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change). |
+| `password_change_except` | More route names those users may reach meanwhile, with `*` as a wildcard. Only route names are matched. The change-password page, `PUT /user/password`, the confirm routes, signing out and email verification are always allowed. Only list routes that are safe to reach while the password may be compromised. |
+| `support_contact` | A page's URL, or an email address, where users can reach you. Every notification receives it as `$contact`, and the security notices, the emailed code and the email change notice end with a line pointing to it. `null` leaves that line out. See [Security Emails](security-log-and-emails.md#a-support-contact). |
+| `enrollments.keep_for` | How long a user has to finish adding a sign-in method once started. See [Adding an Authenticator](authenticators.md#adding-an-authenticator). |
 
 > [!WARNING]
-> List only routes that are safe to reach while the password may be compromised, such as a read-only endpoint a frontend calls on every page. Listing `keyring.*` would let whoever has the password add sign-in methods, change the email address and sign out sessions. A passkey added during the hold would also keep working after the password changes.
-
-`support_contact` is where users can reach you: a page's URL, or an email address. Every notification receives it as `$contact`. The security notices, the emailed code and the email change notice then end with "If this wasn't you and you need help, contact us" and a link. `null` leaves that line out. See [Security Emails](security-log-and-emails.md#a-support-contact).
-
-`enrollments.keep_for` is how long a user has to finish adding a sign-in method once started. See [Adding an Authenticator](authenticators.md#adding-an-authenticator).
+> Listing `keyring.*` in `password_change_except` would let whoever has the password add sign-in methods, change the email address and sign out sessions. A passkey added during the hold would also keep working after the password changes.
 
 ## Devices
 
@@ -241,7 +224,7 @@ While the account is frozen, the owner can still make one change by proving, in 
 
 `cookie` names the device cookie. `null` gives `known_device`, prefixed `__Host-` over HTTPS, or `__Secure-` when `session.domain` is set or `session.path` isn't `/`. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies). A name you set is used exactly. `cookie_lifetime` is how long the browser keeps it. 400 days is the most browsers allow.
 
-`limit` is how many devices an account keeps. A sign-in from a new browser past that limit forgets, and signs out, the device seen longest ago. Only a sign-in that proved something makes room this way. A browser returning on ["remember me"](devices-and-sessions.md#remember-me) never pushes another device out. At the limit the new browser gets no device, and the owner is told anyway. `null` means no limit.
+`limit` is how many devices an account keeps. A sign-in from a new browser past that limit forgets, and signs out, the device seen longest ago. Only a sign-in that proved something makes room this way. A browser returning on ["remember me"](devices-and-sessions.md#remember-me) never pushes another device out. At the limit, a remembered browser the account hasn't used gets no device, and the owner is told anyway. `null` means no limit.
 
 `trust_for` is how long "don't ask again on this device" lasts. `null` hides that option. A trusted device is an input to your policy, never a factor. `report_link_for` is how long a ["this wasn't me" link](devices-and-sessions.md#the-this-wasnt-me-link) works.
 
@@ -288,11 +271,11 @@ Keyring keeps its own registry of signed-in sessions, so they can be listed and 
 | `levels` | How long each assurance level keeps counting, keyed `aal1`, `aal2` or `aal3`, with `idle` and `absolute` limits. The defaults follow NIST: AAL2 is 1h and 24h, AAL3 is 15m and 12h. Past them, routes that need the level ask the user to verify again. |
 | `end_on_lapse` | Whether a session ends when its level runs out. Otherwise it carries on at a lower level. See [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level). |
 | `middleware` | Whether Keyring adds its session middleware to the `web` group. With `false`, add `keyring.session` yourself, to Keyring's own routes, `POST /logout` above all. See [The Session Middleware](devices-and-sessions.md#the-session-middleware). |
-| `overlapping_requests` | Whether Keyring's `StartSession` replaces Laravel's. A request sent before a sign in, step-up or sign-out, which gave the session a new ID, then doesn't save the old session or send its cookie. So it almost never undoes the change. This covers every route that starts a session, Sanctum's stateful API included. `false` keeps Laravel's. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
+| `overlapping_requests` | Whether Keyring's `StartSession` replaces Laravel's, so a request already in flight when a sign-in, step-up or sign-out replaced the session can't write the old one back. This covers every route that starts a session, Sanctum's stateful API included. `false` keeps Laravel's. See [Requests That Overlap a Sign In](devices-and-sessions.md#requests-that-overlap-a-sign-in). |
 | `remember_cookie` | The cookie that ties "remember me" to its session. `null` is `remembered_session`, prefixed over HTTPS like the device cookie. |
 | `remember_grace` | After the "remember me" cookie is used, the browser's other requests sent with it still get in for this long. Each cookie works once. Sending a used one after the grace period ends the session. `0` leaves no room, so requests sent together end it. See [a cookie used twice](devices-and-sessions.md#a-cookie-used-twice). |
 | `continue_as_guest` | Route names, as `Request::routeIs()` takes them, such as `docs.*`. A page visit whose session ended is asked again as a guest, with the `signed-out` status flashed, instead of being sent to log in. JSON requests still get a `401`. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
-| `sweep_every` | How often [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) runs on the `database` driver, such as `'5m'`. It ends sessions that timed out with no request, and announces again any ended session whose event was lost. A bare number counts seconds. Longer than 12 hours runs every 12 hours. `null` leaves the sweep off. Anything that isn't a duration also leaves it off, with a warning in your log. |
+| `sweep_every` | How often [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) runs on the `database` driver, such as `'5m'`. It ends sessions that timed out with no request, and announces again any ended session whose event was lost. A bare number counts seconds. Anything longer than 12 hours runs every 12 hours, with a warning. `null` leaves the sweep off. `0` and anything that isn't a duration also turn it off, with a warning in your log. |
 | `sweep_limit` | The most sessions one run announces again, and the most it ends. A value that isn't a positive number is taken as `1000`, and the limit is capped at `10000`. |
 
 ## Impersonation
@@ -312,9 +295,9 @@ These only matter with `Features::impersonation()` on and [`Keyring::allowImpers
 
 | Key | Meaning |
 |---|---|
-| `lifetime` | How long an impersonation lasts before it ends and returns the impersonator. It's never longer than `sessions.absolute`. `null` is an hour. With the feature on, a value that isn't a duration, or is `0`, throws an `InvalidArgumentException` naming the option when the app boots. Nothing proved beforehand carries over, and every change to how the user signs in is refused until it ends. See [The Time Limit](impersonation.md#the-time-limit). |
+| `lifetime` | How long an impersonation lasts before it ends and returns the impersonator. It's never longer than `sessions.absolute`. `null` is an hour. With the feature on, a value that isn't a duration, or is `0`, throws an `InvalidArgumentException` naming the option when the app boots. See [The Time Limit](impersonation.md#the-time-limit). |
 | `show_in_sessions` | Whether the impersonated session shows in the user's [sessions list](impersonation.md#the-sessions-list), marked with who is in it, so they can end it. With `false` it's left out, except from the list the impersonated session asks for. It still ends with the other sessions, and still counts in "sign out everywhere else". |
-| `show_in_activity` | Whether `impersonation_started` and `impersonation_ended` appear in [`Keyring::activity()`](security-log-and-emails.md#showing-recent-activity) on both accounts. With `false` they're listed in `Keyring::unlistedActivityTypes()`, and still written. This is the only way to hide Keyring's own types. Listing them in `security_log.unlisted` doesn't hide them. It doesn't keep the session secret either: what the impersonator does, such as signing out, stays in the user's activity. See [The Security Log and Events](impersonation.md#security-log-and-events). |
+| `show_in_activity` | Whether `impersonation_started` and `impersonation_ended` appear in [`Keyring::activity()`](security-log-and-emails.md#showing-recent-activity) on both accounts. With `false` they're listed in `Keyring::unlistedActivityTypes()`, and still written. This is the only way to hide Keyring's own types. It doesn't keep the session secret either: what the impersonator does, such as signing out, stays in the user's activity. See [The Security Log and Events](impersonation.md#security-log-and-events). |
 | `middleware` | What starting an impersonation takes, on top of being signed in and not already impersonating. By default, two factors proved in the last 15 minutes. An empty list asks for nothing more. |
 | `redirect_url` | Where starting goes. `null` is `home`. |
 | `return_url` | Where stopping, or running out, goes. `null` is `home`. |
@@ -359,25 +342,22 @@ For the rules, see [Password Rules](protected-changes.md#password-rules).
 
 `max` is counted in characters, but the hasher decides how many you get. Bcrypt, Laravel's default, reads only the first 72 bytes, so with bcrypt Keyring refuses anything longer instead of ignoring the end. That's 72 plain characters, 36 accented or Cyrillic ones, 24 Chinese, Japanese or Korean ones, or 18 emoji. OWASP ASVS 5.0.0 (6.2.9) asks for at least 64 characters, which bcrypt can't promise.
 
-> [!WARNING]
-> With bcrypt, passwords over 72 bytes are refused, not truncated, so `max` isn't reached.
-
 To accept every password up to `max`, hash with argon2id. Users who still have bcrypt hashes are rehashed as they sign in, so keep `HASH_VERIFY` off while some remain:
 
-```ini
+```bash
 HASH_DRIVER=argon2id
 HASH_VERIFY=false
 ```
 
-Keyring doesn't pre-hash passwords to get around this, since those hashes wouldn't check with Laravel's hasher. The [conformance suite](testing.md#the-conformance-suite) fails on bcrypt until you switch, or say you're keeping it.
+The [conformance suite](testing.md#the-conformance-suite) fails on bcrypt until you switch, or say you're keeping it.
 
 `context` lists words a password mustn't be made of: your organisation, products, systems, projects, departments and roles, as OWASP ASVS 5.0.0 (6.1.2) asks. Keyring always adds your app's name and what it knows about the user. See [Context-Specific Words](protected-changes.md#context-specific-words).
 
 `uncompromised` checks new passwords against Have I Been Pwned. `null`, the default, runs the check in production only, so local and test runs make no network calls. `true` or `false` chooses for every environment.
 
-Laravel's check fails open. When Have I Been Pwned can't be reached, times out or errors, the password is let through, and only the [bundled list](protected-changes.md#password-rules) of common passwords stands in the way. Set `refuse_unchecked` to `true` to refuse instead. Keyring makes the request itself, sending only the first five characters of the password's SHA-1. A password with no answer is refused with `keyring::keyring.password_unchecked`, which asks the user to try again. The cost is that nobody can register, change or reset a password while the service is unreachable. Keyring waits up to 10 seconds, asks only `api.pwnedpasswords.com`, and treats a redirect as no answer. It only applies where `uncompromised` runs.
+Laravel's check fails open. When Have I Been Pwned can't be reached, times out or errors, the password is let through, and only the [bundled list](protected-changes.md#password-rules) of common passwords stands in the way. Set `refuse_unchecked` to `true` to refuse instead. Keyring makes the request itself, sending only the first five characters of the password's SHA-1. A password with no answer is refused with `keyring::keyring.password_unchecked`, which asks the user to try again. The cost is that nobody can register, change or reset a password while the service is unreachable. Keyring waits up to 10 seconds and asks only `api.pwnedpasswords.com`. It only applies where `uncompromised` runs.
 
-Laravel's check uses the `Illuminate\Contracts\Validation\UncompromisedVerifier` bound in the container, so you may bind your own, such as one that checks a copy of the breach data you host. `refuse_unchecked` doesn't use that binding, since a verifier can only answer yes or no. With your own verifier, leave the option off and have it answer `false` when it can't check.
+Laravel's check uses the `UncompromisedVerifier` bound in the container, so you may bind your own. `refuse_unchecked` doesn't use that binding. With your own verifier, leave the option off and have it answer `false` when it can't check.
 
 `broker` is the password broker for resets. `null` is your default.
 
@@ -452,7 +432,7 @@ Signal scores add up to a level from 0 to 100. `levels` sets the thresholds. `re
 
 `timebox` is the minimum time a refused verification takes. Every refusal waits, including ones refused by a rate limit or validation, registrations and refused password resets, so timing doesn't reveal whether an account exists. Verifications that pass return straight away. The timebox only hides work shorter than it. Keep it comfortably longer than one password hash takes on your servers, since an account's password is checked at the cost of its stored hash. Bcrypt at 12 rounds takes around 200ms on current hardware. When a refusal takes longer than `timebox`, Keyring logs a warning, at most once an hour. The [conformance suite](testing.md#the-conformance-suite) also times a hash in your tests.
 
-`per_account` and `per_ip` are the default attempts per minute, for each factor, per account and per IP address. `consecutive` is how many failures in a row one of an account's authenticators allows before it's refused for that account. `null` means no cap. 100 is the most NIST SP 800-63B-4 allows (Sec. 3.2.2). These are counted in `keyring_failure_counts`, and nothing lifts a refusal by itself. See [At the Cap](security.md#at-the-cap). `consecutive_elsewhere` is how many of those may come from browsers the account hasn't signed in from. The rest are kept for the owner's own sign-ins. It only applies with `Features::devices()` on.
+`per_account` and `per_ip` are the default attempts per minute, for each factor, per account and per IP address. `consecutive` is how many failures in a row one of an account's authenticators allows before it's refused for that account. `null` means no cap. 100 is the most NIST SP 800-63B-4 allows (Sec. 3.2.2). These are counted in `keyring_failure_counts`, and nothing lifts a refusal by itself. See [At the Cap](security.md#at-the-cap). `consecutive_elsewhere` is how many of those may come from browsers the account hasn't signed in from. The rest are kept for the owner's own sign-ins. It only applies with `Features::devices()` on, and `null` keeps nothing back.
 
 `remember_names_for` is how long the cache keeps failures counted under each typed username, from the first one. A sign-in doesn't clear them.
 
@@ -462,7 +442,16 @@ Each lockout lasts twice as long as the last, up to `longest_lock`, or `longest_
 
 Keyring keeps its counts and locks in the cache store Laravel's rate limiter uses: `cache.limiter` in `config/cache.php`, or your default store. Point it at a database or Redis store. Octane's `octane` store is in memory, isn't atomic across workers, and is emptied by a restart. See [Octane's Cache Store](security.md#octanes-cache-store).
 
-Keyring's form routes share a limiter named `keyring`: registration, password resets, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links. It allows 6 requests a minute per user, or per IP address for guests. Keyring applies it with `keyring.throttle`, which runs after the session middleware and the route's other checks, such as `changes_middleware`. Laravel's `throttle` middleware runs earlier, so a "remember me" cookie for an ended session could spend the owner's six on requests that are then signed out. A signed-out request, or one refused for a recent verification, isn't counted. `keyring.throttle:{name}` uses another limiter. To change the limit, define your own `keyring` limiter in a service provider's `boot()` method:
+Each of Keyring's four limiters answers with `TooManyAttempts`: a `429` that dispatches `Keyring\Events\RateLimited`, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). To change one, define a limiter of the same name in a service provider's `boot()` method.
+
+| Limiter | Covers | Default |
+|---|---|---|
+| `keyring` | Registration, password resets, enrollment, email changes, verification emails, and the buttons on pages opened from emailed links | 6 a minute per user, or per IP address for guests |
+| `keyring-session-changes` | `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices` | 6 a minute per session, and 30 a minute for all of the user's sessions together |
+| `keyring-login-options` | `GET /login/{factor}/options` and the identity provider redirects | 60 a minute per IP address |
+| `keyring-pages` | The pages opened from emailed links | 60 a minute per IP address |
+
+Routes that use `keyring` apply it with `keyring.throttle`, which runs after the session middleware and the route's other checks, so requests that are signed out aren't counted. `keyring.throttle:{name}` uses another limiter. For example, to allow 10 requests a minute:
 
 ```php
 use Illuminate\Cache\RateLimiting\Limit;
@@ -475,15 +464,7 @@ RateLimiter::for('keyring', fn (Request $request) => Limit::perMinute(10)
     ->response(new TooManyAttempts('keyring')));
 ```
 
-`keyring-session-changes` covers `PUT /user/password`, `DELETE /user/sessions` and `DELETE /user/devices`. It allows 6 requests a minute for each session, and 30 a minute for all of the user's sessions together. The 30 caps guesses at `current_password` from someone who signs in on many sessions. The per-session count follows the session's first [registry record](devices-and-sessions.md#the-session-registry), so it carries across the records a session moves to. It's kept apart from `keyring`, so another session's cheap form requests can't keep the owner from changing the password or signing out. A request on a record that has ended is signed out before it's counted. With `sessions.middleware` off, such requests are counted apart, at 6 a minute for all of the user's ended records together. Define the same limiter to change it. It may return a list of limits, as Keyring's does. `Sessions::current($request)?->origin()` gives the session's first record ID, which Keyring's own limiter keys on.
-
-`GET /login/{factor}/options` uses `keyring-login-options`: 60 requests a minute per IP address. Login pages fetch options on every load for passkey autofill, and an office can share one address. At the limit, autofill stops offering passkeys until the next minute.
-
-Pages opened from emailed links use `keyring-pages`: 60 requests a minute per IP address. Their buttons are still held to `keyring`, so opening both ends of an email change, or reloading, doesn't use up the buttons' attempts.
-
-To change either, define a limiter of the same name.
-
-`TooManyAttempts` is the response Keyring's own four limiters answer with. It sends Laravel's `429` after dispatching `Keyring\Events\RateLimited`, which the security log records as [`rate_limited`](security-log-and-emails.md#entry-types). A limiter you define without that `response()` still limits requests, but writes nothing to the log.
+The 30 in `keyring-session-changes` is the ceiling for guesses at `current_password` from someone signed in on many sessions. A limiter may return a list of limits, as Keyring's does.
 
 ## Messages and Translations
 
@@ -519,14 +500,10 @@ The `Keyring\Facades\Keyring` facade is the entry point for what you set in code
 | `Keyring::updateUserPasswordsUsing($action)` | Sets the password change action. See [Changing the Password](protected-changes.md#changing-the-password). |
 | `Keyring::validateEmailChangesUsing($action)` | Sets the email change validation action. See [Requesting a Change](protected-changes.md#requesting-a-change). |
 | `Keyring::routes()` | Registers Keyring's routes yourself, when `routes` is `false`. See [Routes](#routes). |
-| `Keyring::useAuthenticatorModel($model)` | Uses your subclass of `Keyring\Models\Authenticator`. |
-| `Keyring::useDeviceModel($model)` | Uses your subclass of `Keyring\Models\Device`. See [Your Own Device Model](devices-and-sessions.md#your-own-device-model). |
-| `Keyring::usePendingChangeModel($model)` | Uses your subclass of `Keyring\Models\PendingChange`. |
-| `Keyring::useSecurityEventModel($model)` | Uses your subclass of `Keyring\Models\SecurityEvent`. |
-| `Keyring::useFailureCountModel($model)` | Uses your subclass of `Keyring\Models\FailureCount`. |
+| `Keyring::useAuthenticatorModel($model)`, `useDeviceModel`, `usePendingChangeModel`, `useSecurityEventModel` and `useFailureCountModel` | Use your subclass of the matching `Keyring\Models` class. See [Your Own Device Model](devices-and-sessions.md#your-own-device-model). |
 | `Keyring::attempt($request, $factor)` | Starts a sign-in from a route of your own, through the login form's pipeline. See [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself). |
 | `Keyring::requirePasswordChange($user, $reason = null)` | Holds a user until they choose a new password. `requiresPasswordChange($user)` asks if they're held. `cancelPasswordChange($user)` releases them and forgets the password the hold was placed over. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change). |
-| `Keyring::unlock($user, $factor = null)` | Lets a locked-out user try again without a reset. It lifts their risk lock and clears limits, locks and failures in a row. With a factor name, as in `'totp'`, it clears only that factor, such as one refused at the cap. See [At the Cap](security.md#at-the-cap). |
+| `Keyring::unlock($user, $factor = null)` | Lets a locked-out user try again without a reset. It lifts their risk lock and clears limits, locks and failures in a row on the factors that can start a sign-in, such as the password and passkeys. A second factor refused at the cap needs its name: `Keyring::unlock($user, 'totp')`. See [At the Cap](security.md#at-the-cap). |
 | `Keyring::allowSignInWhen($callback)` | Decides who may be signed in at all, such as accounts that aren't banned. See [Who May Sign In](sign-in-flow.md#who-may-sign-in). |
 | `Keyring::allowEnrollmentWhen($callback)` | Decides who may add a sign-in method, in place of the verified email rule. See [Who May Enroll](authenticators.md#who-may-enroll). |
 | `Keyring::allowImpersonationWhen($callback)` | Decides who may sign in as whom. Nobody may until it's called. See [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom). |

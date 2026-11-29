@@ -1,13 +1,13 @@
 # Keyring Documentation
 
-Keyring handles the authentication side of a Laravel application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your application owns the pages and the account actions.
+Keyring handles the authentication side of a Laravel application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your app owns the pages and the account actions.
 
 ## Getting Started
 
 - [Quick Start](quick-start.md): install, the pages to build, and your settings page.
 - [Installation](installation.md): requirements, the install command, and the files it publishes.
 - [Configuration](configuration.md): every option in `config/keyring.php`, and the `Keyring` facade.
-- [Upgrading From Fortify](upgrading-from-fortify.md): importing two factor data, and mapping Fortify's concepts.
+- [Upgrading From Fortify](upgrading-from-fortify.md): importing two-factor data, and mapping Fortify's concepts.
 
 ## Signing In
 
@@ -17,7 +17,7 @@ Keyring handles the authentication side of a Laravel application: signing in, re
 - [Step-Up](step-up.md): asking a signed-in user to prove who they are again.
 - [Passkeys & Security Keys](passkeys.md): WebAuthn settings, and what Keyring checks.
 - [Single Sign-On](sso.md): signing in with Google, Microsoft, GitHub or OpenID Connect.
-- [More Identity Providers](sso-providers.md): setup for GitLab, Okta, Keycloak and other providers, and why Apple isn't supported.
+- [More Identity Providers](sso-providers.md): config for GitLab, Slack, Twitch, Okta, Auth0, Keycloak, Cognito and Salesforce, drivers for Discord, Bitbucket, Facebook and LinkedIn, and why Apple isn't supported.
 
 ## Account Security
 

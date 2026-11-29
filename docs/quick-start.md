@@ -48,7 +48,7 @@ The interface keeps the registration form from revealing who has an account, sin
 
 ## Your Pages
 
-Keyring handles the requests, and you build the pages. With Inertia it renders `auth/{page}` components, and without Inertia, the Blade views `auth.{page}`. Build the pages for the features you turn on:
+Keyring handles the requests, and you build the pages. With Inertia it renders `auth/{page}` components, and without Inertia, the Blade views `auth.{page}`. For a frontend Laravel doesn't serve, see [Headless Frontends](headless.md), and the [example application](https://github.com/keyringphp/example) has every page in React. Build the pages for the features you turn on:
 
 | Page | When It's Needed |
 |---|---|
@@ -57,8 +57,8 @@ Keyring handles the requests, and you build the pages. With Inertia it renders `
 | `confirm` | For step-up, which changing the password and adding sign-in methods use. It may render the same component as `challenge`. |
 | `register` | With `Features::registration()`. Posts `name`, `email`, `password` and `password_confirmation` to `/register`. |
 | `forgot-password`, `reset-password` | With `Features::resetPasswords()`. |
-| `verify-email` | With `Features::emailVerification()`, for a signed-in user who hasn't verified. Needed by default only with `registration.reveal_taken`. |
-| `email-verification` | With `Features::emailVerification()`. The verification link opens it, with one button. Needed by default only with `registration.reveal_taken`. |
+| `verify-email` | With `Features::emailVerification()`, for a signed-in user who hasn't verified. Only needed if you set `registration.reveal_taken`. |
+| `email-verification` | With `Features::emailVerification()`. The verification link opens it, with one button. Only needed if you set `registration.reveal_taken`. |
 | `email-change` | With `Features::emailChanges()`. The confirm and undo links open it. |
 | `device-report` | With `Features::devices()`. The "this wasn't me" link opens it. |
 
@@ -129,7 +129,7 @@ class SecurityController
 
 The page then uses [`/user/authenticators`](authenticators.md#routes), [`/user/devices`](devices-and-sessions.md#routes), [`/user/sessions`](devices-and-sessions.md#listing-and-ending-sessions), [`PUT /user/password`](protected-changes.md#changing-the-password) and [`POST /user/email`](protected-changes.md#changing-the-email-address). The [browser package](frontend.md#managing-authenticators) wraps the authenticator routes.
 
-Routes that change something need a [fresh verification](step-up.md#fresh-verification), which lasts 15 minutes by default. Listing doesn't. Put the middleware on the page, so users confirm once when it opens:
+Routes that change something need a [fresh verification](step-up.md#fresh-verification), which lasts 15 minutes by default. Listing doesn't. Add `keyring.fresh` to the page's middleware, so users confirm once when it opens:
 
 ```php
 Route::get('/settings/security', [SecurityController::class, 'edit'])
@@ -187,9 +187,9 @@ use Keyring\Features;
 
 A few settings live outside the list:
 
-- **[Security emails](security-log-and-emails.md#security-emails)** are sent from the start. Use `Keyring::notifications([...])` in `KeyringServiceProvider` to replace one or turn it off.
-- **[Risk signals](risk.md)** are listed in `Keyring::risk()->signals([...])` in `KeyringServiceProvider`. When you turn on devices, uncomment `NewDevice` and `InactiveAccount`.
-- **[Support contact](security-log-and-emails.md#a-support-contact)**: `support_contact` in `config/keyring.php` is who the security emails tell users to contact.
+- **[Security emails](security-log-and-emails.md#security-emails)**: sent from the start. Use `Keyring::notifications([...])` in `KeyringServiceProvider` to replace one or turn it off.
+- **[Risk signals](risk.md)**: listed in `Keyring::risk()->signals([...])` in `KeyringServiceProvider`. When you turn on devices, uncomment `NewDevice` and `InactiveAccount`.
+- **[Support contact](security-log-and-emails.md#a-support-contact)**: `support_contact` in `config/keyring.php` sets who the security emails tell users to contact.
 - **[Second factor requirement](policies.md#requiring-a-second-factor)**: the `keyring.enrolled` middleware, with `enrollment_url` set to your page for adding one.
 
 ## Adding Sign-In Methods
@@ -213,7 +213,7 @@ Keyring::factors([
 Keyring::require(Requirement::aal2()->ifEnrolled()->noDowngrade());
 ```
 
-AAL is NIST's authenticator assurance level, a scale for how strongly a session was proved. A password alone is AAL1. An authenticator app or passkey reaches AAL2. See [Assurance Levels](policies.md#assurance-levels).
+AAL is NIST's authenticator assurance level, a scale for how strongly a session was proved. A password alone is AAL1. A password plus an authenticator app, or a passkey on its own, reaches AAL2. See [Assurance Levels](policies.md#assurance-levels).
 
 `ifEnrolled()` asks for a second factor once a user has one. `noDowngrade()` stops a user with an established passkey, one held for 7 days by default, from being talked into something weaker.
 
@@ -232,10 +232,10 @@ These protections are on by default:
 | Protection | Default | How to Change It |
 |---|---|---|
 | Sign-in rate limits | 5 a minute per account, 20 per IP address. After 100 failures in a row, a method is refused until a password reset, `Keyring::unlock()`, or removing and re-adding the second factor. | `limits` in [Configuration](configuration.md#pending-logins-timebox-and-rate-limits) |
-| Refused checks take at least 500ms | `timebox`: 500ms | [Configuration](configuration.md#pending-logins-timebox-and-rate-limits) |
+| Refused checks take at least 500ms | 500ms | `timebox` in [Configuration](configuration.md#pending-logins-timebox-and-rate-limits) |
 | Registration answers the same for taken and free addresses | Enabled | [`registration.reveal_taken`](sign-in-flow.md#registration) |
 | Password rules | 15 characters without a second factor, 8 with one. Common passwords, and ones built from the user's name or email or your app's name, are refused. Breached passwords are refused in production. | [Password Rules](protected-changes.md#password-rules) |
-| Sessions are recorded with IP address and browser | Sessions end after 2 hours idle, or 30 days after sign in. "Remember me" returns a browser for up to 14 days away. | `sessions` in [Configuration](configuration.md#sessions) |
-| Assurance levels lapse, as NIST recommends | AAL2 lapses after 1 hour idle or 24 hours. AAL3 lapses after 15 minutes idle or 12 hours. | `sessions.levels` |
+| Sessions are recorded with IP address and browser | Sessions end after 2 hours idle, or 30 days after sign-in. "Remember me" returns a browser for up to 14 days away. | `sessions` in [Configuration](configuration.md#sessions) |
+| Assurance levels lapse, as NIST recommends | AAL2 lapses after 1 hour idle or 24 hours. AAL3 lapses after 15 minutes idle or 12 hours. The session stays signed in at a lower level unless `sessions.end_on_lapse` is on. | `sessions.levels` |
 | Browsers clear cache and storage on sign out | Enabled | A custom [`LogoutResponse`](sign-in-flow.md#responses) |
 | Step-up middleware | `keyring:aal2` and `keyring.fresh:15m` | [Step-Up](step-up.md) |
