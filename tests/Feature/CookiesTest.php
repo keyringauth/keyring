@@ -155,6 +155,8 @@ it('uses a name the app set exactly as it is, and still keeps it to HTTPS', func
 
 describe('a browser holding the cookies from before the app was served over HTTPS', function () {
     beforeEach(function () {
+        // Frozen before signing in, so the cookie and the record expire in the same second.
+        $this->freezeSecond();
         $response = signInHolding(remember: true);
 
         $this->device = $response->getCookie('known_device')->getValue();
@@ -185,8 +187,6 @@ describe('a browser holding the cookies from before the app was served over HTTP
     });
 
     it('is still remembered, and gets that cookie under the new name too', function () {
-        // Frozen, so the cookie and the record expire in the same second.
-        $this->freezeSecond();
         $this->travel(3)->hours();
 
         $response = browserHolding([...$this->recaller, 'remembered_session' => $this->remembered, 'known_device' => $this->device])
