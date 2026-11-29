@@ -26,4 +26,18 @@ DB_CONNECTION=pgsql DB_DATABASE=keyring_test vendor/bin/pest --testsuite=Concurr
 
 The single sign-on tests use a fake identity provider. The Integration suite signs in with a real one instead: Keycloak, run in Docker on port 8180 and bound to this machine only. It's skipped unless `KEYRING_KEYCLOAK_URL` is set, so `composer check` and CI don't run it. `bin/keycloak test` starts Keycloak, sets up a realm, runs the suite against it, and removes the container. To keep Keycloak running between runs, use `bin/keycloak start`, then `KEYRING_KEYCLOAK_URL=http://127.0.0.1:8180 vendor/bin/pest --testsuite=Integration`, and `bin/keycloak stop` when you're done.
 
+## Writing Docs
+
+The guides in `docs/` are for someone building an app with Keyring. Write them to be scanned and followed:
+
+- **Page shape.** An `#` title, a contents list of every `##` and `###` heading, then `## Introduction`: a few sentences on what the feature does and when you'd use it. Task sections follow in the order someone would need them. Reference tables (options, events, statuses) go after the tasks. Inner workings, if a page needs them at all, go in a short `## How It Works` at the end.
+- **Code first.** Open a section with a sentence or two on what you can do, show the code, then add a sentence or two on options. Don't explain a sample line by line.
+- **Short and plain.** Talk to the reader as "you", and call their app "your app". One idea per paragraph, said once. Use everyday words and say what actually happens. Leave out detail a developer can't act on. If a qualifier matters, keep it rather than overstate.
+- **Callouts** are `> [!NOTE]` and `> [!WARNING]`, and only for the few things that will bite someone. Keep the lead-in and any code outside the callout.
+- **Words.** "Sign in" and "sign out" as verbs, "sign-in" as a noun or before one ("a sign-in", "a sign-in method"). "Second factor" for the factor, "two-factor" before a noun. Headings in Title Case.
+- **Code blocks** are tagged `php`, `bash`, `blade`, `ts`, `tsx`, `vue` or `json`, and run as written against the current API and default config. Some pages' examples run in tests (`DocsExamplesTest`, `SsoProviderDocsTest` and others), so update the test with the sample.
+- **Links.** Other pages, the changelog and the upgrade guide link to headings by their anchor. Renaming a heading means fixing every link to it: `grep -rn "page.md#anchor" --include=*.md .`.
+
+Each change that affects what a page describes updates the page in the same pull request.
+
 Please don't open a public issue for a security problem. The [security policy](SECURITY.md) explains how to report one.

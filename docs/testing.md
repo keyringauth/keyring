@@ -8,16 +8,17 @@
 - [Faking Factors](#faking-factors)
 - [Factories](#factories)
 - [Virtual Authenticators](#virtual-authenticators)
+    - [Keys That Attest](#keys-that-attest)
 - [Identity Providers](#identity-providers)
 - [The Conformance Suite](#the-conformance-suite)
 
 ## Introduction
 
-Keyring ships helpers in the `Keyring\Testing` namespace, so your tests can exercise your application's rules, such as who needs which factors and which routes require step-up. You don't need real codes, signatures, or any waiting to do it.
+Keyring ships helpers in the `Keyring\Testing` namespace. They let your tests exercise your app's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
 
 ## Setting Up
 
-To keep your tests fast and offline, add the `InteractsWithKeyring` trait to your base `TestCase` class:
+Add the `InteractsWithKeyring` trait to your base `TestCase`:
 
 ```php
 use Keyring\Testing\InteractsWithKeyring;
@@ -28,13 +29,11 @@ abstract class TestCase extends BaseTestCase
 }
 ```
 
-New passwords are only checked against Have I Been Pwned in production, so your tests don't make any network calls. See [Passwords](configuration.md#passwords).
-
-The trait also swaps in an instant timebox for every test that uses it, so failed factor checks don't wait the usual 500ms. Tests without the trait wait the full `timebox` on every failed verification.
+The trait also swaps in an instant timebox, so failed factor checks don't wait the usual 500ms. Without the trait, every failed verification waits the full `timebox`. New passwords are only checked against Have I Been Pwned in production, so your tests make no network calls. See [Passwords](configuration.md#passwords).
 
 ## Acting at an Assurance Level
 
-The `InteractsWithKeyring` trait adds methods for tests where a user is signed in, along with one for reading errors:
+The trait adds methods for tests where a user is signed in:
 
 ```php
 use Keyring\Enums\Assurance;
@@ -44,14 +43,14 @@ $this->actingAs($user)->withAssurance(Assurance::AAL2)->get('/billing')->assertO
 $this->actingAs($user)->freshAt(now()->subHour())->deleteJson('/account')->assertStatus(423);
 ```
 
-Here, `/billing` and `/account` stand for routes of your own, behind `keyring:aal2` and `keyring.fresh`.
+Here, `/billing` and `/account` stand for your routes behind `keyring:aal2` and `keyring.fresh`.
 
-- The `withAssurance` method pretends the session proved enough to reach the level you pass. For example, a password is enough for AAL1, a password and a TOTP code reach AAL2, and an attested security key that verified the user reaches AAL3. `Assurance::None` proves nothing.
-- The `freshAt` method pretends those verifications happened at the time you pass, which matters for [`keyring.fresh`](step-up.md#fresh-verification). Without it, they happen now.
+- `withAssurance` pretends the session proved enough to reach the level you pass. A password reaches AAL1. A password and a TOTP code reach AAL2. An attested security key that verified the user reaches AAL3. `Assurance::None` proves nothing.
+- `freshAt` pretends those verifications happened at the time you pass, which matters for [`keyring.fresh`](step-up.md#fresh-verification). Without it, they happen now.
 
-You may chain both methods, in either order. The level defaults to AAL1, so calling `freshAt` on its own gives the user a password verification at that time.
+You may chain both, in either order. The level defaults to AAL1, so `freshAt` on its own gives the user a password verification at that time.
 
-A plain `actingAs($user)` proves nothing, so routes behind `keyring.fresh`, including Keyring's own routes for managing sign-in methods, ask for step-up. A JSON request gets a `423` status, and any other request is redirected to the confirm page. For those routes, add `withAssurance`. A user with only a password also sends it to add their first second factor (see [Factories](#factories)):
+A plain `actingAs($user)` proves nothing. Routes behind `keyring.fresh`, including Keyring's routes for managing sign-in methods, then ask for step-up: a JSON request gets a `423`, and any other request is redirected to the confirm page. A user with only a password also needs the password to add their first second factor (see [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor)):
 
 ```php
 $this->actingAs($user)->withAssurance(Assurance::AAL1)
@@ -59,15 +58,7 @@ $this->actingAs($user)->withAssurance(Assurance::AAL1)
     ->assertOk();
 ```
 
-A plain request that needs step-up, such as a `delete` instead of a `deleteJson`, is redirected rather than answered with a `423`:
-
-```php
-$this->actingAs($user)->freshAt(now()->subHour())
-    ->delete('/account')
-    ->assertRedirect(route('keyring.confirm.challenge'));
-```
-
-The `sessionErrors` method returns the validation errors the last request flashed, as a `MessageBag`. Prefer it over `session('errors')`. Right after a request, `session('errors')` is a plain array when the session is serialized as JSON, which is the default in new Laravel applications:
+Use `sessionErrors()` to read the validation errors the last request flashed, as a `MessageBag`. Prefer it over `session('errors')`, which is a plain array right after a request when the session is serialized as JSON:
 
 ```php
 $this->post('/login', ['email' => $user->email, 'password' => 'wrong']);
@@ -77,36 +68,27 @@ expect($this->sessionErrors()->first('email'))->toBe(__('auth.failed'));
 
 ## Acting With Real Authenticators
 
-The `withAssurance` method only pretends, so its verifications aren't tied to any authenticator. Code that looks up the authenticator behind a verification, such as the [email change](protected-changes.md#confirming) check for an established second factor, won't find one. In that case, tell the test which of the user's authenticators the session verified:
+`withAssurance` only pretends, so its verifications aren't tied to any authenticator. Code that looks up the authenticator behind a verification, such as the [email change](protected-changes.md#confirming) check for an established second factor, finds none. Tell the test which authenticator the session verified:
 
 ```php
 use Keyring\Models\Authenticator;
 
-// Added a month ago, so it's established and older than the session.
-$totp = Authenticator::factory()->totp()->for($user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+$totp = Authenticator::factory()->totp()->established()->for($user, 'authenticatable')->create();
 
 $this->actingAs($user)->verifiedWith($totp)->post('/user/email', ['email' => 'new@example.com']);
 ```
 
-The factory's `established` method does the same, a month back. An authenticator made without it was added just now, so it isn't [established](authenticators.md#established-authenticators). A passkey made that way doesn't make `noDowngrade()` ask for a passkey, and the account's other sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods) while it's there. Use `established` for one the user has had a while:
+`verifiedWith` accepts any number of authenticators, and pretends the session verified the password and each one you pass. The level is whatever those reach, so a password and an app give AAL2. Use it in place of `withAssurance`, and chain `freshAt` with it as before. Reach for it when the user has a passkey or security key and calls a route behind `keyring.fresh`, since `withAssurance(Assurance::AAL2)` doesn't pretend to have proved a key.
+
+An authenticator made without the factory's `established` state was added just now, so it isn't [established](authenticators.md#established-authenticators). A passkey made that way doesn't make `noDowngrade()` ask for a passkey, and the account's other sign-in methods stay [frozen](authenticators.md#frozen-sign-in-methods) while it's there. Use `established` for one the user has had a while:
 
 ```php
 Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
 ```
 
-A test that adds a second factor to an account with none established sends the user's password when it begins, as a real user does. See [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor):
-
-```php
-$this->actingAs($user)->withAssurance(Assurance::AAL1)
-    ->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])
-    ->assertOk();
-```
-
-The `verifiedWith` method accepts any number of authenticators and pretends the session verified the password and each one you pass. The level is whatever those reach, so a password and an authenticator app give AAL2. This means `verifiedWith` takes the place of `withAssurance`, and you may still chain `freshAt` with it, as before. Reach for `verifiedWith` when a test's user has a passkey or security key and calls a route behind `keyring.fresh`, such as adding another sign-in method. That route asks for the key, which `withAssurance(Assurance::AAL2)` doesn't pretend to have proved.
-
 ## Impersonating
 
-[Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default, so act at AAL2 to start one, once your callback says who may:
+[Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default. So act at AAL2 to start one, once your callback says who may:
 
 ```php
 use Keyring\Enums\Assurance;
@@ -121,11 +103,11 @@ expect(Keyring::impersonating())->toBeTrue()
     ->and(Keyring::impersonator()->is($admin))->toBeTrue();
 ```
 
-`/dashboard` is your `impersonation.redirect_url`, or `home`. Later requests in the same test carry on as the user, and `delete(route('keyring.impersonation.destroy'))` goes back to the admin. Remember that step-up can't be met while impersonating, so a route of yours behind `keyring:aal2` or `keyring.fresh` answers `403` until it stops. The admin comes back at AAL1, with nothing counting as fresh, so after the stop that route sends them to confirm. A test that stops and then visits one needs `withAssurance()` again first.
+`/dashboard` is your `impersonation.redirect_url`, or `home`. Later requests in the same test carry on as the user, and `delete(route('keyring.impersonation.destroy'))` goes back to the admin. Step-up can't be met while impersonating, so a route behind `keyring:aal2` or `keyring.fresh` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh, so call `withAssurance()` again before visiting such a route.
 
 ## Faking Factors
 
-The `Keyring::fake` method decides factor checks without any real proofs. For example, to pass the `passkey` and `totp` factors and fail `email-code`, you may write:
+`Keyring::fake()` decides factor checks without real proofs. To pass `passkey` and `totp` and fail `email-code`:
 
 ```php
 use Keyring\Facades\Keyring;
@@ -133,14 +115,12 @@ use Keyring\Facades\Keyring;
 Keyring::fake()->pass('passkey', 'totp')->fail('email-code');
 ```
 
-- Passed factors verify with whatever is posted, even nothing at all. Their validation rules are skipped.
+- Passed factors verify with whatever is posted, even nothing. Their validation rules are skipped.
 - Failed factors always fail.
 - Any factor you don't name is checked for real.
-- Passing `sso` skips the provider, so no `ProviderIdentityAccepted` is dispatched and the verification has no `providerAmr` or `providerAcr`. Use `FakeIdentityProvider` to test those.
+- Passing `sso` skips the provider, so no `ProviderIdentityAccepted` is dispatched, and the verification has no `providerAmr` or `providerAcr`. Use `FakeIdentityProvider` to test those.
 
-Identifying the user still happens for real. For example, posting an unknown email to `/login` fails even when `password` passes. Rate limiting, devices, risk, and your policy all run as normal.
-
-To sign in with a faked factor, your test might look like this:
+Identifying the user still happens for real. Posting an unknown email to `/login` fails even when `password` passes. Rate limiting, devices, risk and your policy all run as normal:
 
 ```php
 Keyring::fake()->pass('totp');
@@ -151,7 +131,7 @@ $this->post('/login', ['email' => $user->email, 'password' => 'password'])
 $this->post(route('keyring.login.verify', 'totp'))->assertRedirect('/dashboard');
 ```
 
-The fake also records every factor check made once the account is known, whether faked or real. This lets a test assert what a request asked for:
+The fake also records every factor check made once the account is known, faked or real. A test can assert what a request asked for:
 
 ```php
 $fake = Keyring::fake()->pass('totp');
@@ -170,11 +150,11 @@ $fake->assertNotChecked('recovery');
 | `assertNotChecked($factor)` | The factor was never checked. |
 | `assertNothingChecked()` | No factor was checked. |
 
-The `Keyring::fake` method throws a `LogicException` when the app environment is `production`, and nothing you bind by hand in the container can fake a check there. Other environments may use it, so a browser suite running against `local` or `staging` keeps working.
+`Keyring::fake()` throws a `LogicException` in the `production` environment, where nothing you bind by hand can fake a check. Other environments may use it, so a browser suite against `local` or `staging` works.
 
 ## Factories
 
-The `Keyring\Models\Authenticator` model has a factory. To attach authenticators to a user, use the `authenticatable` relationship:
+`Keyring\Models\Authenticator` has a factory. Attach authenticators to a user with the `authenticatable` relationship:
 
 ```php
 use Keyring\Models\Authenticator;
@@ -185,17 +165,18 @@ Authenticator::factory()->securityKey()->default()->for($user, 'authenticatable'
 
 | State | Creates |
 |---|---|
-| `totp($secret = null)` | An authenticator app with a random secret, or the one you give. This is also the default state. |
-| `recoveryCodes($codes = ['aaaa-aaaa-aaaa-aaaa-aaaa-aaaa-aa', 'bbbb-bbbb-bbbb-bbbb-bbbb-bbbb-bb', 'cccc-cccc-cccc-cccc-cccc-cccc-cc'])` | A set of recovery codes that accepts the codes you give. Each must be in the form Keyring makes them, 26 base32 characters (`a`-`z` and `2`-`7`), with or without dashes, or in Fortify's form, 20 letters and digits. Anything else throws an `InvalidArgumentException`. |
+| `totp($secret = null)` | An authenticator app with a random secret, or the one you give. This is the default state. |
+| `recoveryCodes($codes = [...])` | A set of recovery codes that accepts the codes you give. Each must be in Keyring's form, 26 base32 characters (`a`-`z` and `2`-`7`), with or without dashes, or in Fortify's form, 20 letters and digits. Anything else throws an `InvalidArgumentException`. |
 | `emailCode()` | Email codes. |
-| `passkey($synced = true)` | A user-verified passkey, which is synced unless you pass `false`. One that isn't synced is device bound, and it reaches AAL3 when it's `attested()` and its factor requires attestation. |
+| `passkey($synced = true)` | A user-verified passkey, synced unless you pass `false`. One that isn't synced is device bound, and reaches AAL3 when it's `attested()` and its factor requires attestation. |
 | `securityKey($userVerified = false)` | A security key. |
-| `attested($aaguid, $type = 'basic')` | Chain it onto either of those, for a key whose model was checked by attestation. |
+| `attested($aaguid, $type = 'basic')` | Chain it onto a key, for a key whose model was checked by attestation. |
 | `sso($provider = 'fake', $subject = '248289761001', $issuer = 'https://idp.test', $email = 'taylor@example.com')` | An account at an identity provider, linked for [single sign-on](sso.md). The defaults are the account a plain `FakeIdentityProvider` signs in. |
 | `default()` | Marks it as the default. |
+| `established()` | Makes it a month old, so it counts as [established](authenticators.md#established-authenticators). |
 | `unconfirmed()` | Not yet confirmed, so it doesn't count. |
 
-The `totpCode` method, which comes from `InteractsWithKeyring`, gives you the code an authenticator app would show right now. It accepts a TOTP authenticator or a secret:
+The `totpCode` method, from `InteractsWithKeyring`, gives the code an authenticator app would show now. It accepts a TOTP authenticator or a secret:
 
 ```php
 $totp = Authenticator::factory()->totp()->for($user, 'authenticatable')->create();
@@ -203,15 +184,16 @@ $totp = Authenticator::factory()->totp()->for($user, 'authenticatable')->create(
 $this->post(route('keyring.login.verify', 'totp'), ['code' => $this->totpCode($totp)]);
 ```
 
-Each code works once, as in real life, so enrolling an app and then signing in with it within the same 30 seconds fails. Keyring keeps TOTP time on Laravel's clock. To move on to the next code, call `$this->travel(30)->seconds()`, or pass a later step, such as `$this->totpCode($totp, step: 1)`. An authenticator's code uses the digest it was set up with. For a bare secret, that's SHA-1 unless you pass `algorithm: 'sha256'`.
+Each code works once, as in real life. So enrolling an app and signing in with it within the same 30 seconds fails. Keyring keeps TOTP time on Laravel's clock. For the next code, call `$this->travel(30)->seconds()`, or pass a later step, such as `$this->totpCode($totp, step: 1)`. An authenticator's code uses the digest it was set up with. For a bare secret, that's SHA-1 unless you pass `algorithm: 'sha256'`.
 
-The `passkey` and `securityKey` states have no real public key, so they only verify with `Keyring::fake`. For real WebAuthn responses, enroll a virtual authenticator instead.
+The `passkey` and `securityKey` states have no real public key, so they only verify with `Keyring::fake`. For real WebAuthn responses, use a virtual authenticator.
 
 ## Virtual Authenticators
 
-The `Keyring\Testing\VirtualAuthenticator` class is a software WebAuthn key. It answers the options Keyring gives the browser with real, signed responses, so the whole ceremony runs without a browser or a hardware key. In a test, that looks like this:
+`Keyring\Testing\VirtualAuthenticator` is a software WebAuthn key. It answers the options Keyring gives the browser with real, signed responses, so the whole ceremony runs without a browser or a hardware key:
 
 ```php
+use Keyring\Enums\Assurance;
 use Keyring\Testing\VirtualAuthenticator;
 
 $key = new VirtualAuthenticator;
@@ -228,7 +210,7 @@ $this->post(route('keyring.login.factor', 'passkey'), ['credential' => $key->ass
     ->assertRedirect('/dashboard');
 ```
 
-If the key is used on the challenge page, read the options from the page props instead. With Inertia, send the `X-Inertia` header to receive the page as JSON:
+On the challenge page, read the options from the page props instead. With Inertia, send the `X-Inertia` header to receive the page as JSON:
 
 ```php
 $options = $this->withHeaders(['X-Inertia' => 'true'])
@@ -247,19 +229,19 @@ The constructor accepts these options:
 | `origin` | The first origin Keyring accepts | The origin the key claims to be on. Unless you set `webauthn.origins`, that's your `APP_URL`'s origin. |
 | `userVerification` | `true` | Whether the key reports that it verified the user. Use `false` for a basic security key. |
 | `aaguid` | 16 zero bytes | The AAGUID the key reports, as raw bytes. |
-| `algorithm` | `ES256` | `ES256`, `EdDSA`, or `RS256`. |
+| `algorithm` | `ES256` | `ES256`, `EdDSA` or `RS256`. |
 | `bits` | `2048` | How long an `RS256` key is. |
-| `backedUp` | `null` | Whether a `synced` key reports that it has been backed up yet. `null` means it has. |
+| `backedUp` | `null` | Whether a `synced` key reports that it has been backed up. `null` means it has. |
 | `synced` | `false` | Whether the key reports that it is a passkey that syncs between devices. |
-| `counts` | `true` | Whether the key counts its signatures. Pass `false` for a key whose counter stays at zero, as a synced passkey's usually does. Then only the challenge tells its answer apart from the same answer sent again. |
+| `counts` | `true` | Whether the key counts its signatures. Pass `false` for a synced passkey, whose counter stays at zero. Then only the challenge tells an answer from the same answer sent again. |
 
-The `VirtualAuthenticator::eddsa` method makes a key that signs with Ed25519 instead of P-256. It needs PHP's `sodium` extension, as does Keyring's support for Ed25519 keys. The `VirtualAuthenticator::rsa` method makes a key that signs with RS256. Keyring only accepts that algorithm once [`webauthn.algorithms`](passkeys.md#signature-algorithms) lists it. Calling `rsa(1024)` makes a key too short to be accepted.
+`VirtualAuthenticator::eddsa()` makes a key that signs with Ed25519 instead of P-256. It needs PHP's `sodium` extension, as Keyring's Ed25519 support does. `VirtualAuthenticator::rsa()` makes an RS256 key. Keyring only accepts that algorithm once [`webauthn.algorithms`](passkeys.md#signature-algorithms) lists it. `rsa(1024)` makes a key too short to be accepted.
 
-You may call `$key->assert($options, $origin)` to answer from another origin, which lets you test that Keyring rejects it. The `$key->rewindCounter` method makes the next response reuse an old counter, as a cloned key would.
+Call `$key->assert($options, $origin)` to answer from another origin, to test that Keyring rejects it. `$key->rewindCounter()` makes the next response reuse an old counter, as a cloned key would.
 
 ### Keys That Attest
 
-A factor that [requires attestation](passkeys.md#requiring-attestation) refuses a plain virtual authenticator, the same as it would refuse any key that doesn't say who made it. The `Keyring\Testing\VirtualManufacturer` class makes keys with a throwaway root certificate. Trust its root, and its keys attest the way hardware does:
+A factor that [requires attestation](passkeys.md#requiring-attestation) refuses a plain virtual authenticator. `Keyring\Testing\VirtualManufacturer` makes keys with a throwaway root certificate. Trust its root, and its keys attest the way hardware does:
 
 ```php
 use Keyring\Testing\VirtualManufacturer;
@@ -273,15 +255,19 @@ $options = $this->postJson(route('keyring.authenticators.store', 'security-key')
 $this->postJson(route('keyring.authenticators.confirm', 'security-key'), ['credential' => $key->register($options)])->assertOk();
 ```
 
-The `key` method takes the model's AAGUID, the format (`packed` by default, or `fido-u2f`, which has no AAGUID), and whether the key verifies the user. Create the manufacturer with `new VirtualManufacturer(intermediate: true)` to sign its keys' certificates with an intermediate certificate instead of the root. The `days:` argument sets how long its certificates last.
+`key()` takes the model's AAGUID, the format (`packed` by default, or `fido-u2f`, which has no AAGUID), and whether the key verifies the user. `new VirtualManufacturer(intermediate: true)` signs the keys' certificates with an intermediate certificate instead of the root. The `days:` argument sets how long the certificates last.
 
-To check that your application turns keys away, use a key from a second `VirtualManufacturer` that you don't trust, or `new VirtualAuthenticator()->selfAttested()`, which attests with its own key pair.
+To check that your app turns keys away, use a key from a second `VirtualManufacturer` that you don't trust, or `(new VirtualAuthenticator)->selfAttested()`, which attests with its own key pair.
 
 ## Identity Providers
 
-`Keyring\Testing\FakeIdentityProvider` stands in for Google, Microsoft, GitHub, or any OpenID Connect provider, through `Http::fake()`, with really signed ID tokens. `register()` adds it to `sso.providers`, `signIn()` says who signs in, and `approve()` turns the URL Keyring sent the browser to into the callback the provider would send it back to:
+`Keyring\Testing\FakeIdentityProvider` stands in for Google, Microsoft, GitHub or any OpenID Connect provider, through `Http::fake()`, with really signed ID tokens. `register()` adds it to `sso.providers`, `signIn()` says who signs in, and `approve()` turns the URL Keyring sent the browser to into the callback the provider would send:
 
 ```php
+use Keyring\Models\Authenticator;
+use Keyring\Sso\Providers\GoogleProvider;
+use Keyring\Testing\FakeIdentityProvider;
+
 $google = FakeIdentityProvider::google()->register('google');
 Authenticator::factory()->sso('google', subject: '42', issuer: GoogleProvider::ISSUER)->for($user, 'authenticatable')->create();
 
@@ -290,11 +276,13 @@ $url = $this->get(route('keyring.sso.redirect', 'google'))->headers->get('Locati
 $this->get($google->signIn(['sub' => '42'])->approve($url))->assertRedirect('/dashboard');
 ```
 
-Keyring only registers the `/auth` routes when `sso.providers` lists a provider as the app boots, so keep the provider in `config/keyring.php` too. `register()` only changes the config afterwards. Its ID tokens carry an `auth_time` (the fake Google's only when the request asks for it, as Google's do, and the fake Microsoft's only after `withAuthTimeClaim()`, as Microsoft's only do with the optional claim): `signedInAt()` gives the user an older session at the provider, which a sign in counts from when the provider's [`freshness`](sso.md#freshness) is `reauthenticate`, and a confirm with such a provider asks it to sign them in again. Google's and GitHub's sign ins are never fresh by default: register them with `['freshness' => 'reauthenticate']` or `['freshness' => 'round_trip']` to test a confirm with them. See [Testing](sso.md#testing) in Single Sign-On for linking, confirming, and for what it can be told to get wrong.
+Keyring only registers the `/auth` routes when `sso.providers` lists a provider as the app boots. So keep the provider in `config/keyring.php` too, since `register()` only changes the config afterwards.
+
+The fake's ID tokens carry `auth_time`, except the fake Google's (only when the request asks) and the fake Microsoft's (only after `withAuthTimeClaim()`). See [Testing](sso.md#testing) in Single Sign-On for `signedInAt()` and freshness.
 
 ## The Conformance Suite
 
-The `Keyring\Testing\KeyringConformance` trait provides a set of tests that check your setup still keeps Keyring's guarantees. The tests cover your policy, your factors, swapped responses, and pipeline changes. Checks for features that are turned off are skipped, along with the reason, so a skipped check means your setup doesn't use that feature. It doesn't count as a pass. To get started, add the trait to a test class and tell it how to make a user:
+The `Keyring\Testing\KeyringConformance` trait provides tests that check your setup still keeps Keyring's guarantees. They cover your policy, factors, swapped responses and pipeline changes. A check for a feature you've turned off is skipped, with the reason. A skip isn't a pass, so it means your setup doesn't use that feature. To start, add the trait to a test class and tell it how to make a user:
 
 ```php
 namespace Tests\Feature;
@@ -323,47 +311,42 @@ class KeyringConformanceTest extends TestCase
 }
 ```
 
-The `keyringUser` method must return a user whose password is `password`. To use a different password, override the `keyringPassword` method. The user's email must be verified, and the user must have no extra factors. Faking notifications stops the email code factor from sending real mail when the suite begins enrolling it.
+`keyringUser()` must return a user whose password is `password`. To use another password, override `keyringPassword()`. The user's email must be verified, and the user must have no extra factors. Faking notifications stops the email code factor sending real mail when the suite enrolls it.
 
 The suite checks that:
 
-- a correct password either signs the user in or leads to the challenge page,
-- a wrong password and an unknown account give the same error,
-- registering with an address that has an account is answered the same way as one that hasn't, and signs nobody in (skipped with `registration.reveal_taken`),
-- protected attributes can't change outside Keyring's flows,
-- changing sign-in methods needs a fresh verification,
-- every enrollable factor can begin enrolling, apart from single sign-on, which needs a provider to send the user to,
-- signing out revokes the registered session,
-- the registry's `revoke()`, `revokeDevice()` and `revokeAll()` return exactly the records they revoked, each as it now stands, and nothing they didn't revoke. It fails when a [driver of your own](devices-and-sessions.md#writing-a-driver) gets that wrong,
-- signing out announces the session that ended, once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions). It fails when a `SessionRegistry` is bound in the container in place of the one Keyring's manager gives, which nothing announces,
-- the `database` driver's table has the columns that note which ended sessions were announced (`announced_at`, `end_reason`, `announce_attempts`, `announce_after`), so [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) can run. It's skipped on other drivers,
-- the session registry keeps the record a session started on (`origin`) when the session moves, so the session keeps its [handle](devices-and-sessions.md#listing-and-ending-sessions). It fails when the `database` driver's table is missing the column, or when a [driver of your own](devices-and-sessions.md#writing-a-driver) doesn't store it,
-- every route that uses the `auth` middleware for Keyring's guard also runs [`keyring.session`](devices-and-sessions.md#the-session-middleware), so a session that was revoked or timed out stops working there,
-- passwords of 64 characters are allowed: `passwords.max` is at least 64, and the hasher isn't bcrypt, which stops at 72 bytes,
-- the password broker Keyring uses has a `throttle`, so one account can't be sent [a reset link](protected-changes.md#resetting-the-password) as often as anyone asks (skipped without `Features::resetPasswords()`),
-- one password hash takes less time than [`timebox`](configuration.md#pending-logins-timebox-and-rate-limits), which is what keeps a refusal that hashes from taking longer than one that doesn't,
-- no mandatory pipeline step was removed or replaced with `dangerouslyRemove` or `dangerouslyReplace`.
+- a correct password signs the user in or leads to the challenge page;
+- a wrong password and an unknown account get the same error;
+- registering with a taken address is answered the same as a free one, and signs nobody in (skipped with `registration.reveal_taken`);
+- protected attributes can't change outside Keyring's flows;
+- changing sign-in methods needs a fresh verification;
+- every enrollable factor can begin enrolling, except single sign-on, which needs a provider to send the user to;
+- signing out revokes the registered session;
+- the registry's `revoke()`, `revokeDevice()` and `revokeAll()` return exactly the records they revoked, and nothing else.;
+- signing out announces the ended session once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions).;
+- the `database` driver's table has the columns that record which ended sessions were announced, so [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) can run (skipped on other drivers);
+- the registry keeps the `origin` a session started on when the session moves, so its [handle](devices-and-sessions.md#listing-and-ending-sessions) holds;
+- every route that uses the `auth` middleware for Keyring's guard also runs [`keyring.session`](devices-and-sessions.md#the-session-middleware);
+- passwords of 64 characters are allowed: `passwords.max` is at least 64, and the hasher isn't bcrypt, which stops at 72 bytes;
+- the password broker has a `throttle`, so one account can't be sent [a reset link](protected-changes.md#resetting-the-password) as often as anyone asks (skipped without `Features::resetPasswords()`);
+- one password hash takes less time than [`timebox`](configuration.md#pending-logins-timebox-and-rate-limits), so a refusal that hashes doesn't take longer than one that doesn't;
+- no mandatory pipeline step was removed, or replaced with `dangerouslyRemove` or `dangerouslyReplace`.
 
-The timing check times a hash where the tests run, so it's a guide to your servers, not a measurement of them. Bcrypt is timed at 12 rounds, or at your own setting if that's higher, since a test suite usually runs with fewer. If production hashes with different options, return those from `keyringProductionHashOptions`.
+The timing check times a hash on the test machine, so it's a guide to your servers, not a measurement of them. Bcrypt is timed at 12 rounds, or at your own setting if that's higher. If production hashes with different options, return those from `keyringProductionHashOptions()`.
 
-If you remove a [mandatory step](sign-in-flow.md#mandatory-steps) on purpose, return its class from the `keyringAcknowledgedDangerousSteps` method in your test class. If your `CreatesNewUsers` action validates fields other than `name`, `email`, `password`, and `password_confirmation`, return a form it accepts from `keyringRegistration(string $email)`.
+If you remove a [mandatory step](sign-in-flow.md#mandatory-steps) on purpose, or your tests need a setting production doesn't, override these methods in your test class:
 
-The route check reads your application's routes as they're registered. It looks for `auth:{guard}` by name, plain `auth` when Keyring's guard is the default, and `auth:sanctum` on routes with Sanctum's `statefulApi()`, where a single-page app is signed in by its session. The check fails and lists the URIs that are missing the middleware. Add `keyring.session` to their group. For a route you leave unchecked on purpose, return its URI from the `keyringAcknowledgedUncheckedRoutes` method:
+| Method | Returns |
+|---|---|
+| `keyringPassword()` | The password `keyringUser()` gives its user, if not `password`. |
+| `keyringProductionHashOptions()` | The hash options production uses, if they differ from your tests'. |
+| `keyringAcknowledgedDangerousSteps()` | The classes of the [mandatory steps](sign-in-flow.md#mandatory-steps) you removed on purpose. |
+| `keyringRegistration(string $email)` | A form your `CreatesNewUsers` action accepts, if it validates more than `name`, `email`, `password` and `password_confirmation`. |
+| `keyringAcknowledgedUncheckedRoutes()` | The URIs of routes you leave out of the route check on purpose. |
+| `keyringAcknowledgesBcryptLimit()` | `true` to keep bcrypt and its 72-byte limit. |
 
-```php
-protected function keyringAcknowledgedUncheckedRoutes(): array
-{
-    return ['internal/health'];
-}
-```
+The route check reads your routes as they're registered. It looks for `auth:{guard}` by name, plain `auth` when Keyring's guard is the default, and `auth:sanctum` on routes with Sanctum's `statefulApi()`. It lists the URIs missing the middleware, so add `keyring.session` to their group.
 
-A new Laravel application hashes with bcrypt, so the password length check fails until you set `HASH_DRIVER=argon2id` (see [Passwords](configuration.md#passwords)). If your tests run on bcrypt for speed but production doesn't, set the driver for this test class. To keep bcrypt and its limit, say so:
-
-```php
-protected function keyringAcknowledgesBcryptLimit(): bool
-{
-    return true;
-}
-```
+A new Laravel app hashes with bcrypt, so the password length check fails until you set `HASH_DRIVER=argon2id` (see [Passwords](configuration.md#passwords)). If your tests run on bcrypt for speed but production doesn't, keep bcrypt for the test class with `keyringAcknowledgesBcryptLimit()`.
 
 The `KeyringConformance` trait includes `InteractsWithKeyring`, and its tests are ordinary `test_*` methods.
