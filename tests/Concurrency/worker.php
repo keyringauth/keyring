@@ -23,7 +23,9 @@ use Keyring\Changes\PasswordChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
+use Keyring\Events\RememberMeReused;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
@@ -172,6 +174,19 @@ try {
             $session = app(SessionRegistry::class)->find($id);
 
             return app(Sessions::class)->endLatest(User::findOrFail($session->userId), $session)?->id;
+        })(),
+        'end-parked' => (function () use ($id) {
+            // An impersonation ending, with nobody going back to the
+            // impersonator's parked record: what it reported as reused.
+            $reused = null;
+            Event::listen(function (RememberMeReused $event) use (&$reused) {
+                $reused = $event->session->id;
+            });
+
+            $session = app(SessionRegistry::class)->find($id);
+            app(Sessions::class)->endOrReportReuse(User::findOrFail($session->userId), $id, SessionEndReason::ImpersonationEnded);
+
+            return $reused;
         })(),
         'sign-out-everyone' => app(SessionRegistry::class)->revokeEveryone(),
         'revoke' => app(SessionRegistry::class)->revoke($id)?->id,

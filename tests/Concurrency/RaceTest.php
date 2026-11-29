@@ -369,6 +369,28 @@ it('signs out a session that moved to a new record while everyone was being sign
         ->and($registry->forUser($user))->toBeEmpty();
 });
 
+// An impersonation that ends without going back ends the admin's parked
+// record, while a copy of their "remember me" cookies may be carrying it on
+// in another browser. Both hold the admin's row, so the copy's resume
+// either lands first, and the end follows it there as a cookie used twice,
+// or finds the record ended and carries nothing on.
+it('leaves no copy of the admin\'s "remember me" signed in when it resumes their parked session as the impersonation ends', function () {
+    $admin = taylor();
+    $now = now()->getTimestamp();
+    $registry = app(SessionRegistry::class);
+    $registry->save(new RegisteredSession('admins-own', (string) $admin->id, RegisteredSession::typeOf($admin), 'web', null, Assurance::AAL2, null, null, $now, $now, $now + 3600, remembered: true));
+
+    [$resumed, $reused] = contend($admin, [
+        ['resume-session', 'admins-own'],
+        ['end-parked', 'admins-own'],
+    ]);
+
+    expect($reused)->toBe($resumed)
+        ->and($registry->forUser($admin))->toBeEmpty()
+        ->and($registry->find('admins-own')->revokedAt)->not->toBeNull()
+        ->and(DB::table('keyring_events')->where('type', 'remember_me_reused')->count())->toBe($resumed === null ? 0 : 1);
+});
+
 // Stopping moves the admin's record as they come back, holding their
 // row, so a sign-out everywhere that overlaps it either ends the record it
 // moved to, or ends the one it moves from first, which it then can't move.

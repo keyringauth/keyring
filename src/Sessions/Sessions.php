@@ -597,6 +597,38 @@ class Sessions
     }
 
     /**
+     * End one of the user's records that no request is on, an
+     * impersonator's parked session say, for this reason. One "remember me"
+     * carried on from without it being revoked (only resume() moves a
+     * record and leaves it good) had its cookie used in another browser
+     * meanwhile: a cookie used twice, so the session ends where it moved to
+     * and the reuse is said (reused()). Decided holding the user's row, as
+     * resume() moves a record, so a resume can't land between looking and
+     * ending: it lands first and is followed, or waits and finds the record
+     * ended. A record that moved and was revoked, a step-up on a copy of
+     * the session say, is left as it is.
+     */
+    public function endOrReportReuse(Authenticatable $user, #[\SensitiveParameter] string $id, SessionEndReason $reason): void
+    {
+        $carriedOn = $this->holding($user, function () use ($user, $id, $reason) {
+            $session = $this->registry->find($id);
+
+            if ($session !== null && $session->replacedBy !== null && $session->revokedAt === null && $session->belongsTo($user)) {
+                return $session;
+            }
+
+            $this->because($reason, fn () => $this->registry->revoke($id));
+
+            return null;
+        });
+
+        // Outside the lock, which reused() takes again to follow it.
+        if ($carriedOn !== null) {
+            $this->reused($user, $carriedOn);
+        }
+    }
+
+    /**
      * A record "remember me" already carried on from has turned up again:
      * its cookie, or a session still open on it. Two browsers held the same
      * cookies, and nothing says which is the owner's, so the session ends

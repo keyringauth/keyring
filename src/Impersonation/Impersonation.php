@@ -465,26 +465,24 @@ class Impersonation
 
     /**
      * End the impersonator's parked session, where it is now. A record
-     * that moved on without being revoked was carried on by "remember me"
-     * (only that moves one and leaves it good): the impersonator's cookies
-     * were used in another browser while this one impersonated. That's a
-     * cookie used twice, as when the session middleware finds a record
-     * "remember me" carried on from, so the session ends where it moved to,
-     * and the reuse is said (Sessions::reused()). Otherwise the record
-     * itself ends: one that moved and was revoked, a step-up on a copy of
-     * the session say, is left as it is.
+     * that moved on without being revoked was carried on by "remember me":
+     * the impersonator's cookies were used in another browser while this
+     * one impersonated. That's a cookie used twice, as when the session
+     * middleware finds a record "remember me" carried on from, so the
+     * session ends where it moved to, and the reuse is said, decided under
+     * the impersonator's row lock (Sessions::endOrReportReuse()). Otherwise
+     * the record itself ends: one that moved and was revoked, a step-up on
+     * a copy of the session say, is left as it is.
      */
     protected function endParked(string $id, (Authenticatable&Model)|null $impersonator): void
     {
-        $own = $impersonator === null ? null : $this->sessions->registry()->find($id);
-
-        if ($impersonator !== null && $own !== null && $own->replacedBy !== null && $own->revokedAt === null && $own->belongsTo($impersonator)) {
-            $this->sessions->reused($impersonator, $own);
+        if ($impersonator === null) {
+            $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($id));
 
             return;
         }
 
-        $this->sessions->because(SessionEndReason::ImpersonationEnded, fn () => $this->sessions->registry()->revoke($id));
+        $this->sessions->endOrReportReuse($impersonator, $id, SessionEndReason::ImpersonationEnded);
     }
 
     /**
