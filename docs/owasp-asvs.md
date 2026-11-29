@@ -24,7 +24,7 @@ Both standards are written for an application or service, not a package. So for 
 | | Means |
 |---|---|
 | **Met** | Keyring does it whatever you configure. |
-| **Met by default** | Keyring does it as installed. The row says what would undo it. Unless the row says otherwise, nothing warns you when you change it. |
+| **Met by default** | Keyring does it as installed. The row says what would undo it. Unless the row says so, nothing refuses or warns about that change. |
 | **Needs setup** | Keyring does it once you turn something on. The row says what. |
 | **Partly** | Keyring covers some of it. The row says what's missing and what to do. |
 | **Deviates** | Keyring does something else, on purpose. The row says what, why, and how to meet the requirement to the letter where you can. |
@@ -274,7 +274,7 @@ Everything in Level 2, and:
 
 | | Level | | What to Do |
 |---|---|---|---|
-| 7.3.1 An inactivity timeout | 2 | Met by default | `sessions.idle`, two hours, counted on the server. A browser that ticked "remember me" has `sessions.remember_idle`, 14 days, and comes back with nothing proved. Setting either to `null` removes that inactivity limit. Routes behind `keyring:aal2` or `keyring.fresh` ask again either way. |
+| 7.3.1 An inactivity timeout | 2 | Met by default | `sessions.idle`, two hours, counted on the server. A browser that ticked "remember me" has `sessions.remember_idle`, 14 days, and comes back with nothing proved. Setting `idle` to `null` leaves inactivity to Laravel's `session.lifetime`, and `remember_idle` to `null` lets a remembered browser stay away until `absolute`. Routes behind `keyring:aal2` or `keyring.fresh` ask again either way. |
 | 7.3.2 An absolute maximum lifetime | 2 | Met by default | `sessions.absolute`, 30 days. Choose the length from your risk analysis. It can't be turned off, and any length is accepted. Keep `sessions.middleware` on. |
 
 #### V7.4 Session Termination
@@ -327,7 +327,7 @@ ASVS's other chapters are about your whole application. The rows below are the r
 | 10.2.3 Only the required scopes are asked for (Level 3) | Met by default | `openid`, `email` and `profile`, or `read:user` and `user:email` for GitHub. A provider's `scopes` option replaces them. |
 | 10.5.1 ID token replay is prevented | Met | The ID token's `nonce` has to be the request's. |
 | 10.5.2 The user is identified by `sub` | Met | By the issuer and `sub` together, never the email address. |
-| 10.5.3 A malicious server can't impersonate another through its metadata | Met | A discovery document has to name exactly the configured issuer, and is cached only once it does. An issuer can't name plain HTTP endpoints, or a token endpoint or key set on a private or local address other than its own host, unless its `private_endpoints` option allows it. |
+| 10.5.3 A malicious server can't impersonate another through its metadata | Met | A discovery document has to name exactly the configured issuer, and is cached only once it does. An issuer can't name a plain HTTP endpoint unless it's on localhost, and can't name a token endpoint or key set on a private or local address other than its own host, unless its `private_endpoints` option allows it. |
 | 10.5.4 The ID token's audience is this client | Met | `aud` has to include the `client_id`, and `azp`, which must be present when there are several audiences, has to be it too. |
 | 10.5.5 Back-channel logout is protected against forced logout | N/A | Keyring doesn't take back-channel logout. |
 | 11.1.1 A key management policy | Yours | Keyring derives a key per purpose from `APP_KEY` and never uses it directly ([Keys](security.md#keys)). Who holds `APP_KEY`, how often it rotates and how it's destroyed are your organisation's policy. |
@@ -366,7 +366,7 @@ A session's level comes from what it has proved, and when it proved it ([Assuran
 |---|---|---|---|
 | AAL1 | One authentication factor: a password, usually. | A password of 15 characters or more when it's the account's only factor (Sec. 3.1.1.2). A session that ends 30 days after sign in (Sec. 2.1.3), and after two hours unused, which NIST doesn't ask for at this level. | Nothing more. Keep `sessions.absolute` at 30 days or under, and `passwords.min_without_mfa` at 15. |
 | AAL2 | Two factors of different kinds, one of them something the user has (Sec. 2.2.1): a password and an authenticator app's code, or a passkey that verified the user. An emailed code isn't a factor (Sec. 3.1.3.1), and neither is a biometric without the authenticator it unlocks (Sec. 3.2.3). | The level lapses after an hour unused, or 24 hours (Sec. 2.2.3). Getting it back takes every factor again, which is more than NIST asks. By default, the session then carries on as AAL1. | A second factor, registered and [required](policies.md#requiring-a-second-factor). A phishing-resistant option on offer (Sec. 2.2.2): register passkeys or security keys. `keyring:aal2` on what needs the level, or `sessions.end_on_lapse` if nothing may be reached below it, and no "remember me" checkbox (Sec. 5.1). |
-| AAL3 | A phishing-resistant key that can't leave its device, that was added with a verified attestation, and that verifies the user with its own user verification or a password (Sec. 2.3.1 and 2.3.2). A passkey that syncs never reaches it. | The level lapses after 15 minutes unused, or 12 hours (Sec. 2.3.3). | [`requireAttestation()`](passkeys.md#requiring-attestation) and the root certificates you trust. Authenticators validated to FIPS 140, limited to those models with [`allowOnly()`](passkeys.md#allowing-only-certain-models), and server cryptography validated the same way. Keyring can't supply or check either of those. `sessions.end_on_lapse`. Keep `sessions.levels.aal3.absolute` at 12 hours or under. |
+| AAL3 | A phishing-resistant key that can't leave its device, that was added with a verified attestation, and that verifies the user with its own user verification or a password (Sec. 2.3.1 and 2.3.2). A passkey that syncs never reaches it. | The level lapses after 15 minutes unused, or 12 hours (Sec. 2.3.3). | [`requireAttestation()`](passkeys.md#requiring-attestation) and the root certificates you trust. Validated authenticators (FIPS 140), which you can limit to certain models with [`allowOnly()`](passkeys.md#allowing-only-certain-models), and validated server cryptography (FIPS 140). Keyring can't supply or check either. `sessions.end_on_lapse`. Keep `sessions.levels.aal3.absolute` at 12 hours or under. |
 
 A session Keyring calls AAL3 has met NIST's rules for the authentication itself. Whether your service is AAL3 also depends on the validated hardware and cryptography above, and on the rest of the document.
 
