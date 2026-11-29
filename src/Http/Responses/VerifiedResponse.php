@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Uri;
 use Keyring\Contracts\Responses\VerifiedResponse as VerifiedResponseContract;
 use Keyring\Facades\Keyring;
+use Keyring\Support\Url;
 
 class VerifiedResponse implements VerifiedResponseContract
 {
@@ -25,7 +26,7 @@ class VerifiedResponse implements VerifiedResponseContract
     public function toResponse($request)
     {
         $home = config('keyring.home');
-        $redirect = redirect()->intended($this->justNow ? (string) Uri::of($home)->withQuery(['verified' => 1]) : $home);
+        $redirect = Url::redirectToIntended($request, $this->justNow ? (string) Uri::of($home)->withQuery(['verified' => 1]) : $home);
 
         return $this->wantsJson($request)
             ? new JsonResponse([

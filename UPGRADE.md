@@ -84,6 +84,12 @@ These only matter to code that reads Keyring's JSON, such as tests that compare 
 
 The new `email-verified` status has its message in `lang/en/status.php`. If you published Keyring's translations, Keyring's English line is used until you add `'email-verified'` to yours.
 
+### Intended URLs Stay on Your Origin
+
+After signing in, confirming or verifying an address, Keyring now only goes on to an intended URL on one of the app's own origins: the request's, `APP_URL`'s or that of the `keyring.domain` host. A path goes on as before. One anywhere else is dropped from the session, and the user goes to `home`. If your app calls `redirect()->setIntendedUrl()` with a URL on another host, such as a separate billing site, users now land on `home` instead. So do users who come back to a path without its leading slash that could start with a scheme, such as `setIntendedUrl('billing:annual')`, or that starts with `?` or `#`. See [Where They Go Next](docs/sign-in-flow.md#where-they-go-next).
+
+A response of your own bound with `Keyring::respondWith` that calls `redirect()->intended($default)` still goes wherever `url.intended` says, which can be another site a guest's `Referer` named. Use `Keyring\Support\Url::redirectToIntended($request, $default)` instead, as in [Responses](docs/sign-in-flow.md#responses).
+
 ### Detours Keep the Requirement
 
 Only apps that extend these classes need to change anything:

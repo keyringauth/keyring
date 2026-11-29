@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Keyring\Contracts\Responses\AuthenticatedResponse as AuthenticatedResponseContract;
 use Keyring\Login\SignIn;
+use Keyring\Support\Url;
 
 class AuthenticatedResponse implements AuthenticatedResponseContract
 {
@@ -16,7 +17,7 @@ class AuthenticatedResponse implements AuthenticatedResponseContract
 
     public function toResponse($request)
     {
-        $redirect = redirect()->intended(config('keyring.home'));
+        $redirect = Url::redirectToIntended($request, config('keyring.home'));
 
         return $this->wantsJson($request)
             ? new JsonResponse(Arr::whereNotNull([

@@ -89,7 +89,7 @@ If you set `reveal_taken` to `true`, the form answers "has already been taken" a
 'home' => '/dashboard',
 ```
 
-`home` is where users go after they sign in or confirm, when there's no intended URL. Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
+`home` is where users go after they sign in or confirm, when there's no intended URL, or when the intended URL is on another site (see [Where They Go Next](sign-in-flow.md#where-they-go-next)). Keyring also uses it after email verification, with `?verified=1` added, and after confirming an email change while signed in. It may be a full URL, such as a page on a [frontend of your own](headless.md#where-each-answer-goes).
 
 Users who are signed out are sent to the route named `login`.
 
@@ -107,13 +107,15 @@ Users who are signed out are sent to the route named `login`.
 
 Keyring registers its routes inside a group that uses this prefix, domain, and middleware. The `Keyring\Http\Middleware\AddSecurityHeaders` middleware sends `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin-allow-popups`, and `Referrer-Policy: same-origin` on every Keyring response. It sends `Referrer-Policy: no-referrer` on the pages that emailed links open. It leaves `X-Frame-Options` off a response that already says who may frame it, either with a header of its own or with a `frame-ancestors` directive. That means a middleware listed after it here can allow framing. See [Links and Headers](security.md#links-and-headers). If your application sets those headers itself, you may take this middleware out of the list. In that case, you still need to keep the URLs of emailed links out of `Referer` headers some other way, because they carry their token.
 
+With `domain` set to a host of Keyring's own, such as `auth.example.com`, a user stopped on a page on `APP_URL`'s host still goes back to it after signing in or confirming, since both hosts are among the app's own origins (see [Where They Go Next](sign-in-flow.md#where-they-go-next)). A page on any other host isn't gone back to.
+
 If you set `routes` to `false`, Keyring registers nothing. Instead, you call `Keyring::routes()` wherever you want them. For example, you may call it inside your own group:
 
 ```php
 Route::prefix('account')->middleware('throttle:60,1')->group(fn () => Keyring::routes());
 ```
 
-The `Keyring::routes` method adds the `middleware` option, but it doesn't add `prefix` or `domain`. Your group decides those. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your application instead, and keep the route names. Keyring's controllers, emails, and middleware link to routes by name, such as `login`, `keyring.confirm.challenge`, and `keyring.devices.report`.
+The `Keyring::routes` method adds the `middleware` option, but it doesn't add `prefix` or `domain`. Your group decides those. If your group puts the routes on a host of their own, set `domain` to that host as well, so that Keyring counts it among the app's own origins. To change the routes themselves, copy `vendor/keyring/keyring/routes/keyring.php` into your application instead, and keep the route names. Keyring's controllers, emails, and middleware link to routes by name, such as `login`, `keyring.confirm.challenge`, and `keyring.devices.report`.
 
 The browser package uses Keyring's default paths. If you change the prefix, tell the package with [`configureRoutes({ prefix })`](frontend.md#changing-routes).
 

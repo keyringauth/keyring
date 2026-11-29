@@ -219,6 +219,7 @@ Either way, the failures in a row and the locks held until a reset are in your d
 - Every emailed link (password reset, email change, email verification and "this wasn't me") is built from `APP_URL`, and so is the callback URL Keyring sends identity providers. It's never built from the request that caused the email. That means neither its `Host` header nor an `X-Forwarded-Prefix` that your proxy passed on is used.
 - Signed links are signed over the path and query only. They're checked with `keyring.signed:relative`, which is Laravel's `signed` middleware with refused links logged. So a forged `Host` header can't redirect them.
 - Pages opened from emailed links (password resets, email verification, email changes and "this wasn't me") have the link's token or signature in their URL. So they're sent with `Referrer-Policy: no-referrer`. That means nothing the page loads is told its URL, including your own assets and analytics. A failed form still finds its way back, because Keyring notes the page in the session.
+- After signing in, confirming or verifying an address, Keyring only goes on to an intended URL on one of the app's own origins (the request's, `APP_URL`'s or that of the `keyring.domain` host, each with its scheme, host and port), or a path. When Laravel stops a guest's form post or `HEAD` request, including a `HEAD` that CSRF protection lets through, it keeps the request's `Referer` as the intended URL, whatever site it names. So Keyring drops one on another site, `//host`, backslash and userinfo tricks included, and goes to `home` instead, in the redirect and in the JSON `redirect` alike. See [Where They Go Next](sign-in-flow.md#where-they-go-next).
 - The page a user was going to when Keyring sent them to enroll or to choose a new password is kept in the session, with the user it's for and when it was saved. It's only saved for a top-level navigation or an Inertia visit, never an image, a `fetch()` or a prefetch. It's only handed back on the app's own origin, to that same user, within an hour, and signing in forgets it. The redirect after a held password change is then a same-site navigation to a URL the user's own earlier navigation chose, as `url.intended` is after signing in. That only matters to an app with `GET` routes that change something.
 - Every other Keyring response sends `Referrer-Policy: same-origin`. That way, other sites never see its URL, while your own app still does.
 - A site that opens one of Keyring's pages in a new window keeps no handle on that window. Each response is sent with `Cross-Origin-Opener-Policy: same-origin-allow-popups`, unless it already has that header. A window the page opens itself, such as a social login's window, still answers to the page.
@@ -327,6 +328,8 @@ Serve the whole app over HTTPS. Redirect plain HTTP to HTTPS, and send `Strict-T
 
 Set `APP_URL` to your `https://` address. Keyring takes that as a sign that the app is served over HTTPS. `APP_URL` is where emailed links start, and it's the origin that passkeys are bound to. It also decides whether [Keyring's cookies](devices-and-sessions.md#keyrings-cookies) are `Secure` and prefixed.
 
+An unset `APP_URL` defaults to `http://localhost`, and that origin is then trusted as one of the app's own (see [Where They Go Next](sign-in-flow.md#where-they-go-next)), so set it in production.
+
 Without HTTPS, passwords, codes and session cookies cross the network in the clear. Browsers also refuse passkeys and security keys altogether, except on `localhost`.
 
 > [!NOTE]
@@ -334,11 +337,12 @@ Without HTTPS, passwords, codes and session cookies cross the network in the cle
 
 ### Trusted Proxies
 
-Behind a load balancer or CDN that ends TLS, tell Laravel which proxies to trust, using `trustProxies()` in `bootstrap/app.php`. Until you do, every request looks like plain HTTP from the proxy's address, and that has three effects:
+Behind a load balancer or CDN that ends TLS, tell Laravel which proxies to trust, using `trustProxies()` in `bootstrap/app.php`. Until you do, every request looks like plain HTTP from the proxy's address, and that has four effects:
 
 - every user shares one address for the [per-IP rate limit](#rate-limiting), so one person's failures hold everyone up,
 - the IP addresses in the security log and on the devices page are the proxy's,
-- Laravel only marks its own cookies `Secure` on a request it knows came over HTTPS, so if `SESSION_SECURE_COOKIE` is unset, they're sent without it.
+- Laravel only marks its own cookies `Secure` on a request it knows came over HTTPS, so if `SESSION_SECURE_COOKIE` is unset, they're sent without it,
+- the pages Keyring goes back to after signing in or confirming are `http://` URLs, and only your HTTP-to-HTTPS redirect or HSTS brings the browser back to HTTPS. A form's `https://` `Referer` doesn't match the request's own origin either, so a guest stopped on a form post only goes back to that page when it's on `APP_URL`'s origin, and goes to `home` otherwise (see [Where They Go Next](sign-in-flow.md#where-they-go-next)).
 
 Keyring's own cookies don't depend on this, because they go by `APP_URL`. Only trust proxies that you run. A trusted proxy's `X-Forwarded-For` header is believed. That means a client that can reach the app directly could choose its own address. `X-Forwarded-Prefix` and the `Host` header never reach an [emailed link](#links-and-headers), whether or not you trust proxies.
 

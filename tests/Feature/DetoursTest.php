@@ -302,8 +302,20 @@ describe('enrolling', function () {
 
         $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertRedirect('/settings/security');
 
-        expect(session()->has(Detours::ENROLLMENT))->toBeFalse();
-    })->with(['http://localhost.evil.test/account', '//evil.test/account', 'https://localhost/account', 'http://localhost@evil.test/']);
+        // Nor is it left for a sign in or step-up after to go on to.
+        expect(session()->has(Detours::ENROLLMENT))->toBeFalse()
+            ->and(session()->has('url.intended'))->toBeFalse();
+    })->with(['http://localhost.evil.test/account', '//evil.test/account', 'https://localhost/account', 'http://localhost@evil.test/', '/\\evil.test/account', '\\\\evil.test/account', 'javascript:alert(1)']);
+
+    it('saves a path on this site that the confirm page was for, as a full URL', function () {
+        signIn();
+        $this->get('/keys-only', NAVIGATE);
+        session()->put('url.intended', '/invoices/7');
+
+        $this->get(route('keyring.confirm.challenge'), NAVIGATE)->assertRedirect('/settings/security');
+
+        expect(session(Detours::ENROLLMENT)['url'])->toBe('http://localhost/invoices/7');
+    });
 
     it('saves nothing from the confirm page when the page it was for is the enrollment page', function () {
         signIn();
