@@ -121,6 +121,38 @@ it('lets users without a second factor reach the routes the app excepts', functi
     $this->get('/help')->assertOk();
 });
 
+// array_filter([...]) leaves gaps in the keys, and has always worked, so
+// a list with gaps, keys, or the odd entry that isn't a route name still
+// lets the route names in it through.
+it('lets users without a second factor reach the excepted routes however the list is keyed', function (array $except) {
+    Route::middleware(['web', 'auth', 'keyring.enrolled'])->group(function () {
+        Route::get('/billing', fn () => 'billing')->name('billing');
+        Route::get('/help', fn () => 'help')->name('help.index');
+    });
+    config(['keyring.enrollment_except' => $except]);
+
+    $this->actingAs(taylor());
+
+    $this->get('/billing')->assertForbidden();
+    $this->get('/help')->assertOk();
+})->with([
+    'gaps in the keys' => [array_filter([null, 'help.*'])],
+    'keyed' => [['help' => 'help.*']],
+    'entries that aren\'t route names' => [[null, '', 42, ['billing'], 'help.*', false]],
+]);
+
+it('sends users without a second factor to enroll from every route when the excepted routes aren\'t a list', function (mixed $except) {
+    Route::middleware(['web', 'auth', 'keyring.enrolled'])->get('/help', fn () => 'help')->name('help.index');
+    config(['keyring.enrollment_except' => $except]);
+
+    $this->actingAs(taylor());
+
+    $this->get('/help')->assertForbidden();
+})->with([
+    'null' => [null],
+    'a string' => ['help.index'],
+]);
+
 it('answers with the app\'s own responses when a session ends or needs confirming', function () {
     Keyring::respondWith(ConfirmationRequiredResponse::class, fn () => new class implements ConfirmationRequiredResponse
     {

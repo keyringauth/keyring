@@ -276,9 +276,16 @@ return [
     | risk response with requirePasswordChange(), which is Keyring's own for
     | the BreachedPassword signal. Null answers 403.
     |
+    | "password_change_except" names more routes they can still reach
+    | meanwhile, besides that page, changing the password, confirming,
+    | signing out and verifying their email: route names, with * as a
+    | wildcard.
+    |
     */
 
     'password_change_url' => null,
+
+    'password_change_except' => [],
 
     /*
     |--------------------------------------------------------------------------

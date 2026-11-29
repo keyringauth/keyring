@@ -204,6 +204,12 @@ This is your page where users see and remove their sign-in methods. The `authent
 This is where a user who must choose a new password is sent from every other page, until they've done so. If the value is `null`, Keyring answers with a `403`. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
 
 ```php
+'password_change_except' => [],
+```
+
+You may list more routes that those users can still reach in the meantime, by route name. Use `*` as a wildcard, such as `['api.user', 'help.*']`. Only route names are matched, so a route without a name is never let through. List only routes that are safe to reach while the password is known to be compromised, such as read-only endpoints like the one a frontend calls on every page to learn who's signed in. Listing `keyring.*` would let whoever has the password add sign-in methods, change the email address, and sign out sessions and devices, and a passkey added during the hold still works after the password changes. The change-password page, `PUT /user/password`, the confirm routes, signing out, and email verification are always let through. Keyring's other routes aren't, unless you list them here.
+
+```php
 'support_contact' => null,
 ```
 

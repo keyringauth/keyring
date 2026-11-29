@@ -50,6 +50,16 @@ class PendingAuthorizations
     }
 
     /**
+     * The request a callback's state names, expired or not, left where it
+     * is: to tell what a callback was for even once it can't finish. Null
+     * when there's none, or it was used.
+     */
+    public function peek(string $state): ?AuthorizationRequest
+    {
+        return $this->all()[$state] ?? null;
+    }
+
+    /**
      * Take the request a callback's state names, which is then gone whatever
      * the callback goes on to do: a state works once, even when the sign in
      * fails. Null when there's none, or it expired.

@@ -31,6 +31,13 @@ use Throwable;
  */
 class SignIn
 {
+    /**
+     * Where the "was this you?" alerts of a sign in are kept: flashed to the
+     * session under this key, and set on the request's attributes too, for
+     * the response to the request that signed in.
+     */
+    public const string ALERTS = 'keyring.alerts';
+
     public function __construct(
         protected KeyringManager $keyring,
         protected SessionAssurance $assurance,
@@ -109,12 +116,20 @@ class SignIn
         // them, so they wait for one it has: one the account had already
         // used when they happened. A browser first seen since could be
         // whoever caused those, on its second visit.
-        $request->session()->flash('keyring.alerts', $new ? [] : $this->log->pullAlerts($user, since: $device?->created_at)->map(fn (SecurityEvent $event) => [
+        $alerts = $new ? [] : $this->log->pullAlerts($user, since: $device?->created_at)->map(fn (SecurityEvent $event) => [
             'type' => $event->type,
             'factor' => $event->factor,
             'at' => $event->created_at->toIso8601String(),
             'ip' => $event->ip,
-        ])->all());
+        ])->all();
+
+        // Flashed for the next page, JSON requests included: a client such
+        // as @laravel/passkeys signs in with JSON and then loads a page that
+        // reads the session. The JSON answer carries them too, from the
+        // request, so a frontend Laravel doesn't serve has them without a
+        // second request.
+        $request->session()->flash(static::ALERTS, $alerts);
+        $request->attributes->set(static::ALERTS, $alerts);
 
         if ($new) {
             NewDeviceSignedIn::dispatch($user, $device);

@@ -258,6 +258,8 @@ The types that become alerts are listed in `security_log.alerts`. By default, th
 
 To read the alerts yourself, call `Keyring\Activity\SecurityLog::pullAlerts` with the user. It returns the unseen alert entries, newest first, and marks them as seen, so each one comes back only once. Pass a time as `since:` to receive only the entries logged after that time.
 
+A JSON sign in also returns them in its answer, as `alerts`, on the `200` `authenticated` of whichever request completes it: the password, the challenge, a passkey, or an [identity provider's callback](sso.md#frontends-laravel-doesnt-serve). The list is empty when there's nothing to ask about. They're flashed for JSON requests too, since a client such as `@laravel/passkeys` signs in with JSON and then loads a page that reads the session. A frontend Laravel doesn't serve should show the ones in the answer, and not read the flash as well, or it will show them twice. See [Where Each Answer Goes](headless.md#where-each-answer-goes).
+
 To show a banner, share the alerts through your Inertia middleware:
 
 ```php

@@ -53,6 +53,7 @@
         "enrollment_except": [],
         "authenticators_url": null,
         "password_change_url": null,
+        "password_change_except": [],
         "support_contact": null,
         "devices": {
             "cookie": null,
@@ -466,6 +467,9 @@
             "toResponse($request)"
         ],
         "Keyring\\Contracts\\Responses\\RegisterResponse": [
+            "toResponse($request)"
+        ],
+        "Keyring\\Contracts\\Responses\\SignInToVerifyResponse": [
             "toResponse($request)"
         ],
         "Keyring\\Contracts\\Responses\\SignedOutResponse": [
