@@ -11,18 +11,18 @@
 
 ## Introduction
 
-The [Quick Start](quick-start.md) gives you the short version. This page covers the details you'll want as you set things up.
+This page covers installing Keyring in detail. The [Quick Start](quick-start.md) has the short version.
 
 ## Requirements
 
 - PHP 8.5 or later
 - Laravel 13.43 or later
-- Inertia v3 (optional). Without Inertia, Keyring renders Blade views instead. See [Pages](sign-in-flow.md#pages).
-- The `sodium` PHP extension, if you want passkeys and security keys that sign with Ed25519. Without it, Keyring only offers ES256 keys by default.
+- Inertia v3, optional. Without it, Keyring renders Blade views. See [Pages](sign-in-flow.md#pages).
+- The `sodium` PHP extension, for passkeys and security keys that sign with Ed25519 (EdDSA). Without it, only ES256 keys work.
 
 ## Installing Keyring
 
-To get started, install the package with Composer, then run the `keyring:install` Artisan command and your migrations:
+Install the package, then run the installer and your migrations:
 
 ```bash
 composer require keyring/keyring
@@ -31,13 +31,13 @@ php artisan keyring:install
 php artisan migrate
 ```
 
-The `keyring:install` Artisan command asks you three questions:
+The installer asks three questions:
 
-1. **Which sign-in methods besides the password?** None by default. A new app starts with the password, and the other methods stay in your provider, commented out, so you can add them later. Recovery codes come with any of them. Email codes are listed as what they are: an extra step at sign in, not a second factor. A password and an emailed code is still AAL1 (see [Email Codes](factors.md#what-turning-email-codes-on-means)), and the provider says so above their line.
-2. **Require a second factor for everyone?** This question is asked when you pick an authenticator app, passkeys, or security keys, and the answer is yes by default. Users can still sign in with what they have, but every page then sends them to `/settings/security` until they've set one up (see [Requiring a Second Factor](policies.md#requiring-a-second-factor)). The question isn't asked with the password alone or with only email codes. Nobody could meet the requirement in those cases, so nothing requires a second factor.
-3. **Which features?** By default, you get registration, password resets, email verification, changing the password, and the security log. If you picked a sign-in method, you also get managing sign-in methods. Registration always brings email verification with it, because by default [new users sign in once they've verified their address](sign-in-flow.md#without-revealing-who-has-an-account).
+1. **Which sign-in methods besides the password?** None by default. Recovery codes come with any of them. Email codes are an extra step at sign in, not a second factor, so a password and an emailed code is still AAL1. See [Email Codes](factors.md#what-turning-email-codes-on-means).
+2. **Require a second factor for everyone?** Asked when you pick an authenticator app, passkeys or security keys, and yes by default. Until a user sets one up, every page sends them to `/settings/security`. See [Requiring a Second Factor](policies.md#requiring-a-second-factor). It isn't asked with only the password or email codes, since nobody could meet the requirement.
+3. **Which features?** By default: registration, password resets, email verification, changing the password, and the security log. Picking a sign-in method also adds managing sign-in methods. Registration always brings email verification, because [new users sign in once they've verified their address](sign-in-flow.md#without-revealing-who-has-an-account).
 
-Without prompts (`--no-interaction`, or in CI), you get the same defaults, which means the password alone. You may also answer the questions with options:
+Without prompts (`--no-interaction` or in CI) you get the same defaults, which means the password alone. Answer with options instead:
 
 ```bash
 php artisan keyring:install --factor=totp --factor=passkeys --feature=registration --feature=manage-authenticators --require-second-factor
@@ -45,46 +45,43 @@ php artisan keyring:install --factor=totp --factor=passkeys --feature=registrati
 
 | Option | Values |
 |---|---|
-| `--factor` | `totp`, `passkeys`, `security-keys`, or `email-codes`. `none` keeps the password alone without asking. |
-| `--feature` | `registration`, `reset-passwords`, `email-verification`, `update-passwords`, `manage-authenticators`, `devices`, `email-changes`, `security-log`, or `impersonation`. |
+| `--factor` | `totp`, `passkeys`, `security-keys` or `email-codes`. `none` keeps the password alone. |
+| `--feature` | `registration`, `reset-passwords`, `email-verification`, `update-passwords`, `manage-authenticators`, `devices`, `email-changes`, `security-log` or `impersonation`. |
 | `--require-second-factor`, `--optional-second-factor` | Answer the second question. |
 
-The `--feature` option replaces the defaults (`registration`, `reset-passwords`, `email-verification`, `update-passwords`, and `security-log`), so list those too if you want them. An unknown value stops the command before it writes anything, and so does requiring a second factor without a sign-in method that counts.
+`--feature` replaces the defaults, so list `registration`, `reset-passwords`, `email-verification`, `update-passwords` and `security-log` too if you want them. An unknown value stops the command before it writes anything. So does requiring a second factor without a sign-in method that counts as one.
 
-If you need to overwrite files that already exist, pass `--force`. Without it, existing files are skipped. And when `config/keyring.php` is already there, the command doesn't ask which features to turn on.
+The command doesn't overwrite existing files unless you pass `--force`. If `config/keyring.php` exists and you don't pass `--force`, the command keeps its features and doesn't ask.
 
-The command is safe to run again. A migration you already have is never added a second time under a new timestamp, and a migration that a later version brings is added on its own. Running it again on an older install also adds any new actions, but it leaves your provider alone, so you'll need to register those actions there yourself. Until you do, a new action's routes fail with an exception that says which `Keyring::*Using()` call is missing. A new email needs nothing from you. Keyring's emails are its own, so an email that a later version brings is sent from the start.
+It's safe to run again. A migration you already have is never added a second time. Running it on an older install adds new actions, but leaves your provider alone, so register them there yourself. Until you do, the action's routes throw an exception naming the `Keyring::*Using()` call that's missing.
 
 If you're moving from Fortify, read [Upgrading From Fortify](upgrading-from-fortify.md) before you migrate.
 
 ## What Gets Published
 
-The `keyring:install` command publishes the following files:
+`keyring:install` publishes these files:
 
 | File | What It Is |
 |---|---|
-| `config/keyring.php` | A short config file with the guard, username, home, your features, how registration answers, your enrollment page, and your support contact. Every other option keeps Keyring's default. You may copy any option from [Configuration](configuration.md) to change it. |
-| `database/migrations/*_create_keyring_*_table.php` | Eight tables: `keyring_authenticators`, `keyring_devices`, `keyring_sessions`, `keyring_pending_changes`, `keyring_events`, `keyring_failure_counts`, `keyring_password_holds`, and `keyring_sign_in_changes`. They're all created now, so you won't need a new migration to turn on a feature later. Tables for features you don't use stay empty. |
-| `database/migrations/*_add_origin_to_keyring_sessions_table.php` | Adds the `origin` column to `keyring_sessions`, which lets a session keep its [handle](devices-and-sessions.md#listing-and-ending-sessions) when it moves to a new record. |
-| `database/migrations/*_add_announcements_to_keyring_sessions_table.php` | Adds `announced_at`, `end_reason`, `announce_attempts`, and `announce_after` to `keyring_sessions`, which let [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) announce every session that ends. |
-| `database/migrations/*_add_impersonation_to_keyring_sessions_table.php` | Adds `impersonator_id`, `impersonator_type`, and `impersonator_session` to `keyring_sessions`, which [impersonation](impersonation.md) needs. Only an impersonated session writes them. |
-| `database/migrations/*_add_password_to_keyring_password_holds_table.php` | Adds `password` and `lifted_at` to `keyring_password_holds`, so a [hold](protected-changes.md#requiring-a-password-change) remembers the password it was placed over after the password changes. |
-| `app/Providers/KeyringServiceProvider.php` | Where you register sign-in methods, the policy, the risk signals, and your actions. It lists every sign-in method, with the ones you didn't pick commented out. It does the same for the `keyring.enrolled` middleware, which requires a second factor, and for the [risk signals](risk.md) that your features can't feed yet. To add one later, uncomment its line. The provider is added to `bootstrap/providers.php` for you. |
-| `app/Actions/Keyring/*.php` | Your code for the features that need it. All of these are published and registered, so a feature works as soon as you turn it on: registration (`CreateNewUser`), password resets (`ResetUserPassword`), password changes (`UpdateUserPassword`), email change requests (`ValidateEmailChange`), and the password rules they share (`PasswordValidationRules`). Keyring does the security work around them. |
+| `config/keyring.php` | A short config with the guard, username, home, features, registration answers, your enrollment and sign-in methods pages, and support contact. Every other option keeps its default until you copy it in from [Configuration](configuration.md). |
+| `database/migrations/*_create_keyring_*_table.php` | Eight tables: `keyring_authenticators`, `keyring_devices`, `keyring_sessions`, `keyring_pending_changes`, `keyring_events`, `keyring_failure_counts`, `keyring_password_holds` and `keyring_sign_in_changes`. All are created now, so a feature needs no new migration. Tables for unused features stay empty. |
+| `database/migrations/*_add_*_to_keyring_*_table.php` | Four migrations that add columns: `origin` to `keyring_sessions` (see [handles](devices-and-sessions.md#listing-and-ending-sessions)), `announced_at`, `end_reason`, `announce_attempts` and `announce_after` to `keyring_sessions` (see [sweeping](devices-and-sessions.md#sweeping-ended-sessions)), `impersonator_id`, `impersonator_type` and `impersonator_session` to `keyring_sessions` (see [impersonation](impersonation.md)), and `password` and `lifted_at` to `keyring_password_holds` (see [holds](protected-changes.md#requiring-a-password-change)). |
+| `app/Providers/KeyringServiceProvider.php` | Where you register sign-in methods, the policy, risk signals and your actions. It's added to `bootstrap/providers.php`. |
+| `app/Actions/Keyring/*.php` | Your code for the features that need it: `CreateNewUser`, `ResetUserPassword`, `UpdateUserPassword`, `ValidateEmailChange` and `PasswordValidationRules`. Keyring does the security work around them. |
 
-Keyring's emails aren't published. They're [Keyring's own](security-log-and-emails.md#security-emails) and are sent from the start. To change one, give `Keyring::notifications()` your own class for it.
+Keyring's emails aren't published. They're [Keyring's own](security-log-and-emails.md#security-emails), and you replace one by giving `Keyring::notifications()` your own class.
 
-You may also publish individual files with the `keyring-config`, `keyring-migrations`, and `keyring-lang` tags. The `keyring-config` tag publishes the full config file, with every option and its default:
+To publish files yourself, use the `keyring-config`, `keyring-migrations` or `keyring-lang` tag. `keyring-config` publishes the full config file, with every option and its default:
 
 ```bash
 php artisan vendor:publish --tag=keyring-config
 ```
 
-The migrations use `morphs()` to link rows to users. If your users have UUID or ULID keys, set Laravel's default morph key type before you run the migrations. For example, you may call `Schema::morphUsingUlids()`. You may also edit the published migrations instead.
+The migrations use `morphs()`. If your users have UUID or ULID keys, set Laravel's morph key type first, for example with `Schema::morphUsingUlids()`, or edit the published migrations.
 
 ## Preparing Your User Model
 
-Add the `HasKeyring` trait to your user model:
+Add the `HasKeyring` trait, and implement `MustVerifyEmail`:
 
 ```php
 use Illuminate\Contracts\Auth\MustVerifyEmail;
@@ -105,44 +102,47 @@ class User extends Authenticatable implements MustVerifyEmail
 }
 ```
 
-The `HasKeyring` trait does three things for you:
+The trait does three things:
 
-- It adds `$user->keyring`, `$user->authenticators()`, and `$user->devices()`.
-- Once Keyring handles changes to the `password` and `email` attributes, which happens when you enable `Features::updatePasswords()` and `Features::emailChanges()`, the trait stops those attributes from changing outside Keyring's own flows. See [Protected Changes](protected-changes.md).
-- When you delete a user, the trait revokes their sessions, ends their reset links, and deletes their authenticators, devices, and pending changes. With soft deletes, the sessions and reset links end straight away, along with "remember me" cookies, device trust, and any pending email change. Everything else waits for a force delete. A restored user keeps their sign-in methods and signs in again.
+- It adds `$user->keyring`, `$user->authenticators()` and `$user->devices()`.
+- Once Keyring handles changes to `password` and `email`, it stops those attributes from changing outside Keyring's flows. See [Protected Changes](protected-changes.md).
+- When you delete a user, it revokes their sessions, ends their reset links, and deletes their authenticators, devices and pending changes. With soft deletes, sessions, reset links, "remember me" cookies, device trust and pending email changes end at once, and the rest waits for a force delete. A restored user keeps their sign-in methods.
 
-The published actions hash the password themselves, so they work with or without the `hashed` cast shown above. When you use the cast, a password that's already hashed isn't hashed again.
+The published actions hash passwords themselves. With the `hashed` cast, a password that's already hashed isn't hashed again.
 
-`MustVerifyEmail` and `Features::emailVerification()` go together. If your model has the interface but the feature is off, registering throws an exception that says so, before anything is saved. Registration needs both, because a new user is signed out until they've verified their address: the application won't boot with registration on and the feature off, and registering throws without the interface. The exception is [`registration.reveal_taken`](sign-in-flow.md#saying-when-an-address-is-taken), which needs neither. If your users implement `MustVerifyEmail`, they must also verify their address before they can add a sign-in method. See [Managing Authenticators](authenticators.md#email-verification).
+`MustVerifyEmail` and `Features::emailVerification()` go together:
 
-By default, Keyring looks users up by the `email` attribute. You may change this with `username` (see [Configuration](configuration.md#guard-and-users)). Lookups trim and lowercase the input, so store addresses the same way. The `Keyring::normalizeUsername` method does exactly that, and the published `CreateNewUser` action uses it. To normalise differently, see [Finding the User](sign-in-flow.md#finding-the-user).
+- With registration on and hiding taken addresses, the app won't boot unless email verification is on. [`registration.reveal_taken`](configuration.md#registration) turns that rule off.
+- With registration on, adding a sign-in method throws `EmailVerificationRequired` for a user who can't prove their address, such as one whose model lacks `MustVerifyEmail`. Users with the interface must verify before they add one. See [Managing Authenticators](authenticators.md#email-verification).
+- With hidden addresses, an unverified user can only sign in from the browser that followed their verification link.
+
+Keyring looks users up by `email` by default. Change this with `username` (see [Configuration](configuration.md#guard-and-users)). Lookups trim and lowercase the input, so store addresses the same way. `Keyring::normalizeUsername()` does that, and the published `CreateNewUser` action uses it. For other rules, see [Finding the User](sign-in-flow.md#finding-the-user).
 
 ## Frontend
 
-If you plan to offer passkeys or security keys, install `@keyringjs/keyring`, Keyring's browser package. It also has helpers for the challenge page:
+If you offer passkeys or security keys, install the browser package, `@keyringjs/keyring`. It also has helpers for the challenge page:
 
 ```bash
 npm install @keyringjs/keyring
 ```
 
-See [Frontend](frontend.md) for what the package provides.
+See [Frontend](frontend.md).
 
 ## Routes Keyring Registers
 
-By default, Keyring registers its routes under the `web` middleware group, and every signed-in route checks Keyring's guard (`auth:{guard}`). Some of the routes use the same names as Laravel's conventions, such as `login`, `logout`, `register`, `password.request`, `password.reset`, `verification.notice`, and so on. If you have routes of your own with those names, remove them. You can find the full list in [The Sign In Flow](sign-in-flow.md#routes), [Step-Up](step-up.md), [Managing Authenticators](authenticators.md#routes), [Devices & Sessions](devices-and-sessions.md#routes), and [Protected Changes](protected-changes.md#routes).
+Keyring registers its routes under the `web` middleware group. Signed-in routes check Keyring's guard (`auth:{guard}`). Some routes use Laravel's names, such as `login`, `logout`, `register`, `password.request`, `password.reset` and `verification.notice`. If you have routes of your own with those names, remove them.
 
-If you want to change the prefix, domain, or middleware, or turn the routes off, see [Configuration](configuration.md#routes).
+The full list is in [The Sign In Flow](sign-in-flow.md#routes), [Step-Up](step-up.md), [Managing Authenticators](authenticators.md#routes), [Devices & Sessions](devices-and-sessions.md#routes) and [Protected Changes](protected-changes.md#routes). To change the prefix, domain or middleware, or turn the routes off, see [Configuration](configuration.md#routes).
 
 ## After Installing
 
-- Set `APP_URL` to the address your users actually visit. Keyring builds emailed links from it. Passkeys and security keys only work on that origin, unless you configure others. See [Passkeys & Security Keys](passkeys.md#relying-party-and-origins).
-- Build your [pages](quick-start.md#your-pages). If you required a second factor, you'll also need the page at `enrollment_url`.
-- If your queue isn't `sync`, run a queue worker. [Security emails](security-log-and-emails.md#security-emails) are queued, so they wait for the worker, while sign-in codes go out straight away.
-- You may add [features](quick-start.md#adding-features) and [sign-in methods](quick-start.md#adding-sign-in-methods) as you need them.
-- Run Laravel's scheduler (`* * * * * php artisan schedule:run`) if you don't already. Keyring adds `keyring:prune` to the schedule, and it runs daily. That command clears out old devices, finished email changes, old security log entries, ended sessions, old sign-in changes, and password holds lifted a year ago. See [Pruning](devices-and-sessions.md#pruning).
-- Sessions end after two hours of inactivity, whatever `session.lifetime` says, unless the browser ticked "remember me". To change that, set `sessions.idle`. See [Timeouts](devices-and-sessions.md#timeouts).
-- If you have signed-in routes outside the `web` group, they need the `keyring.session` middleware. Otherwise, a revoked or timed-out session keeps working on those routes. See [The Session Middleware](devices-and-sessions.md#the-session-middleware).
-- To hear about every session that ends, including ones that time out with no request, set `sessions.sweep_every`. Keyring then schedules `keyring:sweep`. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
-- The `keyring:sign-out` Artisan command signs one user out everywhere. Pass `--all` to sign everyone out instead. It's useful for a stolen laptop, or for an account that someone else got into. See [For Administrators](devices-and-sessions.md#for-administrators).
+- Set `APP_URL` to the address users visit. Keyring builds emailed links from it, and passkeys and security keys only work on that origin unless you configure others. See [Passkeys & Security Keys](passkeys.md#relying-party-and-origins).
+- Build your [pages](quick-start.md#your-pages). If you require a second factor, build the page at `enrollment_url` too.
+- Run a queue worker if your queue isn't `sync`. [Security emails](security-log-and-emails.md#security-emails) are queued. Sign-in codes are sent straight away.
+- Run Laravel's scheduler (`* * * * * php artisan schedule:run`). Keyring schedules `keyring:prune` daily, which deletes old devices, finished email changes, old security log entries, ended sessions, old sign-in changes, and password holds lifted a year ago. See [Pruning](devices-and-sessions.md#pruning).
+- Sessions end after two hours without activity, whatever `session.lifetime` says, unless the browser ticked "remember me". To change that, set `sessions.idle`. See [Timeouts](devices-and-sessions.md#timeouts).
+- Signed-in routes outside the `web` group need the `keyring.session` middleware. Otherwise, a revoked or timed-out session keeps working on them. See [The Session Middleware](devices-and-sessions.md#the-session-middleware).
+- To hear about every session that ends, set `sessions.sweep_every`. Keyring then schedules `keyring:sweep`. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
+- `keyring:sign-out` signs one user out everywhere, and `--all` signs everyone out. Use it for a stolen laptop or a compromised account. See [For Administrators](devices-and-sessions.md#for-administrators).
 
-`keyring:install` ends by listing a few things to check before going live: the idle timeout, a bcrypt note when bcrypt is the default hasher, the scheduler, the `keyring.session` middleware, and `keyring:sign-out`.
+The installer ends by listing what to check before going live: the idle timeout, a bcrypt note when bcrypt is the default hasher, the scheduler, the `keyring.session` middleware and `keyring:sign-out`.
