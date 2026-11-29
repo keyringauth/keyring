@@ -779,6 +779,114 @@ describe('each way Keyring replaces a session', function () {
     });
 });
 
+describe('starting and stopping an impersonation', function () {
+    beforeEach(function () {
+        // What starting asks for is tested with impersonation itself.
+        config(['keyring.impersonation.middleware' => []]);
+        reloadRoutes();
+        overlappingRoutes();
+        Route::middleware(['web', 'auth'])->get('/whoami', fn () => (string) Auth::id())->name('whoami');
+        // A route of the app's own that moves the session to a new record,
+        // without the session lock.
+        Route::middleware(['web', 'auth'])->post('/rotate', function (Request $request) {
+            app(Sessions::class)->rotate($request);
+
+            return 'rotated';
+        })->name('rotate');
+
+        $this->target = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password', 'email_verified_at' => now()]);
+        Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => $impersonator->is($this->user) && $user->is($this->target));
+
+        $this->contested = [];
+        Event::listen(SessionContested::class, fn (SessionContested $event) => $this->contested[] = $event);
+        Event::listen(RegisteredSessionEnded::class, fn (RegisteredSessionEnded $event) => $event->reason === SessionEndReason::Contested && $this->contested[] = $event);
+    });
+
+    // Signed in in each test, on the session driver its dataset chose.
+    $signIn = function () {
+        openLoginPage();
+        test()->jar = arrived(test()->jar, fromBrowser(test()->jar, 'POST', '/login', passwordForm())->assertOk());
+    };
+
+    it('keeps the start when a request of the impersonator\'s started before it finishes after', function () use ($signIn) {
+        $signIn();
+        $admin = $this->jar[sessionCookie()];
+
+        $target = $this->target;
+        whileRunning('whoami', fn () => fromBrowser(test()->jar, 'POST', '/impersonate/'.$target->id)->assertSuccessful());
+
+        $slow = fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id)->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+
+        expect($this->jar[sessionCookie()])->not->toBe($admin)
+            ->and(sessionKept($admin))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->target->id);
+
+        // And back again, to the impersonator's own session.
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/impersonate')->assertSuccessful());
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id);
+        expect($this->contested)->toBe([]);
+    })->with('session drivers');
+
+    it('keeps the way back when a request of the user\'s started before it finishes after', function () use ($signIn) {
+        $signIn();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/impersonate/'.$this->target->id)->assertSuccessful());
+        $impersonated = $this->jar[sessionCookie()];
+
+        whileRunning('whoami', fn () => fromBrowser(test()->jar, 'DELETE', '/impersonate')->assertSuccessful());
+
+        $slow = fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->target->id)->assertCookieMissing(sessionCookie());
+
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $slow);
+
+        expect($this->jar[sessionCookie()])->not->toBe($impersonated)
+            ->and(sessionKept($impersonated))->toBeFalse();
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id);
+        expect($this->contested)->toBe([]);
+    })->with('session drivers');
+
+    it('keeps the impersonation through a rotation of the app\'s own while it lasts', function () use ($signIn) {
+        $signIn();
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/impersonate/'.$this->target->id)->assertSuccessful());
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'POST', '/rotate')->assertOk());
+
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->target->id);
+        $impersonated = collect(app(Sessions::class)->list(request(), $this->target))->where('impersonated', true);
+        expect($impersonated)->toHaveCount(1)
+            ->and($impersonated->first()['impersonator'])->toBe(['name' => 'Taylor']);
+
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/impersonate')->assertSuccessful());
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id);
+        expect($this->contested)->toBe([]);
+    })->with('session drivers');
+
+    it('refuses the start when a rotation of the app\'s own lands in the middle of it, moving the impersonator\'s record first', function () use ($signIn) {
+        $signIn();
+        whileRunning('keyring.impersonation.store', fn () => fromBrowser(test()->jar, 'POST', '/rotate')->assertOk(), before: true);
+
+        $start = fromBrowser($this->jar, 'POST', '/impersonate/'.$this->target->id)->assertForbidden();
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $start);
+
+        // Still the impersonator, on the record the rotation moved to.
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id);
+        expect($this->contested)->toBe([]);
+    })->with('server session drivers');
+
+    it('refuses a rotation of the app\'s own sent on the impersonator\'s session as the start finishes, leaving their parked record to go back to', function () use ($signIn) {
+        $signIn();
+        whileRunning('keyring.impersonation.store', fn () => fromBrowser(test()->jar, 'POST', '/rotate')->assertClientError());
+
+        $start = fromBrowser($this->jar, 'POST', '/impersonate/'.$this->target->id)->assertSuccessful();
+        $this->jar = arrived(arrived($this->jar, $this->meanwhile), $start);
+
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->target->id);
+        $this->jar = arrived($this->jar, fromBrowser($this->jar, 'DELETE', '/impersonate')->assertSuccessful());
+        fromBrowser($this->jar, 'GET', '/whoami')->assertOk()->assertSee((string) $this->user->id);
+        expect($this->contested)->toBe([]);
+    })->with('server session drivers');
+});
+
 describe('signing in, linking and confirming with an identity provider', function () {
     beforeEach(function () {
         $this->idp = withIdentityProvider();
@@ -3083,7 +3191,7 @@ class AppTraitChildStartSession extends AppTraitStartSession
  */
 class SessionsWithBrokenRegistry extends Sessions
 {
-    public function reregister(Request $request, array $changes = []): void
+    public function reregister(Request $request, array $changes = []): bool
     {
         throw new RuntimeException('The registry is down.');
     }

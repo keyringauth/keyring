@@ -51,4 +51,19 @@ class MissingMigration extends RuntimeException
         // table keyring_password_holds for password.
         return $undefined && array_any($columns, fn (string $column) => preg_match('/(?<![A-Za-z0-9_])'.preg_quote($column, '/').'(?![A-Za-z0-9_])/', $message) === 1);
     }
+
+    /**
+     * The sessions table has none of the columns an impersonated session's
+     * record keeps who is impersonating in, so none can start.
+     *
+     * @param  list<string>  $columns
+     */
+    public static function impersonation(string $table, array $columns): self
+    {
+        return new self(sprintf(
+            'The [%s] table is missing the columns Keyring keeps an impersonation in (%s). Publish and run Keyring\'s migrations: php artisan keyring:install, then php artisan migrate.',
+            $table,
+            implode(', ', $columns),
+        ));
+    }
 }
