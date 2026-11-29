@@ -3,8 +3,6 @@
 - [Introduction](#introduction)
 - [The Security Log](#the-security-log)
     - [Without the Table](#without-the-table)
-    - [Entry Types](#entry-types)
-    - [Severity](#severity)
     - [Request IDs](#request-ids)
     - [Times](#times)
     - [Refusals That Repeat](#refusals-that-repeat)
@@ -12,6 +10,8 @@
     - [Showing Recent Activity](#showing-recent-activity)
     - [Pruning](#pruning)
     - [What's Stored](#whats-stored)
+    - [Severity](#severity)
+    - [Entry Types](#entry-types)
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
@@ -28,13 +28,7 @@ Keyring writes a security log of what happens to your users' accounts, and it em
 
 ## The Security Log
 
-Each entry is a `Keyring\Models\SecurityEvent` row in the `keyring_events` table. A row has a `type`, a `severity`, the user (`authenticatable_type` and `authenticatable_id`), a `factor`, a `device_id`, an `ip`, a `user_agent`, a `request_id`, `meta`, `seen_at` and `created_at`.
-
-The log never holds passwords, codes, tokens, signatures, session IDs or anything else from the request body.
-
-While someone is [impersonating](impersonation.md#security-log-and-events) a user, the requests are the impersonator's. So the user's copy of any entry written in those requests has no IP address or user agent. The impersonator's copy keeps them.
-
-The log is on by default. `Features::securityLog()` is one of Keyring's default features. Configure it in the `security_log` section of `config/keyring.php`:
+Keyring writes each entry as a `Keyring\Models\SecurityEvent` row in the `keyring_events` table. The log is on by default, through `Features::securityLog()`. Configure it in the `security_log` section of `config/keyring.php`:
 
 ```php
 'security_log' => [
@@ -47,6 +41,10 @@ The log is on by default. `Features::securityLog()` is one of Keyring's default 
     'unlisted' => [],
 ],
 ```
+
+A row has a `type`, a `severity`, the user (`authenticatable_type` and `authenticatable_id`), a `factor`, a `device_id`, an `ip`, a `user_agent`, a `request_id`, `meta`, `seen_at` and `created_at`. The log never holds passwords, codes, tokens, signatures, session IDs or anything else from the request body.
+
+While someone is [impersonating](impersonation.md#security-log-and-events) a user, the requests are the impersonator's. So any entry written on the user's account in those requests has no IP address or user agent, and neither do the user's `impersonation_started` and `impersonation_ended` entries. The impersonator's own entries keep them.
 
 The log never stops a sign in. If a write fails, Keyring reports the error, writes the entry to [your application's log](#without-the-table) instead, and carries on. The one exception is `protection_bypassed`. If that entry can't be written, [`Keyring::withoutProtection()`](protected-changes.md#bypassing-protection) throws before it runs your callback, so a bypass is never unlogged.
 
@@ -61,7 +59,7 @@ Set `security_log.channel` to the channel to use. Leave it empty for your defaul
 'security' => ['driver' => 'daily', 'path' => storage_path('logs/security.log'), 'days' => 180],
 ```
 
-```ini
+```bash
 KEYRING_LOG_CHANNEL=security
 ```
 
@@ -69,79 +67,6 @@ The channel decides how long lines are kept and who can read them.
 
 > [!WARNING]
 > The "was this you?" alerts, [`Keyring::activity()`](#showing-recent-activity) and the `RepeatedFactorFailures`, `SuccessAfterFailures` and `CredentialStuffing` risk signals all read the table. Without it, they find nothing.
-
-### Entry Types
-
-| Type | Severity | When | `meta` |
-|---|---|---|---|
-| `signed_in` | info | A login completed. | `factors` |
-| `confirmed` | info | A step-up completed. | `factors` |
-| `factor_failed` | warning | A factor failed. | |
-| `second_factor_failed` | warning | A factor failed after the password, or after another first step such as an [identity provider](sso.md) sign in. | |
-| `locked_out` | warning | A rate limit started refusing an IP address for a factor. Logged once per lock, and not linked to a user. | `retry_after` |
-| `rate_limited` | warning | The [form limiter](configuration.md#pending-logins-timebox-and-rate-limits) refused one of Keyring's other routes. Logged once per route for each wait. | `limiter`, `route`, `retry_after` |
-| `account_locked` | warning | Failed attempts got the password or a passkey refused until a password reset. | |
-| `signed_out` | info | The user signed out. | |
-| `authenticator_added`, `authenticator_removed` | notice | A sign-in method was added or removed. | `name` |
-| `recovery_codes_generated` | info | New recovery codes were made. | |
-| `recovery_code_used` | notice | A recovery code was used. | `remaining` |
-| `new_device` | notice | A sign in from a new device. | `device` |
-| `device_revoked` | info | A device was signed out. | `device` |
-| `device_reported` | warning | A device was signed out from the "this wasn't me" link. | `device` |
-| `sessions_revoked` | info | Sessions were signed out. | `count` |
-| `session_ended` | info | Keyring signed a session out on its own. | `reason`: `revoked`, `expired`, `idle`, `other_user`, `reused`, `risk` or `not_allowed` |
-| `session_resumed` | info | ["Remember me"](devices-and-sessions.md#remember-me) signed a browser back in. Nothing was proved. | |
-| `remember_me_reused` | warning | A ["remember me" cookie was used twice](devices-and-sessions.md#a-cookie-used-twice), and the session ended for both browsers. | `device` |
-| `session_contested` | warning | Two requests holding one session both moved it, so the [session ended for both](devices-and-sessions.md#a-contested-session). | `device` |
-| `email_change_requested` | info | An email change was requested. | |
-| `email_changed` | notice | An email change was applied. | |
-| `email_change_reverted` | warning | An email change was undone. | |
-| `password_changed` | notice | The password was changed. | |
-| `password_reset` | notice | A reset completed. It cleared the account's [sign-in lockouts](security.md#rate-limiting). | `sign_in_locks_cleared` |
-| `protection_bypassed` | warning | [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection) was used, by the signed-in user. | `reason` |
-| `clone_suspected` | critical | A passkey or security key's counter went backwards. | `name` |
-| `risk_step_up`, `risk_reauthenticate`, `risk_notified`, `risk_password_change` | notice | A risk action did something. `risk_password_change` holds the user until [they choose a new password](protected-changes.md#requiring-a-password-change). | `checkpoint`, `score`, `reasons` |
-| `risk_denied`, `risk_locked`, `risk_revoked_sessions` | warning | A risk action refused, locked or signed out. | `checkpoint`, `score`, `reasons` |
-| `access_refused` | warning | A user asked for an authenticator, device or session that isn't theirs or doesn't exist. Also written when they open another account's verification link. | `resource` (`authenticator`, `device`, `session` or `email_verification`), `id` (cut to 64 characters; a session's [handle](devices-and-sessions.md#listing-and-ending-sessions), never its registry ID) |
-| `enrollment_refused` | warning | A sign-in method wasn't added. | `reason`: `invalid`, `not_allowed` (the account [may not add one yet](authenticators.md#who-may-enroll)), `frozen` (see [frozen sign-in methods](authenticators.md#frozen-sign-in-methods)), or `password` (the [password](authenticators.md#the-password-for-a-first-second-factor) was wrong) |
-| `authenticator_removal_refused` | warning | A sign-in method was kept, because removing it would break the user's sign-in policy or the methods are [frozen](authenticators.md#frozen-sign-in-methods). | `name`, `reason` (`last_factor` or `frozen`) |
-| `link_refused` | warning | An emailed link was refused. | `link` and `reason`, [below](#refused-links) |
-| `verification_refused` | critical | A sign in or step-up was refused at the end, because a [mandatory step](sign-in-flow.md#mandatory-steps) hadn't run. | `skipped`, the steps |
-| `refusals_limited` | warning | Entries of a refused kind stopped being written for a while. See [Refusals That Repeat](#refusals-that-repeat). | `type`, the entry type left out |
-| `impersonation_started` | notice | Someone signed in as another user. Logged on both accounts. See [Impersonation](impersonation.md#security-log-and-events). | `impersonator` and `user` (the two IDs), `role` (`impersonator` or `impersonated`) |
-| `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
-| `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
-
-A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
-
-### Severity
-
-Each entry has one of four severities, stored in the `severity` column as a `Keyring\Enums\Severity` case. They're PSR-3 log levels, so a [log channel](#without-the-table) filters them with its usual `level` setting.
-
-| Severity | Means |
-|---|---|
-| `info` | Someone did what they were allowed to do. |
-| `notice` | How the account signs in has changed, or something is worth a look. |
-| `warning` | Something failed or was refused, or looks like someone else at work. |
-| `critical` | A sign-in method or a safeguard can't be relied on. |
-
-`Severity::of()` returns the severity of a type. Your own types are `info` unless you say otherwise:
-
-```php
-use Keyring\Activity\SecurityLog;
-use Keyring\Enums\Severity;
-
-app(SecurityLog::class)->record('exported_data', $user, severity: Severity::Notice);
-```
-
-To watch the most serious entries, query for them, or send the log to a channel that raises alerts:
-
-```php
-use Keyring\Enums\Severity;
-use Keyring\Models\SecurityEvent;
-
-SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at', '>', now()->subDay())->get();
-```
 
 ### Request IDs
 
@@ -151,7 +76,7 @@ Every entry a request writes gets the same `request_id`, so you can read them to
 SecurityEvent::query()->where('request_id', $event->request_id)->oldest('id')->get();
 ```
 
-The ID comes from Laravel's [Context](https://laravel.com/docs/context). If your app already sets one, such as `trace_id`, Keyring uses it:
+The ID comes from Laravel's [Context](https://laravel.com/docs/context) feature. If your app already sets one, such as `trace_id`, Keyring uses it:
 
 ```php
 use Illuminate\Support\Facades\Context;
@@ -229,17 +154,19 @@ config()->push('keyring.security_log.unlisted', 'acme.token_issued');
 
 Start each type with the package's name so it can't clash with another. Your own service provider can push too, with `config()->push()`. Don't assign the option there, since that replaces what packages have pushed. Keep the option a list, even for one type. A string leaves nothing out, and the first package to push to it throws an error.
 
-Keyring's own types are never left out, even if you list them. The impersonation entries are the exception, and you hide them with [`impersonation.show_in_activity`](configuration.md#impersonation) instead.
+Keyring's own types are never left out, even if you list them. The impersonation entries are the exception. `Keyring::activity()` leaves out `impersonation_started` and `impersonation_ended` when [`impersonation.show_in_activity`](configuration.md#impersonation) is `false`, and `impersonation_refused` is never hidden.
 
-Unlisted entries still belong to the user. Only `Keyring::activity()` leaves them out. If you build your own activity page, add `->whereNotIn('type', Keyring::unlistedActivityTypes())` to the query.
+Unlisted entries still belong to the user. Only `Keyring::activity()` leaves them out. If you build your own activity page, add `->whereNotIn('type', Keyring::unlistedActivityTypes())` to the query. That's the list `Keyring::activity()` uses, including the two impersonation types when `impersonation.show_in_activity` is `false`.
 
 ### Pruning
 
-`keyring:prune` deletes entries older than `security_log.keep_for`, which is 180 days by default. Keyring runs it daily. When a user is force deleted, their entries go with them. A soft deleted user keeps theirs.
+`keyring:prune` deletes entries older than `security_log.keep_for`, which is 180 days by default. Keyring [schedules it daily](devices-and-sessions.md#pruning).
+
+When a user is force deleted, their entries go with them. A soft deleted user keeps theirs.
 
 ### What's Stored
 
-Entries keep the request's IP address and user agent. To store less, tell Keyring what to keep. Rate limits always use the real address:
+Entries keep the request's IP address and user agent. To store less, tell Keyring what to keep. Rate limits always use the real address, but the `ip` in security emails follows this too:
 
 ```php
 use Illuminate\Http\Request;
@@ -251,11 +178,82 @@ Keyring::recordIpsUsing(fn (Request $request) => IpUtils::anonymize((string) $re
 
 For everything Keyring keeps, see [What Keyring Keeps](security.md#what-keyring-keeps).
 
+### Severity
+
+Each entry has one of four severities, stored in the `severity` column as a `Keyring\Enums\Severity` case. They're PSR-3 log levels, so a [log channel](#without-the-table) filters them with its usual `level` setting.
+
+| Severity | Means |
+|---|---|
+| `info` | Someone did what they were allowed to do. |
+| `notice` | How the account signs in has changed, or something is worth a look. |
+| `warning` | Something failed or was refused, or looks like someone else at work. |
+| `critical` | A sign-in method or a safeguard can't be relied on. |
+
+`Severity::of()` returns the severity of a type. Your own types are `info` unless you say otherwise:
+
+```php
+use Keyring\Activity\SecurityLog;
+use Keyring\Enums\Severity;
+
+app(SecurityLog::class)->record('exported_data', $user, severity: Severity::Notice);
+```
+
+To watch the most serious entries, query for them, or send the log to a channel that raises alerts:
+
+```php
+use Keyring\Enums\Severity;
+use Keyring\Models\SecurityEvent;
+
+SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at', '>', now()->subDay())->get();
+```
+
+### Entry Types
+
+| Type | Severity | When | `meta` |
+|---|---|---|---|
+| `signed_in` | info | A login completed. | `factors` |
+| `confirmed` | info | A step-up completed. | `factors` |
+| `factor_failed` | warning | A factor failed. | |
+| `second_factor_failed` | warning | A factor failed after the password, or after another first step such as an [identity provider](sso.md) sign in. | |
+| `locked_out` | warning | A rate limit started refusing an IP address for a factor. Logged once per lock, and not linked to a user. | `retry_after` |
+| `rate_limited` | warning | The [form limiter](configuration.md#pending-logins-timebox-and-rate-limits) refused one of Keyring's other routes. Logged once per route for each wait. | `limiter`, `route`, `retry_after` |
+| `account_locked` | warning | Failed attempts got the password or a passkey refused until a password reset. | |
+| `signed_out` | info | The user signed out. | |
+| `authenticator_added`, `authenticator_removed` | notice | A sign-in method was added or removed. | `name` |
+| `recovery_codes_generated` | info | New recovery codes were made. | |
+| `recovery_code_used` | notice | A recovery code was used. | `remaining` |
+| `new_device` | notice | A sign in from a new device. | `device` |
+| `device_revoked` | info | A device was signed out. | `device` |
+| `device_reported` | warning | A device was signed out from the "this wasn't me" link. | `device` |
+| `sessions_revoked` | info | Sessions were signed out. | `count` |
+| `session_ended` | info | Keyring signed a session out on its own. | `reason`: `revoked`, `expired`, `idle`, `other_user`, `reused`, `risk` or `not_allowed` |
+| `session_resumed` | info | ["Remember me"](devices-and-sessions.md#remember-me) signed a browser back in. Nothing was proved. | |
+| `remember_me_reused` | warning | A ["remember me" cookie was used twice](devices-and-sessions.md#a-cookie-used-twice), and the session ended for both browsers. | `device` |
+| `session_contested` | warning | Two requests holding one session both moved it, so the [session ended for both](devices-and-sessions.md#a-contested-session). | `device` |
+| `email_change_requested` | info | An email change was requested. | |
+| `email_changed` | notice | An email change was applied. | |
+| `email_change_reverted` | warning | An email change was undone. | |
+| `password_changed` | notice | The password was changed. | |
+| `password_reset` | notice | A reset completed. It cleared the account's [sign-in lockouts](security.md#rate-limiting). | `sign_in_locks_cleared` |
+| `protection_bypassed` | warning | [`Keyring::withoutProtection`](protected-changes.md#bypassing-protection) was used, by the signed-in user. | `reason` |
+| `clone_suspected` | critical | A passkey or security key's counter went backwards. | `name` |
+| `risk_step_up`, `risk_reauthenticate`, `risk_notified`, `risk_password_change` | notice | A risk action did something. `risk_password_change` holds the user until [they choose a new password](protected-changes.md#requiring-a-password-change). | `checkpoint`, `score`, `reasons` |
+| `risk_denied`, `risk_locked`, `risk_revoked_sessions` | warning | A risk action refused, locked or signed out. | `checkpoint`, `score`, `reasons` |
+| `access_refused` | warning | A user asked for an authenticator, device or session that isn't theirs or doesn't exist. Also written when they open another account's verification link. | `resource` (`authenticator`, `device`, `session` or `email_verification`), `id` (cut to 64 characters; a session's [handle](devices-and-sessions.md#listing-and-ending-sessions), never its registry ID) |
+| `enrollment_refused` | warning | A sign-in method wasn't added. | `reason`: `invalid`, `not_allowed` (the account [may not add one yet](authenticators.md#who-may-enroll)), `frozen` (see [frozen sign-in methods](authenticators.md#frozen-sign-in-methods)), or `password` (the [password](authenticators.md#the-password-for-a-first-second-factor) was wrong) |
+| `authenticator_removal_refused` | warning | A sign-in method was kept, because removing it would break the user's sign-in policy or the methods are [frozen](authenticators.md#frozen-sign-in-methods). | `name`, `reason` (`last_factor` or `frozen`) |
+| `link_refused` | warning | An emailed link was refused. | `link` and `reason`, [below](#refused-links) |
+| `verification_refused` | critical | A sign in or step-up was refused at the end, because a [mandatory step](sign-in-flow.md#mandatory-steps) hadn't run. | `skipped`, the steps |
+| `refusals_limited` | warning | Entries of a refused kind stopped being written for a while. See [Refusals That Repeat](#refusals-that-repeat). | `type`, the entry type left out |
+| `impersonation_started` | notice | Someone signed in as another user. Logged on both accounts. See [Impersonation](impersonation.md#security-log-and-events). | `impersonator` and `user` (the two IDs), `role` (`impersonator` or `impersonated`) |
+| `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
+| `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
+
+A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
+
 ## "Was This You?" Alerts
 
-After a successful sign in, Keyring flashes `keyring.alerts` to the session. These are unseen log entries worth asking the user about, and each is shown once.
-
-With `Features::devices()` on, a browser only gets alerts for entries logged after the account first used that browser. A browser first used after an alert was logged doesn't get it either, since it could belong to whoever caused the event.
+After a successful sign in, Keyring flashes `keyring.alerts` to the session. These are unseen log entries worth asking the user about.
 
 ```json
 [
@@ -263,9 +261,11 @@ With `Features::devices()` on, a browser only gets alerts for entries logged aft
 ]
 ```
 
+With `Features::devices()` on, a browser only gets alerts for entries logged after the account first used that browser. A browser first used after an alert was logged doesn't get it either, since it could belong to whoever caused the event.
+
 The types that become alerts are listed in `security_log.alerts`. Any [entry type](#entry-types) can be added. A `second_factor_failed` alert is the classic sign that someone else knows the password.
 
-To read alerts yourself, call `pullAlerts()`. It returns the unseen alerts, newest first, and marks them seen. Pass `since:` to get only the entries logged after a time:
+To read alerts yourself, call `pullAlerts()`. It returns the unseen alerts, newest first, and marks them seen, so each comes back once. Pass `since:` to get only the entries logged after a time:
 
 ```php
 use Keyring\Activity\SecurityLog;
@@ -273,7 +273,7 @@ use Keyring\Activity\SecurityLog;
 $alerts = app(SecurityLog::class)->pullAlerts($request->user());
 ```
 
-A JSON sign in returns them too, as `alerts` on the `200` `authenticated` answer. The list is empty when there's nothing to ask about. The alerts are also flashed for JSON requests, so a page loaded afterwards can read them. A frontend Laravel doesn't serve should show the ones in the answer, and not also read the flash, or it'll show them twice. See [Where Each Answer Goes](headless.md#where-each-answer-goes).
+A JSON sign in returns them too, as `alerts` on the `200` `authenticated` answer. The list is empty when there's nothing to ask about. Alerts are also flashed for JSON requests, so a page loaded afterwards can read them. A frontend Laravel doesn't serve should show the ones in the answer, and not also read the flash, or it'll show them twice. See [Where Each Answer Goes](headless.md#where-each-answer-goes).
 
 To show a banner, share the alerts through your Inertia middleware:
 
@@ -318,7 +318,7 @@ To reword an email, translate its strings. Each goes through `__`, so a line in 
 
 ### Email Types
 
-The security notices, each sent to the user:
+The security notices, each sent to the user. Each notice receives the named constructor arguments in the Passes column, built through the container.
 
 | Type | Sent When | Passes |
 |---|---|---|
@@ -328,20 +328,18 @@ The security notices, each sent to the user:
 | `authenticator_removed` | A sign-in method was removed. | `name` |
 | `second_factor_failed` | The password, or an identity provider sign in, was right, but the next factor failed. | `name`, the first step's method, when it wasn't the password |
 | `recovery_code_used` | A recovery code was used. | `remaining` |
-| `recovery_codes_generated` | A new set of recovery codes was made. | `url`, when `authenticators_url` is set |
+| `recovery_codes_generated` | A new set of recovery codes was made, including the set that comes with a first extra sign-in method. | `url`, when `authenticators_url` is set |
 | `account_locked` | Failed attempts got the password or a passkey refused until a reset. | `url` (the `password.request` route, when the app has one), `device`, `ip` |
 | `suspicious_activity` | A [risk action](risk.md#actions) with `notify()` ran. | `reasons` |
 | `clone_suspected` | A passkey or security key looked cloned. | `name` |
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `when`, `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
-Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters and passes it through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown. You still need to escape these values wherever you show them.
-
-Each notice extends the abstract `Keyring\Notifications\SecurityNotice` class. It defines `subject`, `intro`, and `action` when it has a button, and may override `ifNotYou`, the line about what to do if it wasn't the user. Notices are queued once any open database transaction commits, so a rolled-back change is never announced.
+Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
 
 ### A Support Contact
 
@@ -352,7 +350,7 @@ NIST SP 800-63B-4 (Sec. 4.6) asks that a notice tell a recipient who says it was
 'support_contact' => 'https://example.com/support',   // or 'support@example.com'
 ```
 
-The security notices, `VerificationCode` and `EmailChangeNotice` then end with "If this wasn't you and you need help, contact us", followed by the contact as a link. The default is `null`, which leaves the line out. Set it before you say your notices follow NIST.
+Every notification Keyring builds gets it as `contact`, flow emails included. The security notices, `VerificationCode` and `EmailChangeNotice` end with "If this wasn't you and you need help, contact us", followed by the contact, as a link when it's a URL or an email address. The default is `null`, which leaves the line out. Set it before you say your notices follow NIST.
 
 Section 4.6 also asks for notices to go to every address an account has, at least two. Keyring only knows the `email` attribute. To send to more, return them from your user model:
 
@@ -364,11 +362,11 @@ public function routeNotificationForMail(): array
 }
 ```
 
-This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app. See [Known Limitations](security.md#known-limitations).
+This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app. See [Known Limitations](security.md#known-limitations). The [OWASP ASVS](owasp-asvs.md) page lists what each level expects.
 
 ### Emails a Flow Needs
 
-Five emails are part of a flow, not notices, and the flow can't work without them. If you set one to `null`, the flow throws a `Keyring\Exceptions\MissingNotification` that names the type:
+Five emails are part of a flow, not notices, and the flow can't work without them. Each is built the same way, with `contact` included. If you set one to `null`, the flow throws a `Keyring\Exceptions\MissingNotification` that names the type:
 
 | Type | Sent To | Passes |
 |---|---|---|
@@ -380,11 +378,13 @@ Five emails are part of a flow, not notices, and the flow can't work without the
 
 The email change emails and `already_registered` are sent after the response, so timing doesn't reveal whether an address has an account. An email change is refused before saving if one of its three emails is off, and registration is refused without `already_registered`, unless `registration.reveal_taken` is on.
 
-The email change emails, `already_registered`, and any copy sent to an address the account no longer has go to a bare address. Their `$notifiable` is an `AnonymousNotifiable`, so keep `via` and `toMail` in your own classes from reading user attributes. Password resets and verification use Laravel's own notifications, changed the usual Laravel way.
+The email change emails, `already_registered`, and any copy sent to an address the account no longer has go to a bare address. Their `$notifiable` is an `AnonymousNotifiable`, so keep `via` and `toMail` in your own classes from reading user attributes.
+
+Password resets and verification use Laravel's own notifications, and you change them the usual Laravel way. See [Resetting the Password](protected-changes.md#resetting-the-password).
 
 ### Your Own Templates
 
-To write every security notice's email from your own views, such as Maizzle templates, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notice and the person it's for:
+Keyring builds each notice with the arguments above, then sends it. To write every security notice's email from your own views, such as Maizzle templates, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notice and the person it's for:
 
 ```php
 use Illuminate\Notifications\Messages\MailMessage;
@@ -403,7 +403,9 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
     ]));
 ```
 
-Blade's `{{ }}` escapes those values. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach.
+Blade's `{{ }}` escapes those values. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach. `toMailUsing` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
+
+Keyring's notices extend the abstract `Keyring\Notifications\SecurityNotice` class. It defines `subject`, `intro`, and `action` when it has a button, and may override `ifNotYou`. Notices are queued once any open database transaction commits, so a rolled-back change is never announced.
 
 For a single notice, extend Keyring's class and register yours:
 
