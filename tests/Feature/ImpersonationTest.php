@@ -542,6 +542,7 @@ describe('starting', function () {
     });
 
     it('gives the browser a new session id, and the user a session record of their own', function () {
+        $this->freezeSecond();
         adminSignsIn();
         $before = session()->getId();
         $own = session(Sessions::KEY);
