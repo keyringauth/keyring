@@ -153,7 +153,9 @@ Set it per factor. Requiring attestation on `WebAuthn::passkeys()` would turn aw
 
 ```php
 WebAuthn::securityKeys()->as('staff-key')->requireAttestation(),
-``` Keyring doesn't check revocation, since that needs the network. Remove a withdrawn root from the list. Keys added before then stay, because attestation is checked only when a key is added.
+```
+
+Keyring doesn't check revocation, since that needs the network. Remove a withdrawn root from the list. Keys added before then stay, because attestation is checked only when a key is added.
 
 ### Attestation and AAL3
 

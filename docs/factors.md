@@ -108,7 +108,9 @@ The defaults are eight digits, ten minutes and five wrong guesses. Change them w
 
 ```php
 EmailCode::asExtraStep(length: 6, expireAfter: '5m', maxGuesses: 3);
-``` The length can't be under six digits, and the expiry can't be over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5). Anything outside those bounds throws a `LogicException`.
+```
+
+The length can't be under six digits, and the expiry can't be over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5). Anything outside those bounds throws a `LogicException`.
 
 Each code is sent only when the user asks (see [Sending Codes](sign-in-flow.md#sending-codes)). Codes share one guess limit within a sign-in, a new code replaces the old one, a code works once, and it's stored as a keyed hash. Codes and guess counts live in the cache store your rate limits use (`cache.limiter`), not the session, so these rules hold on any session driver, including `cookie`. With the `array` store, a code is forgotten before it's typed.
 
