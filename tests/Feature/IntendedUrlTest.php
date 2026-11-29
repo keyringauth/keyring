@@ -102,7 +102,7 @@ it('answers a json sign in with home, not the site a guest request named as its 
 
     $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
         ->assertOk()
-        ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard')])
+        ->assertExactJson(['status' => 'authenticated', 'redirect' => url('/dashboard'), 'alerts' => []])
         ->assertSessionMissing('url.intended');
 })->with('foreign referers');
 
