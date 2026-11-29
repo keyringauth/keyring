@@ -109,6 +109,7 @@ describe('a password-only account', function () {
     });
 
     it('holds wrong passwords to the password\'s rate limits', function () {
+        $this->freezeTime();
         Event::fake([Lockout::class]);
         config(['keyring.limits.per_account' => 2]);
 
