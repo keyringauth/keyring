@@ -65,7 +65,9 @@ Laravel renders none of Keyring's pages. Turn them off in `config/keyring.php`, 
 
 With [`pages`](configuration.md#pages) off, a request for a page that isn't JSON gets a `404`. JSON requests still get each page's props. `home`, `enrollment_url` and `password_change_url` reach the frontend as the `redirect` of the answers that use them, so full URLs on the frontend are what it can act on.
 
-While a user is held, the `enrollment_url` and `password_change_url` only help the Laravel side. The `keyring.enrolled` middleware only lets a request through when its path is `enrollment_url`'s, which a frontend page never is. So every Laravel route the frontend's enrollment page calls gets the `403` `enroll-first`, except Keyring's own routes, signing out and email verification. List those routes in `enrollment_except`, by route name. During a password hold, only the password change, the confirm routes, signing out and email verification answer. Everything else in the `web` group gets the `403` `change-password`, as do `api` routes behind `keyring.password`. List routes the frontend calls on every page in `password_change_except`, by route name. See [Requiring a Second Factor](policies.md#requiring-a-second-factor) and [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
+The `enrollment_url` and `password_change_url` only help the Laravel side. If `keyring.enrolled` is on your `api` routes or your own `web` routes, list the ones the frontend's enrollment page calls, such as the route behind `GET /api/user`, in `enrollment_except`, by route name. Keyring's own routes, signing out and email verification still answer.
+
+During a password hold, only the password change, the confirm routes, signing out and email verification answer. Keyring's other routes get the `403` `change-password`. List the routes the frontend calls on every page in `password_change_except`, by route name, if they're held. See [Requiring a Second Factor](policies.md#requiring-a-second-factor) and [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
 
 Keyring's paths go under a prefix, which keeps the CORS paths short and apart from your own routes:
 
@@ -109,7 +111,7 @@ SANCTUM_STATEFUL_DOMAINS=app.example.com
 
 Without `keyring.session`, a session that Keyring revoked or timed out keeps working on your `api` routes until Laravel's own session ends. The [conformance suite](testing.md#the-conformance-suite) fails for any `auth:sanctum` route without it.
 
-Sanctum starts the session with Laravel's `StartSession`, which Keyring has replaced with [its own](devices-and-sessions.md#requests-that-overlap-a-sign-in). So an `api` request that overlaps a sign in, such as the frontend asking who's signed in as the sign in finishes, almost never undoes it. Keep `sessions.overlapping_requests` on.
+Sanctum starts the session with Laravel's `StartSession`, which Keyring has replaced with [its own](devices-and-sessions.md#requests-that-overlap-a-sign-in). So an `api` request that overlaps a sign in, such as the frontend asking who's signed in as the sign in finishes, almost never undoes it.
 
 ### CORS
 
@@ -139,7 +141,7 @@ axios.defaults.withXSRFToken = true
 
 The cookie is set on any response from a `web` route, but the usual first request is Sanctum's:
 
-```
+```bash
 GET /sanctum/csrf-cookie
 ```
 
@@ -181,13 +183,11 @@ Some emails also link to `/auth/login` and `/auth/forgot-password`. The emails a
 
 Signed links are signed over their path and query only, so the signatures hold under the frontend's root. The frontend sends the same path and query to Laravel, which checks the signature as if the link had opened there. A root with a path of its own works too: `https://app.example.com/account` starts the reset link at `https://app.example.com/account/auth/reset-password/...`, and the frontend leaves `/account` off the path it sends to Laravel.
 
-Keyring has no hook for building one link differently. Laravel's own `ResetPassword::createUrlUsing` and `VerifyEmail::createUrlUsing` still work for those two. See [Emailed Links](security.md#emailed-links).
-
 ### Single Sign-On
 
 With `Keyring::linkRootUsing()` set, the callback URL that Keyring gives [identity providers](sso.md) starts at the frontend too, such as `https://app.example.com/auth/auth/google/callback` with the `auth` prefix. Register that URL with the provider, and serve a page at that path that passes its path and query on to Laravel as JSON. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve).
 
-A JSON request to `GET /auth/auth/{provider}/redirect` answers with the provider's URL as `url`. The browser package's `signInWithProvider()` and `linkProvider()` send the browser there for you. A confirm page that offers a link at a provider calls `GET /auth/confirm/sso/redirect?authenticator={id}`, which `confirmWithProvider(id)` does. The provider sends the user back to the callback page, which gets `authenticated` with the `redirect` to carry on to, and after a sign in its `alerts`.
+The browser package's `signInWithProvider()`, `linkProvider()` and `confirmWithProvider()` use the JSON redirect routes for you, and [Signing In](#signing-in) shows the callback page.
 
 ### Local Development
 
@@ -236,7 +236,7 @@ export default defineEventHandler((event) => {
 })
 ```
 
-Laravel has to [trust the Nuxt server as a proxy](security.md#trusted-proxies), with `$middleware->trustProxies(at: ...)` naming its address, to read the host, scheme, prefix and IP address from those headers. Because Laravel trusts them, the proxy must set `X-Forwarded-For` to the address it saw. Otherwise anyone could choose the IP address Keyring's rate limits count. If Nuxt sits behind a load balancer, take the address from the header that load balancer sets.
+Laravel has to [trust the Nuxt server as a proxy](security.md#trusted-proxies), with `$middleware->trustProxies(at: ...)` naming its address, to read the host, scheme, prefix and IP address from those headers. If Nuxt sits behind a load balancer, take the address from the header that load balancer sets.
 
 What changes from the rest of this guide:
 
@@ -252,7 +252,7 @@ What changes from the rest of this guide:
 
 A request for one of Keyring's pages that expects JSON, and isn't an Inertia visit, gets the page's name and props:
 
-```
+```bash
 GET /auth/reset-password/{token}?email=taylor@example.com
 Accept: application/json
 ```
@@ -266,7 +266,7 @@ Accept: application/json
 
 The props are the ones listed under [Pages](sign-in-flow.md#pages), with everything each page needs to post back: the reset token and address, an email change's token, and the `expires` and `signature` that the verification and "this wasn't me" pages post. Their `url` prop is a path on Laravel, without the token or signature, for the frontend to post to.
 
-A user whose address is already verified gets the `email-verified` status from the verification link instead of the page, with `justNow` false. These are the same props an Inertia visit gets, and each answer carries Keyring's headers. A page you render with a closure through [`Keyring::page`](sign-in-flow.md#pages) answers JSON requests too, so that's where to change what a JSON client gets.
+A user whose address is already verified gets the `email-verified` status from the verification link instead of the page, with `justNow` false. A page you render with a closure through [`Keyring::page`](sign-in-flow.md#pages) answers JSON requests too, so that's where to change what a JSON client gets.
 
 ## Where Each Answer Goes
 
@@ -309,9 +309,9 @@ Map each page name to a route of your frontend:
 
 Mirroring Keyring's paths is only required for the pages emailed links open. The others may live wherever you like.
 
-Laravel's plain `401` names no page, so send the user to your login page. The browser package's `destination()` does that for you: it reports a `401` whose body is only a `message` as going to `login`, with `httpStatus` `401`. Any other `401`, such as your own API's with more in its body, names no page.
+Laravel's plain `401` names no page, so send the user to your login page. The browser package's `destination()` does that for you, as the table above says.
 
-Laravel remembers the page a browser was going to from navigations it sees itself. When it stops a guest's form post, it remembers that request's `Referer`, whatever site that names. A JSON call leaves nothing. Keyring only goes on to a remembered page on the request's own origin, `APP_URL`'s or the `keyring.domain` host's, or a path. Any other is dropped, so a forged `Referer` can't send a user to another site.
+Keyring only goes on to a remembered page on your own origins, and never to another site. See [Where They Go Next](sign-in-flow.md#where-they-go-next).
 
 After a JSON sign in or step-up, `redirect` is `home`, unless the frontend's origin is the request's own or `APP_URL`'s. Keep the page the user was going to in the frontend, such as in a `?redirect=` query on your login route, and go there on `authenticated`. Only follow a path that starts with a single `/`, since anyone can send a link with `?redirect=https://elsewhere.example`. `continue` is never set on `authenticator-added` for a JSON client (see [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts)).
 
@@ -533,11 +533,9 @@ onMounted(async () => {
 </template>
 ```
 
-A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added`, `authenticator-updated`, a `422` on `provider`, or the `423` of step-up. Only that `423` goes back to the callback, since its `state` is spent for every other answer. A `confirm` or `login` answer goes to that page, with the stored `redirect` in its query. A `422` on the username field names no page, so show `errors` on the page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`.
+A sign in answers as the login form does: `authenticated`, the `202` `challenge`, or `sso-cancelled` naming `login`. A link answers `authenticator-added`, `authenticator-updated`, a `422` on `provider`, or the `423` of step-up. Only that `423` goes back to the callback, since its `state` is spent for every other answer. A `confirm`, `challenge` or `login` answer goes to that page, with the stored `redirect` in its query. A `422` on the username field names no page, so show `errors` on the page. On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`.
 
-The browser leaves the frontend for the provider, so the `?redirect=` of the login and confirm pages is lost on the trip. Keep it in `sessionStorage` before calling `signInWithProvider()` or `confirmWithProvider()`, and use it on the callback page after `authenticated`. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
-
-The browser leaves the frontend for the provider, so the `?redirect=` of the login and confirm pages is lost on the trip. Keep it in `sessionStorage` before calling `signInWithProvider()` or `confirmWithProvider()`, and use it on the callback page after `authenticated`, as the example does. See [Frontends Laravel Doesn't Serve](sso.md#frontends-laravel-doesnt-serve) for every answer.
+The browser leaves the frontend for the provider, so the `?redirect=` of the login and confirm pages is lost on the trip. Keep it in `sessionStorage` before calling `signInWithProvider()` or `confirmWithProvider()`, and use it on the callback page after `authenticated`.
 
 The answer that completes a sign in, whether it's this one, the challenge's or a passkey's, carries its ["was this you?" alerts](security-log-and-emails.md#was-this-you-alerts). Keep them, and show them once on the page you go to:
 
@@ -553,7 +551,7 @@ The answer that completes a sign in, whether it's this one, the challenge's or a
 
 They're flashed to the session too, for apps whose next page reads it. Don't also read that flash from your own routes, or the alerts show twice.
 
-The challenge page loads its props from `GET /auth/login/challenge`, posts the proof to `POST /auth/login/challenge/{factor}`, and asks for a code with `POST /auth/login/challenge/{factor}/send`. "Try another way" loads `GET /auth/login/challenge/{factor}?authenticator={id}`. The package's `useChallenge()` does all of that, loading the props once the page is mounted, so only in the browser. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page):
+The challenge page loads its props from `GET /auth/login/challenge`, and posts the proof to `POST /auth/login/challenge/{factor}`. Sending a code uses `POST /auth/login/challenge/{factor}/send`. The package's `useChallenge()` does all of that once the page is mounted in the browser. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page):
 
 ```vue
 <!-- pages/auth/login/challenge.vue -->
@@ -582,7 +580,7 @@ const challenge = useChallenge('login', factors, { navigate: useKeyringNavigate(
 </template>
 ```
 
-The factor map and the factor components are the ones in [The Challenge Page](frontend.md#the-challenge-page). When the sign in has run out, both the `GET` and the `POST` answer with a `422` that names `login` as its `page`, with the reason on the username field. `navigate` gets it, with those errors in `to.answer.errors`, so show them on your login page.
+The factor map and factor components are the ones in [The Challenge Page](frontend.md#the-challenge-page). When the sign in has run out, `navigate` gets the `422` that names `login`, with the reason in `to.answer.errors`. Show it on your login page.
 
 ### Step-Up
 
@@ -683,7 +681,7 @@ Even with all of that, a request from the Nuxt server comes from the server's IP
 
 - **Different sites.** The frontend and Laravel must be on [one site](#choosing-a-layout).
 - **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in session guards. See [Known Limitations](security.md#known-limitations).
-- **Going back after signing in, confirming or enrolling.** On another origin, Keyring doesn't go back to the frontend's pages, so JSON answers give `home` as the `redirect`. On one origin, the `Referer` can make it the page the request came from. `authenticator-added` carries no `continue` either way. Keep the page the user was going to [in the frontend](#where-each-answer-goes).
+- **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to [in the frontend](#where-each-answer-goes).
 - **Laravel's `guest` middleware.** Keyring's sign-in and registration routes are only for guests. Laravel redirects a signed-in request to them, a JSON one too, rather than answering it. Check whether the user is signed in, with `GET /api/user` say, before showing those pages. `$middleware->redirectUsersTo()` changes where the redirect goes, but don't point it at the frontend. `fetch()` follows the redirect to the frontend's origin, which sends no CORS headers, so the request fails with a network error.
 - **Clearing the browser's data on sign out.** Keyring's `Clear-Site-Data` header only clears what the browser keeps for Laravel's origin. Clear what the frontend kept itself when signing out answers `204`.
 - **The Inertia helpers.** The `inertia`, `vue` and `react` entry points need Inertia. Use `vue-headless` or `react-headless` instead, or the `headless` entry point with another framework. Every other helper of the package works in any frontend once [`configureRequests()`](#calling-laravel) tells it where Laravel is. See [Headless Vue and React](frontend.md#headless-vue-and-react).

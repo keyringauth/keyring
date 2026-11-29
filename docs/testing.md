@@ -50,20 +50,12 @@ Here, `/billing` and `/account` stand for your routes behind `keyring:aal2` and 
 
 You may chain both, in either order. The level defaults to AAL1, so `freshAt` on its own gives the user a password verification at that time.
 
-A plain `actingAs($user)` proves nothing. Routes behind `keyring.fresh`, including Keyring's routes for managing sign-in methods, then ask for step-up: a JSON request gets a `423`, and any other request is redirected to the confirm page. A user with only a password also needs the password to add their first second factor (see [Factories](#factories)):
+A plain `actingAs($user)` proves nothing. Routes behind `keyring.fresh`, including Keyring's routes for managing sign-in methods, then ask for step-up: a JSON request gets a `423`, and any other request is redirected to the confirm page. A user with only a password also needs the password to add their first second factor (see [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor)):
 
 ```php
 $this->actingAs($user)->withAssurance(Assurance::AAL1)
     ->postJson(route('keyring.authenticators.store', 'totp'), ['password' => 'password'])
     ->assertOk();
-```
-
-A plain request that needs step-up, such as a `delete` instead of a `deleteJson`, is redirected rather than answered with a `423`:
-
-```php
-$this->actingAs($user)->freshAt(now()->subHour())
-    ->delete('/account')
-    ->assertRedirect(route('keyring.confirm.challenge'));
 ```
 
 Use `sessionErrors()` to read the validation errors the last request flashed, as a `MessageBag`. Prefer it over `session('errors')`, which is a plain array right after a request when the session is serialized as JSON:
@@ -81,8 +73,7 @@ expect($this->sessionErrors()->first('email'))->toBe(__('auth.failed'));
 ```php
 use Keyring\Models\Authenticator;
 
-// Added a month ago, so it's established and older than the session.
-$totp = Authenticator::factory()->totp()->for($user, 'authenticatable')->create(['created_at' => now()->subMonth()]);
+$totp = Authenticator::factory()->totp()->established()->for($user, 'authenticatable')->create();
 
 $this->actingAs($user)->verifiedWith($totp)->post('/user/email', ['email' => 'new@example.com']);
 ```
@@ -94,8 +85,6 @@ An authenticator made without the factory's `established` state was added just n
 ```php
 Authenticator::factory()->passkey()->established()->for($user, 'authenticatable')->create();
 ```
-
-A test that adds a second factor to an account with none established sends the password when it begins, as a real user does. See [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor).
 
 ## Impersonating
 
@@ -289,7 +278,7 @@ $this->get($google->signIn(['sub' => '42'])->approve($url))->assertRedirect('/da
 
 Keyring only registers the `/auth` routes when `sso.providers` lists a provider as the app boots. So keep the provider in `config/keyring.php` too, since `register()` only changes the config afterwards.
 
-The fake's ID tokens carry an `auth_time` when the request asks for one, as Google's do, and the fake Microsoft's only after `withAuthTimeClaim()`. `signedInAt()` gives the user an older session at the provider. A sign in counts from that time when the provider's [`freshness`](sso.md#freshness) is `reauthenticate`. Google's and GitHub's sign ins are never fresh by default, so register them with `['freshness' => 'reauthenticate']` or `['freshness' => 'round_trip']` to test a confirm. See [Testing](sso.md#testing) in Single Sign-On.
+The fake's ID tokens carry `auth_time`, except the fake Google's (only when the request asks) and the fake Microsoft's (only after `withAuthTimeClaim()`). See [Testing](sso.md#testing) in Single Sign-On for `signedInAt()` and freshness.
 
 ## The Conformance Suite
 
@@ -333,10 +322,10 @@ The suite checks that:
 - changing sign-in methods needs a fresh verification;
 - every enrollable factor can begin enrolling, except single sign-on, which needs a provider to send the user to;
 - signing out revokes the registered session;
-- the registry's `revoke()`, `revokeDevice()` and `revokeAll()` return exactly the records they revoked, and nothing else. It fails when a [driver of your own](devices-and-sessions.md#writing-a-driver) gets that wrong;
-- signing out announces the ended session once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions). It fails when a `SessionRegistry` is bound in the container in place of the one Keyring's manager gives;
+- the registry's `revoke()`, `revokeDevice()` and `revokeAll()` return exactly the records they revoked, and nothing else.;
+- signing out announces the ended session once, with a [`RegisteredSessionEnded`](devices-and-sessions.md#hearing-about-ended-sessions).;
 - the `database` driver's table has the columns that record which ended sessions were announced, so [`keyring:sweep`](devices-and-sessions.md#sweeping-ended-sessions) can run (skipped on other drivers);
-- the registry keeps the `origin` a session started on when the session moves, so its [handle](devices-and-sessions.md#listing-and-ending-sessions) holds (it fails if the table lacks the column, or a driver of your own doesn't store it);
+- the registry keeps the `origin` a session started on when the session moves, so its [handle](devices-and-sessions.md#listing-and-ending-sessions) holds;
 - every route that uses the `auth` middleware for Keyring's guard also runs [`keyring.session`](devices-and-sessions.md#the-session-middleware);
 - passwords of 64 characters are allowed: `passwords.max` is at least 64, and the hasher isn't bcrypt, which stops at 72 bytes;
 - the password broker has a `throttle`, so one account can't be sent [a reset link](protected-changes.md#resetting-the-password) as often as anyone asks (skipped without `Features::resetPasswords()`);
@@ -345,24 +334,19 @@ The suite checks that:
 
 The timing check times a hash on the test machine, so it's a guide to your servers, not a measurement of them. Bcrypt is timed at 12 rounds, or at your own setting if that's higher. If production hashes with different options, return those from `keyringProductionHashOptions()`.
 
-If you remove a [mandatory step](sign-in-flow.md#mandatory-steps) on purpose, return its class from `keyringAcknowledgedDangerousSteps()`. If your `CreatesNewUsers` action validates fields other than `name`, `email`, `password` and `password_confirmation`, return a form it accepts from `keyringRegistration(string $email)`.
+If you remove a [mandatory step](sign-in-flow.md#mandatory-steps) on purpose, or your tests need a setting production doesn't, override these methods in your test class:
 
-The route check reads your routes as they're registered. It looks for `auth:{guard}` by name, plain `auth` when Keyring's guard is the default, and `auth:sanctum` on routes with Sanctum's `statefulApi()`. The check fails and lists the URIs missing the middleware, so add `keyring.session` to their group. For a route you leave unchecked on purpose, return its URI from `keyringAcknowledgedUncheckedRoutes()`:
+| Method | Returns |
+|---|---|
+| `keyringPassword()` | The password `keyringUser()` gives its user, if not `password`. |
+| `keyringProductionHashOptions()` | The hash options production uses, if they differ from your tests'. |
+| `keyringAcknowledgedDangerousSteps()` | The classes of the [mandatory steps](sign-in-flow.md#mandatory-steps) you removed on purpose. |
+| `keyringRegistration(string $email)` | A form your `CreatesNewUsers` action accepts, if it validates more than `name`, `email`, `password` and `password_confirmation`. |
+| `keyringAcknowledgedUncheckedRoutes()` | The URIs of routes you leave out of the route check on purpose. |
+| `keyringAcknowledgesBcryptLimit()` | `true` to keep bcrypt and its 72-byte limit. |
 
-```php
-protected function keyringAcknowledgedUncheckedRoutes(): array
-{
-    return ['internal/health'];
-}
-```
+The route check reads your routes as they're registered. It looks for `auth:{guard}` by name, plain `auth` when Keyring's guard is the default, and `auth:sanctum` on routes with Sanctum's `statefulApi()`. It lists the URIs missing the middleware, so add `keyring.session` to their group.
 
-A new Laravel app hashes with bcrypt, so the password length check fails until you set `HASH_DRIVER=argon2id` (see [Passwords](configuration.md#passwords)). If your tests run on bcrypt for speed but production doesn't, set the driver for this test class. To keep bcrypt and accept its limit, return `true` from `keyringAcknowledgesBcryptLimit()`:
-
-```php
-protected function keyringAcknowledgesBcryptLimit(): bool
-{
-    return true;
-}
-```
+A new Laravel app hashes with bcrypt, so the password length check fails until you set `HASH_DRIVER=argon2id` (see [Passwords](configuration.md#passwords)). If your tests run on bcrypt for speed but production doesn't, keep bcrypt for the test class with `keyringAcknowledgesBcryptLimit()`.
 
 The `KeyringConformance` trait includes `InteractsWithKeyring`, and its tests are ordinary `test_*` methods.

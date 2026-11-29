@@ -44,7 +44,7 @@ The package is plain ES modules. Pick the entry point that matches your setup:
 | `@keyringjs/keyring/vue-headless` | The headless helpers, plus `useForm()`, `useChallenge()` and `usePasskeyLogin()` for Vue, without Inertia. |
 | `@keyringjs/keyring/react-headless` | The same for React, without Inertia. |
 
-The `inertia`, `vue` and `react` entry points need Inertia. A Blade app without a bundler can copy the package's `dist` folder into `public/` and import the main entry point from a `<script type="module">` tag.
+The `vue-headless` and `react-headless` entry points re-export the main entry point, and `inertia`, `vue` and `react` need Inertia. A Blade app without a bundler can copy the package's `dist` folder into `public/` and import the main entry point from a `<script type="module">` tag.
 
 Without Inertia, Keyring renders Blade views named `auth.login`, `auth.challenge` and so on. You may write those yourself, or point any page elsewhere with [`Keyring::page`](sign-in-flow.md#pages).
 
@@ -264,7 +264,7 @@ To link an account at a provider from a settings page, call `linkProvider()`. It
 | `signInWithProvider(provider, { remember? })` | Gets the provider's URL from `GET /auth/{provider}/redirect` as JSON, then sends the browser there. Use it from a [frontend on another origin](#frontends-on-another-origin). |
 | `confirmWithProvider(authenticator)` | Gets the URL from `GET /confirm/sso/redirect` as JSON, then sends the browser there, to [confirm a step-up](sso.md#step-up). |
 
-On the confirm page, a link at an identity provider is offered like any other method, with a `challenge` of type `SsoChallenge` (`provider`, `label`, `url`). For a provider whose [`freshness`](sso.md#freshness) is `never`, the default for Google and GitHub, the link only counts toward a level such as AAL2, never for `keyring.fresh`. So the confirm page still needs an `sso` factor component for those providers.
+On the confirm page, a link at an identity provider is offered like any other method, with a `challenge` of type `SsoChallenge` (`provider`, `label`, `url`). On a confirm page Laravel renders, link to that `url`. From another origin, call `confirmWithProvider(authenticator.id)`. For a provider whose [`freshness`](sso.md#freshness) is `never`, the default for Google and GitHub, the link only counts toward a level such as AAL2, never for `keyring.fresh`. So the confirm page still needs an `sso` factor component for those providers.
 
 The `routes.ssoRedirect(provider)`, `routes.ssoCallback(provider)` and `routes.ssoConfirm(authenticator?)` helpers give the paths. See [Single Sign-On](sso.md) for setting up providers and the callback page.
 
@@ -284,8 +284,6 @@ The Vue and React bindings are thin layers over these helpers. They're exported 
 | `passkeyLogin(options, onChange)` | The state behind `usePasskeyLogin()`: call `start()` once mounted, `signIn()` for the button and `stop()` when unmounting. |
 | `isAbort(error)` | Whether the user closed the prompt, the prompt timed out, or a newer request replaced it. |
 | `errorMessage(error)` | A readable message for any thrown value. |
-
-`challengeFields()`, `keyCredential()`, `keyPrompt()`, `errorMessage()`, `passkeyCredential()` and `isAbort()` post nothing, so the [headless helpers](#headless-helpers) export them too.
 
 > [!NOTE]
 > Browsers report a closed prompt and a timeout as `NotAllowedError`. They also throw it when WebAuthn isn't allowed at all, such as in a cross-origin iframe without the `publickey-credentials-get` permission. If a prompt never appears, check that first.
@@ -334,12 +332,13 @@ await removeAuthenticator(added.authenticator.id)
 | `renameAuthenticator(id, name, { proof }?)` | `PATCH` with `name`. Resolves to `{ authenticator }`. |
 | `makeDefault(id)` | `PATCH` with `default: true`. Recovery codes and identity provider links can't be the default, and throw a `KeyringRequestError` with a `422` on `default`. |
 | `removeAuthenticator(id, password?, { signOutOthers, proof }?)` | `DELETE`. Removing the last second factor also needs the `password`. `signOutOthers: true` also [ends the user's other sessions](authenticators.md#signing-out-other-sessions). |
-| `linkProvider(provider, { password? })` | Begins linking an account at an [identity provider](#signing-in-with-an-identity-provider). |
 | `proveWithKey(factor, { action, target, name? })` | Gets a challenge for one change from `POST /user/authenticators/{factor}/proof-options`, runs the ceremony, and resolves to a `FreezeProof`. |
 | `frozenChanges(error)` | The `FrozenChanges` a request was refused for, or `null` when it wasn't refused as frozen. |
 | `isWebAuthn(enrollment)` | Whether the server sent WebAuthn creation options for the enrollment. |
 
 When adding, pass `sign_out_others: true` in `data` to `confirmEnrollment()` or `enroll()` to end the user's other sessions.
+
+If `recoveryCodes` comes back, show the codes and ask the user to save them. If `continue` comes back too, it's the page the user was going to when Keyring sent them to enroll. Offer it as a "Continue" link once the codes are saved. See [Carrying On Afterwards](policies.md#carrying-on-afterwards).
 
 ### Frozen Changes
 
@@ -369,9 +368,7 @@ const proof = await proveWithKey('passkey', { action: 'remove', target: id })
 await removeAuthenticator(id, undefined, { proof })
 ```
 
-For a rename, prove `{ action: 'rename', target: id, name }` and pass the proof to `renameAuthenticator(id, name, { proof })` with the same name. For new recovery codes, prove `{ action: 'replace', target: 'recovery' }` and pass the proof to `beginEnrollment('recovery', { proof })` or `enroll()`. A confirm never takes a proof, so if it's refused as frozen, begin again. Where the server allows an authenticator app (`skip_with_totp`), `skip` lists `totp`. Send `{ factor: 'totp', code }` as the proof, with `authenticator` set to the app's ID when the user has more than one.
-
-If `recoveryCodes` comes back, show the codes and ask the user to save them. If `continue` comes back too, it's the page the user was going to when Keyring sent them to enroll. Offer it as a "Continue" link once the codes are saved. See [Carrying On Afterwards](policies.md#carrying-on-afterwards).
+For a rename, prove `{ action: 'rename', target: id, name }` and pass the proof to `renameAuthenticator(id, name, { proof })` with the same name. For new recovery codes, prove `{ action: 'replace', target: 'recovery' }` and pass the proof to `beginEnrollment('recovery', { proof })` or `enroll()`. A confirm never takes a proof, so if it's refused as frozen, begin again with a proof. Where the server allows an authenticator app (`skip_with_totp`), `skip` lists `totp`. Send `{ factor: 'totp', code }` as the proof, with `authenticator` set to the app's ID when the user has more than one.
 
 ## Sessions
 
@@ -392,7 +389,7 @@ await endOtherSessions()           // every session but this one
 | `endSession(id)` | `DELETE /user/sessions/{id}`. Ending the `current` one signs the user out, so send them to the login page. |
 | `endOtherSessions()` | `DELETE /user/sessions`. |
 
-The `id` is a handle that only these routes accept. It stays the same when the session moves to a new record. Once the session ends, the handle stops matching, so list the sessions again before ending one from a list that's been open a while. An old handle gets a `404`. Ending sessions needs a fresh verification, as the authenticator helpers do. See [Handling Step-Up in JavaScript](#handling-step-up-in-javascript).
+The `id` is a handle that only these routes accept. It stays the same when the session moves to a new record. Once the session ends, or the app key is rotated without `APP_PREVIOUS_KEYS`, the handle stops matching, so list the sessions again before ending one from a list that's been open a while. An old handle gets a `404`. Ending sessions needs a fresh verification, as the authenticator helpers do. See [Handling Step-Up in JavaScript](#handling-step-up-in-javascript).
 
 `impersonate(id)` and `stopImpersonating()` call the [impersonation routes](impersonation.md#routes). The `Impersonation` type describes what `Keyring::impersonation()` shares for a [banner](impersonation.md#showing-a-banner).
 
@@ -529,7 +526,7 @@ configureRequests({
 })
 ```
 
-Laravel needs setting up too: CORS that allows credentials, a `SESSION_DOMAIN` that both hosts share, and the frontend's origin for passkeys. [Headless Frontends](headless.md) covers the Laravel side.
+The Laravel side, with CORS, cookies and passkeys, is in [Headless Frontends](headless.md).
 
 | Option | Does |
 |---|---|
@@ -546,7 +543,7 @@ If the frontend reaches Laravel through a proxy on its own origin, such as `app.
 
 ### Cookies and CSRF
 
-The browser has to send Laravel's session cookie to the frontend's API origin, and the `XSRF-TOKEN` cookie has to be readable by the page. Both need `SESSION_DOMAIN` set to a domain the two hosts share, and CORS that allows credentials. [Headless Frontends](headless.md#session-cookies) explains both.
+Sending the session cookie needs `credentials: 'include'` and CORS that allows credentials from your frontend's origin. Reading the `XSRF-TOKEN` cookie needs a `SESSION_DOMAIN` that both hosts share. [Headless Frontends](headless.md#cors) and [Session Cookies](headless.md#session-cookies) cover both.
 
 `csrfCookie` fetches the `XSRF-TOKEN` cookie before the first `POST`, and throws when the cookie arrives but the page can't read it. Without that option, fetch it yourself first:
 
@@ -554,7 +551,7 @@ The browser has to send Laravel's session cookie to the frontend's API origin, a
 await fetch('https://api.example.com/sanctum/csrf-cookie', { credentials: 'include' })
 ```
 
-A `419` means the token was missing or didn't match, which usually means `SESSION_DOMAIN` is wrong. The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
 
 ### Headless Vue and React
 
@@ -570,11 +567,32 @@ The `vue-headless` and `react-headless` entry points give a frontend without Ine
 
 Map each of Keyring's page names to a route of your frontend, and send the user back to where they were going once `status` is `authenticated`. The [Nuxt example](headless.md#calling-laravel) in Headless Frontends has a full `navigate` function, with the step-up and `redirect` handling you need.
 
-Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no page. The hooks read it as `page: 'login'`, with `httpStatus` `401`, so your login page is where it lands. Any other `401` names no page and stays put, with its message in `error`.
+Laravel's own `401` for a guest, `{"message": "Unauthenticated."}`, names no page, so the hooks read it as `page: 'login'`, with `httpStatus` `401`. A `401` whose body names a `page`, such as `signed-out` or `sign-in-to-verify`, goes there. Any other `401` names no page and stays put, with its message in `error`.
 
-`useForm(fields, { navigate? })` is shaped like Inertia's form and posts with `json()`, so it can't upload files. In Vue, the fields sit on the form for `v-model`, and a field can't be named `errors`, `error`, `processing` or `data`. In React, the fields are in `form.data`, set with `form.setData()`. With `navigate`, the form goes where the answer says, as Inertia's does: the `202` challenge, the `423` of step-up, or the page a status names.
+`useForm(fields, { navigate? })` is shaped like Inertia's form and posts with `json()`, so it can't upload files. In Vue, the fields sit on the form for `v-model`, and a field can't be named after one of the form's own properties, such as `errors`, `error`, `processing`, `data` or `submit`. Doing so throws. In React, the fields are in `form.data`, set with `form.setData()`. With `navigate`, the form goes where the answer says, as Inertia's does: the `202` challenge, the `423` of step-up, or the page a status names.
 
-A failure with no field errors and nowhere to go, such as a `419` or a network error, puts its message in `error`, until the next submit. Each request resolves to an `Answer`, with `ok`, `data`, `errors`, `message`, `error` (the `KeyringRequestError`, when it failed) and `to` (the `Destination`, or `null`).
+A failure with no field errors and nowhere to go, such as a `419` or a network error, puts its message in `error`, until the next submit.
+
+Each request resolves to an `Answer`: `ok`, `data`, `errors`, `message`, `error` (the `KeyringRequestError`, or `null`) and `to` (the `Destination`, or `null`). A request that got no answer, such as a network failure, resolves with `ok: false`, `error: null` and the reason in `message`. It doesn't reject.
+
+| Form member | Does |
+|---|---|
+| `errors`, `hasErrors` | Field errors, the first message for each field, and whether there are any. |
+| `error` | A failure with no field errors and nowhere to go. Vue sets it with `form.error = message`, React with `form.setFormError()`. |
+| `processing` | True while a request is in flight. |
+| `setError()`, `clearErrors(...fields)`, `reset(...fields)` | Set, clear or reset fields. `clearErrors()` with no fields also clears `error`. |
+| `get()`, `post()`, `put()`, `patch()`, `delete()` | Send the fields as the body, or as the query string for `get()`. |
+| Vue `data()`, React `data` and `setData()` | Vue's `data()` returns the fields. React's `data` holds them, and `setData(key, value)` or `setData({ ... })` changes them. |
+
+| Submit option | Does |
+|---|---|
+| `transform` | Returns the body to send in place of the fields. |
+| `formError` | `false` leaves `error` alone, as `useChallenge()` does. |
+| `onSuccess(answer)` | Called when the request worked. |
+| `onError(errors, answer)` | Called when it didn't. |
+| `onFinish()` | Called last, after any navigating. |
+
+`useKeyringNavigate` is your own hook, ported from the Nuxt composable in [Headless Frontends](headless.md#calling-laravel).
 
 A login page in React:
 
@@ -602,7 +620,7 @@ export function LoginPage() {
 }
 ```
 
-Identity providers are in the login page's `providers` prop. Offer each with a button that calls `signInWithProvider(provider.name, { remember })`, rather than a link. The provider sends the user back to a callback page of your frontend, which passes the query on to Laravel. [Signing In](headless.md#signing-in) in Headless Frontends has the page.
+Identity providers are in the login page's `providers` prop, which `loadPage(routes.login)` returns in a headless app. Offer each with a button that calls `signInWithProvider(provider.name, { remember })`, rather than a link. The provider sends the user back to a callback page of your frontend, which passes the query on to Laravel. [Signing In](headless.md#signing-in) in Headless Frontends has the page.
 
 `useChallenge(purpose, factors, { navigate?, props? })` takes `login` or `confirm` in place of the Inertia hook's props, and loads them once mounted, in the browser only. The challenge belongs to the browser that signed in. Pass `props` if you already loaded them. It returns what the Inertia hook does, with a headless `form`, plus:
 
@@ -615,7 +633,7 @@ Identity providers are in the login page's `providers` prop. Offer each with a b
 
 `switchTo()` and `send()` load the props again, so a code factor sees `sent` once the code is on its way. An answer that names this same page, such as a challenge for another factor, does too. Every other answer goes to `navigate`. A sign in that ran out names `login` with the reason in `to.answer.errors`, for your login page to show.
 
-The challenge page is the same as the Inertia one above, with `useChallenge('login', factors, { navigate })` in place of the props. [Building the Frontend With Nuxt](headless.md#building-the-frontend-with-nuxt) has the page in full.
+The challenge page is the Inertia one above, with `useChallenge('login', factors, { navigate })`. Read the page from `challenge.props`, which is `null` until they load, and show `challenge.error` and `challenge.loading` meanwhile. [Building the Frontend With Nuxt](headless.md#building-the-frontend-with-nuxt) has the page in full.
 
 On the confirm page, an `sso` factor component calls `confirmWithProvider(challenge.props.authenticator.id)`. The provider sends the user back through the same callback page, which gets `authenticated`. Factor components written for the Inertia hooks also work with these, as long as they only use `challenge.props`, the form's fields and `errors`, `processing`, `submit()`, `send()` and `verifyKey()`. Import the `Challenge` type from the headless entry point.
 
@@ -626,15 +644,15 @@ The headless hooks are built on these helpers, exported from `@keyringjs/keyring
 | Function | Does |
 |---|---|
 | `destination(answer)` | The `Destination` an answer, or a `KeyringRequestError` such as a step-up `423`, sends the browser to, or `null` when it names neither a `page` nor a `redirect`. Laravel's own `401` for a guest goes to `page: 'login'`. |
-| `request(method, url, body?)` | `json()`, resolving to an `Answer` for an error status too. A request that got no answer, such as a network failure, still rejects. |
+| `request(method, url, body?)` | `json()`, resolving to an `Answer` for an error status too. A `GET` sends `body` in the query string, where `json()` throws. A request that got no answer, such as a network failure, still rejects. |
 | `fieldErrors(errors)` | Laravel's validation errors, the first message for each field. |
-| `submitForm(method, url, data, options, { setErrors, setProcessing, setFormError? })` | What `useForm()` does on submit, with the form's state kept by your callbacks. |
+| `submitForm(method, url, data, options, { setErrors, setProcessing, setFormError? })` | What `useForm()` does on submit, with the form's state kept by your callbacks. `options` takes the same submit options as the form's methods. |
 | `loadPage(url)` | `GET` a page as JSON: `{ page, props }`, or the status a page answers instead, such as `email-verified`. |
 | `loadChallenge(purpose, option?)` | The challenge or confirm page's props, for one `{ factor, id }` or the default. |
 | `switchTo(props, option)`, `sendCode(props)` | Load the props for another method, or send a code. |
 | `signInWith(factor, credential, remember, { onError, onFinish, navigate? })` | Posts a credential from `passkeyCredential()` to sign in, and goes where the answer says. |
 | `passkeyLogin({ navigate?, ...options }, onChange)` | The state behind the headless `usePasskeyLogin()`. |
-| `challengeFlow(purpose, { navigate?, props? }, form, onChange)` | The state behind the headless `useChallenge()`. Call `start()` once mounted and `stop()` when unmounting. |
+| `challengeFlow(purpose, { navigate?, props? }, form, onChange)` | The state behind the headless `useChallenge()`. `form` is a function returning your form's `submit`, `setError`, `clearErrors` and `reset`. `onChange` gets `{ props, loading, error }`. Call `start()` once mounted and `stop()` when unmounting. |
 
 The shared `challengeFields()`, `keyCredential()`, `keyPrompt()`, `errorMessage()`, `passkeyCredential()` and `isAbort()` are there too.
 
@@ -652,7 +670,7 @@ try {
 }
 ```
 
-To decide which of your pages comes next, go by an answer's `page`, then its `redirect`. A `redirect` is a URL on Laravel's side, so point it at the matching page of your frontend. Keyring only remembers pages the browser navigates to on its own origin, so a frontend on another origin never gets `continue`. It has to keep track of where the user was itself. See [Where Each Answer Goes](headless.md#where-each-answer-goes).
+Go by an answer's `page`, then its `redirect`, as [Where Each Answer Goes](headless.md#where-each-answer-goes) explains. A frontend on another origin never gets `continue`, so it keeps track of where the user was itself.
 
 ### Rendering on the Server
 

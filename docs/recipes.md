@@ -119,7 +119,7 @@ npm install -D @maizzle/framework
 
 Configure Maizzle to write Blade views:
 
-```js
+```ts
 // maizzle.config.js
 import { readFileSync, writeFileSync } from 'node:fs';
 import { defineConfig } from '@maizzle/framework';
@@ -309,13 +309,13 @@ Don't queue the notification, so the code arrives while the user is waiting. Con
 > [!WARNING]
 > SMS is a weak second factor. Numbers can be moved to a new SIM by someone who talks the carrier into it.
 
-Unlike email, NIST SP 800-63B-4 still accepts SMS as an authenticator. So this factor keeps `CodeFactor`'s possession category, and a password with a texted code counts as an AAL2 session. NIST calls it restricted (Sec. 3.1.3.3 and 3.2.9), which puts conditions on your app that Keyring can't meet for you:
+NIST SP 800-63B-4 still accepts SMS, though it calls it restricted (Sec. 3.1.3.3 and 3.2.9). So this factor keeps `CodeFactor`'s possession category, and a password with a texted code counts as an AAL2 session. Your app then has to:
 
 - Every user has to be offered another second factor that isn't restricted.
 - Every user has to be told about the risks of text messages.
 - You have to plan for the day when text messages are no longer accepted.
 
-Codes may last ten minutes at most. Register SMS alongside an authenticator app or passkeys, never in their place, and say so where users choose a factor. By default, each account can be sent [three codes every ten minutes](configuration.md#pending-logins-timebox-and-rate-limits), which also caps what a stranger can make you spend.
+Register SMS alongside an authenticator app or passkeys, never in their place, and keep the [code limits](configuration.md#pending-logins-timebox-and-rate-limits) as they are.
 
 To use a different provider, change only the `deliver` method. Call that provider's SDK there, or route the notification to its channel.
 
@@ -363,8 +363,6 @@ Keyring::linkRootUsing(fn () => tenant()?->url ?? config('app.url'));
 The callback runs whenever a link is built: while handling a request, or in the queued job that sends the email. Read the tenant from wherever your tenancy package stores it in both places.
 
 Return a value your server already knows. The request's `Host` header is whatever the sender wrote, and a reset link built from it would deliver a real token to their site.
-
-If a tenant scope on your user model hides every user on the central domain, this matters more. A confirmation link opened there finds no account, so each tenant's links must open on that tenant's own domain.
 
 If each tenant registers its own passkeys, set `webauthn.relying_party.id` and `webauthn.origins` for each tenant. See [Passkeys & Security Keys](passkeys.md#relying-party-and-origins).
 
@@ -432,7 +430,7 @@ This replaces Keyring's own rule, so use it only when approving an account means
 
 ## An App Whose Every Page Needs AAL2
 
-Some apps can't show anything to a session that hasn't proved two factors. NIST SP 800-63B-4 (Sec. 2), for example, asks federal agencies to choose at least AAL2 wherever personal information is available online. By default, Keyring signs users in with whatever they have, and lets an assurance level lapse without ending the session. To make AAL2 the minimum, make three changes.
+Some apps can't show anything to a session that hasn't proved two factors. By default, Keyring signs users in with whatever they have, and lets an assurance level lapse without ending the session. To make AAL2 the minimum, make three changes.
 
 First, update the policy and the factors. Don't register email codes, which [aren't a factor](factors.md#what-turning-email-codes-on-means):
 
@@ -478,8 +476,8 @@ Last, end the session when AAL2 runs out. Otherwise it would carry on as AAL1:
 With these in place:
 
 - A session that signed in with two factors ends after an hour without a request, or 24 hours after those factors were proved, and the user signs in again with both. To change those numbers, edit `sessions.levels.aal2`.
-- A new user's first session has one factor, so it isn't ended. It can reach the enrollment page and Keyring's own routes, but nothing in the group above. The enrollment page asks for the password with the new factor, since the account has no [established](authenticators.md#the-password-for-a-first-second-factor) second factor yet. Adding the second factor proves it, and takes the session to AAL2 for as long as that level lasts.
+- A new user's first session has one factor, so it isn't ended. It can reach the enrollment page and Keyring's own routes, but nothing in the group above, until adding a second factor takes it to AAL2.
 - "Remember me" doesn't bring a session back, so leave it off your login form.
 - Laravel's own `session.lifetime` still ends an idle session sooner if it's shorter than an hour. Set it to 60 or more.
 
-Keyring can't do the rest of what NIST asks at AAL2. Phishing-resistant sign in has to be on offer, which means registering passkeys as shown above. A federal agency's server cryptography also has to be validated.
+Keyring can't meet the rest of NIST's AAL2 requirements for you, such as phishing-resistant sign in and validated cryptography.
