@@ -1,5 +1,16 @@
 # Release Notes
 
+## Unreleased
+
+### Last Login Method
+
+- `Features::lastLoginMethod()` remembers how each browser last signed in, in a cookie, so the login page can show "Last used" next to that method. The value is the factor key that started the sign in, such as `password` or `passkey`, or `sso:` and the provider's name, such as `sso:google`. It's set once a sign in completes, and a step-up, a failed or unfinished sign in, impersonating, "remember me" and signing out leave it alone. See [Last Login Method](docs/last-login-method.md).
+- The `login` page gets a `lastLoginMethod` prop with the feature on, `null` unless the cookie names a method the page still offers. Over HTTPS, only the cookie under its prefixed name is read. `Keyring::lastLoginMethod()` reads it the same way, and `Keyring::forgetLastLoginMethod()` takes the cookie back.
+- The new `last_login_method` config section names the cookie (`last_login_method`, prefixed over HTTPS like Keyring's other cookies), sets how long it lasts (`cookie_lifetime`, 30 days, checked when the app boots with the feature on), and whether JavaScript may read it (`http_only`, `false`). The cookie isn't encrypted either way.
+- `Keyring::rememberLastLoginMethodWhen()` decides whether to set the cookie for a sign in, such as only with the user's consent. Given the request, the user and the method, anything but `true` sets nothing and takes back the cookie the browser has. A callback that throws is reported and counts as `false`.
+- The browser package has `lastLoginMethod()` and `isLastLoginMethod()`, from every entry point. They read the cookie in the browser. `LoginProps` has `lastLoginMethod`.
+- `keyring:install --feature` takes `last-login-method`.
+
 ## v0.4.0 - 2026-11-29
 
 ### Single Sign-On

@@ -104,6 +104,11 @@
             "redirect_url": null,
             "return_url": null
         },
+        "last_login_method": {
+            "cookie": null,
+            "cookie_lifetime": "30d",
+            "http_only": false
+        },
         "protected": [],
         "email_changes": {
             "confirmable_for": "24h",
@@ -237,7 +242,8 @@
         "devices",
         "email-changes",
         "security-log",
-        "impersonation"
+        "impersonation",
+        "last-login-method"
     ],
     "emails": [
         "new_device",
@@ -284,6 +290,7 @@
         "findUser(Illuminate\\Http\\Request $request): (Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model)|null",
         "findUsersUsing(Closure $callback): static",
         "for(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): Keyring\\UserKeyring",
+        "forgetLastLoginMethod(?Illuminate\\Http\\Request $request = null): void",
         "guard(): Illuminate\\Contracts\\Auth\\StatefulGuard",
         "hasFactor(string $key): bool",
         "hasNotification(string $type): bool",
@@ -293,6 +300,7 @@
         "impersonation(?Illuminate\\Http\\Request $request = null): ?array",
         "impersonationRefusal(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $impersonator, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): ?Keyring\\Enums\\ImpersonationRefusal",
         "impersonator(?Illuminate\\Http\\Request $request = null): (Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model)|null",
+        "lastLoginMethod(?Illuminate\\Http\\Request $request = null): ?string",
         "linkRoot(): string",
         "linkRootUsing(Closure $callback): static",
         "normalizeUsername(string $username): string",
@@ -308,6 +316,8 @@
         "recordIpsUsing(Closure $callback): static",
         "recordedIp(Illuminate\\Http\\Request $request): ?string",
         "registered(): Illuminate\\Support\\Collection",
+        "rememberLastLoginMethodWhen(Closure $callback): static",
+        "remembersLastLoginMethod(Illuminate\\Http\\Request $request, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $method): bool",
         "render(string $name, array $props = []): mixed",
         "require(Closure|Keyring\\Login\\Requirement $policy): static",
         "requirePasswordChange(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, ?string $reason = null): bool",

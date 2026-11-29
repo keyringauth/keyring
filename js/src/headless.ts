@@ -11,6 +11,7 @@ import type { AuthenticatorSummary, ChallengeProps } from './types.js'
  */
 export { challengeFields, errorMessage, keyCredential, keyPrompt, type PasskeyLoginState } from './challenge.js'
 export { passkeyCredential } from './login.js'
+export { isLastLoginMethod, lastLoginMethod, type LastLoginMethodOptions } from './last-login-method.js'
 export { isAbort } from './webauthn.js'
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'

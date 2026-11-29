@@ -39,6 +39,7 @@ final class Features
             self::emailChanges(),
             self::securityLog(),
             self::impersonation(),
+            self::lastLoginMethod(),
         ];
     }
 
@@ -121,5 +122,15 @@ final class Features
     public static function impersonation(): string
     {
         return 'impersonation';
+    }
+
+    /**
+     * Remember in a cookie how each browser last signed in, for a "Last
+     * used" hint on the login page. Keyring::rememberLastLoginMethodWhen()
+     * can ask for consent first.
+     */
+    public static function lastLoginMethod(): string
+    {
+        return 'last-login-method';
     }
 }

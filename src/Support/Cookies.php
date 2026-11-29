@@ -9,10 +9,11 @@ use Illuminate\Support\Facades\Cookie;
 use Symfony\Component\HttpFoundation\Cookie as SymfonyCookie;
 
 /**
- * Keyring's own cookies: the device cookie, and the one that ties "remember
- * me" to its session. Both are httpOnly and SameSite=Lax. Wherever the app
- * is served over HTTPS they are Secure too, and named with the prefix that
- * has the browser hold them to it.
+ * Keyring's own cookies: the device cookie, the one that ties "remember
+ * me" to its session, and the last login method's. They are SameSite=Lax,
+ * and httpOnly unless queued otherwise. Wherever the app is served over
+ * HTTPS they are Secure too, and named with the prefix that has the browser
+ * hold them to it.
  */
 final class Cookies
 {
@@ -53,9 +54,9 @@ final class Cookies
      * Give the browser a cookie, and take back the one it held under the
      * name's earlier form.
      */
-    public static function queue(Request $request, string $name, #[\SensitiveParameter] string $value, int $minutes): void
+    public static function queue(Request $request, string $name, #[\SensitiveParameter] string $value, int $minutes, bool $httpOnly = true): void
     {
-        Cookie::queue(self::make($name, $value, $minutes));
+        Cookie::queue(self::make($name, $value, $minutes, $httpOnly));
 
         self::forgetEarlier($request, $name);
     }
@@ -104,7 +105,7 @@ final class Cookies
      * don't say the app is on HTTPS, Secure is left to the request, as
      * Laravel leaves the session cookie's.
      */
-    protected static function make(string $name, #[\SensitiveParameter] string $value, int $minutes): SymfonyCookie
+    protected static function make(string $name, #[\SensitiveParameter] string $value, int $minutes, bool $httpOnly = true): SymfonyCookie
     {
         return Cookie::make(
             $name,
@@ -113,7 +114,7 @@ final class Cookies
             path: self::path(),
             domain: config('session.domain'),
             secure: self::secure() ?: config('session.secure'),
-            httpOnly: true,
+            httpOnly: $httpOnly,
             sameSite: 'lax',
         );
     }
