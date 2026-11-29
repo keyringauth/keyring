@@ -426,6 +426,8 @@ it('signs in with the GitLab, Okta, Auth0, Keycloak, Cognito and Salesforce conf
 ]);
 
 it('reads a GitLab sign in, and keeps no address without the email scope', function () {
+    $this->freezeTime();
+
     // "GitLab": its discovery lists neither auth_time nor the claims
     // parameter, but its ID tokens carry auth_time.
     $gitlab = new FakeIdentityProvider('https://gitlab.com', algorithm: 'RS256')
