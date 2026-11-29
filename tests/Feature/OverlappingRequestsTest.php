@@ -446,8 +446,9 @@ describe('other requests that overlap a new session ID', function () {
         // Pressed twice: the first answer signs in, the second finds
         // nothing waiting for it, not even its CSRF token, unless the
         // browser holds the session itself.
-        $first = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertOk();
-        $second = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => totpCode($totp->secret)])->assertStatus($driver === 'cookie' ? 422 : 419)->assertCookieMissing(sessionCookie());
+        $code = totpCode($totp->secret);
+        $first = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => $code])->assertOk();
+        $second = fromBrowser($this->jar, 'POST', '/login/challenge/totp', ['code' => $code])->assertStatus($driver === 'cookie' ? 422 : 419)->assertCookieMissing(sessionCookie());
 
         $this->jar = arrived(arrived($this->jar, $first), $second);
 
