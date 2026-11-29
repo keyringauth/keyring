@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Route;
 use Keyring\Features;
 use Keyring\Http\Controllers\AuthenticatedSessionController;
@@ -99,8 +100,10 @@ Route::middleware('auth:'.$guard)->group(function () use ($challenge, $sso) {
             ->name('keyring.sso.confirm');
     }
 
-    // Changing how someone signs in needs a recent verification.
-    Route::middleware('keyring.not-impersonating')->middleware(config('keyring.changes_middleware'))->group(function () {
+    // Changing how someone signs in needs a recent verification. The
+    // refusal goes in the same list: a second middleware() call would
+    // replace it rather than add to it.
+    Route::middleware(['keyring.not-impersonating', ...Arr::wrap(config('keyring.changes_middleware'))])->group(function () {
         if (Features::enabled(Features::manageAuthenticators())) {
             Route::prefix('/user/authenticators')->name('keyring.authenticators.')->group(function () {
                 Route::post('/{factor}', [AuthenticatorController::class, 'store'])->block()->name('store');

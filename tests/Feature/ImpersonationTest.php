@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
@@ -42,8 +43,12 @@ use Keyring\Events\RegisteredSessionEnded;
 use Keyring\Exceptions\ImpersonationRefused;
 use Keyring\Exceptions\MissingMigration;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\Password;
+use Keyring\Factors\SingleSignOn;
+use Keyring\Factors\Totp;
 use Keyring\Features;
 use Keyring\Http\Middleware\AuthenticateSession;
+use Keyring\Http\Middleware\RefuseWhileImpersonating;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
@@ -56,6 +61,7 @@ use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\SessionRegistryManager;
 use Keyring\Sessions\Sessions;
 use Keyring\Sessions\Sweep;
+use Keyring\Testing\FakeIdentityProvider;
 use Keyring\Tests\Fixtures\PlainFormRequest;
 use Keyring\Tests\Fixtures\User;
 use Monolog\Handler\AbstractProcessingHandler;
@@ -685,6 +691,88 @@ describe('while impersonating', function () {
         'confirming it\'s them' => ['POST', fn () => route('keyring.confirm.verify', 'password'), ['password' => 'password']],
         'the confirm page' => ['GET', fn () => route('keyring.confirm.challenge')],
         'sending the verification email again' => ['POST', fn () => route('verification.send')],
+    ]);
+
+    // Laravel's route registrar replaces middleware a second middleware()
+    // call is given rather than adding to it, so the refusal and the
+    // changes_middleware go in one list.
+    it('refuses every account change whatever the changes_middleware', function (mixed $changes) {
+        config(['keyring.changes_middleware' => $changes]);
+        reloadRoutes();
+
+        $names = [
+            'keyring.authenticators.store', 'keyring.authenticators.confirm', 'keyring.authenticators.proof-options',
+            'keyring.authenticators.update', 'keyring.authenticators.destroy', 'keyring.sessions.destroy-others',
+            'keyring.sessions.destroy', 'keyring.devices.destroy-others', 'keyring.devices.destroy',
+            'user-password.update', 'keyring.email.store',
+        ];
+
+        foreach ($names as $name) {
+            $route = Route::getRoutes()->getByName($name);
+
+            expect($route)->not->toBeNull($name)
+                ->and(app('router')->gatherRouteMiddleware($route))->toContain(RefuseWhileImpersonating::class);
+        }
+    })->with([
+        'the default' => [['keyring.fresh:15m']],
+        'none' => [[]],
+        'one string' => ['keyring.fresh:15m'],
+        'one that lets anyone through' => [['verified']],
+    ]);
+
+    it('changes nothing of the user\'s with changes_middleware that would let the impersonator through', function (mixed $changes) {
+        config(['keyring.changes_middleware' => $changes]);
+        reloadRoutes();
+        Route::middleware(['web', 'auth'])->get('/whoami', fn () => (string) Auth::id());
+
+        // The user is signed in on a browser of their own.
+        $this->post('/login', ['email' => 'abigail@example.com', 'password' => 'password']);
+        $theirs = session(Sessions::KEY);
+        $this->flushSession();
+        Auth::forgetGuards();
+
+        impersonating();
+        $password = $this->user->fresh()->password;
+
+        $this->deleteJson(route('keyring.sessions.destroy-others'))->assertForbidden()->assertJson(['status' => 'impersonating']);
+        $this->postJson(route('keyring.authenticators.store', 'totp'))->assertForbidden()->assertJson(['status' => 'impersonating']);
+        $this->putJson(route('user-password.update'), ['password' => 'chosen by the impersonator', 'password_confirmation' => 'chosen by the impersonator'])
+            ->assertForbidden()->assertJson(['status' => 'impersonating']);
+
+        expect(record($theirs)->isActive(now()->getTimestamp()))->toBeTrue()
+            ->and(Authenticator::query()->whereMorphedTo('authenticatable', $this->user)->count())->toBe(0)
+            ->and($this->user->fresh()->password)->toBe($password)
+            ->and($this->get('/whoami')->getContent())->toBe((string) $this->user->getKey());
+    })->with([
+        'the default' => [['keyring.fresh:15m']],
+        'none' => [[]],
+        'one that lets anyone through' => [['verified']],
+    ]);
+
+    // Starting either is refused while impersonating, so the callback
+    // doesn't lean on that: it refuses them too.
+    it('refuses a provider\'s callback that links an account or confirms it\'s the user', function (string $purpose) {
+        config(['keyring.changes_middleware' => []]);
+        Http::preventStrayRequests();
+        Keyring::factors([Password::class, Totp::class, SingleSignOn::class]);
+        $idp = new FakeIdentityProvider()->register('fake');
+        reloadRoutes();
+        Route::middleware(['web', 'auth'])->get('/whoami', fn () => (string) Auth::id());
+        // Something of the app's own that starts one for whoever is signed in.
+        Route::middleware(['web', 'auth'])->get('/start/{purpose}', fn (string $purpose) => Keyring::sso()->start('fake', $purpose, route('keyring.sso.callback', 'fake'), ['user' => (string) Auth::id()]));
+        Authenticator::factory()->sso('fake', '248289761001')->for($this->user, 'authenticatable')->create();
+        $idp->signIn(['sub' => '248289761001', 'email' => 'abigail@example.com']);
+
+        impersonating();
+        $callback = $idp->approve($this->get('/start/'.$purpose)->assertOk()->getContent());
+
+        $this->getJson($callback)->assertForbidden()->assertJson(['status' => 'impersonating']);
+
+        expect(Authenticator::query()->where('factor', 'sso')->count())->toBe(1)
+            ->and($this->get('/whoami')->getContent())->toBe((string) $this->user->getKey());
+    })->with([
+        'linking' => [SingleSignOn::LINK],
+        'confirming' => [SingleSignOn::CONFIRM],
     ]);
 
     // The link went to the user's inbox: an impersonator who has it still
