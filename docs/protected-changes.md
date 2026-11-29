@@ -313,7 +313,7 @@ The email is Laravel's `ResetPassword` notification, sent through your user mode
 - Clears the account's sign-in lockouts. A password or passkey refused [at the cap](security.md#at-the-cap) works again, but second factors keep theirs.
 - Dispatches `Keyring\Events\PasswordReset` and Laravel's `Illuminate\Auth\Events\PasswordReset`, then redirects to the login page with `password-reset`. It never signs the user in.
 
-A finished reset also proves the address, which makes a first password set from a session established. Once the new password is saved, the sessions are signed out and the identity providers unlinked even if a later step fails. Each step is still tried, and then the failure is thrown.
+A finished reset also proves the address: where registration hides who has an account, it marks the address verified, and it makes a first password set from a session established. Once the new password is saved, the sessions are signed out and the identity providers unlinked even if a later step fails. Each step is still tried, and then the failure is thrown.
 
 A reset uses Laravel's password broker, so two settings in `config/auth.php` matter:
 
