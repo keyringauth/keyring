@@ -8,7 +8,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Published Config
 
-If you published `config/keyring.php`, you may add these, and the `sso` section. Leaving them out is the same.
+If you published `config/keyring.php`, you may add these, the `sso` section, and the `impersonation` section. Leaving them out is the same.
 
 ```php
 'pages' => true,
@@ -112,6 +112,25 @@ When a step-up, password change, "sign out other sessions", applied email change
 ```
 
 It isn't always someone else: a form sent twice to a route of yours that rotates the session without `->block()`, a request that held the lock for longer than its 10 seconds, or a rotation sent alongside a risk step-up can cause it too, so word the alert as a question. See [A Contested Session](docs/devices-and-sessions.md#a-contested-session).
+
+### Impersonation
+
+Impersonation is a new feature, off until you add `Features::impersonation()` and register `Keyring::allowImpersonationWhen()`. See [Impersonation](docs/impersonation.md), which also covers moving from `lab404/laravel-impersonate`.
+
+Before you turn it on with the `database` session driver, run `keyring:install` to publish the new `*_add_impersonation_to_keyring_sessions_table.php` migration, then `php artisan migrate`. It adds three nullable columns. Nothing else writes them, so the upgrade itself needs no migration, and the `cache` driver never does. Without them, starting an impersonation throws `Keyring\Exceptions\MissingMigration`, which says so.
+
+With the feature on, Keyring registers `POST /impersonate/{user}` and `POST|DELETE /impersonate`. A route of your own at either path, such as an impersonation package's, needs to move or go first.
+
+With the feature on, a [`SignedOutResponse`](docs/sign-in-flow.md#responses) of your own can also be built with `impersonator_session_ended` or `lost` as its `reason`, for a browser signed out because an impersonation had nothing to go back to. One that matches on the reason needs to handle them, or a default.
+
+A few things change whether or not you turn it on:
+
+- Each session in `GET /user/sessions`, and in `Sessions::list()`, has two new keys, `impersonated` and `impersonator`. Code that compares whole entries, such as a test with `assertExactJson`, needs them.
+- `SessionEndReason` has a new case, `ImpersonationEnded`. A `match` over it with no `default` needs an arm for it.
+- `RegisteredSession` has three new constructor arguments and properties after `origin`, `impersonatorId`, `impersonatorType`, and `impersonatorSession`, and `toArray()` has `impersonator_id`, `impersonator_type`, and `impersonator_session`, which `fromArray()` reads as `null` when they're missing. A [driver of your own](docs/devices-and-sessions.md#writing-a-driver) that stores `toArray()` and reads it back with `fromArray()` needs no change. One that writes the array into a table of its own needs the three columns once anyone impersonates. `withoutIds()` blanks `impersonatorSession` too.
+- `Features::all()` includes `Features::impersonation()` now, so config or a test that turns on `Features::all()` gets Keyring's `POST /impersonate/{user}` and `POST|DELETE /impersonate` routes, which can clash with routes of your own at those paths. List the features you want, or take it out with `array_diff(Features::all(), [Features::impersonation()])`.
+- The browser package's `Session` type has two new required fields, `impersonated` and `impersonator`. A `Session` you build by hand, such as a mock in a frontend test, needs them: `impersonated: false, impersonator: null`.
+- `Sessions::reregister()` returns whether the session moved to a new record, as a `bool`, where it returned nothing. A subclass that overrides it needs the new return type.
 
 ### Pages Asked For With JSON or an XHR
 

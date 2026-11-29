@@ -22,9 +22,11 @@ use Keyring\Contracts\SessionRegistry;
 use Keyring\Devices\UserAgent;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Events\RememberMeReused;
 use Keyring\Events\SessionContested;
 use Keyring\Events\SessionsRevoked;
 use Keyring\Features;
+use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Models\Device;
 use Keyring\Support\Cookies;
@@ -92,8 +94,58 @@ class Sessions
     }
 
     /**
+     * Register the session someone signs in to as $user (Impersonation),
+     * naming them and the record of their own session, which is left as it
+     * is to come back to. It proved nothing, is never remembered, is on no
+     * device, and lasts no longer than the impersonation may. It keeps no
+     * IP address or browser: they'd be the impersonator's, and the record
+     * is the user's, listed to them. It's saved as it is: it ends none of
+     * the user's sessions to keep them to "sessions.max", and none of the
+     * impersonator's.
+     */
+    public function startImpersonation(Authenticatable $user, Authenticatable $impersonator, #[\SensitiveParameter] RegisteredSession $parked, int $until): RegisteredSession
+    {
+        $now = now()->getTimestamp();
+
+        $session = new RegisteredSession(
+            id: Str::random(40),
+            userId: (string) $user->getAuthIdentifier(),
+            userType: RegisteredSession::typeOf($user),
+            guard: config('keyring.guard'),
+            deviceId: null,
+            assurance: Assurance::None,
+            ip: null,
+            userAgent: null,
+            authenticatedAt: $now,
+            lastActivityAt: $now,
+            expiresAt: min($now + $this->absolute(), $until),
+            impersonatorId: (string) $impersonator->getAuthIdentifier(),
+            impersonatorType: RegisteredSession::typeOf($impersonator),
+            impersonatorSession: $parked->id,
+        );
+
+        $this->registry->save($session);
+
+        return $session;
+    }
+
+    /**
+     * Point the request's session at a record it's moving to without a new
+     * "remember me" cookie: the browser keeps the one it has, which still
+     * names the record it was issued with (Impersonation).
+     */
+    public function rebind(Request $request, #[\SensitiveParameter] RegisteredSession $session, bool $remembered): void
+    {
+        $request->session()->put(self::KEY, $session->id);
+        $request->attributes->set(self::KEY, $session->id);
+
+        $remembered ? $request->session()->put(self::REMEMBERED, true) : $request->session()->forget(self::REMEMBERED);
+    }
+
+    /**
      * Store a new session, and keep the account to "sessions.max" of them:
-     * past that, whichever has gone unused longest ends. Refusing the sign
+     * past that, whichever has gone unused longest ends. Sessions someone
+     * is impersonating the user in neither count nor end. Refusing the sign
      * in instead would let whoever holds an account's sessions keep its
      * owner out. Two sign ins at once take turns (holding), so neither
      * counts the sessions without the other's.
@@ -102,8 +154,9 @@ class Sessions
      * database driver sharing the user's connection, the row lock's
      * transaction is rolled back, the new record included. On a driver
      * that announces straight away, the new record is revoked again,
-     * unannounced, before the lock is let go, so it doesn't count toward
-     * the limit, and the sessions ended before the failure stay ended.
+     * unannounced (withdraw), before the lock is let go, so it doesn't count
+     * toward the limit, and the sessions ended before the failure stay
+     * ended.
      */
     protected function register(Authenticatable $user, RegisteredSession $session): void
     {
@@ -120,7 +173,7 @@ class Sessions
                 $now = now()->getTimestamp();
 
                 $this->registry->forUser($user)
-                    ->reject(fn (RegisteredSession $other) => $other->id === $session->id)
+                    ->reject(fn (RegisteredSession $other) => $other->id === $session->id || $other->isImpersonated())
                     ->sortBy([
                         // One that has idled out is over already, so it goes first.
                         fn (RegisteredSession $a, RegisteredSession $b) => $this->idledOut($a, $now) <=> $this->idledOut($b, $now),
@@ -143,7 +196,7 @@ class Sessions
                 // still held, so no other sign in counts it, and on the
                 // driver underneath, unannounced, as nobody used the session.
                 if ($this->registry instanceof AnnouncingSessionRegistry && $this->registry->announcesStraightAway()) {
-                    rescue(fn () => $this->registry->inner()->revoke($session->id));
+                    $this->withdraw($session->id);
                 }
 
                 throw $e;
@@ -408,26 +461,36 @@ class Sessions
 
     /**
      * The user's sessions for a "where you're signed in" page, most recently
-     * active first, each under its handle.
+     * active first, each under its handle. One someone else is signed in to
+     * as the user is marked "impersonated", with who it is by name, as long
+     * as "impersonation.show_in_sessions" is on. With it off, it's left
+     * out, unless it's the session asking. It has no name, IP address or
+     * device, whatever its record holds: they'd be the impersonator's.
      *
-     * @return Collection<int, array{id: string, name: ?string, ip: ?string, device: ?string, remembered: bool, signedInAt: string, lastActiveAt: string, expiresAt: string, current: bool}>
+     * @return Collection<int, array{id: string, name: ?string, ip: ?string, device: ?string, remembered: bool, signedInAt: string, lastActiveAt: string, expiresAt: string, current: bool, impersonated: bool, impersonator: array{name: ?string}|null}>
      */
     public function list(Request $request, Authenticatable $user): Collection
     {
         $current = $request->session()->get(self::KEY);
         $time = fn (int $timestamp) => now()->setTimestamp($timestamp)->toIso8601String();
+        $shown = config('keyring.impersonation.show_in_sessions') !== false;
 
-        return $this->active($user)->map(fn (RegisteredSession $session) => [
-            'id' => $this->handle($session),
-            'name' => $this->keyring->describeDevice($session->userAgent),
-            'ip' => $session->ip,
-            'device' => $session->deviceId,
-            'remembered' => $session->remembered,
-            'signedInAt' => $time($session->authenticatedAt),
-            'lastActiveAt' => $time($session->lastActivityAt),
-            'expiresAt' => $time($session->expiresAt),
-            'current' => $session->id === $current,
-        ]);
+        return $this->active($user)
+            ->reject(fn (RegisteredSession $session) => $session->isImpersonated() && ! $shown && $session->id !== $current)
+            ->values()
+            ->map(fn (RegisteredSession $session) => [
+                'id' => $this->handle($session),
+                'name' => $session->isImpersonated() ? null : $this->keyring->describeDevice($session->userAgent),
+                'ip' => $session->isImpersonated() ? null : $session->ip,
+                'device' => $session->isImpersonated() ? null : $session->deviceId,
+                'remembered' => $session->remembered,
+                'signedInAt' => $time($session->authenticatedAt),
+                'lastActiveAt' => $time($session->lastActivityAt),
+                'expiresAt' => $time($session->expiresAt),
+                'current' => $session->id === $current,
+                'impersonated' => $session->isImpersonated(),
+                'impersonator' => $session->isImpersonated() ? app(Impersonation::class)->describe($session) : null,
+            ]);
     }
 
     /**
@@ -531,6 +594,63 @@ class Sessions
 
             return $current;
         });
+    }
+
+    /**
+     * End one of the user's records that no request is on, an
+     * impersonator's parked session say, for this reason. One "remember me"
+     * carried on from without it being revoked (only resume() moves a
+     * record and leaves it good) had its cookie used in another browser
+     * meanwhile: a cookie used twice, so the session ends where it moved to
+     * and the reuse is said (reused()). Decided holding the user's row, as
+     * resume() moves a record, so a resume can't land between looking and
+     * ending: it lands first and is followed, or waits and finds the record
+     * ended. A record that moved and was revoked, a step-up on a copy of
+     * the session say, is left as it is.
+     */
+    public function endOrReportReuse(Authenticatable $user, #[\SensitiveParameter] string $id, SessionEndReason $reason): void
+    {
+        $carriedOn = $this->holding($user, function () use ($user, $id, $reason) {
+            $session = $this->registry->find($id);
+
+            if ($session !== null && $session->replacedBy !== null && $session->revokedAt === null && $session->belongsTo($user)) {
+                return $session;
+            }
+
+            $this->because($reason, fn () => $this->registry->revoke($id));
+
+            return null;
+        });
+
+        // Outside the lock, which reused() takes again to follow it.
+        if ($carriedOn !== null) {
+            $this->reused($user, $carriedOn);
+        }
+    }
+
+    /**
+     * A record "remember me" already carried on from has turned up again:
+     * its cookie, or a session still open on it. Two browsers held the same
+     * cookies, and nothing says which is the owner's, so the session ends
+     * for both: the record the other one holds now is revoked, for the
+     * reuse, and so is the used one, so sending it again is refused as
+     * revoked and the reuse is said once (RememberMeReused).
+     *
+     * A session it was carried on to that has since timed out, maybe ended
+     * by the sweep, is no reason to keep quiet: the cookie was still used
+     * twice. Nothing is said when it had already ended some other way.
+     */
+    public function reused(Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): void
+    {
+        if ($current = $this->because(SessionEndReason::Reused, fn () => $this->endLatest($user, $session))) {
+            $this->registry->revoke($session->id);
+
+            RememberMeReused::dispatch($user, $current, $this->handle($current));
+        } elseif (($latest = $this->latest($this->registry->find($session->id))) !== null && $this->timedOut($latest)) {
+            $this->registry->revoke($session->id);
+
+            RememberMeReused::dispatch($user, $latest, $this->handle($latest));
+        }
     }
 
     /**
@@ -711,11 +831,16 @@ class Sessions
      * request holding it swapped it first, and the record it moved to is
      * ended too, signing out both (contested).
      *
+     * Returns whether it moved. It doesn't when the session has no record
+     * or nobody is signed in, nor when the record has ended or moved on
+     * without this request: of two requests moving it at once, only one
+     * does.
+     *
      * @param  array<string, mixed>  $changes
      */
-    public function reregister(Request $request, array $changes = []): void
+    public function reregister(Request $request, array $changes = []): bool
     {
-        $this->swapRecord($request, $changes, contest: true);
+        return $this->swapRecord($request, $changes, contest: true);
     }
 
     /**
@@ -739,17 +864,17 @@ class Sessions
 
     /**
      * reregister(), contesting a record that moved on without this request,
-     * or not (reregisterQuietly).
+     * or not (reregisterQuietly). Returns whether this request moved it.
      *
      * @param  array<string, mixed>  $changes
      */
-    protected function swapRecord(Request $request, array $changes, bool $contest): void
+    protected function swapRecord(Request $request, array $changes, bool $contest): bool
     {
         $session = $this->current($request);
         $user = $this->keyring->guard()->user();
 
         if ($session === null || $user === null) {
-            return;
+            return false;
         }
 
         $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), ...$changes]);
@@ -774,11 +899,13 @@ class Sessions
                 $this->bind($request, $joined, $request->session()->get(self::REMEMBERED) === true);
             }
 
-            return;
+            return false;
         }
 
         // The browser's "remember me" moves to the new record with it.
         $this->bind($request, $current, $request->session()->get(self::REMEMBERED) === true);
+
+        return true;
     }
 
     /**
@@ -910,9 +1037,17 @@ class Sessions
         // registry that can't be reached is reported, not thrown from the
         // middle of the app's sign-out. The record that would refuse the
         // "remember me" cookies is still open then, and logoutCurrentDevice()
-        // leaves the token as it was, so it's cycled here instead.
-        rescue(fn () => $this->unlessGiven(SessionEndReason::LoggedOut, fn () => $this->end($request)), function () use ($event) {
-            if ($event instanceof CurrentDeviceLogout && $event->user !== null) {
+        // leaves the token as it was, so it's cycled here instead. Not for
+        // a user being impersonated: the cookies are the impersonator's,
+        // whose token Impersonation::signedOut() cycles if their parked
+        // session can't be ended. Signing out while impersonating leaves
+        // nobody to come back to.
+        $impersonation = app(Impersonation::class);
+
+        rescue(fn () => $impersonation->signedOut($request));
+
+        rescue(fn () => $this->unlessGiven(SessionEndReason::LoggedOut, fn () => $this->end($request)), function () use ($event, $request, $impersonation) {
+            if ($event instanceof CurrentDeviceLogout && $event->user !== null && ! $impersonation->impersonates($request, $event->user)) {
                 rescue(fn () => $this->cycleRememberToken($event->user));
             }
         });
@@ -1163,6 +1298,22 @@ class Sessions
     public function unlessGiven(SessionEndReason $reason, Closure $callback): mixed
     {
         return AnnouncingSessionRegistry::unlessGiven($reason, $callback);
+    }
+
+    /**
+     * Take back a record nobody used: revoked on the driver underneath, so
+     * no RegisteredSessionEnded goes out, and noted as announced, so
+     * keyring:sweep doesn't announce it later either. A failure is
+     * reported, not thrown: it's for a failure that's being thrown already.
+     */
+    public function withdraw(#[\SensitiveParameter] string $id): void
+    {
+        rescue(function () use ($id) {
+            $announcing = $this->registry instanceof AnnouncingSessionRegistry ? $this->registry : null;
+
+            ($announcing?->inner() ?? $this->registry)->revoke($id);
+            $announcing?->sweeper()?->announced([$id], [], now()->getTimestamp());
+        });
     }
 
     public function registry(): SessionRegistry

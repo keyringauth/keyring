@@ -12,6 +12,7 @@ use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\Repository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Sleep;
@@ -22,7 +23,9 @@ use Keyring\Changes\PasswordChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\SessionEndReason;
 use Keyring\Events\RegisteredSessionEnded;
+use Keyring\Events\RememberMeReused;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
@@ -150,11 +153,40 @@ try {
             return 'added';
         })(),
         'sign-out' => app(Sessions::class)->signOutEverywhere(User::findOrFail($id)),
+        'stop-impersonating' => (function () use ($id, $value) {
+            // A stop, which moves the impersonator's record as it goes
+            // back, holding their row. The browser's session is what the
+            // race hands over. Which request ends it is claimed in the rate
+            // limiter's store, kept in the database so every side sees it.
+            config(['cache.limiter' => 'database']);
+            $request = Request::create('/impersonate', 'DELETE');
+            $request->setLaravelSession($session = app('session.store'));
+            $session->replace(json_decode($value, true));
+            app()->instance('request', $request);
+
+            app('auth')->forgetGuards();
+            Auth::guard(config('keyring.guard'))->setUser(User::findOrFail($id));
+
+            return Keyring::stopImpersonating($request) === null ? 'signed out' : 'back';
+        })(),
         'end-latest' => (function () use ($id) {
             // Read while the row is held, as a request that found the cookie used.
             $session = app(SessionRegistry::class)->find($id);
 
             return app(Sessions::class)->endLatest(User::findOrFail($session->userId), $session)?->id;
+        })(),
+        'end-parked' => (function () use ($id) {
+            // An impersonation ending, with nobody going back to the
+            // impersonator's parked record: what it reported as reused.
+            $reused = null;
+            Event::listen(function (RememberMeReused $event) use (&$reused) {
+                $reused = $event->session->id;
+            });
+
+            $session = app(SessionRegistry::class)->find($id);
+            app(Sessions::class)->endOrReportReuse(User::findOrFail($session->userId), $id, SessionEndReason::ImpersonationEnded);
+
+            return $reused;
         })(),
         'sign-out-everyone' => app(SessionRegistry::class)->revokeEveryone(),
         'revoke' => app(SessionRegistry::class)->revoke($id)?->id,

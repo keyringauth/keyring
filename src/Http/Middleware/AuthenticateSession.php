@@ -7,17 +7,19 @@ namespace Keyring\Http\Middleware;
 use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Keyring\Contracts\Responses\SignedOutResponse;
 use Keyring\Devices\DeviceManager;
 use Keyring\Devices\UserAgent;
+use Keyring\Enums\ImpersonationEndReason;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\NewDeviceSignedIn;
-use Keyring\Events\RememberMeReused;
 use Keyring\Events\SessionEnded;
 use Keyring\Events\SessionResumed;
 use Keyring\Events\SessionsRevoked;
 use Keyring\Http\Responses\ChoosesFormat;
+use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
 use Keyring\Risk\Assessment;
@@ -56,11 +58,20 @@ class AuthenticateSession
             return $next($request);
         }
 
-        // An app's own Auth::login() (Socialite, impersonation) is registered
-        // on the response that signs in, so every copy of that session's
-        // cookie can be revoked, on the cookie driver too. One that ticked
-        // "remember me" gets Keyring's cookie next to Laravel's.
+        // An app's own Auth::login() (Socialite, an impersonation of its
+        // own) is registered on the response that signs in, so every copy of
+        // that session's cookie can be revoked, on the cookie driver too.
+        // One that ticked "remember me" gets Keyring's cookie next to
+        // Laravel's.
         if (! $guard->check()) {
+            // Impersonating a user who can no longer be loaded, deleted say,
+            // leaves the guard signed out. What's parked isn't left for the
+            // next sign in on this session to go back with: it ends, and
+            // the browser is signed out.
+            if (app(Impersonation::class)->active($request)) {
+                return $this->endImpersonation($request, ImpersonationEndReason::Revoked);
+            }
+
             return tap($next($request), function () use ($request, $guard) {
                 if (($user = $guard->user()) !== null && ! $request->session()->has(Sessions::KEY)) {
                     $this->register($request, $user, remembered: $this->sessions->recallerQueued());
@@ -69,6 +80,14 @@ class AuthenticateSession
         }
 
         $user = $this->keyring->user();
+        $session = $this->sessions->current($request);
+
+        // A browser that's impersonating someone is held to the
+        // impersonation, in place of what the user's own sessions are: it
+        // ends, back to the impersonator, rather than signing anyone out.
+        if (app(Impersonation::class)->active($request) || $session?->isImpersonated()) {
+            return $this->impersonating($request, $next, $user, $session);
+        }
 
         // Someone the app has stopped letting sign in (Keyring::allowSignInWhen)
         // isn't left signed in, whatever kept them so: a session, a "remember
@@ -76,8 +95,6 @@ class AuthenticateSession
         if (! $this->keyring->allowsSignIn($user)) {
             return $this->keepOut($request, $user);
         }
-
-        $session = $this->sessions->current($request);
 
         if ($session === null) {
             // The session was registered, but its record is gone (revoked and
@@ -125,6 +142,53 @@ class AuthenticateSession
     }
 
     /**
+     * Carry on impersonating, or end it: once it has run for
+     * impersonation.lifetime, its session was ended, the impersonator's own
+     * one has, or the impersonator may no longer impersonate the user.
+     * Nothing here counts as the user's own activity: no risk signals, and
+     * no level the user signed in at to lapse.
+     */
+    protected function impersonating(Request $request, Closure $next, Authenticatable&Model $user, ?RegisteredSession $session): Response
+    {
+        if (($reason = app(Impersonation::class)->ending($request, $session, $user)) !== null) {
+            return $this->endImpersonation($request, $reason);
+        }
+
+        assert($session !== null);
+
+        $this->assurance->touch();
+        app(Impersonation::class)->touch($request, $session, now()->getTimestamp());
+
+        return $next($request);
+    }
+
+    /**
+     * End an impersonation the request found over. Back in the
+     * impersonator's own session, the page they were on was the user's, so
+     * they're sent to impersonation.return_url with the
+     * "impersonation-ended" status, and a JSON client gets a 409 saying so.
+     * With nobody to go back to, the browser is signed out, and answered
+     * as for any session that ended, for the reason it ended for in the
+     * end: a page that also serves guests is asked for again as a guest.
+     */
+    protected function endImpersonation(Request $request, ImpersonationEndReason $reason): Response
+    {
+        if (! ($reason = app(Impersonation::class)->end($request, $reason))->returns()) {
+            return $this->signedOut($request, $reason->value);
+        }
+
+        $url = app(Impersonation::class)->returnTo();
+
+        if ($this->wantsJson($request)) {
+            return $this->clearSiteData(new JsonResponse(['status' => 'impersonation-ended', 'message' => $this->keyring->statusMessage('impersonation-ended'), 'redirect' => $url], 409));
+        }
+
+        $request->session()->flash('status', 'impersonation-ended');
+
+        return $this->clearSiteData($request->hasHeader('X-Inertia') ? $this->loadInFull($url) : redirect()->to($url));
+    }
+
+    /**
      * Why this user can't carry on with a record, if they can't. "replaced"
      * is one "remember me" has already carried on from.
      *
@@ -165,10 +229,12 @@ class AuthenticateSession
 
     /**
      * Register a session that started some other way, like an app's own
-     * Auth::login().
+     * Auth::login(). An impersonation the session still held ends: it's
+     * someone's sign in now, not the impersonator's to go back from.
      */
     protected function register(Request $request, Authenticatable&Model $user, bool $remembered = false): void
     {
+        app(Impersonation::class)->signedOut($request);
         $this->sessions->start($request, $user, $this->devices->find($request, $user), $this->assurance->level(), $remembered);
         $this->assurance->touch();
     }
@@ -285,7 +351,7 @@ class AuthenticateSession
      * alongside, or as a session still open on it. Two browsers held the
      * same cookies, and nothing says which is the owner's, so the session
      * ends for both: this request is signed out, and the record the other
-     * one holds now is revoked.
+     * one holds now is revoked (Sessions::reused()).
      *
      * The user's remember token is left alone. Neither browser's cookies
      * lead to a record that works any more, and changing the token would
@@ -293,23 +359,7 @@ class AuthenticateSession
      */
     protected function reused(Request $request, Authenticatable $user, #[\SensitiveParameter] RegisteredSession $session): Response
     {
-        // Null when it had already ended some other way: there's nothing
-        // left to end.
-        if ($current = $this->sessions->because(SessionEndReason::Reused, fn () => $this->sessions->endLatest($user, $session))) {
-            // The used one too, so sending it again is refused as revoked,
-            // and the reuse is said once.
-            $this->sessions->registry()->revoke($session->id);
-
-            RememberMeReused::dispatch($user, $current, $this->sessions->handle($current));
-        } elseif (($latest = $this->sessions->latest($this->sessions->registry()->find($session->id))) !== null && $this->sessions->timedOut($latest)) {
-            // The session it was carried on to has since timed out, maybe
-            // ended by the sweep, which is no reason to keep quiet: the
-            // cookie was still used twice. The used one is revoked, so
-            // sending it again is refused as revoked and said only once.
-            $this->sessions->registry()->revoke($session->id);
-
-            RememberMeReused::dispatch($user, $latest, $this->sessions->handle($latest));
-        }
+        $this->sessions->reused($user, $session);
 
         return $this->signOut($request, 'reused');
     }
@@ -385,6 +435,14 @@ class AuthenticateSession
             SessionEnded::dispatch($user, $reason);
         }
 
+        return $this->signedOut($request, $reason);
+    }
+
+    /**
+     * The answer to a request whose session has just been signed out.
+     */
+    protected function signedOut(Request $request, string $reason): Response
+    {
         // A page that also serves guests (sessions.continue_as_guest) is
         // asked for again, now as a guest, rather than sent to log in. A
         // redirect and not the rest of this request: that would run on the

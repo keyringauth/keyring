@@ -17,6 +17,7 @@ use Keyring\Events\Authenticated;
 use Keyring\Events\Confirmed;
 use Keyring\Events\NewDeviceSignedIn;
 use Keyring\Features;
+use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SecurityEvent;
@@ -56,6 +57,21 @@ class SignIn
             throw ValidationException::withMessages([$this->keyring->username() => __('auth.failed')]);
         }
 
+        // Signing in on a session that still holds an impersonation, one
+        // whose user was deleted say, leaves nothing parked for the next
+        // request to go back to. When the registry fails at that, the
+        // browser is signed out before it's thrown on, rather than carrying
+        // on as whoever it was impersonating, on an impersonation that has
+        // been announced as ended. The guard's sign-out tries the parked
+        // session again.
+        try {
+            app(Impersonation::class)->signedOut($request);
+        } catch (Throwable $e) {
+            $this->signOutGuard($request);
+
+            throw $e;
+        }
+
         // Remembered as replaced before the guard gives the session a new
         // ID and destroys the old one, so a request sent alongside can't
         // find it gone without finding it remembered (ReplacedSessions).
@@ -91,10 +107,7 @@ class SignIn
             try {
                 $this->out($request, onlyThisBrowser: true);
             } catch (Throwable) {
-                $guard = $this->keyring->guard();
-
-                $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();
-                $request->session()->invalidate();
+                $this->signOutGuard($request);
             }
 
             throw $e;
@@ -140,6 +153,19 @@ class SignIn
         if ($new) {
             NewDeviceSignedIn::dispatch($user, $device);
         }
+    }
+
+    /**
+     * Sign the guard out of this browser, and empty its session, without
+     * the registry: for when that is what failed. The "remember me" token
+     * is left as it is.
+     */
+    protected function signOutGuard(Request $request): void
+    {
+        $guard = $this->keyring->guard();
+
+        $guard instanceof SessionGuard ? $guard->logoutCurrentDevice() : $guard->logout();
+        $request->session()->invalidate();
     }
 
     /**
@@ -208,12 +234,22 @@ class SignIn
      * does. A session that ends on its own (a timeout, say) leaves the token
      * alone, or one ending would sign out every remembered browser: its
      * record is revoked, and that is what stops this browser's cookies
-     * bringing it back (Sessions::end).
+     * bringing it back (Sessions::end). Nor does signing out of an
+     * impersonation: the token is the user's, and they didn't sign out.
+     * When the registry fails then, it's the impersonator's token that's
+     * cycled, if any: the browser's "remember me" cookies are theirs, and
+     * their parked session, which would refuse them, may still be open
+     * (Impersonation::signedOut).
      */
     public function out(Request $request, bool $onlyThisBrowser = false): ?Authenticatable
     {
         $guard = $this->keyring->guard();
         $user = $guard->user();
+        $impersonating = app(Impersonation::class)->active($request);
+
+        // Signing out of an impersonation is the impersonator's doing, so
+        // the user's own "remember me" token is left alone.
+        $onlyThisBrowser = $onlyThisBrowser || $impersonating;
 
         // Before the record is revoked, which would sign out a copy of a
         // cookie session sent alongside, and before the session is emptied
@@ -222,13 +258,19 @@ class SignIn
 
         // Signed out whatever happens to the registry: a revocation that
         // fails is thrown on, but never leaves the browser signed in with no
-        // record, for the next request to register afresh.
+        // record, for the next request to register afresh. The
+        // impersonator's parked session ends with this one.
         try {
+            if ($impersonating) {
+                app(Impersonation::class)->signedOut($request);
+            }
+
             // A sign-out the user asked for, as a request sent alongside
             // gave the session a new record (Sessions::rotate), follows it
             // there. Ending only the record this request started on would
             // leave the browser signed in on the new one: its answer, sent
             // with the session from before, isn't saved (ReplacedSessions).
+            // Not while impersonating, which only signs out this browser.
             if (! $onlyThisBrowser && $user !== null && ($session = $this->sessions->current($request))?->replacedBy !== null) {
                 $this->sessions->endLatest($user, $session);
             }

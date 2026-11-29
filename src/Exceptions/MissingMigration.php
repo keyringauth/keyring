@@ -24,4 +24,19 @@ class MissingMigration extends RuntimeException
             $table,
         ), 0, $previous);
     }
+
+    /**
+     * The sessions table has none of the columns an impersonated session's
+     * record keeps who is impersonating in, so none can start.
+     *
+     * @param  list<string>  $columns
+     */
+    public static function impersonation(string $table, array $columns): self
+    {
+        return new self(sprintf(
+            'The [%s] table is missing the columns Keyring keeps an impersonation in (%s). Publish and run Keyring\'s migrations: php artisan keyring:install, then php artisan migrate.',
+            $table,
+            implode(', ', $columns),
+        ));
+    }
 }
