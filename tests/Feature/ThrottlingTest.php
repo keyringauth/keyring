@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Illuminate\Cache\RateLimiter;
+use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -31,6 +34,7 @@ use Keyring\Models\SecurityEvent;
 use Keyring\Notifications\AccountLocked as AccountLockedNotice;
 use Keyring\Pipeline\AccountLimit;
 use Keyring\Pipeline\Context;
+use Keyring\Pipeline\NameLimit;
 use Keyring\Pipeline\Steps\EnsureNotThrottled;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Support\Throttle;
@@ -121,6 +125,28 @@ it('does not reset the per-ip counter when the attacker signs in to their own ac
     $error = $this->sessionErrors()->first('email');
 
     expect($error)->toContain('Too many');
+});
+
+// With no trusted proxies, the address is the one that connected, whatever
+// Host and X-Forwarded-For the client sends.
+it('counts sign ins against the address that connected, whatever host and forwarded address the client sends', function () {
+    TrustProxies::flushState();
+    config(['trustedproxy.proxies' => null, 'keyring.limits.per_ip' => 3, 'keyring.limits.per_account' => 100]);
+
+    try {
+        foreach (range(1, 4) as $attempt) {
+            $this->withServerVariables(['REMOTE_ADDR' => '203.0.113.9'])
+                ->withHeaders(['X-Forwarded-For' => "198.51.100.{$attempt}"])
+                ->post('http://app.on-forge.com/login', ['email' => "v{$attempt}@example.com", 'password' => 'nope']);
+
+            expect(request()->getHost())->toBe('app.on-forge.com')
+                ->and(request()->ip())->toBe('203.0.113.9');
+        }
+
+        expect($this->sessionErrors()->first('email'))->toContain('Too many');
+    } finally {
+        TrustProxies::flushState();
+    }
 });
 
 it('counts every way of typing an account\'s username against that account\'s limit', function () {
@@ -1876,5 +1902,110 @@ describe('a lock that is held', function () {
         $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
             ->assertStatus(429)
             ->assertJsonPath('errors.email.0', __('keyring::keyring.locked'));
+    });
+});
+
+// Only a name with an account can sign in, so a sign in mustn't change what
+// its name answers: the name's counts are its own history, like those of a
+// name nobody has.
+describe('a name its owner signs in under', function () {
+    beforeEach(function () {
+        config(['keyring.limits.per_ip' => 1000]);
+
+        account('taylor@example.com');
+    });
+
+    /** A wrong password under the name, from a browser with no cookies: the status and message. */
+    function guessUnder(string $name): array
+    {
+        test()->flushSession();
+        Auth::forgetGuards();
+
+        $response = test()->withOnlyCookies([])->postJson('/login', ['email' => $name, 'password' => 'not the password']);
+
+        return [$response->status(), $response->json('errors.email.0')];
+    }
+
+    /** The owner signs in from a browser the account hasn't used, then signs out. */
+    function ownerSignsInFromNewBrowser(): void
+    {
+        test()->flushSession();
+        Auth::forgetGuards();
+
+        test()->withOnlyCookies([])->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertOk();
+        expect(test()->post('/logout')->isRedirect())->toBeTrue();
+    }
+
+    it('keeps answering the name like one nobody has within the minute', function () {
+        foreach (range(1, 4) as $guess) {
+            expect(guessUnder('taylor@example.com'))->toBe(guessUnder('nobody@example.com'));
+        }
+
+        ownerSignsInFromNewBrowser();
+
+        $real = [guessUnder('taylor@example.com'), guessUnder('taylor@example.com')];
+        $nobody = [guessUnder('nobody@example.com'), guessUnder('nobody@example.com')];
+
+        expect($real)->toBe($nobody)
+            ->and(array_column($real, 0))->toBe([422, 429]);
+    });
+
+    it('keeps the failures counted under the name', function () {
+        config(['keyring.limits.per_account' => 100, 'keyring.limits.consecutive_elsewhere' => 4]);
+
+        foreach (range(1, 3) as $guess) {
+            expect(guessUnder('taylor@example.com'))->toBe(guessUnder('nobody@example.com'));
+        }
+
+        ownerSignsInFromNewBrowser();
+
+        $real = [guessUnder('taylor@example.com'), guessUnder('taylor@example.com')];
+        $nobody = [guessUnder('nobody@example.com'), guessUnder('nobody@example.com')];
+
+        expect($real)->toBe($nobody)
+            ->and($real[1])->toBe([429, __('keyring::keyring.locked')]);
+    });
+
+    it('leaves no minute running that only the sign in opened', function () {
+        $this->freezeSecond();
+
+        ownerSignsInFromNewBrowser();
+
+        // Nothing is left of the minute, its timer included.
+        $limits = Keyring::factor('password')->limits(Request::create('/login', 'POST', ['email' => 'taylor@example.com']), null);
+        $typed = collect($limits)->sole(fn ($limit) => $limit instanceof AccountLimit && $limit->typed && ! $limit instanceof NameLimit);
+        expect(app(RateLimiter::class)->availableIn('keyring:'.sha1((string) $typed->key)))->toBe(0);
+
+        $this->travel(30)->seconds();
+
+        foreach (range(1, 4) as $guess) {
+            expect(guessUnder('taylor@example.com'))->toBe(guessUnder('nobody@example.com'));
+        }
+
+        // Just after the minute the sign in started, but within the guesses'.
+        $this->travel(31)->seconds();
+
+        $real = [guessUnder('taylor@example.com'), guessUnder('taylor@example.com')];
+        $nobody = [guessUnder('nobody@example.com'), guessUnder('nobody@example.com')];
+
+        expect($real)->toBe($nobody)
+            ->and(array_column($real, 0))->toBe([422, 429]);
+    });
+
+    it('still lets the owner in with the right password behind a refused name', function () {
+        config(['keyring.limits.per_account' => 100, 'keyring.limits.consecutive_elsewhere' => 3]);
+
+        foreach (range(1, 3) as $guess) {
+            guessUnder('taylor@example.com');
+        }
+
+        expect(guessUnder('taylor@example.com')[0])->toBe(429);
+
+        // The account's own count is cleared, the name's is left to run out.
+        Keyring::unlock(User::query()->sole());
+
+        ownerSignsInFromNewBrowser();
+
+        expect(guessUnder('taylor@example.com')[0])->toBe(429);
     });
 });

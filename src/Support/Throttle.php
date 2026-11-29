@@ -285,15 +285,27 @@ class Throttle
      * became a lock) has nothing to take back, and stays at nothing rather
      * than starting the next minute below zero.
      *
+     * A typed name's counts are the name's own history, and only a name
+     * with an account can sign in, so clearing them would show which names
+     * have one. Its failures are left as they are, and its per-minute count
+     * only gives back the attempt that succeeded. A minute that attempt
+     * opened is forgotten altogether, as a name nobody has would have no
+     * minute running.
+     *
      * @param  list<Limit>  $limits
      */
     public function succeeded(array $limits): void
     {
         foreach ($limits as $limit) {
+            $key = $this->key($limit);
+
             match (true) {
                 $limit instanceof ConsecutiveLimit => $this->counts->succeeded($limit),
-                ! $limit instanceof SharedLimit => $this->limiter->clear($this->key($limit)),
-                $this->limiter->attempts($this->key($limit)) > 0 => $this->limiter->decrement($this->key($limit), $limit->decaySeconds),
+                // Before the account's: a name's limits are AccountLimits too.
+                $limit instanceof NameLimit => null,
+                $limit instanceof AccountLimit && $limit->typed && $this->limiter->attempts($key) > 1 => $this->limiter->decrement($key, $limit->decaySeconds),
+                ! $limit instanceof SharedLimit => $this->limiter->clear($key),
+                $this->limiter->attempts($key) > 0 => $this->limiter->decrement($key, $limit->decaySeconds),
                 default => null,
             };
         }

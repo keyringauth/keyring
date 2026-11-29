@@ -42,6 +42,7 @@ use Keyring\Http\Middleware\RequireEnrollment;
 use Keyring\Http\Middleware\RequireFreshVerification;
 use Keyring\Http\Middleware\RequirePasswordChange;
 use Keyring\Http\Middleware\StartSession as KeyringStartSession;
+use Keyring\Http\Middleware\ThrottleForms;
 use Keyring\Http\Middleware\ValidateSignature;
 use Keyring\Http\Responses as DefaultResponses;
 use Keyring\Login\VerificationLink;
@@ -169,6 +170,7 @@ class KeyringServiceProvider extends ServiceProvider
         $router->aliasMiddleware('keyring.enrolled', RequireEnrollment::class);
         $router->aliasMiddleware('keyring.password', RequirePasswordChange::class);
         $router->aliasMiddleware('keyring.signed', ValidateSignature::class);
+        $router->aliasMiddleware('keyring.throttle', ThrottleForms::class);
 
         if (config('keyring.sessions.middleware')) {
             $this->app->make(HttpKernel::class)->appendMiddlewareToGroup('web', AuthenticateSession::class);
@@ -314,12 +316,17 @@ class KeyringServiceProvider extends ServiceProvider
 
     /**
      * The limit on Keyring's form routes (registration, resets, enrollment),
-     * on a password change and signing out everywhere else, on the pages emailed links open, and
-     * on usernameless login options. Define your own "keyring",
-     * "keyring-session-changes", "keyring-pages" or "keyring-login-options"
-     * limiter to change them. Each answers a refused
+     * on a password change and signing out everywhere else, on the pages
+     * emailed links open, and on usernameless login options. Define your own
+     * "keyring", "keyring-session-changes", "keyring-pages" or
+     * "keyring-login-options" limiter to change them. Each answers a refused
      * request with TooManyAttempts, which is Laravel's 429 and what gets the
      * refusal into the security log.
+     *
+     * The two keyed on the user are applied with keyring.throttle
+     * (ThrottleForms), not Laravel's throttle middleware, so they count a
+     * request only once Keyring has accepted its session and the route's
+     * other checks have let it through.
      */
     protected function configureRateLimiting(): void
     {
@@ -328,7 +335,7 @@ class KeyringServiceProvider extends ServiceProvider
         // registers that store (Octane's "octane" store).
         $this->callAfterResolving(RateLimiter::class, function (RateLimiter $limiter) {
             $limiter->for('keyring', fn (Request $request) => Limit::perMinute(6)
-                ->by($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip())
+                ->by($this->formLimiterKey($request))
                 ->response(new TooManyAttempts('keyring')));
 
             // The changes a signed-in session makes to the account: a password
@@ -344,17 +351,16 @@ class KeyringServiceProvider extends ServiceProvider
             // more than an owner makes by hand, and low enough to keep
             // guessing slow.
             //
-            // The limiter runs before the session middleware, so a request
-            // on a record that has ended, such as an old copy of a cookie
-            // session sent again until the cookie runs out, is counted before
-            // it's signed out. It draws on a count of its own, so it can't
-            // spend the owner's six, or the thirty. It never gets as far as a
-            // change: the session middleware signs it out. Where an app left
-            // that middleware off these routes, its count still holds it to
-            // six a minute, for every ended record of the user's together.
+            // The limiter runs after the session middleware, so a request on
+            // a record that has ended, such as an old copy of a cookie
+            // session sent again until the cookie runs out, is signed out
+            // before it's counted. Where an app left that middleware off
+            // these routes, such a request draws on a count of its own, so it
+            // can't spend the owner's six, or the thirty: six a minute, for
+            // every ended record of the user's together.
             $limiter->for('keyring-session-changes', function (Request $request) {
                 $session = $request->hasSession() ? $this->app->make(Sessions::class)->current($request) : null;
-                $user = (string) ($this->app->make(KeyringManager::class)->guard()->id() ?: $request->ip());
+                $user = $this->formLimiterKey($request);
                 $response = new TooManyAttempts('keyring-session-changes');
 
                 if ($request->hasSession() && is_string($request->session()->get(Sessions::KEY)) && ! $session?->isActive(now()->getTimestamp())) {
@@ -382,6 +388,18 @@ class KeyringServiceProvider extends ServiceProvider
                 ->by($request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
         });
+    }
+
+    /**
+     * Who the form limiters count a request against: the signed-in user, by
+     * model as well as ID so two kinds of account with the same ID don't
+     * share a count, or else the IP address.
+     */
+    protected function formLimiterKey(Request $request): string
+    {
+        $user = $this->app->make(KeyringManager::class)->guard()->user();
+
+        return $user === null ? (string) $request->ip() : 'user:'.$user->getMorphClass().':'.$user->getAuthIdentifier();
     }
 
     /**

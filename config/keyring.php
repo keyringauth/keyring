@@ -313,7 +313,8 @@ return [
     | the "don't ask again on this device" option (set to null to turn it off).
     | A trusted device is only an input to your policy, never a factor.
     | An account keeps its "limit" most recently seen devices (null for no
-    | limit): a new one beyond that takes the place of the oldest.
+    | limit): a new one signed in beyond that takes the place of the oldest.
+    | A browser coming back on "remember me" never pushes another one out.
     |
     */
 
@@ -602,12 +603,12 @@ return [
     | or "longest_ip_lock" for a whole IP address. With "lock_after" set, an
     | account locked out of signing in that many times in a day is refused
     | as it would be at the cap. A typed username nobody has can't be counted
-    | in the database, so every name's own failures in a row are counted in
-    | the cache as well, for "remember_names_for". "codes" is how many codes
-    | an account can be sent for one factor every "codes_per", and "notices"
-    | how many security notices of one kind, or email change requests, an
-    | account or an address can be sent every "notices_per". Registration
-    | mails an address that often too.
+    | in the database, so every name's own failures are counted in the cache
+    | as well, for "remember_names_for", and a sign in doesn't clear them.
+    | "codes" is how many codes an account can be sent for one factor every
+    | "codes_per", and "notices" how many security notices of one kind, or
+    | email change requests, an account or an address can be sent every
+    | "notices_per". Registration mails an address that often too.
     |
     */
 

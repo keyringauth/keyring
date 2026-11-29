@@ -80,6 +80,8 @@ class EnsureNotThrottled
 
         // A name that was refused stays so when the attempt goes through:
         // what it answers isn't changed by the account behind it signing in.
+        // Nor is one that wasn't: a success only gives back what it counted
+        // under the name (Throttle::succeeded()).
         $context = $this->counted($context, $next, $limits);
 
         // A quiet refusal has been announced to the app already, where the
