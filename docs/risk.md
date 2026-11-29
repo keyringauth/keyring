@@ -15,10 +15,11 @@
 - [Running Risk Yourself](#running-risk-yourself)
 - [Using Risk in Your Policy](#using-risk-in-your-policy)
 - [Events and Logging](#events-and-logging)
+- [How It Works](#how-it-works)
 
 ## Introduction
 
-Risk signals look for things that make a sign in or a session look suspicious, such as a new device, a new country, or a session cookie turning up in another browser. Each signal that fires adds a score. The scores add up, to at most 100, to a **level**, and you decide what to do at each level.
+Risk signals look for things that make a sign-in or a session look suspicious, such as a new device, a new country, or a session cookie turning up in another browser. Each signal that fires adds a score. The scores add up, to at most 100, to a **level**, and you decide what to do at each level.
 
 ## Choosing Signals
 
@@ -46,16 +47,26 @@ Keyring::risk()->signals([
 
 A signal whose feature is off stays commented out, ready to turn on with it. The rest are off until you turn them on:
 
-- `BreachedPassword` calls Have I Been Pwned at every sign in. It [holds](#requiring-a-new-password) a user whose password turns up in a breach.
+- `BreachedPassword` calls Have I Been Pwned at every sign-in. It [holds](#requiring-a-new-password) a user whose password turns up in a breach.
 - `NewCountry` and `ImpossibleTravel` need a [locator](devices-and-sessions.md#locations). Without one, they never fire.
 - `RecentlyChangedRecovery` needs `Features::emailChanges()`.
 - `CredentialStuffing` counts failures per IP address. See [Built-in Signals](#built-in-signals) before you turn it on.
 
-The starting set can't refuse a user who has only a password. For that user, `NewDevice`, `InactiveAccount` and `SuccessAfterFailures` add up to 75, below the 90 that refuses a sign in. Adding `RecentlyChangedRecovery` or `CredentialStuffing`, or raising a score, can push a password-only user over 90. For example, with `CredentialStuffing` on, `InactiveAccount` (30), `SuccessAfterFailures` (30) and `CredentialStuffing` (40) add up to 100 without any new device. Check the sums whenever you change the list.
+If your application doesn't use the published provider, it has no signals until you call `Keyring::risk()->signals([...])`.
+
+The starting set can't refuse a user who has only a password. For that user, `NewDevice`, `InactiveAccount` and `SuccessAfterFailures` add up to 75, below the 90 that refuses a sign-in. Adding `RecentlyChangedRecovery` or `CredentialStuffing`, or raising a score, can push a password-only user over 90. For example, with `CredentialStuffing` on, `InactiveAccount` (30), `SuccessAfterFailures` (30) and `CredentialStuffing` (40) add up to 100 without any new device. Check the sums whenever you change the list.
 
 ## Responding to Risk
 
-Without your own responder, Keyring answers by level. The thresholds are the `risk.levels` config option, `30`, `60` and `90` by default:
+Without your own responder, Keyring answers by level. The thresholds are the `risk.levels` config option:
+
+```php
+'risk' => [
+    'levels' => ['medium' => 30, 'high' => 60, 'critical' => 90],
+],
+```
+
+A total of 30 or more is `Level::Medium`, 60 or more is `Level::High`, and 90 or more is `Level::Critical`. Anything less is `Level::Low`. Keyring's own response then does this:
 
 | Level | Keyring's Response |
 |---|---|
@@ -64,7 +75,9 @@ Without your own responder, Keyring answers by level. The thresholds are the `ri
 | `High` | `Action::stepUp()->notify()` |
 | `Critical` | `Action::deny()->revokeAllSessions()->notify()` |
 
-Two findings are answered at any level: [telling the user](#telling-the-user) about some sign ins, and [holding](#requiring-a-new-password) a user with a breached password.
+`Level::Critical` is a plain deny, so a user with a second factor is refused too, not asked for one.
+
+Four findings get an answer at any level. Three add a notice (`SuccessAfterFailures`, `InactiveAccount` and `CredentialStuffing`, see [Telling the User](#telling-the-user)), and `BreachedPassword` adds a password hold (see [Requiring a New Password](#requiring-a-new-password)).
 
 To set your own response, add a responder in your `KeyringServiceProvider`:
 
@@ -94,7 +107,7 @@ A `Risk` has a `score`, a `level` and `findings`. Each finding is a `Keyring\Ris
 
 ### Telling the User
 
-OWASP ASVS 5.0.0 (6.3.5) asks that users hear about a sign in after a long quiet period, or after several failures. On their own, those findings only reach `Level::Medium`, which sends nothing. So Keyring's own response sends a `suspicious_activity` email, whatever the level, when `SuccessAfterFailures`, `InactiveAccount` or `CredentialStuffing` turns up. The email lists the reasons, such as "The first sign in for 120 days."
+OWASP ASVS 5.0.0 (6.3.5) asks that users hear about a sign-in after a long quiet period, or after several failures. On their own, those findings only reach `Level::Medium`, which sends nothing. So Keyring's own response sends a `suspicious_activity` email, whatever the level, when `SuccessAfterFailures`, `InactiveAccount` or `CredentialStuffing` turns up. The email lists the reasons, such as "The first sign-in for 120 days."
 
 If you write your own responder, keep the email by notifying for those findings:
 
@@ -122,6 +135,8 @@ Keyring::risk()->respond(function (Risk $risk, Checkpoint $at) {
 });
 ```
 
+The email is sent unless you've set the `suspicious_activity` notification to `null` in your app.
+
 ## Actions
 
 Build an action from a static constructor, then chain any extras. The table shows what each one does at login, and on a signed-in request.
@@ -131,15 +146,15 @@ Build an action from a static constructor, then chain any extras. The table show
 | `Action::allow()` | Nothing. | Nothing. |
 | `Action::stepUp()` | Asks for a second factor, if the user has one (the requirement becomes at least AAL2). | Forgets what the session has proved, so step-up asks again. |
 | `Action::reauthenticate()` | Nothing. | Signs the session out. |
-| `Action::deny()` | Refuses the sign in with the usual "these credentials don't match" error. | Signs the session out. |
+| `Action::deny()` | Refuses the sign-in with the usual "these credentials don't match" error. | Signs the session out. |
 | `->revokeAllSessions()` | Ignored, even from your own responder, so anyone with only the password can't sign the owner out. | Signs out every session, this one included, changes the "remember me" token, stops trusting devices, and cancels any pending email change. |
-| `->lockFor('1h')` | Refuses sign ins for that long. Trusted devices stay trusted. | Refuses sign ins for that long, from now, and stops trusting devices. |
+| `->lockFor('1h')` | Refuses sign-ins for that long. Trusted devices stay trusted. | Refuses sign-ins for that long, from now, and stops trusting devices. |
 | `->notify()` | Sends the `suspicious_activity` email. | The same. |
-| `->requirePasswordChange()` | Holds the user until they choose a new password. The sign in goes ahead unless the action also denies it. | Holds them from this request on. |
+| `->requirePasswordChange()` | Holds the user until they choose a new password. The sign-in goes ahead unless the action also denies it. | Holds them from this request on. |
 
 Locks are kept in the cache store named by `risk.store` (your default store when `null`). Clearing that store lifts every lock, so `php artisan cache:clear` does too. Where that matters, use a persistent store such as the database or Redis. The `octane` store loses every lock on restart, along with [other things](security.md#octanes-cache-store).
 
-A locked user gets the usual generic error on every sign in, and a "remember me" cookie is signed out instead of let back in. Sessions already signed in carry on. A password reset lifts the lock, so the owner can always get back in.
+A locked user gets the usual generic error on every sign-in, and a "remember me" cookie is signed out instead of let back in. Sessions already signed in carry on. A password reset lifts the lock, so the owner can always get back in.
 
 ### Requiring a New Password
 
@@ -160,7 +175,7 @@ Keyring::risk()->push(BreachedPassword::class);
 'password_change_url' => '/settings/password',
 ```
 
-A user who signs in with a breached password is then held until they choose another. The sign in goes ahead as the level says, and the hold is logged as `risk_password_change`. Without `password_change_url`, a held user gets a `403` on every page, so set it first.
+A user who signs in with a breached password is then held until they choose another. The sign-in goes ahead as the level says, and the hold is logged as `risk_password_change`. Without `password_change_url`, a held user gets a `403` on every page, so set it first.
 
 If you write your own responder, answer for the finding:
 
@@ -244,31 +259,25 @@ The built-in signals are in `Keyring\Risk\Signals`:
 |---|---|---|---|
 | `NewDevice` | The browser hasn't signed in before. | 15 | login |
 | `NewCountry` | The request comes from a country none of the user's active devices have been seen in. Needs a locator. | 30 | login |
-| `ImpossibleTravel` | The last located sign in was 500 km or more away, and getting here since means travelling faster than 900 km/h. Needs a locator with coordinates. | 60 | login |
-| `RepeatedFactorFailures` | Five or more second factors failed after a correct password (or an identity provider sign in) in 15 minutes. Ten or more doubles the score. | 25 | login |
+| `ImpossibleTravel` | The last located sign-in was 500 km or more away, and getting here since means travelling faster than 900 km/h. Needs a locator with coordinates. | 60 | login |
+| `RepeatedFactorFailures` | Five or more second factors failed after a correct password (or an identity provider sign-in) in 15 minutes. Ten or more doubles the score. | 25 | login |
 | `RecentlyChangedRecovery` | The email address changed, or was changed back, within `risk.recent_change` (7 days). | 25 | login |
-| `InactiveAccount` | The last sign in was 90 days ago or more, and none of the account's sessions has been used since. An impersonated session doesn't count. | 30 | login |
+| `InactiveAccount` | The last sign-in was 90 days ago or more, and none of the account's sessions has been used since. An impersonated session doesn't count. | 30 | login |
 | `SuccessAfterFailures` | The first factor was right after five or more failed attempts on the account in the last hour, counted since it last signed in. | 30 | login |
 | `CredentialStuffing` | The first factor was right, and five or more other accounts failed a factor from the same IP address in the last hour. The published provider leaves it off. | 40 | login |
 | `SessionFingerprintChanged` | A signed-in session now comes from a different browser or platform. IP changes alone don't count. | 60 | every request |
-| `BreachedPassword` | The password used to sign in appears in a public breach list. It calls the network at sign in, so the published provider leaves it off. | 40 | login |
+| `BreachedPassword` | The password used to sign in appears in a public breach list. It calls the network at sign-in, so the published provider leaves it off. | 40 | login |
 
-`InactiveAccount` reads the account's [devices](devices-and-sessions.md#trusted-devices), so it does nothing with `Features::devices()` off. An account with no sign in on record never counts as inactive.
-
-`RepeatedFactorFailures` ignores failures on a wrong password. Anyone can type a wrong password for a known address, and counting those would let a stranger raise the owner's risk. It reads the [security log](security-log-and-emails.md), so it does nothing with `Features::securityLog()` off.
-
-`SuccessAfterFailures` counts every failed attempt on the account, wrong passwords included, because that's what tells a guessed password from a known one. Anyone who knows a username can cause those failures, so it can't say whose sign in this is. Its score asks for a second factor and no more.
-
-`CredentialStuffing` goes by IP address. Someone trying leaked passwords fails on many accounts from one address, and the one that works signs in from there too. It counts accounts, not attempts, from `factor_failed` [security log](security-log-and-emails.md) entries. Failures for names nobody has count as one account together.
+`CredentialStuffing` goes by IP address, so it can fire on the sign-ins of people who share an address with an attacker. It's off in the published provider for that reason.
 
 > [!WARNING]
-> Many people share one address, such as an office, a school or a mobile network. The same happens to everyone when Laravel doesn't [trust your proxies](security.md#trusted-proxies), or when a frontend posts logins for its users. So five ordinary mistakes from one office in an hour can fire this signal for the rest. Raise `threshold`, or leave the signal off, if your users share addresses like that. When [`Keyring::recordIpsUsing()`](security-log-and-emails.md#whats-stored) shortens addresses, a whole network counts as one. When it keeps none, the signal never fires.
+> Many people share one address, such as an office, a school or a mobile network. The same happens to everyone when Laravel doesn't [trust your proxies](security.md#trusted-proxies), or when a frontend posts logins for its users. So five ordinary mistakes from one office in an hour can fire this signal for the rest. Raise `threshold`, or leave the signal off, if your users share addresses like that.
 
 ## Writing a Signal
 
 To write one, extend `Keyring\Risk\Signals\Signal` and implement `assess()`. It returns a `Keyring\Risk\Finding` with a name, a score and a reason, or `null` when nothing's wrong. `has()` looks for the name, and the reason goes in the `suspicious_activity` email. Register the class with `push()` or `signals()`, and the container builds it.
 
-A signal runs at login unless `checkpoints()` says otherwise. Return `[Checkpoint::Request]` to run on every signed-in request, and keep those signals cheap. An exception from `assess()` isn't caught, so the sign in fails with it.
+A signal runs at login unless `checkpoints()` says otherwise. Return `[Checkpoint::Request]` to run on every signed-in request, and keep those signals cheap. An exception from `assess()` isn't caught, so the sign-in fails with it.
 
 `assess()` receives an `Assessment` with `checkpoint`, `request`, `user`, `attempt` (at login), `session` (on a request), and `location()`, which is the request's location from the locator or `null`.
 
@@ -320,7 +329,7 @@ use Keyring\Facades\Keyring;
 Keyring::risk()->push(new CountryRules(allowed: ['GB', 'IE']));
 ```
 
-At the default score of 90, a sign in from elsewhere reaches `Level::Critical` on its own, so this works as a block, and the owner is emailed. With a lower score, such as 30, the user is asked for a second factor instead. A request the locator can't place gets through, and so does anyone who can pick their country through a VPN or a [header the locator trusts](devices-and-sessions.md#locations).
+At the default score of 90, a sign-in from elsewhere reaches `Level::Critical` on its own, so this works as a block, and the owner is emailed. With a lower score, such as 30, the user is asked for a second factor instead. A request the locator can't place gets through, and so does anyone who can pick their country through a VPN or a [header the locator trusts](devices-and-sessions.md#locations).
 
 ### IP Reputation
 
@@ -389,7 +398,7 @@ $this->app->bind(IpReputation::class, TorExitList::class);
 Keyring::risk()->push(ListedIp::class);
 ```
 
-A lookup is a network call, so the answer is cached for an hour. The signal checks `$request->ip()`, the real address, at login. An exception fails the sign in, so give your client a short timeout and return `null` when the list is unreachable. Caching that as "not listed" would let every address through for the next hour.
+A lookup is a network call, so the answer is cached for an hour. The signal checks `$request->ip()`, the real address, at login. An exception fails the sign-in, so give your client a short timeout and return `null` when the list is unreachable. Caching that as "not listed" would let every address through for the next hour.
 
 ## Running Risk Yourself
 
@@ -422,3 +431,15 @@ Keyring::require(fn (User $user, Attempt $attempt) => $attempt->risk?->has('new_
 When an action does anything, Keyring dispatches `Keyring\Events\RiskAssessed`, with `user`, `risk`, `action` and `checkpoint`. The `checkpoint` is `Checkpoint::Login` or `Checkpoint::Request`.
 
 Keyring logs the event under the strongest thing the action did: `risk_denied`, `risk_reauthenticate`, `risk_locked`, `risk_password_change`, `risk_step_up`, `risk_revoked_sessions` or `risk_notified`. Each entry records the checkpoint (`login` or `request`), the score and the reasons.
+
+## How It Works
+
+Each built-in signal was chosen for a reason, and these are the reasons.
+
+`RepeatedFactorFailures` ignores wrong passwords. Anyone can type a wrong password for a known address, and counting those would let a stranger raise the owner's risk and lock them out. So only failures after a correct password count.
+
+`SuccessAfterFailures` counts every failed attempt on the account, wrong passwords included. That's what tells a guessed password from a known one. Anyone who knows a username can cause those failures, so the signal can't say whose sign-in it is, only that someone has been trying. Its score asks for a second factor and no more.
+
+`CredentialStuffing` counts accounts, not attempts. Ten failures on one account count once, and the user's own failures don't count, since `SuccessAfterFailures` covers those. A wrong confirm password counts too. Failures for names nobody has can't be told apart, so together they count as one account, and someone retyping a mistyped address doesn't look like a list.
+
+`InactiveAccount` reads the account's devices and sessions. It says nothing about an account with no sign-in on record, so turning it on doesn't flag every existing user's next sign-in. Devices unseen for `devices.keep_unseen_for` (a year) are pruned, and after that a returning browser counts as a new device again, which `NewDevice` and the `new_device` email cover.

@@ -1,7 +1,6 @@
 # Protected Changes
 
 - [Introduction](#introduction)
-- [Routes](#routes)
 - [Protected Attributes](#protected-attributes)
 - [Bypassing Protection](#bypassing-protection)
 - [Changing the Email Address](#changing-the-email-address)
@@ -18,6 +17,7 @@
     - [Context-Specific Words](#context-specific-words)
 - [Resetting the Password](#resetting-the-password)
 - [Email Verification](#email-verification)
+- [Routes](#routes)
 - [Events](#events)
 
 ## Introduction
@@ -34,31 +34,6 @@ Whoever controls the email address and password controls the account, so Keyring
 ```
 
 With `updatePasswords()` or `emailChanges()` on, that attribute is [protected](#protected-attributes). It changes only through Keyring's flow.
-
-## Routes
-
-| Method | URI | Name | Middleware |
-|---|---|---|---|
-| `POST` | `/user/email` | `keyring.email.store` | `auth`, `changes_middleware`, limited |
-| `GET` | `/user/email` | `keyring.email.show` | `auth` |
-| `DELETE` | `/user/email` | `keyring.email.destroy` | `auth` |
-| `GET` | `/email-changes/{change}/confirm/{token}` | `keyring.email.confirm` | limited by `keyring-pages` |
-| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
-| `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
-| `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
-| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
-| `GET` | `/forgot-password` | `password.request` | guest |
-| `POST` | `/forgot-password` | `password.email` | guest, limited |
-| `GET` | `/reset-password/{token}` | `password.reset` | guest |
-| `POST` | `/reset-password` | `password.update` | guest, limited |
-| `GET` | `/email/verify` | `verification.notice` | `auth` |
-| `GET` | `/email/verify/{id}/{hash}` | `verification.verify` | signed, limited by `keyring-pages` |
-| `POST` | `/email/verify/{id}/{hash}` | `verification.verify.store` | `auth`, signature in the body, limited |
-| `POST` | `/email/verification-notification` | `verification.send` | `auth`, limited |
-
-"Limited" means the `keyring` rate limiter, 6 a minute. The GET routes for emailed links use `keyring-pages`, 60 a minute per IP address, so opening a link doesn't use up the tries its button gets. The email routes need `Features::emailChanges()`, the password route `Features::updatePasswords()`, the reset routes `Features::resetPasswords()`, and the verification routes `Features::emailVerification()`.
-
-The routes that change something (`/user/email`, the password update and the verification routes) also refuse anyone [impersonating](impersonation.md) the user.
 
 ## Protected Attributes
 
@@ -77,7 +52,7 @@ $user->update(['email' => 'new@example.com']); // throws
 That includes your own profile forms. Take `email` out of them when `emailChanges()` is on. Creating a user with these attributes is fine.
 
 > [!NOTE]
-> The check runs on Eloquent's `updating` event. Query builder updates and `saveQuietly()` skip it.
+> The check runs on Eloquent's `updating` event, so query builder updates and `saveQuietly()` skip it.
 
 ## Bypassing Protection
 
@@ -109,11 +84,11 @@ The response is always the `email-change-requested` [status response](sign-in-fl
 3. Emails the **new** address a link to confirm.
 4. Emails the **current** address a link to revert, and one to confirm when that's needed.
 
-If the new address belongs to another account, everything the user sees is the same, and the email to the new address says someone tried to use it. That email has no link, so the change can never be confirmed.
+If the new address belongs to another account, everything the user sees is the same, and the email to the new address says someone tried to use it. That email has no link, so that change can never be confirmed.
 
 Keyring sends these emails after the response, with `defer()`, so timing doesn't reveal which case it was.
 
-A `MustVerifyEmail` user with an unverified address gets the `verify_email_to_change` message. Each request emails two addresses, so an account can ask five times an hour (`limits.notices` every `limits.notices_per`). After that, it gets a `429`.
+A `MustVerifyEmail` user with an unverified address gets the `verify_email_to_change` message. Each request emails two addresses, so an account can ask five times an hour (`limits.notices` every `limits.notices_per`). After that, it gets a `429`. No address is emailed more often than that, whichever accounts ask.
 
 ### Confirming
 
@@ -132,7 +107,7 @@ Mail scanners open links on their own, so the emailed links open a page with a b
 
 The token stays out of the acting request's URL, so it isn't logged twice. Post it as a form field:
 
-```html
+```blade
 <form method="POST" action="{{ $url }}">
     @csrf
     <input type="hidden" name="token" value="{{ $token }}">
@@ -149,13 +124,13 @@ Keyring builds these links from `APP_URL`, never the `Host` header, and they wor
 The current address can revert while the change is pending, and for `email_changes.revertable_for` (7 days by default) after it applies. Reverting:
 
 - Puts the old address back, even when a later change moved it away, and cancels any later email changes.
-- Removes each authenticator that wasn't [established](authenticators.md#established-authenticators) when the change was requested, dispatching `AuthenticatorRemoved` for each. That includes anything added in the window before the change, and identity provider links from it. Recovery codes go too once nothing recoverable is left.
-- Signs out every session and changes the "remember me" token.
+- Removes each authenticator added within `email_changes.established_after` before the change was requested, or since the session that asked for it signed in, dispatching `AuthenticatorRemoved` for each. Identity provider links from that window go too. Recovery codes go as well once nothing recoverable is left.
+- Signs out every session, and changes the "remember me" token.
 
 These removals aren't held back by [frozen sign-in methods](authenticators.md#frozen-sign-in-methods), and they don't start a new freeze. The user then goes to the forgot password page (or the login page, when resets are off), with `email-change-reverted`. Reverting doesn't change the password.
 
 > [!WARNING]
-> The undo asks for nothing but the link, so whoever can read the old mailbox can press it. That's how an owner whose session was taken over gets back in. It's also how someone who can read that mailbox can undo a change the owner made, and remove a second factor the owner added in the same window. Keyring can't tell these apart. Factors older than `established_after` survive an undo.
+> The undo asks for nothing but the link, so whoever can read the old mailbox can press it. That's how an owner whose session was taken over gets back in. It's also how someone who can read that mailbox can undo a change the owner made, and remove a second factor the owner added in the same window. Keyring can't tell these apart. A factor older than `email_changes.established_after`, and added before the session that asked signed in, survives an undo.
 
 If your users are more likely to lose their mailbox than to have their session taken over, shorten `revertable_for` and `established_after`. If it's the other way round, lengthen them.
 
@@ -190,6 +165,8 @@ With `HasKeyring`, saving a reserved address any other way throws `Keyring\Excep
 
 `confirmed` says whether the new address has confirmed. `DELETE /user/email` cancels the change and answers `email-change-cancelled`. A password reset, a password change or signing out everywhere else also cancels it. Whatever cancels it, the old address's "this wasn't me" link keeps working until the change would have expired.
 
+A change that can no longer apply, because an address has moved or the new one is taken, is cancelled when its confirmation tries to apply it. Its revert link stops working at once.
+
 ## Changing the Password
 
 `PUT /user/password` needs a [fresh verification](step-up.md#fresh-verification). A user with a password also sends their current one. Keyring checks both, then passes the request to your `UpdateUserPassword` action (published to `app/Actions/Keyring/UpdateUserPassword.php`), which validates and saves the new password.
@@ -208,7 +185,7 @@ use Keyring\Rules\CurrentPassword;
 $request->validate(['current_password' => ['required', 'string', new CurrentPassword($request->user())]]);
 ```
 
-A user with no password, such as one who only uses passkeys, can set one with just a fresh verification, and so can whoever holds a copy of their session. That first password isn't [established](authenticators.md#established-authenticators) for 7 days. Until then it freezes sign-in methods, an `ifEnrolled()` policy doesn't ask for it, and it doesn't count when adding a second factor. A password reset makes it established at once.
+A user with no password, such as one who only uses passkeys, can set one with just a fresh verification, and so can whoever holds a copy of their session. A first password set through `PasswordChanges::change()` isn't [established](authenticators.md#established-authenticators) for 7 days. Until then it freezes sign-in methods, an `ifEnrolled()` policy doesn't ask for it, and it doesn't count when adding a second factor. A password reset makes it established at once. A first password your own code sets some other way is established from the start.
 
 Your action may change only the `password` attribute. It must save a new password or throw a `ValidationException`. If it returns without saving, Keyring throws a `LogicException`.
 
@@ -242,11 +219,19 @@ Keyring::cancelPasswordChange($user);     // the evidence was wrong
 While a user is held:
 
 - They can still sign in, but on signed-in requests in the `web` group they're sent to `password_change_url` with the `change-password` status. JSON requests get a `403` with that status and the URL as `redirect`. Without `password_change_url`, every page is a plain `403`, so set it before you turn holds on.
-- Only the change-password page, `PUT /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`. Unnamed routes are always held. Name only routes that are safe while the password is compromised, such as read-only endpoints a [headless frontend](headless.md) calls.
-- The hold ends when the password changes, through `PUT /user/password` or a [password reset](#resetting-the-password). The new password must differ, so a reset to the same password leaves the hold in place. The hold also remembers the password it was placed over. Changing back to it is refused with the `password_held` message for a year after the hold is lifted (`PasswordHold::KEEP_LIFTED_FOR`, 365 days). `Keyring::cancelPasswordChange()` deletes the hold at once.
+- Only the change-password page, `PUT /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`.
+- Unnamed routes are always held. Name only routes that are safe while the password is compromised, such as read-only endpoints a [headless frontend](headless.md) calls.
+- The hold ends when the password changes through `PUT /user/password` or a [password reset](#resetting-the-password). The new password must differ from the current one. `PUT /user/password` refuses the current password for everyone.
+- A reset to the same password goes through like any other, but leaves the hold in place, so the form doesn't reveal that the guess was right.
+- The hold remembers the password it was placed over. Changing back to that password through `PUT /user/password` is refused with the `password_held` message, for a year after the hold is lifted (`PasswordHold::KEEP_LIFTED_FOR`, 365 days). A password reset to it goes through, puts the hold back in force, and dispatches `PasswordChangeRequired` again.
+- `Keyring::cancelPasswordChange()` deletes the hold at once.
 - The hold lives in the `keyring_password_holds` table, so signing out and back in changes nothing. A hold placed during a request applies to that session straight away, and other sessions find out within a minute.
 
 The optional reason is kept on the row, and `Keyring\Changes\PasswordHolds::reason($user)` returns it. Keyring dispatches `Keyring\Events\PasswordChangeRequired` with `user` and `reason` when a hold is placed. It doesn't email the user, so listen for the event if you want to.
+
+If your app doesn't use `Features::updatePasswords()`, Keyring never sees the new password. Call `Keyring::cancelPasswordChange($user)` after you save one yourself, or held users stay held until a reset. Check that the password is new first, since that call doesn't.
+
+For holds placed before the password-holds migration, see the upgrade notes in [UPGRADE.md](../UPGRADE.md).
 
 > [!WARNING]
 > Naming `keyring.*` in `password_change_except` lets whoever has the password add sign-in methods, change the email address, and sign out sessions. A passkey added during the hold keeps working after the password changes. Name specific read-only routes instead.
@@ -264,7 +249,7 @@ The `Keyring\Http\Middleware\RequirePasswordChange` middleware does the check. I
 - A password must be at least `min_with_mfa` characters (8) with a second factor, and `min_without_mfa` (15) without one. A second factor here is an authenticator that could meet AAL2, not a recovery code or email code. Removing the last one takes the password again, so Keyring checks its length then (see [Removing Authenticators](authenticators.md#removing-authenticators)). Neither minimum can go below 8.
 - `max` is 128 characters, but only a hasher that reads a whole password, such as argon2id, reaches it. Bcrypt ignores anything past 72 bytes, so with bcrypt Keyring refuses longer passwords. Set `HASH_DRIVER=argon2id` to accept every password up to `max`. See [Passwords](configuration.md#passwords).
 - There are no composition rules. Any characters are accepted, including spaces, punctuation and emoji.
-- Breached passwords are refused in production. Laravel lets a password through when Have I Been Pwned can't be reached, unless you set [`passwords.refuse_unchecked`](configuration.md#passwords).
+- Breached passwords are refused in production by default. Laravel lets a password through when Have I Been Pwned can't be reached, unless you set [`passwords.refuse_unchecked`](configuration.md#passwords).
 - The most common passwords are always refused, whatever their case, from a list that ships with Keyring (SecLists, MIT licensed; see `resources/passwords/README.md`).
 - Passwords built from [context-specific words](#context-specific-words) are refused, and the `confirmed` rule applies.
 
@@ -328,7 +313,7 @@ The email is Laravel's `ResetPassword` notification, sent through your user mode
 - Clears the account's sign-in lockouts. A password or passkey refused [at the cap](security.md#at-the-cap) works again, but second factors keep theirs.
 - Dispatches `Keyring\Events\PasswordReset` and Laravel's `Illuminate\Auth\Events\PasswordReset`, then redirects to the login page with `password-reset`. It never signs the user in.
 
-Once the new password is saved, the sessions are signed out and the identity providers unlinked even if a later step fails. Each step is still tried, and then the failure is thrown.
+A finished reset also proves the address, which makes a first password set from a session established. Once the new password is saved, the sessions are signed out and the identity providers unlinked even if a later step fails. Each step is still tried, and then the failure is thrown.
 
 A reset uses Laravel's password broker, so two settings in `config/auth.php` matter:
 
@@ -343,7 +328,9 @@ A reset uses Laravel's password broker, so two settings in `config/auth.php` mat
 ],
 ```
 
-`throttle` is the number of seconds an account waits between reset links, and it's the only limit on how often one account is mailed. Keyring's own limit on `POST /forgot-password` is per sender, so many senders can still ask about one account. Keep `throttle` at 60, the Laravel default: the [conformance suite](testing.md#the-conformance-suite) fails when it's missing or zero. `expire` is how many minutes a link works for. NIST SP 800-63B-4 (Sec. 4.2.1.2) asks for 24 hours at most, and Keyring doesn't cap it, so don't raise it past 1440.
+`throttle` is the number of seconds an account waits between reset links. It's the only limit on how often one account is mailed. Keyring's own limit on `POST /forgot-password` is per sender, so many senders can still ask about one account. Keep `throttle` at 60, the Laravel default. The [conformance suite](testing.md#the-conformance-suite) fails when it's missing or zero.
+
+`expire` is how many minutes a link works for. NIST SP 800-63B-4 (Sec. 4.2.1.2) asks for 24 hours at most, and Keyring doesn't cap it, so don't raise it past 1440.
 
 A reset link stops working once the password changes through Keyring, the email address changes, or the user is deleted. A reset works while an account is locked, and it lifts the lock, so a lock can't keep the owner out for good.
 
@@ -351,12 +338,12 @@ A reset link stops working once the password changes through Keyring, the email 
 
 With `Features::emailVerification()` on, Keyring provides Laravel's verification routes, plus the `verify-email` page that asks the user to check their inbox and the `email-verification` page that the emailed link opens. Links are built from `APP_URL` and signed over the path only, with `keyring.signed:relative` (Laravel's `signed` middleware, with [refused links logged](security-log-and-emails.md#refused-links)), so a forged `Host` header can't redirect them.
 
-Laravel verifies an address as soon as its link opens. Keyring doesn't. The link opens a page with a button, and only the button changes anything, so a mail scanner that fetches the link verifies nothing.
+Laravel verifies an address as soon as the link opens. Keyring doesn't. The link opens a page with a button, and only the button changes anything, so a mail scanner that fetches the link verifies nothing.
 
 - `GET /email/verify/{id}/{hash}` renders `email-verification` with `email`, `url`, `expires` and `signature`. It changes nothing.
 - A `POST` to `url`, with `expires` and `signature` in the body, verifies the address:
 
-```html
+```blade
 <form method="POST" action="{{ $url }}">
     @csrf
     <input type="hidden" name="expires" value="{{ $expires }}">
@@ -368,6 +355,31 @@ Laravel verifies an address as soon as its link opens. Keyring doesn't. The link
 Both steps need the user signed in as the account the link was sent to. Anyone else gets a `403`. A signed-out browser is sent to log in and then back to the link. The link expires after `auth.verification.expire` (60 minutes by default), or when the account's address changes. After verifying, users go to `home` with `?verified=1`.
 
 With [registration that doesn't reveal who has an account](sign-in-flow.md#without-revealing-who-has-an-account), which is the default, a new user opens the link signed out and signs in. Signing in from that browser verifies the address, and it takes the link and the password together. You only need these pages if you set `registration.reveal_taken`.
+
+## Routes
+
+| Method | URI | Name | Middleware |
+|---|---|---|---|
+| `POST` | `/user/email` | `keyring.email.store` | `auth`, `changes_middleware`, limited |
+| `GET` | `/user/email` | `keyring.email.show` | `auth` |
+| `DELETE` | `/user/email` | `keyring.email.destroy` | `auth` |
+| `GET` | `/email-changes/{change}/confirm/{token}` | `keyring.email.confirm` | limited by `keyring-pages` |
+| `POST` | `/email-changes/{change}/confirm` | `keyring.email.confirm.store` | limited, session lock |
+| `GET` | `/email-changes/{change}/revert/{token}` | `keyring.email.revert` | limited by `keyring-pages` |
+| `POST` | `/email-changes/{change}/revert` | `keyring.email.revert.store` | limited |
+| `PUT` | `/user/password` | `user-password.update` | `auth`, `changes_middleware`, `keyring-session-changes` limiter, session lock |
+| `GET` | `/forgot-password` | `password.request` | guest |
+| `POST` | `/forgot-password` | `password.email` | guest, limited |
+| `GET` | `/reset-password/{token}` | `password.reset` | guest |
+| `POST` | `/reset-password` | `password.update` | guest, limited |
+| `GET` | `/email/verify` | `verification.notice` | `auth` |
+| `GET` | `/email/verify/{id}/{hash}` | `verification.verify` | signed, limited by `keyring-pages` |
+| `POST` | `/email/verify/{id}/{hash}` | `verification.verify.store` | `auth`, signature in the body, limited |
+| `POST` | `/email/verification-notification` | `verification.send` | `auth`, limited |
+
+"Limited" means the `keyring` rate limiter, 6 a minute. The GET routes for emailed links use `keyring-pages`, 60 a minute per IP address, so opening a link doesn't use up the tries its button gets. The email routes need `Features::emailChanges()`, the password route `Features::updatePasswords()`, the reset routes `Features::resetPasswords()`, and the verification routes `Features::emailVerification()`.
+
+Five of these refuse anyone [impersonating](impersonation.md#whats-refused-while-impersonating) the user: `POST` and `DELETE /user/email`, `PUT /user/password`, and the verification store and send routes. `GET /user/email`, `GET /email/verify`, and the `POST`s for emailed links aren't refused.
 
 ## Events
 
@@ -384,6 +396,6 @@ These are in `Keyring\Events`:
 | `ProtectionBypassed` | `reason` |
 | `LinkRefused` | `link`, `reason`, `user`. Dispatched for an email change link with a wrong or ended token, a reset with a token that wasn't the one sent, or a signed link that didn't check out. |
 
-`change` is a `Keyring\Models\PendingChange`. Its tokens are hidden from serialisation, and its addresses are encrypted at rest.
+`change` is a `Keyring\Models\PendingChange`. Its tokens, addresses and previous value are hidden from serialisation, and its addresses are encrypted at rest.
 
 Keyring also dispatches Laravel's `Illuminate\Auth\Events\PasswordReset` alongside its own `PasswordReset`, so listeners for either work.

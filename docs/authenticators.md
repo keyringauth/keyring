@@ -1,7 +1,6 @@
 # Managing Authenticators
 
 - [Introduction](#introduction)
-- [Routes](#routes)
 - [Email Verification](#email-verification)
     - [Who May Enroll](#who-may-enroll)
 - [Adding an Authenticator](#adding-an-authenticator)
@@ -18,6 +17,7 @@
 - [Signing Out Other Sessions](#signing-out-other-sessions)
 - [From JavaScript](#from-javascript)
 - [From PHP](#from-php)
+- [Routes](#routes)
 - [Responses](#responses)
 - [Events](#events)
 
@@ -33,27 +33,13 @@ A [factor](factors.md) is a kind of sign-in method, such as an authenticator app
 
 Without it, users can't set up a sign-in method beyond their password. `keyring:install` turns it on when you choose a sign-in method.
 
-## Routes
-
-| Method | URI | Name | Does |
-|---|---|---|---|
-| `POST` | `/user/authenticators/{factor}` | `keyring.authenticators.store` | Begins an enrollment. May check the [password](#the-password-for-a-first-second-factor). |
-| `POST` | `/user/authenticators/{factor}/confirm` | `keyring.authenticators.confirm` | Finishes the enrollment. |
-| `POST` | `/user/authenticators/{factor}/proof-options` | `keyring.authenticators.proof-options` | Returns the challenge for one change to a [frozen](#making-a-change-with-an-established-key) account. |
-| `PATCH` | `/user/authenticators/{authenticator}` | `keyring.authenticators.update` | Renames the authenticator, or makes it the default. |
-| `DELETE` | `/user/authenticators/{authenticator}` | `keyring.authenticators.destroy` | Removes the authenticator. |
-
-These routes need a signed-in user who passes `changes_middleware`, which defaults to `['keyring.fresh:15m']`. That means a recent verification with the strongest combination the account offers. Impersonating users are refused. See [Fresh Verification](step-up.md#fresh-verification).
-
-The `{factor}` must be a registered factor that implements `Enrollable`, or the route returns a 404. Users can only see and change their own authenticators, and another user's ID is a 404 too.
-
 ## Email Verification
 
-With `Features::registration()` on, anyone can type any address. So your user model must implement `MustVerifyEmail`, and `Features::emailVerification()` must be on. Otherwise, enrolling throws `Keyring\Exceptions\EmailVerificationRequired`, which says what to change.
+A user whose model implements `MustVerifyEmail` must verify their address before beginning or confirming an enrollment. Until they do, they get a 403 with "Please verify your email address before adding a sign-in method."
 
-Until the address is verified, the account might belong to whoever typed it first, and any factors they added would survive the real owner's password reset. So an unverified user gets a 403 with "Please verify your email address before adding a sign-in method."
+With `Features::registration()` on, anyone can type any address. So your user model must implement `MustVerifyEmail`, and `Features::emailVerification()` must be on. Otherwise, enrolling throws `Keyring\Exceptions\EmailVerificationRequired`, which says what to change. Until the address is verified, the account might belong to whoever typed it first, and any factors they added would survive the real owner's password reset.
 
-Without registration, accounts come from you, so verification isn't required. `keyring:install` turns on email verification when you choose registration.
+Without registration, you don't have to implement `MustVerifyEmail`. Accounts come from you, so verification isn't required. `keyring:install` turns on email verification when you choose registration.
 
 ### Who May Enroll
 
@@ -71,7 +57,7 @@ Adding an authenticator takes two steps. Nothing is saved until the second one s
 
 ### Beginning
 
-`POST /user/authenticators/{factor}` starts an enrollment. Its secret stays in the session for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it.
+`POST /user/authenticators/{factor}` starts an enrollment. Its secret stays in the session for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it. Beginning a factor that sends a code counts toward the account's `limits.codes` (three every 10 minutes), and so does a sign-in code.
 
 The `enrollment` in the response holds what to show the user:
 
@@ -81,7 +67,7 @@ The `enrollment` in the response holds what to show the user:
 | `email-code` | `name` (optional) | `length`, and `sent: true`. The code goes to the current address. |
 | `recovery` | none | `codes`: the new codes, shown once |
 | `passkey`, `security-key` | none | `options`: WebAuthn creation options for the browser |
-| `sso` | `provider`, a name from `sso.providers` | `provider`, and `url`: where to send the browser. See [linking](sso.md#linking-and-unlinking). |
+| `sso` | `provider`, a name from `sso.providers`, and `password` when needed | `provider`, and `url`: where to send the browser. See [linking](sso.md#linking-and-unlinking). |
 
 ```json
 {
@@ -106,9 +92,9 @@ Adding a second factor (an authenticator app, a passkey, a security key or one o
 
 Signing in counts as a fresh verification. Without this check, a copy of a session that has just signed in could add a second factor to a password-only account, and the owner would be asked for a factor they don't have.
 
-Send the password as `password` when beginning. A recent sign-in or step-up doesn't count in its place.
+Send the password as `password` when beginning. A recent sign-in or step-up doesn't count in its place. Linking an identity provider takes it on the same terms.
 
-- A missing password gets a `422` on `password`.
+- A missing password gets a `422` on `password`, with the `password_to_add_factor` message.
 - A wrong one gets a `422` on `password`, with the usual `validation.current_password` message. It counts against the password's [rate limits](security.md#rate-limiting), so too many get a `429`. At the cap, the password is locked and `AccountLocked` is dispatched.
 
 Either way, `EnrollmentRefused` is dispatched with the reason `password`.
@@ -137,9 +123,9 @@ The errors:
 
 - A wrong code or proof gets `keyring::keyring.invalid` on the factor's field: `code`, or `credential` for keys.
 - An expired or missing enrollment, one that's already confirmed, or one another account started, gets `keyring::keyring.enrollment_expired` on the same field.
-- A confirm refused because the account was frozen since the enrollment began fails on `authenticator`. One refused because the account lost its established second factor fails on `password`.
+- A confirm refused because the account was frozen since the enrollment began fails on `authenticator`. A confirm refused because the account lost its established second factor fails on `password`.
 
-The last two spend the enrollment, so the user begins again. Email codes keep their guess count between tries.
+A confirm refused on `authenticator` or `password` spends the enrollment, so the user begins again. Email codes keep their guess count between tries.
 
 On success, the response holds the new authenticator, as its factor's `present` method gives it:
 
@@ -155,13 +141,13 @@ On success, the response holds the new authenticator, as its factor's `present` 
 
 The first authenticator a user saves becomes their default. Recovery codes and [single sign-on](sso.md) links never do. A passkey or security key that's already registered, to anyone, can't be registered again. Confirming a factor that allows one per user (`email-code` or `recovery`) replaces the one they have.
 
-Confirming also proves the factor, so the session counts it as verified, as at sign in. A user who signed in with a password and then adds an authenticator app reaches [AAL2](policies.md#assurance-levels) with that response. The session ID changes, so a copy of the session from before is signed out.
+Confirming also proves the factor, so the session counts it as verified, as at a sign-in. A user who signed in with a password and then adds an authenticator app reaches [AAL2](policies.md#assurance-levels) with that response. The session ID changes, so a copy of the session from before is signed out.
 
 ## Recovery Codes
 
 When a user adds a factor and has no recovery codes left, Keyring makes eight and returns them as `recoveryCodes`. Show them once. This needs the `recovery` factor to be registered. Email codes and identity provider links don't count as second factors, so they don't trigger a set.
 
-To give the user a new set, enroll `recovery`. Confirming replaces the old set, and a user has one set at a time. Recovery codes back up another second factor, so confirming them alone fails with `keyring::keyring.recovery_needs_second_factor` on `authenticator`.
+To give the user a new set, enroll `recovery`. Confirming replaces the old set, and a user has one set at a time. A new set can be refused while the account is [frozen](#frozen-sign-in-methods). Recovery codes back up another second factor, so confirming them alone fails with `keyring::keyring.recovery_needs_second_factor` on `authenticator`.
 
 Each code works once. The challenge page shows how many are left as `remaining`, and `RecoveryCodeUsed` carries the same count.
 
@@ -198,7 +184,12 @@ Renaming an [established](#established-authenticators) authenticator is refused 
 
 Removing the last extra factor also removes the recovery codes, since they're only useful while there's a factor to recover. Removing an authenticator stops trusting all of the user's devices. See [Trusted Devices](devices-and-sessions.md#trusted-devices).
 
-Removing the last second factor (beyond recovery codes, email codes and [identity provider](sso.md) links) also needs the current password, sent as `password`. It must be at least `min_without_mfa` characters. Otherwise you get an error on `password` with `keyring::keyring.password_to_remove_last_factor`. A wrong password counts against the [rate limits](security.md#rate-limiting), as at a step-up.
+Removing the last second factor (beyond recovery codes, email codes and [identity provider](sso.md) links) also needs the current password, sent as `password`:
+
+- A missing or wrong password gets an error on `password` with `keyring::keyring.password_to_remove_last_factor`.
+- A password too short to stand alone, which is below `min_without_mfa` characters, gets `keyring::keyring.password_too_short_alone`. The password may have been as short as `min_with_mfa` while the second factor was there. The user must change it first.
+- A wrong password counts against the password's [rate limits](security.md#rate-limiting), as at a step-up. Too many get a `429` on `password`.
+- A user with no password has none to type, so the removal goes ahead on the other checks.
 
 An authenticator that failed too many times in a row is refused until it's set up again (see [At the Cap](security.md#at-the-cap)). Removing it clears those failures. The password isn't an authenticator, so it can't be removed this way.
 
@@ -219,7 +210,7 @@ While it's frozen, these are refused:
 - Renaming an established authenticator.
 - Replacing an established authenticator, or a set of recovery codes with codes left. Beginning is refused too, so the user isn't shown codes that can't be saved.
 
-Everything else still works. The user can add sign-in methods, rename newer ones, choose the default, and remove or replace anything that isn't established. Removing a passkey someone else added is allowed. A refused change ends no sessions.
+Everything else still works. The user can add sign-in methods, rename newer ones, choose the default, and remove or replace anything that isn't established. Removing a passkey someone else added is allowed. A refused change ends no sessions. New recovery codes don't freeze the account on their own.
 
 A change that goes through and takes something established freezes the account for 7 days from then. Undoing an email change ([Reverting](protected-changes.md#reverting)) isn't subject to the freeze, and neither is the unlinking a [password reset](sso.md#password-resets-and-email-changes) does.
 
@@ -228,6 +219,9 @@ A refusal is a validation error on `authenticator`, saying how long is left. JSO
 ```json
 {
     "message": "A sign-in method was added recently. To keep your account safe, your other sign-in methods and your recovery codes can't be removed, replaced or renamed for another 1 week. The new one can still be removed.",
+    "errors": {
+        "authenticator": ["A sign-in method was added recently. To keep your account safe, your other sign-in methods and your recovery codes can't be removed, replaced or renamed for another 1 week. The new one can still be removed."]
+    },
     "frozen": {
         "reason": "new-authenticator",
         "until": "2026-12-04T14:32:45+00:00",
@@ -255,11 +249,13 @@ The 7 days come from `authenticator_changes.established_after`. Setting it to `0
 
 An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address.
 
-An authenticator that isn't established still signs the user in, and it can confirm a [fresh verification](step-up.md#fresh-verification). It just doesn't raise the bar yet:
+An authenticator that isn't established still signs the user in, and it can be used for a fresh verification. It just doesn't raise the bar yet:
 
 - [`noDowngrade()`](policies.md#no-downgrade) only asks for a passkey or security key once the account has an established one.
 - Under a policy with [`ifEnrolled()`](policies.md#only-when-enrolled), only established authenticators decide what's asked. A newer one counts when it's used, but it never counts as phishing resistant, device bound or attested.
 - A requirement your app sets outright, such as a policy without `ifEnrolled()`, is met by any key that qualifies, new or not.
+
+The exception is an account with an established password and no established second factor. A factor added there took the password, so it's asked for straight away, as a factor and nothing more. One saved by `add()` without `passwordConfirmed` isn't, until it's established.
 
 The owner's own new key follows the same rules for its first 7 days. Keyring can't tell it from a key a copied session added.
 
@@ -269,10 +265,15 @@ The owner's own new key follows the same rules for its first 7 days. Keyring can
 
 While frozen, the owner can still make one change by proving a passkey or security key in the same request. The key must be established, and added before this session signed in. A key added in this session never counts. The proof answers for that change alone. A recent sign-in or step-up doesn't count, even with the same key, so a copy of the session cookie can't make the change.
 
-It takes two requests:
+It takes two requests. First, ask for the options:
 
-1. `POST /user/authenticators/{factor}/proof-options`, where `{factor}` is the key's factor, such as `passkey`. Send `action` (`remove`, `rename` or `replace`) and `target`: the authenticator's ID for `remove` and `rename`, or the factor's key for `replace` (`recovery` for new recovery codes). A `rename` also sends the new `name`, and the proof works only for that name. The answer is `{ "options": {...} }`, WebAuthn request options that list only the keys that can make the change. With none, it's a `422` on `proof`.
-2. Run the ceremony, then send the change's own request again with `proof`, such as `{ "factor": "passkey", "credential": {...} }`. That's the `DELETE` for a removal, the `PATCH` with the same `name` for a rename, and the `POST` that begins them for new recovery codes.
+1. `POST /user/authenticators/{factor}/proof-options`, where `{factor}` is the key's factor, such as `passkey`. Send `action` (`remove`, `rename` or `replace`) and `target`: the authenticator's ID for `remove` and `rename`, or the factor's key for `replace` (`recovery` for new recovery codes). A `rename` also sends the new `name`, and the proof works only for that name.
+
+The answer is `{ "options": {...} }`, WebAuthn request options that list only the keys that can make the change. With none, it's a `422` on `proof`.
+
+Then run the ceremony, and send the change's own request again with `proof`:
+
+2. The proof is `{ "factor": "passkey", "credential": {...} }`. That's the `DELETE` for a removal, the `PATCH` with the same `name` for a rename, and the `POST` that begins them for new recovery codes.
 
 The challenge lasts `webauthn.login_options_for` (5 minutes) and works once. A wrong answer is a `422` on `proof`, and it counts against the factor's rate limits.
 
@@ -294,7 +295,7 @@ app(AuthenticatorChanges::class)->add($user, $factor, $authenticator, ignoreFree
 app(AuthenticatorChanges::class)->update($authenticator, ['name' => 'Work phone'], ignoreFreeze: true);
 ```
 
-Only use this from code the user can't reach on their own. `add()` also needs `passwordConfirmed: true` while the account has no established second factor. Without it, the factor is marked, so an `ifEnrolled()` policy doesn't ask for it until it's [established](#established-authenticators). The change still freezes the account afterwards.
+Only use this from code the user can't reach on their own. It skips the freeze and nothing else. Every other check still applies, and `remove()` still demands the password for the last second factor. `add()` also needs `passwordConfirmed: true` while the account has no established second factor. Without it, the factor is marked, so an `ifEnrolled()` policy doesn't ask for it until it's [established](#established-authenticators). The change still freezes the account afterwards.
 
 ## Signing Out Other Sessions
 
@@ -333,7 +334,7 @@ const proof = await proveWithKey('passkey', { action: 'remove', target: id })
 await removeAuthenticator(id, undefined, { proof })
 ```
 
-For `passkey` and `security-key`, `confirmEnrollment()` runs the browser's WebAuthn ceremony. A failed helper throws a `KeyringRequestError`, including the `423` from a step-up. See [Frontend](frontend.md#managing-authenticators).
+`confirmEnrollment()` runs the browser's WebAuthn ceremony for any WebAuthn enrollment, such as a passkey or a security key. A failed helper throws a `KeyringRequestError`, including the `423` from a step-up. See [Frontend](frontend.md#managing-authenticators).
 
 ## From PHP
 
@@ -357,6 +358,20 @@ $user->keyring->isEstablished($authenticator);
 Keyring caches the result on the model. After changing authenticators in the same request, call `$user->keyring->refresh()`.
 
 `$user->authenticators()` is an ordinary Eloquent relationship. Secrets, public keys and credential IDs are hidden when the model is serialised, and `secret` is encrypted at rest.
+
+## Routes
+
+| Method | URI | Name | Does |
+|---|---|---|---|
+| `POST` | `/user/authenticators/{factor}` | `keyring.authenticators.store` | Begins an enrollment. May check the [password](#the-password-for-a-first-second-factor). |
+| `POST` | `/user/authenticators/{factor}/confirm` | `keyring.authenticators.confirm` | Finishes the enrollment. Rate limited by the `keyring` limiter. |
+| `POST` | `/user/authenticators/{factor}/proof-options` | `keyring.authenticators.proof-options` | Returns the challenge for one change to a [frozen](#making-a-change-with-an-established-key) account. Rate limited by the `keyring` limiter. |
+| `PATCH` | `/user/authenticators/{authenticator}` | `keyring.authenticators.update` | Renames the authenticator, or makes it the default. |
+| `DELETE` | `/user/authenticators/{authenticator}` | `keyring.authenticators.destroy` | Removes the authenticator. Rate limited by the `keyring` limiter. |
+
+Every route needs a signed-in user who passes `changes_middleware`, which defaults to `['keyring.fresh:15m']`. That means a recent verification with the strongest combination the account offers. Impersonating users are refused. See [Fresh Verification](step-up.md#fresh-verification).
+
+The `{factor}` must be a registered factor that implements `Enrollable`, or the route returns a 404. Users can only see and change their own authenticators, and another user's ID is a 404 too.
 
 ## Responses
 
