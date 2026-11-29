@@ -8,9 +8,9 @@
     - [Carrying On Afterwards](#carrying-on-afterwards)
 - [No Downgrade](#no-downgrade)
 - [Deciding Per User and Attempt](#deciding-per-user-and-attempt)
-- [How the Policy Is Applied](#how-the-policy-is-applied)
 - [Checking Requirements in Code](#checking-requirements-in-code)
 - [Requirement Reference](#requirement-reference)
+- [How It Works](#how-it-works)
 
 ## Introduction
 
@@ -75,13 +75,13 @@ The [step-up middleware](step-up.md#raising-assurance) asks for these levels by 
 
 `ifEnrolled()` applies a requirement as far as the user's authenticators can meet it. A user who can't meet all of it proves the strongest version they can, and never gets away with one factor while they have a second.
 
-Only established authenticators decide what an `ifEnrolled()` policy asks. An authenticator is established once the account has had it for `authenticator_changes.established_after`, 7 days by default. A user with a password and an established app signs in with those two, even after adding a passkey. The new passkey is asked for only once it's established. The exception is a user with a password and no established second factor. They're asked for a new one straight away, because adding it took their password. Accounts without a password go by their established authenticators alone.
+Only established authenticators decide what an `ifEnrolled()` policy asks. An authenticator is established once the account has had it for `authenticator_changes.established_after`, 7 days by default. With `Requirement::factors(3)->ifEnrolled()`, a user with a password and an established app signs in with those two, even after adding a passkey. The new passkey is asked for only once it's established. The exception is a user with a password and no established second factor. They're asked for a new one straight away, because adding it took their password. Accounts without a password go by their established authenticators alone.
 
 For `phishingResistant()`, `deviceBound()` and `aal3()`, only an established key counts. A newer key doesn't make the user need a key, so one added from a stolen session can't lock out the owner. Recovery codes don't meet a key requirement.
 
 A user whose only other method is an [email code](factors.md#email-codes) is asked for the password and the emailed code, at AAL1, until they add a real second factor, after which the emailed code is no longer asked for.
 
-Without `ifEnrolled()`, users who can't meet the requirement can't sign in, and they see `keyring::keyring.unavailable`. Use it only when every account has the factors it needs before signing in. For a password and an emailed code to be enough, use `Requirement::steps(2)`.
+Without `ifEnrolled()`, users who can't meet the requirement can't sign in, and they see `keyring::keyring.unavailable`. Leave `ifEnrolled()` out only when every account has the factors it needs before it signs in. For a password and an emailed code to be enough, use `Requirement::steps(2)`.
 
 ## Requiring a Second Factor
 
@@ -96,7 +96,7 @@ Without `ifEnrolled()`, users who can't meet the requirement can't sign in, and 
 
 It lets guests through, so it's safe in the `web` group. It also works on a single route or group, placed after `auth`.
 
-When you pick an authenticator app, passkeys or security keys, `keyring:install` asks "Require a second factor for everyone?", and yes is the default. It adds the same middleware to the `web` group. It doesn't ask when the password is the only method, or the only other one is an emailed code, since nobody could meet the requirement.
+When you pick an authenticator app, passkeys or security keys, `keyring:install` asks "Require a second factor for everyone?", and yes is the default. It adds the same middleware to the `web` group in your `KeyringServiceProvider`. It doesn't ask when the password is the only method, or the only other one is an emailed code, since nobody could meet the requirement.
 
 Users go to `enrollment_url`, which the installer sets in `config/keyring.php`:
 
@@ -106,7 +106,7 @@ Users go to `enrollment_url`, which the installer sets in `config/keyring.php`:
 
 Every request under the middleware sends a user without enough factors there, with the `enroll-first` status. JSON requests get a `403` with that status and the URL, or a plain `403` without an `enrollment_url`. Recovery codes and email codes don't count. For an attested key that stays on its device, use `keyring.enrolled:aal3`. For a device-bound key, attested or not, use `keyring.enrolled:aal2,device-bound`.
 
-The enrollment page and the routes that get users there and back are always let through: Keyring's adding and confirming routes, `logout`, email verification and changing the password.
+The enrollment page and the routes that get users there and back are always let through: Keyring's adding and confirming routes, `logout`, email verification and changing the password. Keep anything else the enrollment page calls outside the middleware, or name it in [`enrollment_except`](configuration.md#account-changes-and-enrollment).
 
 ### Carrying On Afterwards
 
@@ -158,17 +158,9 @@ Keyring::require(fn (User $user, Attempt $attempt) => match (true) {
 });
 ```
 
-`ifEnrolled()` and `noDowngrade()` work the same when a closure returns them. The attempt gives you `user()`, `device()` (the known `Keyring\Models\Device`, or `null` for a new browser), `isNewDevice()`, `risk` (the `Keyring\Risk\Risk`, or `null`), `verifications`, `remember` and `keyring()`.
+`ifEnrolled()` and `noDowngrade()` work the same when a closure returns them. The attempt gives you `user()`, `device()` (the known `Keyring\Models\Device`, or `null` for a new browser; `isTrusted()` is true when the user ticked "don't ask again on this device", see [Trusted Devices](devices-and-sessions.md#trusted-devices)), `isNewDevice()`, `risk` (the `Keyring\Risk\Risk`, or `null`), `verifications`, `remember` and `keyring()`.
 
-Your closure must cope with a `null` device and risk. Keyring also calls it outside a sign in, when a user removes an authenticator, and on every route behind [`keyring.fresh`](step-up.md#fresh-verification). For those calls there's no device or risk to look up, and the policy can only add to what the route asks.
-
-## How the Policy Is Applied
-
-- The policy is asked again after every factor verified in a sign in, so a risk assessment can raise it partway through.
-- When a [risk response](risk.md#responding-to-risk) asks for a step-up and the user has enough authenticators, the requirement becomes at least `aal2()`.
-- Fresh verification asks for as much as a sign in would, and never less than the account's strongest combination. A [step-up](step-up.md) to a level sets its own requirement.
-- [Registration](sign-in-flow.md#registration) doesn't consult the policy. With `registration.reveal_taken`, a new user is signed in with their password alone.
-- Users can't remove an authenticator if what's left can't sign in or meet the policy, unless the policy uses `ifEnrolled()`. See [Removing Authenticators](authenticators.md#removing-authenticators). Nobody can remove an established one while sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods).
+Your closure must cope with a `null` device and risk. Keyring also calls it when a user removes an authenticator, to check what's left. On [`keyring.fresh`](step-up.md#fresh-verification) routes it's asked twice, once with the request's device and once with none, and the stricter answer stands, so a trusted device gets no discount. Risk is always `null` there.
 
 ## Checking Requirements in Code
 
@@ -189,7 +181,7 @@ $user->keyring->has(Category::Possession);       // do they have a possession fa
 | `Requirement::aal1()` | Any one category. |
 | `Requirement::aal2()` | Two categories, one of them possession. |
 | `Requirement::aal3()` | `aal2()` with an attested, phishing-resistant key that can't leave its device, by itself or with a password. |
-| `Requirement::factors(3)` | That many categories of any kind, and at least one. |
+| `Requirement::factors(3)` | That many categories of any kind, and at least one. `factors(2)` asks for less than `aal2()`, since it needs no possession. |
 | `Requirement::steps(2)` | That many categories, at least one a factor. A password and an email code will do. |
 | `Requirement::for(Assurance::AAL2)` | The requirement for an assurance level. |
 | `->including(Category::Possession)` | That category must be among those verified. |
@@ -198,3 +190,14 @@ $user->keyring->has(Category::Possession);       // do they have a possession fa
 | `->attestedKey()` | That key must have a [verified attestation](passkeys.md#requiring-attestation). |
 | `->ifEnrolled()` | Apply the requirement as far as the user's authenticators can meet it. |
 | `->noDowngrade()` | Users with a passkey or security key must use one. |
+
+## How It Works
+
+The policy's effects beyond a single sign-in:
+
+
+- The policy is asked again after every factor verified in a sign-in, so a risk assessment can raise it partway through.
+- When a [risk response](risk.md#responding-to-risk) asks for a step-up and the user has enough authenticators, the requirement becomes at least `aal2()`.
+- Fresh verification asks for as much as a sign-in would, and never less than the account's strongest combination. A [step-up](step-up.md) to a level sets its own requirement.
+- [Registration](sign-in-flow.md#registration) doesn't consult the policy. With `registration.reveal_taken`, a new user is signed in with their password alone.
+- Users can't remove an authenticator if what's left can't sign in or meet the policy, unless the policy uses `ifEnrolled()`. See [Removing Authenticators](authenticators.md#removing-authenticators). Nobody can remove an established one while sign-in methods are [frozen](authenticators.md#frozen-sign-in-methods).

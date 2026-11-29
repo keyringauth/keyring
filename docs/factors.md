@@ -57,7 +57,11 @@ Keyring::factors([
 ]);
 ```
 
-To add a factor from a package without replacing the list, use `Keyring::extend('sms', fn ($app) => $app->make(SmsCode::class));`. Keyring registers the factor under the key you pass, and the factor's `key()` must return the same value, or Keyring throws an `InvalidArgumentException`.
+To add a factor from a package without replacing the list, use `Keyring::extend`. Keyring registers the factor under the key you pass, and the factor's `key()` must return the same value, or Keyring throws an `InvalidArgumentException`:
+
+```php
+Keyring::extend('sms', fn ($app) => $app->make(SmsCode::class));
+```
 
 Registering a factor only makes it available. Turn on [`Features::manageAuthenticators()`](authenticators.md) to let users add their own. NIST SP 800-63B-4 asks for at least one phishing-resistant option wherever AAL2 is offered (Sec. 2.2.2). Passkeys are one.
 
@@ -84,7 +88,13 @@ Keyring::factors([Password::class, fn ($app) => $app->make(Totp::class, ['window
 
 The widest window is `Totp::MAX_WINDOW` (1). Any other value throws a `LogicException` when the factor is built.
 
-Codes use HMAC-SHA1 by default, the digest RFC 6238 specifies. Some popular apps ignore any other digest, and OWASP ASVS allows HMAC-SHA-1 as a legacy algorithm. If you control which apps users install, use SHA-256 or SHA-512, as `Keyring::factors([Password::class, fn ($app) => $app->make(Totp::class, ['algorithm' => 'sha256'])]);`. The only accepted values are `sha1`, `sha256` and `sha512`, and anything else throws an `InvalidArgumentException`. The QR code and URL then say `algorithm=SHA256`, and enrolling returns the `algorithm`. Existing authenticators keep their digest, so the setting only affects apps added afterwards.
+RFC 6238 defaults to SHA-1, and Keyring uses HMAC-SHA1 by default. Some popular apps ignore any other digest, and OWASP ASVS allows HMAC-SHA-1 as a legacy algorithm. If you control which apps users install, use SHA-256 or SHA-512:
+
+```php
+Keyring::factors([Password::class, fn ($app) => $app->make(Totp::class, ['algorithm' => 'sha256'])]);
+```
+
+The only accepted values are `sha1`, `sha256` and `sha512`, and anything else throws an `InvalidArgumentException`. The QR code and URL then say `algorithm=SHA256`, and enrolling returns the `algorithm`. Existing authenticators keep their digest, so the setting only affects apps added afterwards.
 
 ### Email Codes
 
@@ -94,9 +104,13 @@ This factor emails an eight-digit code to the user's current address. It's opt-i
 Keyring::factors([Password::class, Totp::class, EmailCode::asExtraStep()]);
 ```
 
-The defaults are eight digits, ten minutes and five wrong guesses. Change them with named arguments, as `EmailCode::asExtraStep(length: 6, expireAfter: '5m', maxGuesses: 3)`. The length can't be under six digits, and the expiry can't be over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5). Anything outside those bounds throws a `LogicException`.
+The defaults are eight digits, ten minutes and five wrong guesses. Change them with named arguments:
 
-Each code is sent only when the user asks (see [Sending Codes](sign-in-flow.md#sending-codes)). Codes share one guess limit within a sign in, a new code replaces the old one, a code works once, and it's stored as a keyed hash. Codes and guess counts live in the cache store your rate limits use (`cache.limiter`), not the session, so these rules hold on any session driver, including `cookie`. With the `array` store, a code is forgotten before it's typed.
+```php
+EmailCode::asExtraStep(length: 6, expireAfter: '5m', maxGuesses: 3);
+``` The length can't be under six digits, and the expiry can't be over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5). Anything outside those bounds throws a `LogicException`.
+
+Each code is sent only when the user asks (see [Sending Codes](sign-in-flow.md#sending-codes)). Codes share one guess limit within a sign-in, a new code replaces the old one, a code works once, and it's stored as a keyed hash. Codes and guess counts live in the cache store your rate limits use (`cache.limiter`), not the session, so these rules hold on any session driver, including `cookie`. With the `array` store, a code is forgotten before it's typed.
 
 Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Once the guess limit is reached during enrollment, no code is sent until 15 minutes ([`enrollments.keep_for`](configuration.md#account-changes-and-enrollment)) after the first wrong guess. Guesses are counted per user, not per browser. The code is sent in Keyring's `verification_code` [notification](security-log-and-emails.md#emails-a-flow-needs), which `Keyring::notifications()` can replace.
 
@@ -178,7 +192,13 @@ class SmsCode extends CodeFactor
 }
 ```
 
-Add it with `Keyring::factors([Password::class, Totp::class, SmsCode::class]);`. Override `$length` (default `8`, at least `6`), `$ttl` (default `600`, at most `600`) and `$maxGuesses` (default `5`, wrong guesses per sign in or enrollment). Keyring checks the first two when it resolves the factors, and a `LogicException` names the factor if they're outside those bounds (`CodeFactor::MIN_LENGTH` and `CodeFactor::MAX_TTL`).
+Add it to your factors:
+
+```php
+Keyring::factors([Password::class, Totp::class, SmsCode::class]);
+```
+
+Override `$length` (default `8`, at least `6`), `$ttl` (default `600`, at most `600`) and `$maxGuesses` (default `5`, wrong guesses per sign-in or enrollment). Keyring checks the first two when it resolves the factors, and a `LogicException` names the factor if they're outside those bounds (`CodeFactor::MIN_LENGTH` and `CodeFactor::MAX_TTL`).
 
 Code factors count as possession, with priority 30. Possession suits a code sent to a device the user holds, such as a text message (NIST restricts that kind of code without banning it; see the [SMS recipe](recipes.md#sms-codes)). A code sent to an address that a password alone can read should return `[Category::Address]` from `categories`, as `EmailCode` does.
 
@@ -249,9 +269,9 @@ Implement these when they apply:
 
 | Contract | Means |
 |---|---|
-| `PrimaryFactor` | Can start a sign in by identifying the user (`POST /login/{key}`). It has `startsLogin()`, `answersChallenges()`, `identify($request)`, `stall()` and `identificationRules()`. |
+| `PrimaryFactor` | Can start a sign-in by identifying the user (`POST /login/{key}`). It has `startsLogin()`, `answersChallenges()`, `identify($request)`, `stall()` and `identificationRules()`. |
 | `DiscoverableFactor` | A primary factor that needs no username, such as a passkey. Serves `loginOptions($request)` at `GET /login/{key}/options`. |
-| `Enrollable` | Users can add it themselves. |
+| `Enrollable` | Users can add it themselves. Its methods are `beginEnrollment`, `confirmEnrollment`, `multiple` and `enrollmentRules`. |
 | `SendsCodes` | Sends a code when asked, through `send($attempt, $authenticator)`. |
 
 For a `PrimaryFactor`, `answersChallenges()` returns `false` when the proof is who `identify()` found, as single sign-on does. Keyring then keeps the factor off the challenge and confirm pages. `identify()` must take the same time whether or not a user is found. `stall()` spends the time `verify()` would take when Keyring turns away a user without checking their proof, such as one `allowSignInWhen()` keeps out. Only write it when checking a proof is slow.

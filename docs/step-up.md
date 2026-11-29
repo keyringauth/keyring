@@ -13,6 +13,7 @@
 - [Laravel's Password Confirmation](#laravels-password-confirmation)
 - [Events](#events)
 - [Verification Properties](#verification-properties)
+- [How It Works](#how-it-works)
 
 ## Introduction
 
@@ -21,7 +22,7 @@ Step-up asks a signed-in user to prove something again before a sensitive action
 - `keyring:{level}` requires the session to have reached an [assurance level](policies.md#assurance-levels).
 - `keyring.fresh:{window}` requires a verification within a time window.
 
-Put them after `auth`, as route middleware or with Laravel's `#[Middleware]` attribute. They read Keyring's guard, so nobody signed in there gets Laravel's usual `AuthenticationException`:
+Put them after `auth`, as route middleware or with Laravel's `#[Middleware]` attribute. They check Keyring's guard, so a request with nobody signed in there gets Laravel's usual `AuthenticationException`:
 
 ```php
 use Illuminate\Routing\Attributes\Controllers\Middleware;
@@ -51,7 +52,7 @@ Route::delete('/account', [AccountController::class, 'destroy'])
 
 The middleware counts what the session has already proved, so it only asks for what's missing. An emailed code counts for nothing here.
 
-Levels lapse. At AAL2, a session lapses after an hour without a request, or 24 hours overall, as NIST SP 800-63B-4 asks. The next `keyring:aal2` route then asks again. See [Timeouts](devices-and-sessions.md#timeouts), and [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level) to end the session instead. The idle limit is kept by the [session middleware](devices-and-sessions.md#the-session-registry), which is in the `web` group. Routes outside it, such as Sanctum's `api` group, need `keyring.session`. A [risk response](risk.md#checkpoints) can clear a level, and removing an authenticator stops it counting everywhere.
+A level lapses. At AAL2, it lapses after an hour without a request, or 24 hours overall, as NIST SP 800-63B-4 asks. The next `keyring:aal2` route then asks again. See [Timeouts](devices-and-sessions.md#timeouts), and [Ending a Session With Its Level](devices-and-sessions.md#ending-a-session-with-its-level) to end the session instead. The idle limit is kept by the [session middleware](devices-and-sessions.md#the-session-registry), which is in the `web` group. Routes outside it, such as Sanctum's `api` group, need `keyring.session`. A [risk response](risk.md#checkpoints) can clear a level, and removing an authenticator stops it counting everywhere.
 
 A browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user can't step up as them, and gets a `403` instead of a confirm.
 
@@ -70,26 +71,14 @@ app(SessionAssurance::class)->level()->atLeast(Assurance::AAL2);
 
 `keyring.fresh:15m` lets the request through when the user verified, within the window, the strongest combination their account can give, and at least what signing in would ask. The window takes any [duration](configuration.md#durations) and defaults to `15m`.
 
-NIST SP 800-63B-4 (Sec. 4.1.2.1) binds a new authenticator at the highest level the account can reach, so Keyring always asks for the highest level. What's asked follows the account, not the sign-in policy:
+NIST SP 800-63B-4 (Sec. 4.1.2.1) binds a new authenticator at the highest level the account can authenticate at, or at the level the new one will be used at if that's lower. Keyring always asks for the highest level, so what's asked here follows the account, not the sign-in policy:
 
-- A user with only a password confirms with it, so every account can add its first sign-in method.
-- A user with two factors proves both again, even if the policy would sign them in with one. A stolen session that's no longer fresh, plus one phished factor, can't change anything.
-- A user with a key that can't leave its device uses that key, with its own user verification or their password. A password and an app's code aren't enough. Only an [established](authenticators.md#established-authenticators) key counts, so a key added from a stolen session can't remove the owner's.
-- A recovery code stands in for a lost key, with the password. A policy that takes no codes at sign in (`noDowngrade(except: [])`, or `phishingResistant()`) takes none here, and a code is never the whole of a confirmation.
-- A user with any possession factor (an authenticator app, passkey or security key) must use one. An [email code](factors.md#email-codes) isn't a possession factor, so a user whose only other method is an emailed code proves the password and that code. That's how they add a real second factor.
-- A policy the user can't fully meet yet, such as one asking for a passkey they haven't added, counts as far as they can go.
-- A stricter policy is honoured. A [policy closure](policies.md#deciding-per-user-and-attempt) is asked about the request's browser, and a trusted device gets no discount. Risk isn't assessed again.
-- The window starts at verification and doesn't slide, so using the app doesn't keep it fresh.
-- A sign in counts as a verification. For an identity provider with `reauthenticate` [freshness](sso.md#freshness), the time is when the user last signed in there, from `auth_time`. One without `auth_time`, or one with `never` freshness, is never fresh. See [Single Sign-On](sso.md#step-up).
+- Users with only a password confirm with their password, so an account can always add its first sign-in method.
+- Users with two factors prove both again, even where the policy would sign them in with one. A stolen session that's no longer fresh, plus one phished factor, can't add, remove or change anything.
+- Users with a key that can't leave its device use that key, with its own user verification or their password alongside it. A password and an authenticator app's code isn't enough for them, whatever the policy says. Only an [established](authenticators.md#established-authenticators) key counts here, so a key added from a stolen session isn't the one thing the owner has to prove to remove it.
+- Users who have any possession factor (an authenticator app, a passkey or a security key) always use one. An [email code](factors.md#email-codes) isn't a possession factor, so it can't stand in. A user whose only other method is an emailed code proves the password and that code. That's what lets them add a real second factor.
 
-Signing in counts, so a copy of a just-signed-in session can act for 15 minutes without proving anything. On an account with an established second factor, Keyring limits what that copy can add:
-
-- Adding a second factor to an account with none established takes [the current password](authenticators.md#the-password-for-a-first-second-factor), which a copy of the cookie doesn't have.
-- A new sign-in method isn't [established](authenticators.md#established-authenticators) for 7 days, so it doesn't make `noDowngrade()` ask for a passkey, and the owner's password and app still work.
-- While the account has an unestablished sign-in method, it can't remove, rename or replace an established one, or replace established recovery codes. The owner can still remove the new method.
-- One such change freezes the rest for 7 days, so a fresh session can make at most one, and never take the last second factor.
-
-See [Frozen Sign-In Methods](authenticators.md#frozen-sign-in-methods). Keyring applies `keyring.fresh:15m` to its own sensitive routes through the `changes_middleware` option: managing authenticators, ending sessions, signing out devices, changing the password and starting an email change.
+Keyring uses `keyring.fresh:15m` on its own sensitive routes, through the `changes_middleware` option, on top of `auth:{guard}`. Those routes cover managing authenticators, ending sessions, signing out devices, changing the password and starting an email change. The other rules, and the limits on a copy of a just-signed-in session, are in [How It Works](#how-it-works).
 
 ## Asking From a Controller
 
@@ -132,7 +121,7 @@ For requests that must get an answer without showing the user anything, such as 
 public function meets(Request $request, ?Assurance $level = null, ?DateTimeInterface $since = null): bool
 ```
 
-It takes the same arguments as `unlessMet` and returns `true` when `unlessMet` would return `null`. Otherwise it returns `false`, and it never starts a confirm. It throws `AuthenticationException` for a guest, too, so check for a guest first. A silent request stores no moment, so its `max_age` counts back from now.
+It takes the same arguments as `unlessMet`, and throws the same `InvalidArgumentException` for ones it can't answer. It returns `true` when `unlessMet` would return `null`. Otherwise it returns `false`, and it never starts a confirm. It throws `AuthenticationException` for a guest, too, so check for a guest first. A silent request stores no moment, so its `max_age` counts back from now.
 
 ### An Example
 
@@ -248,7 +237,9 @@ Each item is a `Keyring\Login\Verification`, listed under [Verification Properti
 
 Report `auth_time` as the oldest `provedAtIfKnown()` among the verifications behind `amr`, and leave it out if any is `null`. The claim says every method in `amr` was proved at or after `auth_time`. A session that proved a password and an app 20 hours ago, and the password again a minute ago, has `auth_time` 20 hours ago.
 
-With `$since`, build the claims only from what was proved since that moment. Don't recompute the level with `Assurance::of()` from what counts toward a lower level. If AAL2 lapsed and the session is at AAL1, the app proved before the lapse still counts toward AAL1, so `Assurance::of()` would wrongly say AAL2. For the same reason, report `mfa` only at AAL2 or higher, and at AAL1 report just the factor that holds it:
+With `$since`, build the claims only from what was proved since that moment. Don't recompute the level with `Assurance::of()` from what counts toward a lower level. If AAL2 lapsed and the session is at AAL1, the app proved before the lapse still counts toward AAL1, so `Assurance::of()` would wrongly say AAL2.
+
+For the same reason, report `mfa` only at AAL2 or higher, and at AAL1 report just the factor that holds it:
 
 ```php
 use Keyring\Enums\Assurance;
@@ -284,7 +275,9 @@ $claims = [
 ];
 ```
 
-Build the claims in the authorization request, while the browser's session is there, and keep them with the code. The token endpoint has no session. Keyring's factor keys aren't the registered `amr` values (RFC 8176), so map them yourself. Tell clients to read `acr` for the level, not to derive it from `amr`. An identity provider's own `amr` and `acr` appear as `providerAmr` and `providerAcr`, which Keyring never counts toward the level or `mfa`.
+Build the claims in the authorization request, while the browser's session is there, and keep them with the code. The token endpoint has no session.
+
+Keyring's factor keys aren't the registered `amr` values (RFC 8176), so map them yourself. Tell clients to read `acr` for the level, not to derive it from `amr`. An identity provider's own `amr` and `acr` appear as `providerAmr` and `providerAcr`, which Keyring never counts toward the level or `mfa`.
 
 ## The Confirm Flow
 
@@ -330,7 +323,7 @@ Send the user to `redirect` and let them try again. Keyring remembers the page t
 
 Confirming through Keyring also satisfies Laravel's `password.confirm` middleware, but not the other way round. Laravel's own password confirmation doesn't count for Keyring's middleware.
 
-Keyring sets `auth.password_confirmed_at` to the latest moment the user really proved one of the factors the confirm added (`Verification::provedAt()`). A sign in at an identity provider that let them straight through counts from when they signed in there. What the confirm built on confirms nothing. A confirm that only added a round trip to a [`never`](sso.md#freshness) provider leaves the value alone, and the value never moves back.
+Keyring sets `auth.password_confirmed_at` to the latest moment the user really proved one of the factors the confirm added (`Verification::provedAt()`). A sign-in at an identity provider that let them straight through counts from when they signed in there. What the confirm built on confirms nothing. A confirm that only added a round trip to a [`never`](sso.md#freshness) provider leaves the value alone, and the value never moves back.
 
 ## Events
 
@@ -349,8 +342,27 @@ Each `Keyring\Login\Verification` has these public properties:
 | `at` | `int` | When it was verified, as a Unix timestamp. Levels and timeouts go by this. |
 | `deviceBound` | `bool` | Whether the key can't leave its device. |
 | `attested` | `bool` | Whether the key was added with a verified attestation. |
-| `authenticatedAt` | `?int` | When the user really proved it, if earlier than `at`. Set only by an [identity provider](sso.md) sign in, from `auth_time`. `Verification::UNKNOWN` (`0`) means the provider didn't say, so treat it as unknown, never as recent. `null` when it's the same as `at`. |
+| `authenticatedAt` | `?int` | When the user really proved it, if earlier than `at`. Set only by an [identity provider](sso.md) sign-in, from `auth_time`. `Verification::UNKNOWN` (`0`) means the provider didn't say, so treat it as unknown, never as recent. `null` when it's the same as `at`. |
 | `providerAmr` | `list<string>` | For an [identity provider](sso.md#second-factors-and-policies), the `amr` values its ID token sent, at most 10. Keyring counts none of them. |
 | `providerAcr` | `?string` | For an identity provider, the `acr` its ID token sent. Counted toward nothing. |
 
-`provedAt()` returns when the user last proved it: `authenticatedAt`, or `at` when that's `null` or earlier, and freshness goes by it. `provedAtIfKnown()` returns the same, or `null` when unknown. Use it whenever you report a time, so an unknown one can't show as a sign in on 1 January 1970.
+`provedAt()` returns when the user last proved it: `authenticatedAt`, or `at` when that's `null` or earlier, and freshness goes by it. `provedAtIfKnown()` returns the same, or `null` when unknown. Use it whenever you report a time, so an unknown one can't show as a sign-in on 1 January 1970.
+
+## How It Works
+
+Fresh verification has more rules than the list above:
+
+- A recovery code stands in for a lost key, along with the password. A policy that takes no codes at sign-in (`noDowngrade(except: [])`, or `phishingResistant()`) takes none here either. A code is never the whole of a confirmation, and a user whose only other sign-in method is a set of recovery codes confirms with the password.
+- A policy the user can't fully meet yet, such as one that asks for a passkey they haven't added, counts as far as they can go, so they can still add it.
+- A policy that asks for more is honoured. A [policy closure](policies.md#deciding-per-user-and-attempt) is asked about the browser the request comes from, and about an attempt nothing is known of, and the stricter answer stands. A trusted device gets no discount, and risk isn't assessed again.
+- The window starts at the moment of verification and doesn't slide with activity, so using the app doesn't keep it fresh.
+- A sign in counts as a verification. A sign-in with an identity provider whose [`freshness`](sso.md#freshness) is `reauthenticate` counts from when the user last signed in at the provider, as its ID token says (`auth_time`). One without `auth_time` is never fresh, and one with a `never` provider is never fresh. So does [adding a sign-in method](authenticators.md#confirming), for the method that was added. See [Single Sign-On](sso.md#step-up).
+
+Signing in counts, so a copy of a just-signed-in session can act for 15 minutes without proving anything. Keyring limits what that copy can add to an account:
+
+- Adding a second factor to an account with none established takes [the current password](authenticators.md#the-password-for-a-first-second-factor), which a copy of the cookie doesn't have. An account without a password isn't covered.
+- A new sign-in method isn't [established](authenticators.md#established-authenticators) for 7 days. Until then, it doesn't make `noDowngrade()` ask for a passkey, so the owner's password and authenticator app still sign them in.
+- While the account has a sign-in method that isn't established, it can't remove, rename or replace an established one, or replace established recovery codes. The owner can still remove the new one.
+- One such removal or replacement freezes the rest for 7 days too. So a fresh session can do at most one of them, and only when the account had nothing new. It can't take the last second factor, which needs the password.
+
+See [Frozen Sign-In Methods](authenticators.md#frozen-sign-in-methods).
