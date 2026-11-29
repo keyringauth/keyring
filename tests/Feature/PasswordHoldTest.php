@@ -786,7 +786,7 @@ it('only names the holds migration for a column it adds', function (string $stat
 
 describe('before the migration that keeps the held password', function () {
     beforeEach(function () {
-        (require __DIR__.'/../../database/migrations/2026_11_29_000001_add_password_to_keyring_password_holds_table.php')->down();
+        changeSchema(fn () => (require __DIR__.'/../../database/migrations/2026_11_29_000001_add_password_to_keyring_password_holds_table.php')->down());
     });
 
     it('says which migration to run, rather than failing with a database error', function () {
@@ -810,7 +810,7 @@ describe('before the migration that keeps the held password', function () {
     });
 
     it('fails as the database does for anything else', function () {
-        Schema::drop('keyring_password_holds');
+        changeSchema(fn () => Schema::drop('keyring_password_holds'));
 
         expect(fn () => Keyring::requiresPasswordChange($this->user))->toThrow(QueryException::class);
     });

@@ -631,7 +631,7 @@ it('ends a sign in the password changed under, even if its devices can\'t be dis
     // completes, and stopping trusting the account's devices then fails.
     Event::listen(FactorVerified::class, fn () => Keyring::withoutProtection(fn () => User::query()->whereKey($user->id)->sole()->update(['password' => 'a brand new passphrase'])));
     DB::connection()->beforeExecuting(function (string $query) {
-        if (str_starts_with($query, 'update "keyring_devices" set "trusted_until"')) {
+        if (str_starts_with($query, 'update') && str_contains($query, 'keyring_devices') && str_contains($query, 'trusted_until')) {
             throw new RuntimeException('The database went away.');
         }
     });

@@ -52,7 +52,10 @@ class PasswordHold extends Model
 
     /**
      * Run a query on the table, saying which migration to run when it
-     * fails for want of the columns holds keep their password in.
+     * fails for want of the columns holds keep their password in. Inside a
+     * caller's transaction it runs in a savepoint of its own: on PostgreSQL
+     * a failed statement aborts the whole transaction, and whatever the
+     * caller does next, once it has handled the failure, would be refused.
      *
      * @template TResult
      *
@@ -63,8 +66,10 @@ class PasswordHold extends Model
      */
     public static function migrated(Closure $query): mixed
     {
+        $connection = static::query()->getConnection();
+
         try {
-            return $query();
+            return $connection->transactionLevel() > 0 ? $connection->transaction($query) : $query();
         } catch (QueryException $e) {
             throw MissingMigration::lostColumns($e, ['password', 'lifted_at']) ? MissingMigration::passwordHolds($e) : $e;
         }

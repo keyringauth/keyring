@@ -399,7 +399,7 @@ it('signs out everywhere when noting the reset fails', function (string $fault, 
     Exceptions::fake();
 
     [$response, $elsewhere, $link] = resetWhileSignedInElsewhere($user, fn () => match ($fault) {
-        'missing' => Schema::drop('keyring_sign_in_changes'),
+        'missing' => changeSchema(fn () => Schema::drop('keyring_sign_in_changes')),
         'failing' => DB::connection()->beforeExecuting(function (string $query) {
             if (str_starts_with($query, 'update') && str_contains($query, 'keyring_sign_in_changes')) {
                 throw new RuntimeException('The connection was lost.');
