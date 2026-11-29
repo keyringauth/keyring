@@ -34,7 +34,7 @@ The guides in `docs/` are for someone building an app with Keyring. Write them t
 - **Code first.** Open a section with a sentence or two on what you can do, show the code, then add a sentence or two on options. Don't explain a sample line by line.
 - **Short and plain.** Talk to the reader as "you", and call their app "your app". One idea per paragraph, said once. Use everyday words and say what actually happens. Leave out detail a developer can't act on. If a qualifier matters, keep it rather than overstate.
 - **Callouts** are `> [!NOTE]` and `> [!WARNING]`, and only for the few things that will bite someone. Keep the lead-in and any code outside the callout.
-- **Words.** "Sign in" and "sign out" as verbs, "sign-in" before a noun ("a sign-in method"). "Second factor" for the factor, "two-factor" before a noun. Headings in Title Case.
+- **Words.** "Sign in" and "sign out" as verbs, "sign-in" as a noun or before one ("a sign-in", "a sign-in method"). "Second factor" for the factor, "two-factor" before a noun. Headings in Title Case.
 - **Code blocks** are tagged `php`, `bash`, `blade`, `ts`, `tsx`, `vue` or `json`, and run as written against the current API and default config. Some pages' examples run in tests (`DocsExamplesTest`, `SsoProviderDocsTest` and others), so update the test with the sample.
 - **Links.** Other pages, the changelog and the upgrade guide link to headings by their anchor. Renaming a heading means fixing every link to it: `grep -rn "page.md#anchor" --include=*.md .`.
 
