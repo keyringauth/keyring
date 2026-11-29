@@ -1910,6 +1910,8 @@ describe('a lock that is held', function () {
 // name nobody has.
 describe('a name its owner signs in under', function () {
     beforeEach(function () {
+        // Frozen, so the seconds left in each answer are the same.
+        $this->freezeSecond();
         config(['keyring.limits.per_ip' => 1000]);
 
         account('taylor@example.com');
