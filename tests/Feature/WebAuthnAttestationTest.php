@@ -346,6 +346,42 @@ it('refuses a statement signed over sha-1, and more certificates than a chain ha
         ->verifies($statement(Algorithms::COSE_ALGORITHM_ES256, []), $aaguid)->toBeFalse();
 });
 
+// Text with more than one block in it can be read as one certificate by the
+// chain check and as another by OpenSSL, which checks the signature.
+it('only takes a certificate a key sent as one pem block and nothing else', function (Closure $change) {
+    $aaguid = Uuid::fromString(YUBIKEY);
+    $genuine = CertificateToolbox::convertAllDERToPEM($this->maker->certify($aaguid->toBinary())['certificates']);
+    $forged = CertificateToolbox::convertAllDERToPEM(new VirtualManufacturer()->certify($aaguid->toBinary())['certificates']);
+    $statement = fn (array $certificates) => AttestationStatement::createBasic('packed', ['alg' => Algorithms::COSE_ALGORITHM_ES256, 'sig' => ''], CertificateTrustPath::create($certificates));
+
+    expect(app(Attestation::class))
+        ->verifies($statement($genuine), $aaguid)->toBeTrue()
+        ->verifies($statement([$change($genuine[0], $forged[0])]), $aaguid)->toBeFalse();
+})->with([
+    'another block after it' => [fn (string $genuine, string $forged) => $forged.$genuine],
+    'another block before it' => [fn (string $genuine, string $forged) => $genuine.$forged],
+    'the same block twice' => [fn (string $genuine) => $genuine.$genuine],
+    'text after it' => [fn (string $genuine) => $genuine."trailing text\n"],
+    'text before it' => [fn (string $genuine) => "leading text\n".$genuine],
+    'a blank after the dashes' => [fn (string $genuine) => preg_replace('/^(-----BEGIN CERTIFICATE-----)/', '$1 ', $genuine)],
+]);
+
+it('refuses a key that sends its certificate as pem text with another block in it, and adds nothing', function () {
+    $genuine = $this->maker->key(YUBIKEY)->register(attestationOptions());
+    $x5c = Decoder::create()->decode(StringStream::create(Base64UrlSafe::decodeNoPadding($genuine['response']['attestationObject'])))->normalize()['attStmt']['x5c'];
+    $block = fn (string $der, string $afterDashes = '') => "-----BEGIN CERTIFICATE-----{$afterDashes}\n".chunk_split(base64_encode($der), 64, "\n")."-----END CERTIFICATE-----{$afterDashes}\n";
+
+    refused(attest(new VirtualManufacturer()->key(YUBIKEY), answer: fn (array $credential) => tamper($credential, fn (array $attestation) => [
+        ...$attestation, 'attStmt' => [...$attestation['attStmt'], 'x5c' => [$block($attestation['attStmt']['x5c'][0], ' ').$block($x5c[0]), ...array_slice($x5c, 1)]],
+    ])));
+
+    refused(attest(new VirtualManufacturer()->key(YUBIKEY), answer: fn (array $credential) => tamper($credential, fn (array $attestation) => [
+        ...$attestation, 'attStmt' => [...$attestation['attStmt'], 'x5c' => [$block($x5c[0])."trailing text\n", ...array_slice($x5c, 1)]],
+    ])));
+
+    attest($this->maker->key(YUBIKEY))->assertOk();
+});
+
 it('refuses a genuine certificate that another key signed under', function () {
     $genuine = $this->maker->key(YUBIKEY)->register(attestationOptions());
     $x5c = Decoder::create()->decode(StringStream::create(Base64UrlSafe::decodeNoPadding($genuine['response']['attestationObject'])))->normalize()['attStmt']['x5c'];
