@@ -1,18 +1,24 @@
 use std::marker::PhantomData;
 
-use laravel::auth::Authenticatable;
+use laravel::auth::{Authenticatable, UserProvider};
 use laravel::config::{Config, Env};
 use laravel::container::Registrar;
 use laravel::foundation::ServiceProvider;
+use laravel::session::StartSession;
 
 use crate::config::KeyringConfig;
+use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns};
+use crate::user::IntegerId;
 
-/// Keyring's entry point: its config defaults, its migrations and its
-/// routes, for users of type `U`.
+/// Keyring's entry point: its config defaults, its migrations, its routes
+/// and its middleware, for the users that `P` finds.
 ///
-/// `U` is the user type of the application's session guard, which the
-/// application registers itself: a package can't add a guard from a
-/// provider, since the `Registrar` has no handle on the auth config.
+/// `P` is the user provider of the application's session guard, which the
+/// application registers itself, with the provider as a service: a package
+/// can't add a guard from a provider, since the `Registrar` has no handle on
+/// the auth config. Keyring resolves `P` to find the user a typed username
+/// names before checking the password, so the account's rate limits are its
+/// user's.
 ///
 /// ```no_run
 /// # #[derive(Clone)] struct User;
@@ -22,27 +28,51 @@ use crate::config::KeyringConfig;
 /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
 /// #     fn remember_token(&self) -> Option<&str> { None }
 /// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
 /// use laravel_keyring::KeyringServiceProvider;
 ///
-/// laravel::Application::configure().with_providers(|providers| {
-///     providers.add(KeyringServiceProvider::<User>::new());
-/// });
+/// laravel::Application::configure()
+///     .with_providers(|providers| {
+///         providers.add(KeyringServiceProvider::<Users>::new());
+///     })
+///     .with_services(|app| {
+///         app.singleton(|_| async { Ok(Users) });
+///     })
+///     .with_auth(|auth, _| {
+///         auth.session::<Users>();
+///     });
 /// ```
-pub struct KeyringServiceProvider<U>(PhantomData<fn() -> U>);
+///
+/// In the `web` group it puts [`BlockSession`] and [`EndUnsavedSignIns`]
+/// just ahead of `StartSession`, and [`AuthenticateSession`] at the end. An
+/// application that replaces `StartSession` with middleware of its own type
+/// gets neither of the first two.
+pub struct KeyringServiceProvider<P>(PhantomData<fn() -> P>);
 
-impl<U> KeyringServiceProvider<U> {
+impl<P> KeyringServiceProvider<P> {
     pub fn new() -> Self {
         Self(PhantomData)
     }
 }
 
-impl<U> Default for KeyringServiceProvider<U> {
+impl<P> Default for KeyringServiceProvider<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<U: Authenticatable> ServiceProvider for KeyringServiceProvider<U> {
+impl<P> ServiceProvider for KeyringServiceProvider<P>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     fn config(&self, config: &mut Config, env: &Env) {
         config.set(KeyringConfig::from_env(env));
     }
@@ -50,6 +80,13 @@ impl<U: Authenticatable> ServiceProvider for KeyringServiceProvider<U> {
     fn register(&self, app: &mut Registrar) {
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
-        app.routing().web(crate::http::routes::<U>);
+        app.routing().web(crate::http::routes::<P>);
+        app.middleware().web(|web| {
+            // Replacing StartSession with the three keeps its place, so the
+            // lock is taken after the cookies are decrypted and before the
+            // session is read.
+            web.replace((BlockSession, EndUnsavedSignIns, StartSession));
+            web.append(AuthenticateSession::<P::User>::new());
+        });
     }
 }

@@ -5,8 +5,8 @@
 //! repository. The two share no code; the HTTP contract suite in
 //! `contract/` holds them to the same behaviour.
 //!
-//! An application adds [`KeyringServiceProvider`] for its user type, and
-//! registers that type's session guard itself:
+//! An application adds [`KeyringServiceProvider`] for its user provider,
+//! and registers that provider's session guard itself:
 //!
 //! ```no_run
 //! # #[derive(Clone)] struct User;
@@ -28,19 +28,26 @@
 //!
 //! laravel::Application::configure()
 //!     .with_providers(|providers| {
-//!         providers.add(KeyringServiceProvider::<User>::new());
+//!         providers.add(KeyringServiceProvider::<Users>::new());
+//!     })
+//!     .with_services(|app| {
+//!         app.singleton(|_| async { Ok(Users) });
 //!     })
 //!     .with_auth(|auth, _| {
 //!         auth.session::<Users>();
 //!     });
 //! ```
+//!
+//! See the crate's README for what's ported so far.
 
 pub mod config;
 pub mod http;
-pub mod login;
+mod login;
 mod provider;
-pub mod sessions;
-pub mod timebox;
+mod sessions;
+mod timebox;
+mod user;
 
 pub use self::config::KeyringConfig;
 pub use self::provider::KeyringServiceProvider;
+pub use self::user::IntegerId;

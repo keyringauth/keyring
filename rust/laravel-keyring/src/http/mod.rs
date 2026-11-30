@@ -1,39 +1,50 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
-//! `contract/` describes.
+//! `contract/` describes, and the middleware they run under.
 
 mod headers;
+mod lock;
+mod session;
 
-use laravel::auth::{Auth, Authenticatable, Authenticated};
-use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode, header};
+use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
+use laravel::container::Inject;
+use laravel::http::{IntoResponse, Json, Method, Redirect, Request, Response, StatusCode};
 use laravel::routing::Router;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
 pub use self::headers::SecurityHeaders;
+pub use self::lock::{BlockSession, EndUnsavedSignIns};
+pub use self::session::AuthenticateSession;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Outcome, Refusal};
-use crate::sessions::{self, Owner, Started};
+use crate::login::{self, Credentials, Outcome, Refusal, unix_now};
+use crate::sessions::{self, AAL1, EndReason, Owner};
 use crate::timebox::Timebox;
+use crate::user::IntegerId;
 
-/// Register Keyring's routes. They go in the `web` group, which gives them
-/// the session, cookies and CSRF check.
-pub fn routes<U: Authenticatable>(route: &mut Router) {
+/// The routes that take the session lock, as the PHP package's routes call
+/// `->block()` on them: they read and then write Keyring's session state, so
+/// two requests with one session ID run one after the other. The challenge,
+/// passkey and confirm routes join this list as they're ported.
+pub(crate) const BLOCKING: &[(Method, &str)] = &[(Method::POST, "/login")];
+
+/// Register Keyring's routes for the users `P` finds. They go in the `web`
+/// group, which gives them the session, cookies and CSRF check.
+pub(crate) fn routes<P>(route: &mut Router)
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     route.middleware(SecurityHeaders).group(|route| {
-        route.get("/login", create::<U>);
-        route.post("/login", store::<U>);
-        route.post("/logout", destroy::<U>);
-        route.get("/user/sessions", sessions_index::<U>);
+        route.get("/login", create::<P::User>);
+        route.post("/login", store::<P>);
+        route.post("/logout", destroy::<P::User>);
+        route.get("/user/sessions", sessions_index::<P::User>);
     });
 }
 
-fn config() -> KeyringConfig {
+pub(crate) fn config() -> KeyringConfig {
     laravel::config().section::<KeyringConfig>().clone()
-}
-
-/// The time as the table keeps it: whole seconds since the epoch.
-fn unix_now() -> i64 {
-    laravel::now().timestamp().as_second()
 }
 
 /// A page as a JSON request gets it: its name and the props a frontend
@@ -70,11 +81,16 @@ async fn create<U: Authenticatable>(auth: Auth<U>) -> laravel::Result<Response> 
 }
 
 /// `POST /login`: a password sign in.
-async fn store<U: Authenticatable>(
-    auth: Auth<U>,
+async fn store<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
     session: Session,
     request: Request,
-) -> laravel::Result<Response> {
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     let config = config();
 
     if auth.check().await? {
@@ -85,8 +101,17 @@ async fn store<U: Authenticatable>(
     let timebox = Timebox::start(config.timebox);
     let credentials = Credentials::new(&username, password);
 
-    match login::attempt(&auth, &config, &credentials, request.ip()).await? {
-        Outcome::Authenticated(user) => sign_in(&auth, &session, &request, &config, &user).await,
+    match login::attempt(&auth, &*users, &config, &credentials, request.ip()).await? {
+        Outcome::Authenticated(user) => {
+            login::complete(&auth, &session, &request, &config, &user, AAL1).await?;
+
+            Ok(Json(json!({
+                "status": "authenticated",
+                "redirect": laravel::url::to(&config.home),
+                "alerts": [],
+            }))
+            .into_response())
+        }
         // The challenge step comes in the next slice. Until then a user the
         // policy asks more of can't sign in with a password at all, rather
         // than signing in with less than the policy asks.
@@ -145,88 +170,68 @@ fn refused(config: &KeyringConfig, refusal: &Refusal) -> laravel::Error {
     laravel::Error::new(refusal.status(), errors)
 }
 
-/// Sign the user in: record the session in Keyring's registry, then
-/// `Auth::login`, which moves the browser to a new session ID.
-async fn sign_in<U: Authenticatable>(
-    auth: &Auth<U>,
-    session: &Session,
-    request: &Request,
-    config: &KeyringConfig,
-    user: &U,
-) -> laravel::Result<Response> {
-    let now = unix_now();
-    let owner = Owner::new(&serde_json::to_value(user.auth_id())?, &config.user_type);
-    let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
-
-    // The record comes first, so a sign in that can't be recorded fails
-    // before anyone is signed in.
-    let handle = sessions::start(Started {
-        owner: &owner,
-        guard: &config.guard,
-        ip: Some(request.ip().to_string()),
-        user_agent: request.header(header::USER_AGENT).map(str::to_owned),
-        now,
-        expires_at: now.saturating_add(absolute),
-    })
-    .await?;
-
-    auth.login(user).await?;
-    session.put(sessions::HANDLE_KEY, &handle);
-
-    Ok(Json(json!({
-        "status": "authenticated",
-        "redirect": laravel::url::to(&config.home),
-        "alerts": [],
-    }))
-    .into_response())
-}
-
-/// `POST /logout`: end the session's record, then `Auth::logout`, which
-/// moves the browser to a new session for the guest that's left.
+/// `POST /logout`: end the session's record and sign the browser out, which
+/// moves it to a new session for the guest that's left.
 async fn destroy<U: Authenticatable>(
     _user: Authenticated<U>,
     auth: Auth<U>,
     session: Session,
 ) -> laravel::Result<Response> {
-    if let Some(handle) = session.get::<String>(sessions::HANDLE_KEY) {
-        sessions::end(&handle, "logged_out", unix_now()).await?;
-    }
-
-    auth.logout().await?;
+    login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
 
     // As on any sign out: nothing the session cached stays in the browser.
     Ok(Response::new(StatusCode::NO_CONTENT)
         .with_header("clear-site-data", "\"cache\", \"storage\""))
 }
 
-/// `GET /user/sessions`: where the user is signed in.
-async fn sessions_index<U: Authenticatable>(
+/// `GET /user/sessions`: where the user is signed in, as the PHP package's
+/// `Sessions::list()` answers it.
+async fn sessions_index<U>(
     user: Authenticated<U>,
     session: Session,
-) -> laravel::Result<Json<Value>> {
+    request: Request,
+) -> laravel::Result<Json<Value>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
     let config = config();
-    let owner = Owner::new(&serde_json::to_value(user.auth_id())?, &config.user_type);
-    let current = session.get::<String>(sessions::HANDLE_KEY);
-    let records = sessions::active(&owner, unix_now()).await?;
+    let owner = Owner {
+        id: user.auth_id().to_i64()?.to_string(),
+        kind: config.session_user_type.clone(),
+    };
+    let current = session.get::<String>(sessions::KEY);
+    let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
+    let records = sessions::active(&owner, unix_now(), idle).await?;
+    let encrypter = request.encrypter()?;
 
-    let sessions: Vec<Value> = records
+    let sessions = records
         .into_iter()
         .map(|record| {
+            // Someone else signed in as the user: what the record holds is
+            // theirs, not the user's. Impersonation isn't ported, so no
+            // record has one yet.
+            let impersonated = record.impersonator_id.is_some();
+            let handle = sessions::handles(encrypter, record.origin())
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+
             json!({
-                "current": current.as_deref() == Some(record.id.as_str()),
-                "id": record.id,
-                "name": null,
-                "ip": record.ip,
-                "device": describe_device(record.user_agent.as_deref()),
+                "id": handle,
+                "name": if impersonated { None } else { sessions::describe_device(record.user_agent.as_deref()) },
+                "ip": if impersonated { None } else { record.ip.clone() },
+                "device": if impersonated { None } else { record.device_id.clone() },
                 "remembered": record.remembered,
                 "signedInAt": iso8601(record.authenticated_at),
                 "lastActiveAt": iso8601(record.last_activity_at),
                 "expiresAt": iso8601(record.expires_at),
-                "impersonated": false,
+                "current": current.as_deref() == Some(record.id.as_str()),
+                "impersonated": impersonated,
                 "impersonator": null,
             })
         })
-        .collect();
+        .collect::<Vec<_>>();
 
     Ok(Json(json!({ "sessions": sessions })))
 }
@@ -238,14 +243,26 @@ fn iso8601(seconds: i64) -> Option<String> {
         .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())
 }
 
-/// What the sessions list calls the browser. The PHP package names the
-/// browser and platform from the user agent; until that's ported, the user
-/// agent itself is the most a user can recognise.
-fn describe_device(user_agent: Option<&str>) -> String {
-    user_agent
-        .filter(|agent| !agent.is_empty())
-        .unwrap_or("Unknown device")
-        .to_owned()
+/// The answer to a request whose session has just been signed out, as the
+/// PHP package's `SignedOutResponse` gives it: a `401` naming the login page
+/// for JSON, otherwise back to log in with the `signed-out` status.
+fn signed_out(request: &Request) -> Response {
+    let login = laravel::url::to("/login");
+
+    let response = if request.expects_json() {
+        Response::new(Json(json!({
+            "status": "signed-out",
+            "message": "You've been signed out. Please sign in again.",
+            "page": "login",
+            "redirect": login,
+        })))
+        .with_status(StatusCode::UNAUTHORIZED)
+    } else {
+        Response::new(Redirect::to(login)).with("status", "signed-out")
+    };
+
+    // As on sign out: nothing the session cached stays in the browser.
+    response.with_header("clear-site-data", "\"cache\", \"storage\"")
 }
 
 #[cfg(test)]
@@ -258,13 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_without_a_user_agent_is_an_unknown_device() {
-        assert_eq!(describe_device(None), "Unknown device");
-        assert_eq!(describe_device(Some("")), "Unknown device");
-        assert_eq!(describe_device(Some("Firefox")), "Firefox");
-    }
-
-    #[test]
     fn refusals_put_their_message_on_the_username_field() {
         let error = refused(&KeyringConfig::default(), &Refusal::Credentials);
         let errors = error.downcast_ref::<InvalidInput>().unwrap();
@@ -273,5 +283,10 @@ mod tests {
             errors.errors()["email"],
             ["These credentials do not match our records."]
         );
+    }
+
+    #[test]
+    fn only_the_routes_that_read_and_then_write_the_session_take_its_lock() {
+        assert_eq!(BLOCKING, [(Method::POST, "/login")]);
     }
 }

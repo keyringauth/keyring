@@ -12,4 +12,5 @@ laravel-rust = { workspace = true, features = ["database-sqlite"] }
 laravel-keyring = { path = "../laravel-keyring" }
 serde.workspace = true
 serde_json.workspace = true
+getrandom.workspace = true
 tokio = { workspace = true, features = ["sync"] }

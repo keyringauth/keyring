@@ -1,101 +1,184 @@
 //! Keyring's registry of signed-in sessions, the `keyring_sessions` table,
 //! so a user can list where they're signed in on any session driver.
 //!
-//! Each record has a handle of its own, never the session ID: the ID is the
-//! cookie's secret, and the handle is what the sessions list shows and what a
-//! revocation names.
+//! Each record has an ID of its own, never the session ID: 40 random
+//! characters kept inside the session, which never leave the server. What a
+//! page shows and a revocation names is the record's handle, a keyed hash of
+//! the ID it started on, as the PHP package makes it.
 
+use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
+use laravel::crypt::Encrypter;
 use laravel::db;
-use serde_json::Value;
+use sha2::Sha256;
 
-/// The session key that holds the handle of the browser's record.
-pub const HANDLE_KEY: &str = "keyring_session";
+/// The session key that holds the ID of the browser's record. The PHP
+/// package's `Sessions::KEY`.
+pub(crate) const KEY: &str = "keyring.session";
+
+/// The assurance level of a session that proved one factor, as the PHP
+/// package's `Assurance::AAL1` stores it.
+pub(crate) const AAL1: u8 = 1;
 
 /// Who a record belongs to, as the table keeps it: the user's ID as text and
-/// the user type, the PHP package's morph class.
+/// the `session_user_type` setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Owner {
+pub(crate) struct Owner {
     pub id: String,
     pub kind: String,
 }
 
-impl Owner {
-    /// The owner from the user's ID as it serializes, a number or a string.
-    pub fn new(id: &Value, kind: &str) -> Self {
-        let id = match id {
-            Value::String(id) => id.clone(),
-            other => other.to_string(),
-        };
-
-        Self {
-            id,
-            kind: kind.to_owned(),
-        }
-    }
-}
-
 /// A new record's details, from the sign-in request.
 #[derive(Debug, Clone)]
-pub struct Started<'a> {
+pub(crate) struct Started<'a> {
     pub owner: &'a Owner,
     pub guard: &'a str,
+    pub assurance: u8,
     pub ip: Option<String>,
     pub user_agent: Option<String>,
     pub now: i64,
     pub expires_at: i64,
 }
 
-/// A record in the list of where a user is signed in.
+/// A record, as the session middleware and the sessions list read it.
 #[derive(Debug, Clone, db::FromRow)]
-pub struct Record {
+pub(crate) struct Record {
     pub id: String,
+    pub user_id: String,
+    pub user_type: String,
+    pub device_id: Option<String>,
     pub ip: Option<String>,
     pub user_agent: Option<String>,
     pub authenticated_at: i64,
     pub last_activity_at: i64,
     pub expires_at: i64,
+    pub revoked_at: Option<i64>,
+    pub replaced_by: Option<String>,
     pub remembered: bool,
+    pub origin: Option<String>,
+    pub impersonator_id: Option<String>,
 }
 
-/// A new handle: 32 random bytes as 64 lowercase hex characters, as the
-/// PHP package makes them.
-pub fn new_handle() -> laravel::Result<String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|error| laravel::Error::msg(error.to_string()))?;
+impl Record {
+    /// The ID of the record this session started on, which every record it
+    /// moves to keeps. The first record names none: its own ID is the origin.
+    pub fn origin(&self) -> &str {
+        self.origin.as_deref().unwrap_or(&self.id)
+    }
 
-    Ok(hex::encode(bytes))
+    pub fn belongs_to(&self, owner: &Owner) -> bool {
+        self.user_id == owner.id && self.user_type == owner.kind
+    }
+
+    /// Whether the record has gone unused for longer than `idle` by `now`.
+    pub fn idled_out(&self, now: i64, idle: i64) -> bool {
+        now - self.last_activity_at > idle
+    }
 }
 
-/// Record a session that just signed in, and return its handle.
-pub async fn start(started: Started<'_>) -> laravel::Result<String> {
-    let handle = new_handle()?;
+/// A new record ID: 40 random letters and digits, as the PHP package's
+/// `Str::random(40)` makes them.
+pub(crate) fn new_id() -> String {
+    laravel::str::random(40)
+}
+
+/// What a session goes by outside the server: HMAC-SHA256 of the ID of the
+/// record it started on, with a key derived from the application key for
+/// this purpose alone, as the PHP package's `KeyedHash` makes it. One per
+/// key, the current key's first, so a handle given out before the key was
+/// rotated still names its session.
+pub(crate) fn handles(encrypter: &Encrypter, origin: &str) -> Vec<String> {
+    encrypter
+        .keys()
+        .map(|key| keyed_hash(key, "session-handles", origin))
+        .collect()
+}
+
+/// HMAC-SHA256 of `value` in hex, with a key derived from `key` with HKDF
+/// and the purpose's name, as `KeyedHash::make()` does.
+fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
+    let mut derived = [0_u8; 32];
+    Hkdf::<Sha256>::new(None, key)
+        .expand(format!("keyring:{purpose}").as_bytes(), &mut derived)
+        .expect("32 bytes is a valid HKDF-SHA256 output length");
+
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&derived).expect("HMAC accepts keys of any length");
+    mac.update(value.as_bytes());
+
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Record a session that just signed in, and return the record's ID.
+pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
+    let id = new_id();
     let Started {
         owner,
         guard,
+        assurance,
         ip,
         user_agent,
         now,
         expires_at,
     } = started;
-    let (id, user_id, user_type) = (&handle, &owner.id, &owner.kind);
+    let (user_id, user_type) = (&owner.id, &owner.kind);
 
     db::query!(
         "INSERT INTO keyring_sessions
-            (id, user_id, user_type, guard, ip, user_agent, authenticated_at, last_activity_at, expires_at, origin)
-        VALUES ({id}, {user_id}, {user_type}, {guard}, {ip}, {user_agent}, {now}, {now}, {expires_at}, {id})"
+            (id, user_id, user_type, guard, assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at)
+        VALUES ({id}, {user_id}, {user_type}, {guard}, {assurance}, {ip}, {user_agent}, {now}, {now}, {expires_at})"
     )
     .insert()
     .await?;
 
-    Ok(handle)
+    Ok(id)
 }
 
-/// End a record, for the reason given, such as `logged_out`. A record that
-/// has already ended keeps the reason it ended for.
-pub async fn end(handle: &str, reason: &str, now: i64) -> laravel::Result<()> {
+/// The record with this ID, whatever its state.
+pub(crate) async fn find(id: &str) -> laravel::Result<Option<Record>> {
+    db::query!(
+        "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
+            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id
+        FROM keyring_sessions WHERE id = {id}"
+    )
+    .select_one_as::<Record>()
+    .await
+}
+
+/// Why a record ended, as the PHP package's `SessionEndReason` stores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndReason {
+    /// Ended without a more particular reason, as the session middleware ends
+    /// one it finds unusable, or a sign in whose session couldn't be saved.
+    Revoked,
+    LoggedOut,
+    SignedInAgain,
+    Idle,
+    Expired,
+    OtherUser,
+}
+
+impl EndReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Revoked => "revoked",
+            Self::LoggedOut => "logged_out",
+            Self::SignedInAgain => "signed_in_again",
+            Self::Idle => "idle",
+            Self::Expired => "expired",
+            Self::OtherUser => "other_user",
+        }
+    }
+}
+
+/// End a record, for the reason given. A record that has already ended keeps
+/// the reason it ended for.
+pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<()> {
+    let reason = reason.as_str();
+
     db::query!(
         "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-        WHERE id = {handle} AND revoked_at IS NULL"
+        WHERE id = {id} AND revoked_at IS NULL"
     )
     .update()
     .await?;
@@ -103,43 +186,152 @@ pub async fn end(handle: &str, reason: &str, now: i64) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The owner's records that haven't ended, most recently active first.
-pub async fn active(owner: &Owner, now: i64) -> laravel::Result<Vec<Record>> {
+/// Note that the session was used at `now`.
+pub(crate) async fn touch(id: &str, now: i64) -> laravel::Result<()> {
+    db::query!("UPDATE keyring_sessions SET last_activity_at = {now} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(())
+}
+
+/// The owner's records that can still be carried on, most recently active
+/// first. One that has idled out is over, though its record only says so
+/// once something comes across it.
+pub(crate) async fn active(owner: &Owner, now: i64, idle: i64) -> laravel::Result<Vec<Record>> {
     let (user_id, user_type) = (&owner.id, &owner.kind);
 
-    db::query!(
-        "SELECT id, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered
+    let records = db::query!(
+        "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
+            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id
         FROM keyring_sessions
         WHERE user_type = {user_type} AND user_id = {user_id}
             AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
         ORDER BY last_activity_at DESC"
     )
     .select_as::<Record>()
-    .await
+    .await?;
+
+    Ok(records
+        .into_iter()
+        .filter(|record| !record.idled_out(now, idle))
+        .collect())
+}
+
+/// A user agent as a name people recognise, like "Firefox on Windows", as
+/// the PHP package's `UserAgent::describe()` names it. `None` when neither
+/// the browser nor the platform is one it knows.
+pub(crate) fn describe_device(user_agent: Option<&str>) -> Option<String> {
+    let agent = user_agent.filter(|agent| !agent.is_empty())?;
+    let has = |needle: &str| agent.contains(needle);
+
+    // In the PHP package's order: the first that matches names it.
+    let browser = [
+        (
+            "Edge",
+            has("Edg/") || has("Edge/") || has("EdgA/") || has("EdgiOS/"),
+        ),
+        ("Opera", has("OPR/") || has("Opera")),
+        ("Samsung Internet", has("SamsungBrowser")),
+        ("Firefox", has("Firefox/") || has("FxiOS")),
+        ("Chrome", has("Chrome/") || has("CriOS")),
+        ("Safari", has("Safari/")),
+    ]
+    .into_iter()
+    .find_map(|(name, found)| found.then_some(name));
+
+    let platform = [
+        ("iPhone", has("iPhone")),
+        ("iPad", has("iPad")),
+        ("Android", has("Android")),
+        ("ChromeOS", has("CrOS")),
+        ("Windows", has("Windows")),
+        ("macOS", has("Macintosh") || has("Mac OS X")),
+        ("Linux", has("Linux")),
+    ]
+    .into_iter()
+    .find_map(|(name, found)| found.then_some(name));
+
+    match (browser, platform) {
+        (Some(browser), Some(platform)) => Some(format!("{browser} on {platform}")),
+        (browser, platform) => browser.or(platform).map(str::to_owned),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use laravel::crypt::Cipher;
 
     use super::*;
 
     #[test]
-    fn handles_are_64_lowercase_hex_characters() {
-        let handle = new_handle().unwrap();
+    fn ids_are_40_letters_and_digits() {
+        let id = new_id();
 
-        assert_eq!(handle.len(), 64);
-        assert!(
-            handle
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        );
-        assert_ne!(handle, new_handle().unwrap());
+        assert_eq!(id.len(), 40);
+        assert!(id.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        assert_ne!(id, new_id());
     }
 
     #[test]
-    fn owners_keep_ids_as_text_whatever_their_type() {
-        assert_eq!(Owner::new(&json!(42), "users").id, "42");
-        assert_eq!(Owner::new(&json!("01JD5"), "users").id, "01JD5");
+    fn handles_are_the_php_packages_keyed_hash_of_the_origin() {
+        let encrypter =
+            Encrypter::new("0123456789abcdef0123456789abcdef", Cipher::Aes256Cbc).unwrap();
+
+        // hash_hmac('sha256', 'abc', hash_hkdf('sha256', $key, 32, 'keyring:session-handles'))
+        assert_eq!(
+            handles(&encrypter, "abc"),
+            ["eea6ee4f09c1ebc55b8e5eac2dced39c41ebcac3448af9d302f1ab831b83428c"]
+        );
+    }
+
+    #[test]
+    fn devices_are_named_by_browser_and_platform() {
+        let firefox =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+        let edge = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0";
+
+        assert_eq!(
+            describe_device(Some(firefox)).as_deref(),
+            Some("Firefox on Windows")
+        );
+        assert_eq!(
+            describe_device(Some(edge)).as_deref(),
+            Some("Edge on macOS")
+        );
+        assert_eq!(
+            describe_device(Some("curl/8.0 (Linux)")).as_deref(),
+            Some("Linux")
+        );
+        assert_eq!(
+            describe_device(Some("KeyringContract/1.0 (Browser 7)")),
+            None
+        );
+        assert_eq!(describe_device(Some("")), None);
+        assert_eq!(describe_device(None), None);
+    }
+
+    #[test]
+    fn a_record_idles_out_once_unused_for_longer_than_the_limit() {
+        let record = Record {
+            id: new_id(),
+            user_id: "1".into(),
+            user_type: "sqlite:users".into(),
+            device_id: None,
+            ip: None,
+            user_agent: None,
+            authenticated_at: 0,
+            last_activity_at: 100,
+            expires_at: 10_000,
+            revoked_at: None,
+            replaced_by: None,
+            remembered: false,
+            origin: None,
+            impersonator_id: None,
+        };
+
+        assert!(!record.idled_out(160, 60));
+        assert!(record.idled_out(161, 60));
+        assert_eq!(record.origin(), record.id);
     }
 }

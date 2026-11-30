@@ -1,53 +1,902 @@
-//! Sign-in attempts a minute, for one account and for one IP address.
+//! The rate limits on signing in with a password, ported from the PHP
+//! package's `Throttle`, `EnsureNotThrottled` and `FailureCounts`.
+//!
+//! An attempt counts against five limits: its IP address, the username as
+//! typed (a minute's attempts, and its failures in a row), and the account
+//! the name found (a minute's attempts, and the failures in a row on its
+//! password). The address's and the name's limits say so when they refuse.
+//! The account's refuse quietly: the attempt is answered like a wrong
+//! password without the password being looked at, so locking an account
+//! under one name doesn't show which other names are the same account's.
+//!
+//! The per-minute limits and their locks live in the cache, counted the way
+//! Laravel's `RateLimiter` counts: a window that starts at the first attempt.
+//! laravel-rust's own limiter is a token bucket, which can't lock a key for
+//! a while or tell a lock from a count, so it isn't used. Failures in a row
+//! on an account's password live in the `keyring_failure_counts` table,
+//! where clearing the cache can't reach them.
+//!
+//! Not ported yet: browsers the account has signed in from don't get limits
+//! of their own (the PHP package's `known_device` cookie), so every attempt
+//! counts as a stranger's, as in the PHP package with the devices feature
+//! off. Nothing clears an account's limits but signing in, since password
+//! resets aren't ported either.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
-use laravel::rate_limit::{self, Limit};
+use laravel::{cache, db};
+use sha1::{Digest, Sha1};
 
 use crate::config::Limits;
 
-/// The rate limiter keys for a sign in: one for the account, by the username
-/// as typed once normalised, so a name nobody has is counted too, and one for
-/// the address it came from.
-pub fn keys(username: &str, ip: IpAddr) -> (String, String) {
-    (
-        format!("keyring:login:account:{username}"),
-        format!("keyring:login:ip:{ip}"),
-    )
+/// The factor these limits are for. Every key is under it, as in the PHP
+/// package, so the factors that come later count apart from it.
+const FACTOR: &str = "password";
+
+/// A lockout counter lasts a day after the first lockout.
+const LOCKOUTS_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The account an attempt is for: the user the typed name found, as the
+/// `keyring_failure_counts` table names them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Account {
+    pub kind: String,
+    pub id: i64,
 }
 
-/// Count this attempt against the limits. Returns how long until the next
-/// attempt is allowed when either limit is used up. The address is counted
-/// first, so an attempt it refuses doesn't count against the account.
-pub async fn attempt(
-    username: &str,
-    ip: IpAddr,
-    limits: &Limits,
-) -> laravel::Result<Option<Duration>> {
-    let (account, address) = keys(username, ip);
+/// How a throttled attempt ended.
+#[derive(Debug)]
+pub(crate) enum Throttled<T> {
+    /// The limits let it through and the proof was right.
+    Verified(T),
+    /// The proof was wrong, or a limit refused it without saying so. Either
+    /// way it's answered as wrong credentials.
+    Failed,
+    /// A limit refused it, and says so. Seconds until it lets one through,
+    /// or `None` when waiting won't: the failures in a row reached the cap.
+    LockedOut(Option<u64>),
+}
 
-    if let Some(per_ip) = limits.per_ip
-        && let Err(refused) = rate_limit::attempt(&address, Limit::per_minute(per_ip)).await?
-    {
-        return Ok(Some(refused.retry_after().into()));
+#[derive(Debug, Clone)]
+enum Kind {
+    /// Shared by every account, like the one per IP address. A success only
+    /// takes back its own attempt, and its locks stay short.
+    Shared,
+    /// Attempts a minute for an account, or for a name as it was typed.
+    PerMinute { typed: bool },
+    /// Failures in a row under a name as it was typed, whoever has it, in
+    /// the cache: a name nobody has has no row to count them in.
+    Name,
+    /// Failures in a row on the account's password, in the database.
+    Consecutive(Consecutive),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Limit {
+    key: String,
+    max: u64,
+    decay: Duration,
+    kind: Kind,
+    /// Whether it refuses without saying so.
+    quiet: bool,
+    /// Whether it stands in for an account: the name found none.
+    unowned: bool,
+    /// How many lockouts in a day hold the account as if at the cap.
+    hold_after: Option<u32>,
+}
+
+impl Limit {
+    fn per_minute(key: String, max: u32, typed: bool) -> Self {
+        Self {
+            key,
+            max: max.into(),
+            decay: Duration::from_secs(60),
+            kind: Kind::PerMinute { typed },
+            quiet: false,
+            unowned: false,
+            hold_after: None,
+        }
     }
 
-    match rate_limit::attempt(&account, Limit::per_minute(limits.per_account)).await? {
-        Ok(_) => Ok(None),
-        Err(refused) => Ok(Some(refused.retry_after().into())),
+    fn is_account(&self) -> bool {
+        !matches!(self.kind, Kind::Shared)
+    }
+}
+
+/// The failures in a row behind a [`Kind::Consecutive`] limit.
+#[derive(Debug, Clone)]
+struct Consecutive {
+    /// Whose password it is. `None` when the name typed found nobody: its
+    /// queries look for a row that can't exist, so they cost what a real
+    /// one's do.
+    account: Option<Account>,
+    /// The authenticator's ID, or the factor's key for one with no row of
+    /// its own, like the password.
+    authenticator: String,
+    /// Failures in a row allowed from anywhere. `None` for no cap.
+    cap: Option<u32>,
+    /// How many of them a stranger's browser may make. The whole cap until
+    /// known browsers are ported.
+    share: Option<u32>,
+    /// The row as it stood when the attempt was checked.
+    count: Option<Count>,
+    /// Whether the attempt was counted before its proof was looked at.
+    reserved: bool,
+}
+
+#[derive(Debug, Clone, db::FromRow)]
+struct Count {
+    failures: i64,
+    known_failures: i64,
+    locked: i64,
+}
+
+impl Consecutive {
+    fn failures(&self) -> i64 {
+        self.count.as_ref().map_or(0, |count| count.failures)
+    }
+
+    fn cap(&self) -> i64 {
+        self.cap.map_or(i64::MAX, i64::from)
+    }
+
+    fn share(&self) -> i64 {
+        self.share.map_or(i64::MAX, i64::from)
+    }
+
+    /// The owner columns to match: a type no row has for nobody.
+    fn owner(&self) -> (String, i64) {
+        self.account.as_ref().map_or((String::new(), 0), |account| {
+            (account.kind.clone(), account.id)
+        })
+    }
+}
+
+/// The limits a password sign in runs under, in the order the PHP package
+/// checks them: the address first, so an attempt it refuses is never
+/// counted against the account.
+pub(crate) fn limits_for(
+    settings: &Limits,
+    typed: &str,
+    ip: IpAddr,
+    account: Option<&Account>,
+) -> Vec<Limit> {
+    let consecutive = consecutive(settings, account);
+    let name = match account {
+        Some(account) => format!("user:{}:{}", account.kind, account.id),
+        None => format!("name:{typed}"),
+    };
+
+    let mut limits = Vec::new();
+
+    if let Some(per_ip) = settings.per_ip {
+        limits.push(Limit {
+            kind: Kind::Shared,
+            ..Limit::per_minute(format!("{FACTOR}|ip|{ip}"), per_ip, false)
+        });
+    }
+
+    limits.push(Limit {
+        hold_after: settings.lock_after,
+        ..Limit::per_minute(
+            format!("{FACTOR}|account|typed:{typed}"),
+            settings.per_account,
+            true,
+        )
+    });
+
+    if let Some(consecutive) = &consecutive {
+        limits.push(Limit {
+            key: format!("{FACTOR}|consecutive|typed:{typed}"),
+            max: consecutive.share.map_or(u64::MAX, u64::from),
+            decay: settings.remember_names_for,
+            kind: Kind::Name,
+            quiet: false,
+            unowned: false,
+            hold_after: None,
+        });
+    }
+
+    limits.push(Limit {
+        quiet: true,
+        unowned: account.is_none(),
+        hold_after: settings.lock_after,
+        ..Limit::per_minute(
+            format!("{FACTOR}|account|{name}"),
+            settings.per_account,
+            false,
+        )
+    });
+
+    if let Some(consecutive) = consecutive {
+        limits.push(Limit {
+            key: format!("{FACTOR}|consecutive"),
+            max: u64::MAX,
+            decay: Duration::ZERO,
+            kind: Kind::Consecutive(consecutive),
+            quiet: true,
+            unowned: account.is_none(),
+            hold_after: None,
+        });
+    }
+
+    limits
+}
+
+/// The failures in a row the password allows. `None` when nothing counts
+/// them: no cap, and no `lock_after` to hold one either.
+fn consecutive(settings: &Limits, account: Option<&Account>) -> Option<Consecutive> {
+    if settings.consecutive.is_none() && settings.lock_after.is_none() {
+        return None;
+    }
+
+    Some(Consecutive {
+        account: account.cloned(),
+        authenticator: FACTOR.to_owned(),
+        cap: settings.consecutive,
+        share: settings.consecutive,
+        count: None,
+        reserved: false,
+    })
+}
+
+/// Run an attempt under its limits, as the PHP package's
+/// `EnsureNotThrottled` step does. `verify` checks the proof, `Some` when
+/// it's right, and isn't called when a limit refuses the attempt.
+pub(crate) async fn run<T>(
+    limits: Vec<Limit>,
+    settings: &Limits,
+    verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+) -> laravel::Result<Throttled<T>> {
+    let (mut quiet, mut announced): (Vec<_>, Vec<_>) =
+        limits.into_iter().partition(|limit| limit.quiet);
+
+    // With no quiet limit there's nothing behind the ones that say so: an
+    // attempt one of them refuses is counted against none.
+    if quiet.is_empty() {
+        if let Some(refusing) = hit(&mut announced).await? {
+            return Ok(Throttled::LockedOut(
+                retry_after(&announced[refusing]).await?,
+            ));
+        }
+
+        return counted(announced, settings, false, verify).await;
+    }
+
+    let (mut shared, mut named): (Vec<_>, Vec<_>) =
+        announced.into_iter().partition(|limit| !limit.is_account());
+
+    // The address first, so an attempt it refuses is never counted against
+    // the account.
+    if let Some(refusing) = hit(&mut shared).await? {
+        return Ok(Throttled::LockedOut(retry_after(&shared[refusing]).await?));
+    }
+
+    // A typed name that's refused says so, but only once the attempt has
+    // failed: whether a name is refused goes only by what was tried under
+    // it. The account behind it has limits of its own, and those decide
+    // whether the password is looked at.
+    let held = match hit(&mut named).await? {
+        Some(refusing) => Some(retry_after(&named[refusing]).await?),
+        None => None,
+    };
+    let mut limits = shared;
+    if held.is_none() {
+        limits.append(&mut named);
+    }
+
+    // A quiet limit's refusal isn't answered here. The attempt carries on,
+    // to fail like a wrong password and count like one against the limits
+    // that let it through.
+    let refused = if hit(&mut quiet).await?.is_some() {
+        true
+    } else if held.is_some()
+        && quiet
+            .iter()
+            .all(|limit| limit.is_account() && limit.unowned)
+    {
+        // Nobody is behind the name, so there's no password to look at.
+        true
+    } else {
+        limits.append(&mut quiet);
+        false
+    };
+
+    let outcome = counted(limits, settings, refused, verify).await?;
+
+    // A name that was refused stays so when the attempt goes through, and
+    // says so when it fails.
+    Ok(match (outcome, held) {
+        (Throttled::Failed, Some(retry)) => Throttled::LockedOut(retry),
+        (outcome, _) => outcome,
+    })
+}
+
+/// Look at the proof, unless a limit refused the attempt, and settle the
+/// limits by how it went.
+async fn counted<T>(
+    mut limits: Vec<Limit>,
+    settings: &Limits,
+    refused: bool,
+    verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+) -> laravel::Result<Throttled<T>> {
+    // A refused attempt costs no hash here: the caller's timebox evens out
+    // its answer with a wrong password's.
+    let verified = if refused { Ok(None) } else { verify().await };
+
+    match verified {
+        Ok(Some(value)) => {
+            succeeded(&limits).await?;
+
+            Ok(Throttled::Verified(value))
+        }
+        Ok(None) => {
+            failed(&mut limits, settings).await?;
+
+            Ok(Throttled::Failed)
+        }
+        // Neither right nor wrong: a failure in a row counted going in is
+        // given back. The per-minute counts keep it.
+        Err(error) => {
+            release(&mut limits).await?;
+
+            Err(error)
+        }
+    }
+}
+
+/// Count an attempt against the limits before its proof is looked at, so
+/// overlapping requests can't all slip under one while they're checked.
+/// Returns the index of the limit that refuses it, if one does. One a limit
+/// refuses is counted against none.
+async fn hit(limits: &mut [Limit]) -> laravel::Result<Option<usize>> {
+    for (index, limit) in limits.iter_mut().enumerate() {
+        let refused = match &mut limit.kind {
+            Kind::Consecutive(consecutive) => counts::refuses(consecutive).await?,
+            Kind::Name => {
+                too_many_attempts(&key(&limit.key), limit.max).await?
+                    || too_many_attempts(&lock(&limit.key), 1).await?
+            }
+            _ => too_many_attempts(&lock(&limit.key), 1).await?,
+        };
+
+        if refused {
+            return Ok(Some(index));
+        }
+    }
+
+    for index in 0..limits.len() {
+        let limit = &mut limits[index];
+        let counted = match &mut limit.kind {
+            Kind::Consecutive(consecutive) => counts::reserve(consecutive).await?,
+            // Counted when it fails, so it's failures in a row: no window and
+            // no lock of its own, just refused at the cap.
+            Kind::Name => true,
+            _ => rate::hit(&key(&limit.key), limit.decay).await? <= limit.max,
+        };
+
+        if !counted {
+            release(limits).await?;
+
+            return Ok(Some(index));
+        }
+    }
+
+    Ok(None)
+}
+
+/// Seconds until a limit that refused an attempt would let one through.
+/// `None` when waiting won't: the password is refused until its failures in
+/// a row are cleared.
+async fn retry_after(limit: &Limit) -> laravel::Result<Option<u64>> {
+    if matches!(limit.kind, Kind::Consecutive(_)) {
+        return Ok(None);
+    }
+
+    let locked = rate::available_in(&lock(&limit.key)).await?;
+    let counting = rate::available_in(&key(&limit.key)).await?;
+
+    Ok(Some(locked.max(counting)))
+}
+
+/// The attempt failed. A limit that has reached its count is locked, each
+/// lock twice as long as the last up to `longest_lock` (`longest_ip_lock`
+/// for an address), and the lockouts are counted for a day. The failure is
+/// also one more in a row, and with `lock_after` that many lockouts in a
+/// day hold the account as if it had used its failures in a row up.
+async fn failed(limits: &mut [Limit], settings: &Limits) -> laravel::Result<()> {
+    // The account's hold, and the typed name's, each for its own lockouts.
+    let (mut hold, mut named) = (false, false);
+
+    for limit in limits.iter() {
+        let key = key(&limit.key);
+
+        match limit.kind {
+            Kind::Consecutive(_) => continue,
+            Kind::Name => {
+                rate::hit(&key, limit.decay).await?;
+                continue;
+            }
+            Kind::Shared | Kind::PerMinute { .. } => {}
+        }
+
+        if rate::attempts(&key).await? < limit.max {
+            continue;
+        }
+
+        let lockouts = rate::hit(&format!("{key}:lockouts"), LOCKOUTS_FOR).await?;
+        let longest = match limit.kind {
+            Kind::Shared => settings.longest_ip_lock,
+            _ => settings.longest_lock,
+        };
+
+        rate::hit(
+            &lock(&limit.key),
+            lock_length(limit.decay, lockouts, longest),
+        )
+        .await?;
+        rate::clear(&key).await?;
+
+        let reached = limit
+            .hold_after
+            .is_some_and(|after| lockouts >= u64::from(after));
+        let typed = matches!(limit.kind, Kind::PerMinute { typed: true });
+
+        hold |= reached && !typed;
+        named |= reached && typed;
+    }
+
+    // After the locks, which decide whether to hold.
+    for limit in limits.iter_mut() {
+        match &mut limit.kind {
+            Kind::Name if named => {
+                rate::hit(&lock(&limit.key), limit.decay).await?;
+            }
+            Kind::Consecutive(consecutive) => counts::failed(consecutive, hold).await?,
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// How long the lock after `lockouts` lockouts in a day lasts: twice the
+/// last, up to `longest`.
+fn lock_length(decay: Duration, lockouts: u64, longest: Duration) -> Duration {
+    let doublings = u32::try_from(lockouts.saturating_sub(1)).unwrap_or(u32::MAX);
+    let factor = 2_u32.checked_pow(doublings).unwrap_or(u32::MAX);
+
+    decay.saturating_mul(factor).min(longest)
+}
+
+/// The attempt succeeded. The account's counts are cleared. An address only
+/// takes back its own attempt, so one account signing in can't reset it for
+/// the others. A typed name keeps its failures, as clearing them would show
+/// which names have an account, and only gives back the attempt that
+/// succeeded.
+async fn succeeded(limits: &[Limit]) -> laravel::Result<()> {
+    for limit in limits {
+        let key = key(&limit.key);
+
+        match &limit.kind {
+            Kind::Consecutive(consecutive) => counts::succeeded(consecutive).await?,
+            Kind::Name => {}
+            Kind::PerMinute { typed: true } if rate::attempts(&key).await? > 1 => {
+                rate::decrement(&key).await?;
+            }
+            Kind::PerMinute { .. } => rate::clear(&key).await?,
+            Kind::Shared => {
+                if rate::attempts(&key).await? > 0 {
+                    rate::decrement(&key).await?;
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// The attempt ended without its proof found right or wrong. A failure in a
+/// row counted going in is given back.
+async fn release(limits: &mut [Limit]) -> laravel::Result<()> {
+    for limit in limits {
+        if let Kind::Consecutive(consecutive) = &mut limit.kind {
+            counts::release(consecutive).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// The cache key a limit counts under: a short prefix and a hash, as the
+/// PHP package keys them, so it fits a store with short keys whatever the
+/// username.
+fn key(limit: &str) -> String {
+    format!("keyring:{}", hex::encode(Sha1::digest(limit.as_bytes())))
+}
+
+fn lock(limit: &str) -> String {
+    format!("{}:locked", key(limit))
+}
+
+async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
+    rate::too_many_attempts(key, max).await
+}
+
+/// Laravel's `RateLimiter`, on laravel-rust's cache: a count that expires a
+/// window after its first hit, and a timer that says when.
+mod rate {
+    use std::time::Duration;
+
+    use super::cache;
+
+    fn now() -> i64 {
+        laravel::now().timestamp().as_second()
+    }
+
+    fn timer(key: &str) -> String {
+        format!("{key}:timer")
+    }
+
+    pub(super) async fn attempts(key: &str) -> laravel::Result<u64> {
+        Ok(cache::get::<i64>(key)
+            .await?
+            .map_or(0, |count| u64::try_from(count).unwrap_or(0)))
+    }
+
+    pub(super) async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
+        if attempts(key).await? >= max {
+            if cache::has(&timer(key)).await? {
+                return Ok(true);
+            }
+
+            clear(key).await?;
+        }
+
+        Ok(false)
+    }
+
+    /// Count a hit, starting the window if there's none, and return the
+    /// count.
+    pub(super) async fn hit(key: &str, decay: Duration) -> laravel::Result<u64> {
+        let decay = decay.max(Duration::from_secs(1));
+        let available_at = now().saturating_add(i64::try_from(decay.as_secs()).unwrap_or(i64::MAX));
+
+        cache::add(&timer(key), available_at, decay).await?;
+        let hits = cache::increment_or_add(key, 1, decay).await?;
+
+        Ok(u64::try_from(hits).unwrap_or(0))
+    }
+
+    pub(super) async fn decrement(key: &str) -> laravel::Result<()> {
+        cache::decrement(key, 1).await?;
+
+        Ok(())
+    }
+
+    /// Seconds until the window ends.
+    pub(super) async fn available_in(key: &str) -> laravel::Result<u64> {
+        let at = cache::get::<i64>(&timer(key)).await?.unwrap_or(0);
+
+        Ok(u64::try_from(at.saturating_sub(now())).unwrap_or(0))
+    }
+
+    pub(super) async fn clear(key: &str) -> laravel::Result<()> {
+        cache::forget(key).await?;
+        cache::forget(&timer(key)).await?;
+
+        Ok(())
+    }
+}
+
+/// The failures in a row behind a [`Consecutive`] limit, in the
+/// `keyring_failure_counts` table. Every change is one statement that
+/// checks as it writes, so two requests can't both take the last failure
+/// the cap allows, and nothing holds a lock while a password is checked.
+///
+/// Only the columns for strangers' browsers (`failures`, `locked_at`) are
+/// written until known browsers are ported. The others are read, so a row
+/// the PHP package wrote is counted whole.
+mod counts {
+    use laravel::db;
+
+    use super::{Consecutive, Count};
+
+    /// Whether the password is refused. Keeps the row it read, which says
+    /// what there is to add to or to clear.
+    pub(super) async fn refuses(limit: &mut Consecutive) -> laravel::Result<bool> {
+        let (kind, id) = limit.owner();
+        let authenticator = &limit.authenticator;
+
+        limit.count = db::query!(
+            "SELECT failures, known_failures,
+                CASE WHEN locked_at IS NULL THEN 0 ELSE 1 END AS locked
+            FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator}"
+        )
+        .select_one_as::<Count>()
+        .await?;
+
+        Ok(limit.count.as_ref().is_some_and(|count| {
+            count.locked == 1
+                || limit.cap.is_some()
+                    && (count.failures + count.known_failures >= limit.cap()
+                        || count.failures >= limit.share())
+        }))
+    }
+
+    /// Count the attempt before its password is looked at, and say whether
+    /// it may go ahead. With no failures on record there's nothing to write:
+    /// an ordinary sign in costs one read, and is counted if it fails.
+    pub(super) async fn reserve(limit: &mut Consecutive) -> laravel::Result<bool> {
+        if limit.failures() == 0 {
+            return Ok(true);
+        }
+
+        limit.reserved = increment(limit).await?;
+        if limit.reserved {
+            return Ok(true);
+        }
+
+        // Nothing to add to: it's refused by now, or a success has cleared
+        // the row since it was read.
+        if exists(limit).await? {
+            return Ok(false);
+        }
+
+        limit.count = None;
+
+        Ok(true)
+    }
+
+    /// The attempt failed. Count it if it wasn't counted going in, then mark
+    /// the password refused if that used up the cap, or `hold` says to.
+    pub(super) async fn failed(limit: &mut Consecutive, hold: bool) -> laravel::Result<()> {
+        if !limit.reserved {
+            count(limit).await?;
+        }
+
+        let (kind, id) = limit.owner();
+        let (authenticator, cap, share, now) = (
+            &limit.authenticator,
+            limit.cap(),
+            limit.share(),
+            laravel::now(),
+        );
+
+        db::query!(
+            "UPDATE keyring_failure_counts SET locked_at = {now}, updated_at = {now}
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator} AND locked_at IS NULL
+                AND ({hold} OR failures + known_failures >= {cap} OR failures >= {share})"
+        )
+        .update()
+        .await?;
+
+        Ok(())
+    }
+
+    /// The attempt succeeded, which clears what strangers' browsers had
+    /// failed. The whole row goes when nothing else is on it, so the table
+    /// only holds passwords someone is failing at.
+    pub(super) async fn succeeded(limit: &Consecutive) -> laravel::Result<()> {
+        if limit.failures() == 0 {
+            return Ok(());
+        }
+
+        let (kind, id) = limit.owner();
+        let authenticator = &limit.authenticator;
+
+        let deleted = db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator} AND known_failures = 0
+                AND locked_at IS NULL AND known_locked_at IS NULL"
+        )
+        .delete()
+        .await?;
+
+        if deleted == 0 {
+            let now = laravel::now();
+
+            db::query!(
+                "UPDATE keyring_failure_counts SET failures = 0, updated_at = {now}
+                WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                    AND authenticator = {authenticator}"
+            )
+            .update()
+            .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Give back a count taken for an attempt that neither failed nor
+    /// succeeded.
+    pub(super) async fn release(limit: &mut Consecutive) -> laravel::Result<()> {
+        if !limit.reserved {
+            return Ok(());
+        }
+
+        let (kind, id) = limit.owner();
+        let authenticator = &limit.authenticator;
+
+        db::query!(
+            "UPDATE keyring_failure_counts SET failures = failures - 1
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator} AND failures > 0"
+        )
+        .update()
+        .await?;
+
+        limit.reserved = false;
+
+        Ok(())
+    }
+
+    /// Count a failure that wasn't counted going in. The first of a run
+    /// starts the row, and of two at once the second finds the first's and
+    /// adds to it. Nobody's name has no row to start.
+    async fn count(limit: &Consecutive) -> laravel::Result<()> {
+        let Some(account) = limit.account.as_ref().filter(|_| limit.count.is_none()) else {
+            increment(limit).await?;
+
+            return Ok(());
+        };
+
+        let row = laravel::str::ulid().to_string().to_lowercase();
+        let (kind, id, authenticator, now) = (
+            &account.kind,
+            account.id,
+            &limit.authenticator,
+            laravel::now(),
+        );
+
+        let inserted = db::query!(
+            "INSERT INTO keyring_failure_counts
+                (id, authenticatable_type, authenticatable_id, factor, authenticator,
+                    failures, known_failures, created_at, updated_at)
+            VALUES ({row}, {kind}, {id}, {authenticator}, {authenticator}, 1, 0, {now}, {now})"
+        )
+        .insert()
+        .await;
+
+        match inserted {
+            Ok(_) => Ok(()),
+            Err(error) if db::is_unique_violation(&error) => {
+                increment(limit).await?;
+
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Add a failure, if there's one left to make.
+    async fn increment(limit: &Consecutive) -> laravel::Result<bool> {
+        let (kind, id) = limit.owner();
+        let (authenticator, cap, share, now) = (
+            &limit.authenticator,
+            limit.cap(),
+            limit.share(),
+            laravel::now(),
+        );
+
+        let updated = db::query!(
+            "UPDATE keyring_failure_counts SET failures = failures + 1, updated_at = {now}
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator} AND locked_at IS NULL
+                AND failures + known_failures < {cap} AND failures < {share}"
+        )
+        .update()
+        .await?;
+
+        Ok(updated > 0)
+    }
+
+    async fn exists(limit: &Consecutive) -> laravel::Result<bool> {
+        let (kind, id) = limit.owner();
+        let authenticator = &limit.authenticator;
+
+        Ok(db::query!(
+            "SELECT 1 FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND authenticator = {authenticator}"
+        )
+        .select_one()
+        .await?
+        .is_some())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::KeyringConfig;
+
+    fn keys(limits: &[Limit]) -> Vec<(&str, bool)> {
+        limits
+            .iter()
+            .map(|limit| (limit.key.as_str(), limit.quiet))
+            .collect()
+    }
 
     #[test]
-    fn an_account_and_an_address_have_keys_of_their_own() {
-        let (account, address) = keys("taylor@example.com", "127.0.0.1".parse().unwrap());
+    fn a_name_with_an_account_counts_against_the_address_the_name_and_the_account() {
+        let settings = KeyringConfig::default().limits;
+        let account = Account {
+            kind: "App\\Models\\User".into(),
+            id: 7,
+        };
 
-        assert_eq!(account, "keyring:login:account:taylor@example.com");
-        assert_eq!(address, "keyring:login:ip:127.0.0.1");
+        let limits = limits_for(
+            &settings,
+            "taylor@example.com",
+            "127.0.0.1".parse().unwrap(),
+            Some(&account),
+        );
+
+        assert_eq!(
+            keys(&limits),
+            [
+                ("password|ip|127.0.0.1", false),
+                ("password|account|typed:taylor@example.com", false),
+                ("password|consecutive|typed:taylor@example.com", false),
+                ("password|account|user:App\\Models\\User:7", true),
+                ("password|consecutive", true),
+            ]
+        );
+        assert!(limits.iter().all(|limit| !limit.unowned));
+    }
+
+    #[test]
+    fn a_name_nobody_has_counts_under_the_name_and_stands_in_for_an_account() {
+        let settings = KeyringConfig::default().limits;
+
+        let limits = limits_for(
+            &settings,
+            "nobody@example.com",
+            "127.0.0.1".parse().unwrap(),
+            None,
+        );
+
+        assert_eq!(limits[3].key, "password|account|name:nobody@example.com");
+        assert!(limits[3].unowned && limits[4].unowned);
+    }
+
+    #[test]
+    fn without_a_cap_or_a_hold_nothing_counts_failures_in_a_row() {
+        let mut settings = KeyringConfig::default().limits;
+        settings.consecutive = None;
+        settings.per_ip = None;
+
+        let limits = limits_for(&settings, "a@b.test", "127.0.0.1".parse().unwrap(), None);
+
+        assert_eq!(limits.len(), 2);
+    }
+
+    #[test]
+    fn each_lock_is_twice_the_last_up_to_the_longest() {
+        let (minute, day) = (Duration::from_secs(60), Duration::from_secs(86_400));
+
+        assert_eq!(lock_length(minute, 1, day), minute);
+        assert_eq!(lock_length(minute, 2, day), minute * 2);
+        assert_eq!(lock_length(minute, 5, day), minute * 16);
+        assert_eq!(lock_length(minute, 40, day), day);
+        assert_eq!(lock_length(minute, u64::MAX, day), day);
+    }
+
+    #[test]
+    fn keys_are_a_short_prefix_and_a_hash() {
+        assert_eq!(
+            key("password|ip|127.0.0.1"),
+            format!(
+                "keyring:{}",
+                hex::encode(Sha1::digest(b"password|ip|127.0.0.1"))
+            )
+        );
+        assert!(lock("x").ends_with(":locked"));
     }
 }

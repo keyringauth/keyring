@@ -16,6 +16,10 @@ serde_json.workspace = true
 tokio.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+sha1.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 # A driver for the crate's own tests, for the reason above.

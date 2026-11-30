@@ -20,7 +20,7 @@ use laravel::Application;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
 use crate::clock::{APP, MoveClock};
-use crate::users::{User, Users};
+use crate::users::Users;
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -32,8 +32,9 @@ fn main() -> ExitCode {
         ("DB_CONNECTION", "sqlite".to_owned()),
         ("SESSION_DRIVER", "database".to_owned()),
         ("CACHE_STORE", "database".to_owned()),
-        // Nothing is ever emailed in this slice; the log mailer would only
-        // write it down.
+        // Nothing is ever emailed. laravel-rust has no mailer that keeps mail
+        // in memory, as the PHP app's `array` mailer does, so anything sent
+        // would only be written to the log.
         ("MAIL_MAILER", "log".to_owned()),
     ];
 
@@ -47,13 +48,17 @@ fn main() -> ExitCode {
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
-            providers.add(KeyringServiceProvider::<User>::new());
+            providers.add(KeyringServiceProvider::<Users>::new());
         })
         .with_config(|config, _| {
             // Every request comes from 127.0.0.1, so the limit on one address
             // would otherwise be reached by the suite as a whole. The limit
             // on one account still applies.
-            config.section_mut::<KeyringConfig>().limits.per_ip = Some(10_000);
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.limits.per_ip = Some(10_000);
+            // The PHP contract app's user model, so the two write the same
+            // rows.
+            keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Users) });

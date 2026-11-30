@@ -24,9 +24,22 @@ pub struct KeyringConfig {
     pub username: String,
     /// The guard name recorded with each session, as the PHP package keeps it.
     pub guard: String,
-    /// What the sessions table records as the user's type, the PHP
-    /// package's morph class. One user type per application, for now.
-    pub user_type: String,
+    /// What `keyring_authenticators` and `keyring_failure_counts` record as
+    /// the user's type, in `authenticatable_type`. The PHP package writes the
+    /// user model's morph class there (`$user->getMorphClass()`): its class
+    /// name, such as `App\Models\User`, or its alias in the morph map. Set it
+    /// to what the PHP side writes when the two share a database.
+    ///
+    /// A user ID with authenticators under any other type refuses to sign
+    /// in, with an error that names both, rather than signing in on the
+    /// password alone: one user type per application, for now.
+    pub authenticatable_type: String,
+    /// What `keyring_sessions` records as the user's type, in `user_type`.
+    /// The PHP package writes the connection and table the user's ID is
+    /// unique in, as `connection:table` (`RegisteredSession::typeOf()`),
+    /// such as `pgsql:users`. `KEYRING_SESSION_USER_TYPE` sets it without
+    /// code; the default is the `DB_CONNECTION` and the `users` table.
+    pub session_user_type: String,
     /// Every refused sign in takes at least this long, so response timing
     /// doesn't reveal whether an account exists. Keep it comfortably longer
     /// than one password hash takes.
@@ -35,13 +48,37 @@ pub struct KeyringConfig {
     pub sessions: Sessions,
 }
 
-/// Sign-in attempts a minute.
+/// The rate limits on signing in, as the PHP package's `limits` section has
+/// them.
+///
+/// Not ported yet: browsers the account has signed in from don't get a
+/// bucket of their own (`consecutive_elsewhere` in PHP), since that needs
+/// the `known_device` cookie. Every browser is a stranger, as in the PHP
+/// package with the devices feature off, so they share the whole cap of
+/// failures in a row, and someone guessing can use it up for the owner too.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// For one account, by the username typed. Every attempt counts.
+    /// Sign-in attempts a minute for one account, and for one username as
+    /// typed. Every attempt counts.
     pub per_account: u32,
-    /// For one IP address. `None` for no limit.
+    /// Sign-in attempts a minute from one IP address. `None` for no limit.
     pub per_ip: Option<u32>,
+    /// Failures in a row on an account's password, however slowly they
+    /// come: 100 is the most NIST SP 800-63B-4 allows. Kept in the
+    /// `keyring_failure_counts` table, and at the cap the password is
+    /// refused until the count is cleared. `None` for no cap.
+    pub consecutive: Option<u32>,
+    /// How long a username's own failures in a row are remembered after the
+    /// first, in the cache: a name nobody has has no row to count them in.
+    pub remember_names_for: Duration,
+    /// Each lockout lasts twice as long as the one before, up to this.
+    pub longest_lock: Duration,
+    /// The longest lockout of a whole IP address, so one person can't keep
+    /// everyone on it out for long.
+    pub longest_ip_lock: Duration,
+    /// With this many lockouts in a day, an account is refused as it would
+    /// be at the cap of failures in a row. `None` never holds one.
+    pub lock_after: Option<u32>,
 }
 
 /// How long a signed-in session lasts in Keyring's registry.
@@ -55,19 +92,32 @@ pub struct Sessions {
 
 impl KeyringConfig {
     /// The defaults, as config/keyring.php has them. `KEYRING_HOME` changes
-    /// the redirect without code.
+    /// the redirect, and `KEYRING_SESSION_USER_TYPE` the sessions' user
+    /// type, without code.
     pub fn from_env(env: &Env) -> Self {
+        let connection = env
+            .get::<String>("DB_CONNECTION")
+            .unwrap_or_else(|| "postgres".to_owned());
+
         Self {
             home: env
                 .get("KEYRING_HOME")
                 .unwrap_or_else(|| "/dashboard".to_owned()),
             username: "email".to_owned(),
             guard: "web".to_owned(),
-            user_type: "users".to_owned(),
+            authenticatable_type: "App\\Models\\User".to_owned(),
+            session_user_type: env
+                .get("KEYRING_SESSION_USER_TYPE")
+                .unwrap_or_else(|| format!("{connection}:users")),
             timebox: Duration::from_millis(500),
             limits: Limits {
                 per_account: 5,
                 per_ip: Some(20),
+                consecutive: Some(100),
+                remember_names_for: Duration::from_secs(30 * 24 * 60 * 60),
+                longest_lock: Duration::from_secs(24 * 60 * 60),
+                longest_ip_lock: Duration::from_secs(15 * 60),
+                lock_after: None,
             },
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),

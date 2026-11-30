@@ -4,27 +4,31 @@
 //! laravel-rust's `Auth::login` signs the user in at once, with no hook
 //! before it, so Keyring decides everything first: the rate limits, the
 //! password, and whether the policy wants another factor. Only an
-//! [`Outcome::Authenticated`] reaches `Auth::login`. An
-//! [`Outcome::Challenge`] is where a second factor's challenge step will
-//! start, with what's been proved so far.
+//! [`Outcome::Authenticated`] reaches [`complete`], the one place a browser
+//! becomes signed in. An [`Outcome::Challenge`] is where a second factor's
+//! challenge step will start, with what's been proved so far.
 
-pub mod factor;
-pub mod throttle;
+pub(crate) mod factor;
+pub(crate) mod throttle;
 
 use std::net::IpAddr;
 use std::time::Duration;
 
-use laravel::auth::{Auth, Authenticatable};
+use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::db;
 use laravel::hash::Password;
+use laravel::http::{Request, header};
+use laravel::session::Session;
 
-pub use self::factor::{Factor, Proof, next_factor};
+pub(crate) use self::factor::{Factor, Proof, next_factor};
+use self::throttle::{Account, Throttled};
 use crate::config::KeyringConfig;
-use crate::sessions::Owner;
+use crate::sessions::{self, EndReason, Owner, Started};
+use crate::user::IntegerId;
 
 /// What a sign-in form sent, once validated.
 #[derive(Debug)]
-pub struct Credentials {
+pub(crate) struct Credentials {
     /// The username, normalised with [`normalise_username`].
     pub username: String,
     pub password: Password,
@@ -42,18 +46,20 @@ impl Credentials {
 /// Usernames are matched without regard to case or the spaces around them,
 /// as the PHP package matches them, so `Taylor@Example.com ` is the account
 /// `taylor@example.com`. The user provider then finds that exact name.
-pub fn normalise_username(username: &str) -> String {
+pub(crate) fn normalise_username(username: &str) -> String {
     username.trim().to_lowercase()
 }
 
 /// Where a sign in got to.
 #[derive(Debug)]
-pub enum Outcome<U> {
+pub(crate) enum Outcome<U> {
     /// The user proved enough: sign them in.
     Authenticated(U),
     /// The user proved their password, and the policy asks for `factor` next.
     Challenge {
+        #[expect(dead_code, reason = "the challenge step comes in the next slice")]
         user: U,
+        #[expect(dead_code, reason = "the challenge step comes in the next slice")]
         proved: Vec<Proof>,
         factor: Factor,
     },
@@ -63,13 +69,16 @@ pub enum Outcome<U> {
 
 /// Why a sign in was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Refusal {
+pub(crate) enum Refusal {
     /// The username and password don't match an account. A wrong password
     /// and a name nobody has are refused alike.
     Credentials,
-    /// Too many attempts for the account or the address. The next is
-    /// allowed after this long.
+    /// Too many attempts for the account, the name or the address. The next
+    /// is allowed after this long.
     Throttled(Duration),
+    /// Too many failures in a row, or a lock that's held: waiting won't end
+    /// it, a password reset will.
+    Locked,
 }
 
 impl Refusal {
@@ -77,7 +86,7 @@ impl Refusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::Credentials => 422,
-            Self::Throttled(_) => 429,
+            Self::Throttled(_) | Self::Locked => 429,
         }
     }
 
@@ -90,35 +99,79 @@ impl Refusal {
                 let unit = if seconds == 1 { "second" } else { "seconds" };
                 format!("Too many login attempts. Please try again in {seconds} {unit}.")
             }
+            Self::Locked => {
+                "Too many failed attempts. Reset your password to sign in again.".to_owned()
+            }
+        }
+    }
+
+    /// The refusal for a lockout, as the PHP package's
+    /// `Throttle::lockedOut()` words it: a lock that lifts by itself says how
+    /// long it has left, and one past `longest_lock` says what ends it.
+    fn locked_out(retry_after: Option<u64>, config: &KeyringConfig) -> Self {
+        match retry_after {
+            Some(seconds) if seconds <= config.limits.longest_lock.as_secs() => {
+                Self::Throttled(Duration::from_secs(seconds))
+            }
+            _ => Self::Locked,
         }
     }
 }
 
 /// Run a password sign in up to the point of signing in. Nothing here
-/// changes the session: the caller signs the user in for an
-/// [`Outcome::Authenticated`], and answers the others.
-pub async fn attempt<U: Authenticatable>(
-    auth: &Auth<U>,
+/// changes the session: the caller signs the user in with [`complete`] for
+/// an [`Outcome::Authenticated`], and answers the others.
+///
+/// The account's limits are its user's, so the provider finds the user by
+/// the name typed before the password is checked, as the PHP package does.
+pub(crate) async fn attempt<P>(
+    auth: &Auth<P::User>,
+    users: &P,
     config: &KeyringConfig,
     credentials: &Credentials,
     ip: IpAddr,
-) -> laravel::Result<Outcome<U>> {
-    if let Some(wait) = throttle::attempt(&credentials.username, ip, &config.limits).await? {
-        return Ok(Outcome::Refused(Refusal::Throttled(wait)));
-    }
+) -> laravel::Result<Outcome<P::User>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let account = match users.find_for_login(&credentials.username).await? {
+        Some(user) => Some(Account {
+            kind: config.authenticatable_type.clone(),
+            id: user.auth_id().to_i64()?,
+        }),
+        None => None,
+    };
+    let limits = throttle::limits_for(&config.limits, &credentials.username, ip, account.as_ref());
 
-    // Auth::validate takes as long for a name nobody has as for a wrong
-    // password, and the caller's timebox evens out the rest.
-    let Some(user) = auth
-        .validate(&credentials.username, &credentials.password)
-        .await?
-    else {
-        return Ok(Outcome::Refused(Refusal::Credentials));
+    // The authenticators are looked up within the attempt, so a lookup that
+    // fails gives back the failure in a row it counted, as one that throws
+    // does in the PHP package's pipeline.
+    let verified = throttle::run(limits, &config.limits, async || {
+        // Auth::validate takes as long for a name nobody has as for a wrong
+        // password, and the caller's timebox evens out the rest.
+        let Some(user) = auth
+            .validate(&credentials.username, &credentials.password)
+            .await?
+        else {
+            return Ok(None);
+        };
+
+        let enrolled = enrolled_factors(config, user.auth_id().to_i64()?).await?;
+
+        Ok(Some((user, enrolled)))
+    })
+    .await?;
+
+    let (user, enrolled) = match verified {
+        Throttled::Verified(verified) => verified,
+        Throttled::Failed => return Ok(Outcome::Refused(Refusal::Credentials)),
+        Throttled::LockedOut(retry_after) => {
+            return Ok(Outcome::Refused(Refusal::locked_out(retry_after, config)));
+        }
     };
 
     let proved = vec![Proof::new(Factor::Password)];
-    let owner = Owner::new(&serde_json::to_value(user.auth_id())?, &config.user_type);
-    let enrolled = enrolled_factors(&owner).await?;
 
     Ok(match next_factor(&proved, &enrolled) {
         None => Outcome::Authenticated(user),
@@ -131,32 +184,169 @@ pub async fn attempt<U: Authenticatable>(
 }
 
 /// The user's confirmed authenticators' factors, their default first.
-async fn enrolled_factors(owner: &Owner) -> laravel::Result<Vec<Factor>> {
-    let (kind, id) = (&owner.kind, &owner.id);
+///
+/// Fails closed: rows for this user ID under any type but the configured
+/// `authenticatable_type` mean the setting doesn't match what the PHP side
+/// writes, and reading none would sign a user with a second factor in on
+/// the password alone.
+async fn enrolled_factors(config: &KeyringConfig, id: i64) -> laravel::Result<Vec<Factor>> {
+    let kind = &config.authenticatable_type;
 
-    // authenticatable_id is a number, as the PHP package's morphs make it,
-    // so an ID that is one is compared as one: PostgreSQL won't compare a
-    // bigint with text.
-    let rows = match id.parse::<i64>() {
-        Ok(id) => db::query!(
-            "SELECT factor FROM keyring_authenticators
-            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND confirmed_at IS NOT NULL
-            ORDER BY is_default DESC, created_at ASC"
-        )
-        .select()
-        .await?,
-        Err(_) => db::query!(
-            "SELECT factor FROM keyring_authenticators
-            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND confirmed_at IS NOT NULL
-            ORDER BY is_default DESC, created_at ASC"
-        )
-        .select()
-        .await?,
+    let rows = db::query!(
+        "SELECT authenticatable_type, factor,
+            CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
+        FROM keyring_authenticators
+        WHERE authenticatable_id = {id}
+        ORDER BY is_default DESC, created_at ASC"
+    )
+    .select()
+    .await?;
+
+    let mut factors = Vec::new();
+
+    for row in &rows {
+        let stored = row.try_get::<String>("authenticatable_type")?;
+
+        if &stored != kind {
+            return Err(laravel::Error::msg(format!(
+                "Keyring refused to sign in user {id}: keyring_authenticators has rows for them under \
+                 the type `{stored}`, but KeyringConfig::authenticatable_type is `{kind}`. Set it to the \
+                 morph class the PHP package writes for this user model, or the user's second factor \
+                 would be skipped."
+            )));
+        }
+
+        if row.try_get::<i64>("confirmed")? == 1 {
+            factors.push(Factor::from_key(&row.try_get::<String>("factor")?));
+        }
+    }
+
+    Ok(factors)
+}
+
+/// The time as the tables keep it: whole seconds since the epoch.
+pub(crate) fn unix_now() -> i64 {
+    laravel::now().timestamp().as_second()
+}
+
+/// Where a sign in's record ID is noted for the middleware outside the
+/// session, so a sign in whose session then fails to save doesn't leave its
+/// record behind. See [`crate::http::EndUnsavedSignIns`].
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SignInRecord(std::sync::Arc<std::sync::Mutex<Option<String>>>);
+
+impl SignInRecord {
+    fn note(&self, id: &str) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
+    }
+
+    pub(crate) fn take(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// Sign the user in: the one place a browser becomes signed in, for every
+/// factor that can finish a sign in. `Auth::login` moves the browser to a
+/// new session ID, then the session is recorded in Keyring's registry at
+/// `assurance`, and a record the browser was on before ends.
+///
+/// All of it or none: if anything after `Auth::login` fails, the record is
+/// ended and the browser signed out before the error is returned, as the
+/// PHP package's `SignIn::complete()` does.
+pub(crate) async fn complete<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    config: &KeyringConfig,
+    user: &U,
+    assurance: u8,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let previous = session.get::<String>(sessions::KEY);
+
+    let signed_in = async {
+        auth.login(user).await?;
+
+        let now = unix_now();
+        let owner = Owner {
+            id: user.auth_id().to_i64()?.to_string(),
+            kind: config.session_user_type.clone(),
+        };
+        let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
+
+        let id = sessions::start(Started {
+            owner: &owner,
+            guard: &config.guard,
+            assurance,
+            ip: Some(request.ip().to_string()),
+            user_agent: request.header(header::USER_AGENT).map(user_agent),
+            now,
+            expires_at: now.saturating_add(absolute),
+        })
+        .await?;
+
+        session.put(sessions::KEY, &id);
+
+        if let Some(record) = request.extension::<SignInRecord>() {
+            record.note(&id);
+        }
+
+        // A browser that signs in while it's on a record leaves it, so
+        // nothing is left listed with nobody on it.
+        if let Some(previous) = previous.filter(|previous| previous != &id) {
+            sessions::end(&previous, EndReason::SignedInAgain, now).await?;
+        }
+
+        laravel::Result::Ok(())
+    }
+    .await;
+
+    if let Err(error) = signed_in {
+        // Whatever failed may fail again as the record is ended, and the
+        // browser is signed out all the same.
+        let _ = sign_out(auth, session, EndReason::LoggedOut).await;
+
+        return Err(error);
+    }
+
+    Ok(())
+}
+
+/// The user agent as the table keeps it: at most 500 characters, as the
+/// PHP package's `UserAgent::from()` trims it.
+fn user_agent(agent: &str) -> String {
+    agent.chars().take(500).collect()
+}
+
+/// Sign the browser out: end its record for `reason`, then `Auth::logout`,
+/// which forgets the remember cookie, gives the user a new remember token
+/// and moves the browser to a new, empty session.
+///
+/// The browser is signed out whatever happens to the record, as in the PHP
+/// package's `SignIn::out()`: a record that can't be ended is returned as
+/// the error, never left signed in for the next request to take up.
+pub(crate) async fn sign_out<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    let ended = match session.get::<String>(sessions::KEY) {
+        Some(id) => sessions::end(&id, reason, unix_now()).await,
+        None => Ok(()),
     };
 
-    rows.iter()
-        .map(|row| Ok(Factor::from_key(&row.try_get::<String>("factor")?)))
-        .collect()
+    let logged_out = auth.logout().await;
+
+    ended.and(logged_out)
 }
 
 #[cfg(test)]
@@ -180,6 +370,7 @@ mod tests {
     fn wrong_credentials_are_a_422_and_too_many_attempts_a_429() {
         assert_eq!(Refusal::Credentials.status(), 422);
         assert_eq!(Refusal::Throttled(Duration::from_secs(12)).status(), 429);
+        assert_eq!(Refusal::Locked.status(), 429);
     }
 
     #[test]
@@ -200,5 +391,25 @@ mod tests {
             message,
             "Too many login attempts. Please try again in 1 second."
         );
+    }
+
+    #[test]
+    fn a_lock_past_the_longest_says_what_ends_it_rather_than_how_long() {
+        let config = KeyringConfig::default();
+
+        assert_eq!(
+            Refusal::locked_out(Some(60), &config),
+            Refusal::Throttled(Duration::from_secs(60))
+        );
+        assert_eq!(
+            Refusal::locked_out(Some(30 * 24 * 60 * 60), &config),
+            Refusal::Locked
+        );
+        assert_eq!(Refusal::locked_out(None, &config), Refusal::Locked);
+    }
+
+    #[test]
+    fn user_agents_are_kept_to_500_characters() {
+        assert_eq!(user_agent(&"a".repeat(600)).len(), 500);
     }
 }

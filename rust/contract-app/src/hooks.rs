@@ -6,12 +6,14 @@ use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::routing::Router;
 use laravel::validation::InvalidInput;
+use laravel_keyring::KeyringConfig;
 use serde::Deserialize;
 use serde_json::json;
 
 pub fn routes(route: &mut Router) {
     route.prefix("/_keyring-test").group(|route| {
         route.post("/users", create_user);
+        route.post("/totp", add_totp);
     });
 }
 
@@ -81,4 +83,113 @@ fn conflict() -> Response {
     Response::new(body)
         .with_status(StatusCode::CONFLICT)
         .into_response()
+}
+
+#[derive(Deserialize)]
+struct Owner {
+    email: Option<String>,
+}
+
+/// `POST /_keyring-test/totp`: an authenticator app, set up and confirmed,
+/// and the secret it makes its codes from, stored as the PHP package stores
+/// it: encrypted with the application key.
+async fn add_totp(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+
+    let secret = base32(&random_bytes::<20>()?);
+    let encrypted = laravel::crypt::encrypt_string(&secret)?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let (meta, is_default, now) = (r#"{"algorithm":"sha1"}"#, false, laravel::now());
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'totp', 'Authenticator app', {encrypted}, {meta},
+            {is_default}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({
+        "secret": secret,
+        "algorithm": "SHA1",
+        "digits": 6,
+        "period": 30,
+    })))
+    .with_status(StatusCode::CREATED))
+}
+
+/// The ID of the user the request's `email` names, or the answer when it
+/// names nobody: a 422 without one, a 404 for an address with no account.
+async fn owner(request: &Request) -> laravel::Result<Result<i64, Response>> {
+    let input: Owner = request.parse()?;
+    let Some(email) = input.email.filter(|email| !email.is_empty()) else {
+        return Err(InvalidInput::new()
+            .with("email", "The email field is required.")
+            .into());
+    };
+    let email = email.to_lowercase();
+
+    let found = db::query!("SELECT id FROM users WHERE email = {email}")
+        .select_one()
+        .await?;
+
+    Ok(match found {
+        Some(row) => Ok(row.try_get::<i64>("id")?),
+        None => Err(
+            Response::new(Json(json!({ "message": "Nobody has that address." })))
+                .with_status(StatusCode::NOT_FOUND),
+        ),
+    })
+}
+
+fn random_bytes<const N: usize>() -> laravel::Result<[u8; N]> {
+    let mut bytes = [0_u8; N];
+    getrandom::fill(&mut bytes).map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    Ok(bytes)
+}
+
+/// RFC 4648 base32, without padding: 20 bytes are 32 characters, as the PHP
+/// contract app's secrets are.
+fn base32(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    let mut encoded = String::new();
+    let (mut buffer, mut bits) = (0_u32, 0_u32);
+
+    for byte in bytes {
+        buffer = (buffer << 8) | u32::from(*byte);
+        bits += 8;
+
+        while bits >= 5 {
+            bits -= 5;
+            encoded.push(ALPHABET[((buffer >> bits) & 31) as usize] as char);
+        }
+    }
+
+    if bits > 0 {
+        encoded.push(ALPHABET[((buffer << (5 - bits)) & 31) as usize] as char);
+    }
+
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base32_is_rfc_4648() {
+        assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
+        assert_eq!(base32(&[0; 20]).len(), 32);
+    }
 }
