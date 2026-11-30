@@ -1,6 +1,6 @@
 # Keyring Documentation
 
-Keyring handles the authentication side of a Laravel application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your app owns the pages and the account actions.
+Keyring handles the authentication side of a PHP Laravel application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your app owns the pages and the account actions.
 
 ## Getting Started
 
@@ -42,3 +42,7 @@ Keyring handles the authentication side of a Laravel application: signing in, re
 - [Extending Keyring](extending.md): every option and hook in one place.
 - [Recipes](recipes.md): worked examples with real packages.
 - [Testing](testing.md): test helpers, fakes, factories and the conformance suite.
+
+## Other Platforms
+
+- [Laravel for Rust](laravel-rust.md): the early Rust crate, what it supports, and how to set it up.
