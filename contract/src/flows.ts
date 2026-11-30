@@ -1,0 +1,72 @@
+import { expect } from 'bun:test'
+import type { Answer, Browser } from './browser'
+import type { User } from './hooks'
+import { totp } from './totp'
+
+/**
+ * The name of the session cookie. Laravel names it after APP_NAME, and
+ * nothing in the contract depends on the name, but a test that checks the
+ * session moved to a new ID needs to find it.
+ */
+export function sessionCookie(): string {
+  return process.env.KEYRING_CONTRACT_SESSION_COOKIE ?? 'laravel_session'
+}
+
+/** Whether the browser is signed in, asked the way a frontend would. */
+export async function signedIn(browser: Browser): Promise<boolean> {
+  const answer = await browser.get('/user/sessions')
+
+  expect([200, 401]).toContain(answer.status)
+
+  return answer.status === 200
+}
+
+/** A TOTP code for the time on this browser's clock. */
+export function codeFor(browser: Browser, secret: string): Promise<string> {
+  return totp(secret, Date.now() / 1000 + browser.clock)
+}
+
+/** Sign in with a password alone, for a user who needs nothing more. */
+export async function signInWithPassword(browser: Browser, user: User): Promise<Answer> {
+  const answer = await browser.post('/login', { email: user.email, password: user.password })
+
+  expect(answer.status).toBe(200)
+  expect(answer.body.status).toBe('authenticated')
+
+  return answer
+}
+
+/**
+ * What a client does with a 423: load the confirm page, answer the factor
+ * it shows, and load it again while the answer is another 202, until it's
+ * confirmed. Each factor is answered from what the test knows.
+ */
+export async function confirm(browser: Browser, proofs: { password?: string, totpSecret?: string }): Promise<Answer> {
+  for (let step = 0; step < 5; step++) {
+    const page = await browser.get('/confirm')
+
+    expect(page.status).toBe(200)
+    expect(page.body.page).toBe('confirm')
+
+    const factor: string = page.body.props.factor
+    let answer: Answer
+
+    if (factor === 'password' && proofs.password !== undefined) {
+      answer = await browser.post('/confirm/password', { password: proofs.password })
+    } else if (factor === 'totp' && proofs.totpSecret !== undefined) {
+      answer = await browser.post('/confirm/totp', { code: await codeFor(browser, proofs.totpSecret) })
+    } else {
+      throw new Error(`The confirm page asked for [${factor}], which this test has no proof for.`)
+    }
+
+    if (answer.status === 202) {
+      expect(answer.body).toMatchObject({ status: 'challenge', page: 'confirm' })
+
+      continue
+    }
+
+    return answer
+  }
+
+  throw new Error('Confirming took more steps than any requirement has factors.')
+}

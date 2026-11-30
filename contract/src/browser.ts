@@ -1,0 +1,182 @@
+import { baseUrl } from './config'
+
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+/**
+ * A cookie as the server set it. Only what the suite looks at is kept:
+ * the jar is for one origin, and every cookie Keyring sets has path "/".
+ */
+export interface Cookie {
+  name: string
+  value: string
+  httpOnly: boolean
+  secure: boolean
+  sameSite: string | null
+}
+
+/**
+ * What came back: the status, the headers, the body read as JSON (null
+ * when there's none or it isn't JSON), and the cookies this response set
+ * or removed, by name.
+ */
+export interface Answer {
+  status: number
+  headers: Headers
+  body: any
+  set: Record<string, Cookie | null>
+}
+
+/**
+ * The name of the header that runs a request at a later time: seconds
+ * after now. Only the contract app reads it. See contract/README.md.
+ */
+export const CLOCK_HEADER = 'X-Keyring-Test-Clock'
+
+/**
+ * One simulated browser, as a headless frontend uses it: fetch() with its
+ * cookies, asking for JSON, and sending the XSRF-TOKEN cookie back as the
+ * X-XSRF-TOKEN header, as axios and the @keyringjs/keyring package do.
+ * Redirects aren't followed, so a test sees them.
+ */
+export class Browser {
+  readonly cookies = new Map<string, Cookie>()
+
+  /** How far this browser's requests run ahead of now, in seconds. */
+  clock = 0
+
+  constructor(
+    readonly base: string = baseUrl(),
+    // A browser of its own, to tell sessions apart in a list.
+    readonly userAgent: string = 'KeyringContract/1.0 (Browser)',
+  ) {}
+
+  get(path: string, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.request('GET', path, undefined, headers)
+  }
+
+  post(path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.request('POST', path, body, headers)
+  }
+
+  delete(path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.request('DELETE', path, body, headers)
+  }
+
+  /**
+   * Send a request. Anything but a GET first loads the login page when the
+   * browser has no XSRF-TOKEN cookie yet, as a frontend's first page load
+   * would have, so it has a token to send.
+   */
+  async request(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    if (method !== 'GET' && !this.cookies.has('XSRF-TOKEN') && !('X-XSRF-TOKEN' in headers)) {
+      await this.get('/login')
+    }
+
+    const token = this.cookies.get('XSRF-TOKEN')?.value
+
+    return this.send(method, path, body, {
+      ...(token !== undefined && { 'X-XSRF-TOKEN': decodeURIComponent(token) }),
+      ...headers,
+    })
+  }
+
+  /**
+   * Send exactly this request, with no XSRF token unless the headers have one.
+   */
+  async send(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    const response = await fetch(this.base + path, {
+      method,
+      redirect: 'manual',
+      headers: {
+        'Accept': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        'User-Agent': this.userAgent,
+        ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        ...(this.cookies.size > 0 && { Cookie: this.cookieHeader() }),
+        ...(this.clock > 0 && { [CLOCK_HEADER]: String(this.clock) }),
+        ...headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+
+    const set = this.store(response.headers.getSetCookie())
+    const text = await response.text()
+    let parsed: any = null
+
+    try {
+      parsed = text === '' ? null : JSON.parse(text)
+    } catch {
+      parsed = null
+    }
+
+    return { status: response.status, headers: response.headers, body: parsed, set }
+  }
+
+  /** Move this browser's clock on, for every request it sends from now. */
+  travel(seconds: number): this {
+    this.clock += seconds
+
+    return this
+  }
+
+  /**
+   * A second browser that holds a copy of this one's cookies, as a stolen
+   * cookie would be: the same session, sent from somewhere else.
+   */
+  copy(userAgent = this.userAgent): Browser {
+    const copy = new Browser(this.base, userAgent)
+
+    for (const [name, cookie] of this.cookies) {
+      copy.cookies.set(name, { ...cookie })
+    }
+
+    copy.clock = this.clock
+
+    return copy
+  }
+
+  protected cookieHeader(): string {
+    return [...this.cookies.values()].map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
+  }
+
+  /**
+   * Keep the cookies a response set, and drop the ones it expired.
+   */
+  protected store(headers: string[]): Record<string, Cookie | null> {
+    const set: Record<string, Cookie | null> = {}
+
+    for (const header of headers) {
+      const [pair, ...attributes] = header.split(';').map(part => part.trim())
+      const equals = pair.indexOf('=')
+      const name = pair.slice(0, equals)
+      const value = pair.slice(equals + 1)
+      const attribute = (key: string) => attributes.find(part => part.toLowerCase().split('=')[0] === key)
+      const maxAge = attribute('max-age')?.split('=')[1]
+      const expires = attribute('expires')?.slice('expires='.length)
+
+      const expired = value === ''
+        || (maxAge !== undefined && Number(maxAge) <= 0)
+        || (maxAge === undefined && expires !== undefined && Date.parse(expires) <= Date.now())
+
+      if (expired) {
+        this.cookies.delete(name)
+        set[name] = null
+
+        continue
+      }
+
+      const cookie: Cookie = {
+        name,
+        value,
+        httpOnly: attribute('httponly') !== undefined,
+        secure: attribute('secure') !== undefined,
+        sameSite: attribute('samesite')?.split('=')[1]?.toLowerCase() ?? null,
+      }
+
+      this.cookies.set(name, cookie)
+      set[name] = cookie
+    }
+
+    return set
+  }
+}
