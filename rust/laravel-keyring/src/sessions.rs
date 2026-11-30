@@ -778,7 +778,9 @@ mod tests {
     async fn signing_out_everywhere_else_ends_where_a_session_moved_while_it_waited(
         app: Application,
     ) -> laravel::Result<()> {
-        let path = FILE.with(|file| file.borrow().clone()).expect("the test's file");
+        let path = FILE
+            .with(|file| file.borrow().clone())
+            .expect("the test's file");
         app.command("migrate --force").await.assert_successful();
 
         let now = crate::login::unix_now();
