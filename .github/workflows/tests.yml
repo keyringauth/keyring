@@ -21,11 +21,15 @@ jobs:
       fail-fast: false
       matrix:
         # The 8.5 job keeps the name "tests": main requires a check by that name.
+        # Rector, Pint and PHPStan check the code, not the PHP it runs on,
+        # so they only run once, in the 8.5 job.
         include:
           - php: '8.5'
             name: tests
+            lint: true
           - php: '8.6'
             name: tests (php 8.6)
+            lint: false
     name: ${{ matrix.name }}
     # For the replaced session IDs and sessions kept in Redis. Elsewhere,
     # those tests are skipped without a server; here they fail.
@@ -52,9 +56,13 @@ jobs:
       # package is listed without failing: that's not a vulnerability.
       - run: composer audit --abandoned=report
       - run: vendor/bin/rector --dry-run
-      - run: vendor/bin/pint --test
+        if: matrix.lint
+      - run: vendor/bin/pint --test --parallel
+        if: matrix.lint
       - run: vendor/bin/phpstan analyse --no-progress
+        if: matrix.lint
       - run: vendor/bin/phpstan analyse -c phpstan.stubs.neon --no-progress
+        if: matrix.lint
       # Every line of src/ is run by a test, or says why it can't be.
       - run: vendor/bin/pest --parallel --coverage --min=100
 
