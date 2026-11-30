@@ -56,12 +56,14 @@ async fn a_user_with_an_authenticator_app_gets_no_session_and_no_record_from_a_p
     totp(id, MORPH_CLASS).await?;
     let mut browser = Browser::new(&app, "Browser 1");
 
-    // The challenge step isn't ported yet, so the password alone is refused
-    // outright rather than signing in with less than the policy asks.
+    // The password is only the first step: the challenge page asks for the
+    // rest.
     browser
         .sign_in("taylor@example.test", PASSWORD)
         .await
-        .assert_status(501);
+        .assert_status(202)
+        .assert_json_path("status", "challenge")
+        .assert_json_path("page", "challenge");
 
     assert!(!browser.signed_in().await);
     assert_eq!(sessions().await?, 0);

@@ -20,6 +20,9 @@ pub(crate) const KEY: &str = "keyring.session";
 /// package's `Assurance::AAL1` stores it.
 pub(crate) const AAL1: u8 = 1;
 
+/// The assurance level of a session that proved two factors.
+pub(crate) const AAL2: u8 = 2;
+
 /// Who a record belongs to, as the table keeps it: the user's ID as text and
 /// the `session_user_type` setting.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,7 +99,7 @@ pub(crate) fn handles(encrypter: &Encrypter, origin: &str) -> Vec<String> {
 
 /// HMAC-SHA256 of `value` in hex, with a key derived from `key` with HKDF
 /// and the purpose's name, as `KeyedHash::make()` does.
-fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
+pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
     let mut derived = [0_u8; 32];
     Hkdf::<Sha256>::new(None, key)
         .expand(format!("keyring:{purpose}").as_bytes(), &mut derived)

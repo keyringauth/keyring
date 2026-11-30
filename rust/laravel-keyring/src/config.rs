@@ -46,6 +46,15 @@ pub struct KeyringConfig {
     pub timebox: Duration,
     pub limits: Limits,
     pub sessions: Sessions,
+    /// How long a sign in that proved its password waits for its second
+    /// factor before it has to start again: the PHP package's
+    /// `pending_logins.keep_for`.
+    pub pending_logins: Duration,
+    /// How many 30 second steps either side of now an authenticator app's
+    /// code may be from: 1 takes the step before and after as well, for a
+    /// clock that's a little off, and 0 only the current step's, as OWASP
+    /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
+    pub totp_window: u8,
 }
 
 /// The rate limits on signing in, as the PHP package's `limits` section has
@@ -123,6 +132,8 @@ impl KeyringConfig {
                 idle: Duration::from_secs(2 * 60 * 60),
                 absolute: Duration::from_secs(30 * 24 * 60 * 60),
             },
+            pending_logins: Duration::from_secs(10 * 60),
+            totp_window: 1,
         }
     }
 }

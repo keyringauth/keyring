@@ -165,20 +165,70 @@ pub async fn user(email: &str) -> laravel::Result<i64> {
         .expect("the user was just added"))
 }
 
-/// Give the user a confirmed authenticator app, stored under `kind`.
-pub async fn totp(id: i64, kind: &str) -> laravel::Result<()> {
+/// The base32 secret every test authenticator app is given: RFC 6238's
+/// SHA-1 test key.
+pub const TOTP_SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+
+/// Give the user a confirmed authenticator app, stored under `kind` as the
+/// PHP package stores one: the secret encrypted, the digest in `meta`.
+/// Returns its ID.
+pub async fn totp(id: i64, kind: &str) -> laravel::Result<String> {
     let row = laravel::str::ulid().to_string().to_lowercase();
-    let (confirmed, now) = (laravel::now(), laravel::now());
+    let secret = laravel::crypt::encrypt_string(TOTP_SECRET)?;
+    let meta = json!({ "algorithm": "sha1" });
+    let now = laravel::now();
 
     db::query!(
         "INSERT INTO keyring_authenticators
-            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
-        VALUES ({row}, {kind}, {id}, 'totp', 'Authenticator app', {confirmed}, {now}, {now})"
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'totp', 'Authenticator app', {secret}, {meta}, {now}, {now}, {now})"
     )
     .insert()
     .await?;
 
-    Ok(())
+    Ok(row)
+}
+
+/// The authenticator app's code for the 30 second step `offset` steps from
+/// now on the application's clock, worked out here from RFC 6238 rather
+/// than with the crate's own code.
+pub fn code(offset: i64) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let step = laravel::now().timestamp().as_second().div_euclid(30) + offset;
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(b"12345678901234567890").unwrap();
+    mac.update(&step.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let at = usize::from(digest[19] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[at] & 0x7f,
+        digest[at + 1],
+        digest[at + 2],
+        digest[at + 3],
+    ]);
+
+    format!("{:06}", binary % 1_000_000)
+}
+
+/// Give the user a set of recovery codes, and return them.
+pub async fn recovery_codes(id: i64) -> laravel::Result<Vec<String>> {
+    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let set = laravel_keyring::RecoveryCodes::generate(&encrypter)?;
+    let secret = laravel::crypt::encrypt_string(&set.secret)?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'recovery', 'Recovery codes', {secret}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(set.codes)
 }
 
 /// One browser: it keeps the cookies each answer sets, and sends a user

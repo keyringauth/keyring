@@ -1,0 +1,326 @@
+//! The challenge step: what a pending login can be asked for next, and
+//! checking an answer to it, as the PHP package's `ChallengeController`
+//! and verification pipeline do for a sign in that already knows its user.
+
+use std::net::IpAddr;
+
+use laravel::auth::Authenticatable;
+use laravel::crypt::Encrypter;
+use laravel::validation::InvalidInput;
+use serde_json::{Map, Value};
+
+use super::authenticators::{self, Authenticator};
+use super::factor::{Factor, Proof, next_factor};
+use super::pending::PendingLogin;
+use super::throttle::{self, Account, Throttled};
+use super::{Refusal, recovery, totp};
+use crate::config::KeyringConfig;
+use crate::user::IntegerId;
+
+/// The authenticators that would bring the pending login closer to done,
+/// in the order they're offered: none once it has proved enough, and none
+/// it has already proved. A set of recovery codes with none left proves
+/// nothing, and a factor the challenge step can't check isn't offered.
+pub(crate) fn options<'a>(
+    proved: &[Proof],
+    authenticators: &'a [Authenticator],
+) -> Vec<&'a Authenticator> {
+    let enrolled = enrolled(authenticators);
+
+    if next_factor(proved, &enrolled).is_none() {
+        return Vec::new();
+    }
+
+    let used = |authenticator: &Authenticator| {
+        proved.iter().any(|proof| {
+            proof.authenticator.as_deref().unwrap_or(proof.factor.key()) == authenticator.id
+        })
+    };
+
+    authenticators
+        .iter()
+        .filter(|authenticator| !used(authenticator))
+        .filter(|authenticator| authenticator.factor.answers_challenges() && authenticator.usable())
+        .collect()
+}
+
+/// The factors the user has that prove anything.
+fn enrolled(authenticators: &[Authenticator]) -> Vec<Factor> {
+    authenticators
+        .iter()
+        .filter(|authenticator| authenticator.usable())
+        .map(|authenticator| authenticator.factor.clone())
+        .collect()
+}
+
+/// The option of `factor` with the ID given, or the one the page last
+/// showed. Without a match, showing a page falls back to the first of the
+/// factor's, but checking an answer only falls back when there's no doubt
+/// which one is meant (`strict`).
+pub(crate) fn pick<'a>(
+    options: &[&'a Authenticator],
+    factor: &Factor,
+    id: Option<&str>,
+    strict: bool,
+) -> Option<&'a Authenticator> {
+    let candidates: Vec<&Authenticator> = options
+        .iter()
+        .copied()
+        .filter(|option| &option.factor == factor)
+        .collect();
+
+    id.and_then(|id| candidates.iter().copied().find(|option| option.id == id))
+        .or_else(|| {
+            (!strict || candidates.len() == 1)
+                .then(|| candidates.first().copied())
+                .flatten()
+        })
+}
+
+/// How an answer at the challenge step went.
+#[derive(Debug)]
+pub(crate) enum Answered {
+    /// Proved, and that's enough to sign in.
+    Complete,
+    /// Proved, and the policy asks for more.
+    Challenge,
+    /// Wrong, or aimed at no authenticator: answered like a wrong code.
+    Failed,
+    /// A rate limit refused it, and says so.
+    Refused(Refusal),
+}
+
+/// What an answer is checked with.
+pub(crate) struct Answer<'a, U> {
+    pub user: &'a U,
+    pub factor: &'a Factor,
+    /// The authenticator the request names, if it names one.
+    pub aimed: Option<&'a str>,
+    pub input: &'a Map<String, Value>,
+    pub ip: IpAddr,
+    pub encrypter: &'a Encrypter,
+}
+
+/// Check an answer for the pending login, under the factor's rate limits,
+/// and note it on the pending login if it's right. The caller saves the
+/// pending login or completes the sign in, by what's returned.
+pub(crate) async fn answer<U>(
+    pending: &mut PendingLogin,
+    authenticators: &[Authenticator],
+    answer: Answer<'_, U>,
+    config: &KeyringConfig,
+) -> laravel::Result<Answered>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let Answer {
+        user,
+        factor,
+        aimed,
+        input,
+        ip,
+        encrypter,
+    } = answer;
+
+    // Out of guesses, nothing can finish it. Failing it here rather than
+    // refusing keeps the account's counts counting.
+    let options = options(&pending.verifications, authenticators);
+    let authenticator = if pending.exhausted {
+        None
+    } else {
+        pick(
+            &options,
+            factor,
+            aimed.or_else(|| pending.presented(factor)),
+            true,
+        )
+    };
+
+    let account = Account {
+        kind: config.authenticatable_type.clone(),
+        id: user.auth_id().to_i64()?,
+    };
+    let limits = throttle::challenge_limits(
+        &config.limits,
+        factor,
+        ip,
+        &account,
+        authenticator.map(|authenticator| authenticator.id.as_str()),
+    );
+
+    let outcome = throttle::run(limits, &config.limits, async || {
+        // Inside the limits, as the PHP package validates in the pipeline: an
+        // answer that doesn't validate is counted, but not as a failure in a
+        // row.
+        let proof = validated(factor, input)?;
+
+        let Some(authenticator) = authenticator else {
+            return Ok(None);
+        };
+
+        let right = match &authenticator.factor {
+            Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
+            Factor::Recovery => recovery::verify(authenticator, proof, encrypter).await?,
+            Factor::Password => match user.auth_password() {
+                Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
+                None => false,
+            },
+            // Never offered, so never picked: see `answers_challenges()`.
+            Factor::Passkey | Factor::Other(_) => false,
+        };
+
+        Ok(right.then_some(authenticator))
+    })
+    .await?;
+
+    let authenticator = match outcome {
+        Throttled::Verified(authenticator) => authenticator,
+        Throttled::Failed => return Ok(Answered::Failed),
+        Throttled::LockedOut(retry_after) => {
+            return Ok(Answered::Refused(Refusal::locked_out_of(
+                factor,
+                retry_after,
+                config,
+            )));
+        }
+    };
+
+    authenticators::mark_used(authenticator).await?;
+
+    pending.record(if authenticator.is_virtual() {
+        Proof::new(authenticator.factor.clone())
+    } else {
+        Proof::by(authenticator.factor.clone(), authenticator.id.clone())
+    });
+
+    Ok(
+        match next_factor(&pending.verifications, &enrolled(authenticators)) {
+            None => Answered::Complete,
+            Some(_) => Answered::Challenge,
+        },
+    )
+}
+
+/// The factor's field, as its rules take it: required text, no longer
+/// than the factor allows.
+fn validated<'a>(factor: &Factor, input: &'a Map<String, Value>) -> laravel::Result<&'a str> {
+    let field = factor.error_key();
+    let invalid =
+        |message: String| -> laravel::Error { InvalidInput::new().with(field, message).into() };
+
+    match input.get(field) {
+        None | Some(Value::Null) => Err(invalid(format!("The {field} field is required."))),
+        Some(Value::String(value)) if value.trim().is_empty() => {
+            Err(invalid(format!("The {field} field is required.")))
+        }
+        Some(Value::String(value)) if value.chars().count() > factor.max_input() => {
+            Err(invalid(format!(
+                "The {field} field must not be greater than {} characters.",
+                factor.max_input()
+            )))
+        }
+        Some(Value::String(value)) => Ok(value),
+        Some(_) => Err(invalid(format!("The {field} field must be a string."))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn authenticator(id: &str, factor: Factor, secret: Option<&str>) -> Authenticator {
+        Authenticator {
+            id: id.into(),
+            factor,
+            name: id.into(),
+            is_default: false,
+            secret: secret.map(str::to_owned),
+            meta: Map::new(),
+        }
+    }
+
+    fn keyring() -> Vec<Authenticator> {
+        vec![
+            authenticator("app", Factor::Totp, Some("SECRET")),
+            authenticator("password", Factor::Password, None),
+            authenticator("codes", Factor::Recovery, Some(r#"["a","b"]"#)),
+        ]
+    }
+
+    fn ids(options: &[&Authenticator]) -> Vec<String> {
+        options.iter().map(|option| option.id.clone()).collect()
+    }
+
+    #[test]
+    fn after_the_password_the_second_factors_are_offered() {
+        let keyring = keyring();
+
+        assert_eq!(
+            ids(&options(&[Proof::new(Factor::Password)], &keyring)),
+            ["app", "codes"]
+        );
+    }
+
+    #[test]
+    fn nothing_is_offered_once_enough_is_proved() {
+        let keyring = keyring();
+        let proved = [Proof::new(Factor::Password), Proof::by(Factor::Totp, "app")];
+
+        assert!(options(&proved, &keyring).is_empty());
+    }
+
+    #[test]
+    fn used_up_recovery_codes_and_passkeys_arent_offered_yet() {
+        let mut keyring = keyring();
+        keyring[2].secret = Some("[]".into());
+        keyring.push(authenticator("key", Factor::Passkey, None));
+
+        assert_eq!(
+            ids(&options(&[Proof::new(Factor::Password)], &keyring)),
+            ["app"]
+        );
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_one_it_names_or_the_only_one_of_its_factor() {
+        let mut keyring = keyring();
+        keyring.push(authenticator("phone", Factor::Totp, Some("OTHER")));
+        let proved = [Proof::new(Factor::Password)];
+        let offered = options(&proved, &keyring);
+
+        assert_eq!(
+            pick(&offered, &Factor::Totp, Some("phone"), true)
+                .unwrap()
+                .id,
+            "phone"
+        );
+        assert!(pick(&offered, &Factor::Totp, None, true).is_none());
+        assert_eq!(
+            pick(&offered, &Factor::Totp, None, false).unwrap().id,
+            "app"
+        );
+        assert_eq!(
+            pick(&offered, &Factor::Recovery, None, true).unwrap().id,
+            "codes"
+        );
+        assert!(pick(&offered, &Factor::Password, None, false).is_none());
+    }
+
+    #[test]
+    fn an_answer_is_required_text_no_longer_than_its_factor_takes() {
+        let input = |value: Value| json!({ "code": value }).as_object().cloned().unwrap();
+
+        assert_eq!(
+            validated(&Factor::Totp, &input(json!("123 456"))).unwrap(),
+            "123 456"
+        );
+        assert!(validated(&Factor::Totp, &input(json!(""))).is_err());
+        assert!(validated(&Factor::Totp, &input(json!(123_456))).is_err());
+        assert!(validated(&Factor::Totp, &input(json!("1".repeat(17)))).is_err());
+        assert!(validated(&Factor::Recovery, &input(json!("1".repeat(64)))).is_ok());
+        assert!(validated(&Factor::Totp, &Map::new()).is_err());
+    }
+}

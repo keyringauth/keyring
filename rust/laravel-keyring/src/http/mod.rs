@@ -1,6 +1,7 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
 //! `contract/` describes, and the middleware they run under.
 
+mod challenge;
 mod headers;
 mod lock;
 mod session;
@@ -17,16 +18,21 @@ pub use self::headers::SecurityHeaders;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Outcome, Refusal, unix_now};
+use crate::login::{self, Credentials, Outcome, Refusal, pending, unix_now};
 use crate::sessions::{self, AAL1, EndReason, Owner};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
 /// The routes that take the session lock, as the PHP package's routes call
 /// `->block()` on them: they read and then write Keyring's session state, so
-/// two requests with one session ID run one after the other. The challenge,
-/// passkey and confirm routes join this list as they're ported.
-pub(crate) const BLOCKING: &[(Method, &str)] = &[(Method::POST, "/login")];
+/// two requests with one session ID run one after the other. The passkey
+/// and confirm routes join this list as they're ported.
+pub(crate) const BLOCKING: &[(Method, &str)] = &[
+    (Method::POST, "/login"),
+    (Method::GET, "/login/challenge/{factor?}"),
+    (Method::POST, "/login/challenge/{factor}"),
+    (Method::POST, "/login/challenge/{factor}/send"),
+];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
 /// group, which gives them the session, cookies and CSRF check.
@@ -38,6 +44,9 @@ where
     route.middleware(SecurityHeaders).group(|route| {
         route.get("/login", create::<P::User>);
         route.post("/login", store::<P>);
+        route.get("/login/challenge/{factor?}", challenge::show::<P>);
+        route.post("/login/challenge/{factor}", challenge::verify::<P>);
+        route.post("/login/challenge/{factor}/send", challenge::send::<P>);
         route.post("/logout", destroy::<P::User>);
         route.get("/user/sessions", sessions_index::<P::User>);
     });
@@ -103,6 +112,8 @@ where
 
     match login::attempt(&auth, &*users, &config, &credentials, request.ip()).await? {
         Outcome::Authenticated(user) => {
+            // A sign in that was half done in this browser is over.
+            pending::forget(&session);
             login::complete(&auth, &session, &request, &config, &user, AAL1).await?;
 
             Ok(Json(json!({
@@ -112,17 +123,17 @@ where
             }))
             .into_response())
         }
-        // The challenge step comes in the next slice. Until then a user the
-        // policy asks more of can't sign in with a password at all, rather
-        // than signing in with less than the policy asks.
-        Outcome::Challenge { factor, .. } => Err(laravel::abort_with(
-            501,
-            format!("Signing in with a second factor ({factor}) isn't supported yet."),
-        )),
+        // The policy asks for more: a pending login, which the challenge
+        // page carries on. It replaces one already in this browser.
+        Outcome::Challenge { user, proved } => {
+            challenge::begin(&session, &config, &user, proved)?;
+
+            Ok(challenge::challenged())
+        }
         Outcome::Refused(refusal) => {
             timebox.wait().await;
 
-            Err(refused(&config, &refusal))
+            Err(refused(&config.username, &refusal))
         }
     }
 }
@@ -162,10 +173,10 @@ fn credentials_from(
     }
 }
 
-/// A refusal as its answer: the message on the username field, with the
-/// refusal's status.
-fn refused(config: &KeyringConfig, refusal: &Refusal) -> laravel::Error {
-    let errors = InvalidInput::new().with(&config.username, refusal.message());
+/// A refusal as its answer: the message on the field, with the refusal's
+/// status.
+fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
+    let errors = InvalidInput::new().with(field, refusal.message());
 
     laravel::Error::new(refusal.status(), errors)
 }
@@ -276,7 +287,7 @@ mod tests {
 
     #[test]
     fn refusals_put_their_message_on_the_username_field() {
-        let error = refused(&KeyringConfig::default(), &Refusal::Credentials);
+        let error = refused(&KeyringConfig::default().username, &Refusal::Credentials);
         let errors = error.downcast_ref::<InvalidInput>().unwrap();
 
         assert_eq!(
@@ -287,6 +298,17 @@ mod tests {
 
     #[test]
     fn only_the_routes_that_read_and_then_write_the_session_take_its_lock() {
-        assert_eq!(BLOCKING, [(Method::POST, "/login")]);
+        let uris: Vec<&str> = BLOCKING.iter().map(|(_, uri)| *uri).collect();
+
+        assert_eq!(
+            uris,
+            [
+                "/login",
+                "/login/challenge/{factor?}",
+                "/login/challenge/{factor}",
+                "/login/challenge/{factor}/send",
+            ]
+        );
+        assert!(!uris.contains(&"/logout"));
     }
 }

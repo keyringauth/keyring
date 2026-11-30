@@ -49,5 +49,6 @@ mod timebox;
 mod user;
 
 pub use self::config::KeyringConfig;
+pub use self::login::RecoveryCodes;
 pub use self::provider::KeyringServiceProvider;
 pub use self::user::IntegerId;

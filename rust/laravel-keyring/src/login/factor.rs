@@ -3,9 +3,12 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// A factor, by the key the PHP package and the routes use for it, such as
 /// `totp` in `/login/challenge/totp`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub enum Factor {
     Password,
     Totp,
@@ -37,12 +40,74 @@ impl Factor {
         }
     }
 
+    /// Whether this factor can start a sign in on its own, rather than only
+    /// coming second. Its rate limits are then the account's sign-in limits:
+    /// `lock_after` holds it, and a password reset clears it.
+    pub fn starts_sign_in(&self) -> bool {
+        matches!(self, Self::Password | Self::Passkey)
+    }
+
+    /// Whether the challenge step can check this factor's proof. Passkeys
+    /// come with the next slice, and a factor this crate doesn't know never
+    /// can, so neither is offered on the challenge page.
+    pub fn answers_challenges(&self) -> bool {
+        matches!(self, Self::Password | Self::Totp | Self::Recovery)
+    }
+
+    /// Whether this factor sends a code before it's asked for one, as an
+    /// emailed code does. None that's ported yet.
+    pub fn sends_codes(&self) -> bool {
+        false
+    }
+
+    /// The order factors are offered in, highest first, after the user's
+    /// default: the PHP package's `priority()` for each.
+    pub fn priority(&self) -> i32 {
+        match self {
+            Self::Passkey => 100,
+            Self::Totp => 60,
+            Self::Password => 40,
+            Self::Recovery => 0,
+            Self::Other(_) => 50,
+        }
+    }
+
+    /// The form field a refusal of this factor's proof is reported on.
+    pub fn error_key(&self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Passkey => "credential",
+            _ => "code",
+        }
+    }
+
+    /// The longest proof the field takes, as the PHP package's rules have
+    /// it: anything longer is a validation error, never checked.
+    pub fn max_input(&self) -> usize {
+        match self {
+            Self::Totp => 16,
+            _ => 64,
+        }
+    }
+
     /// Whether having this factor means the user must prove a second one to
     /// sign in. Recovery codes don't: they stand in for a lost second
     /// factor, they aren't one the policy asks for. A factor this crate
     /// doesn't know does, so an unknown authenticator fails closed.
     fn asks_for_a_second(&self) -> bool {
         !matches!(self, Self::Password | Self::Recovery)
+    }
+}
+
+impl From<String> for Factor {
+    fn from(key: String) -> Self {
+        Self::from_key(&key)
+    }
+}
+
+impl From<Factor> for String {
+    fn from(factor: Factor) -> Self {
+        factor.key().to_owned()
     }
 }
 
@@ -53,9 +118,12 @@ impl fmt::Display for Factor {
 }
 
 /// One factor a sign in has proved so far.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Proof {
     pub factor: Factor,
+    /// The authenticator that proved it, by its row's ID, or `None` for a
+    /// factor with no row of its own, like the password.
+    pub authenticator: Option<String>,
     /// Whether the authenticator verified the user itself, as a passkey
     /// does with a PIN or biometric.
     pub user_verified: bool,
@@ -65,7 +133,16 @@ impl Proof {
     pub fn new(factor: Factor) -> Self {
         Self {
             factor,
+            authenticator: None,
             user_verified: false,
+        }
+    }
+
+    /// A proof by one of the user's stored authenticators.
+    pub fn by(factor: Factor, authenticator: impl Into<String>) -> Self {
+        Self {
+            authenticator: Some(authenticator.into()),
+            ..Self::new(factor)
         }
     }
 
@@ -151,8 +228,8 @@ mod tests {
     #[test]
     fn a_passkey_that_verified_the_user_counts_as_two() {
         let proved = [Proof {
-            factor: Factor::Passkey,
             user_verified: true,
+            ..Proof::new(Factor::Passkey)
         }];
 
         assert_eq!(next_factor(&proved, &[Factor::Passkey, Factor::Totp]), None);

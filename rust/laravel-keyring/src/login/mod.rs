@@ -5,22 +5,27 @@
 //! before it, so Keyring decides everything first: the rate limits, the
 //! password, and whether the policy wants another factor. Only an
 //! [`Outcome::Authenticated`] reaches [`complete`], the one place a browser
-//! becomes signed in. An [`Outcome::Challenge`] is where a second factor's
-//! challenge step will start, with what's been proved so far.
+//! becomes signed in. An [`Outcome::Challenge`] becomes a pending login in
+//! the session, which the challenge step ([`challenge`]) carries on.
 
+pub(crate) mod authenticators;
+pub(crate) mod challenge;
 pub(crate) mod factor;
+pub(crate) mod pending;
+pub mod recovery;
 pub(crate) mod throttle;
+pub(crate) mod totp;
 
 use std::net::IpAddr;
 use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
-use laravel::db;
 use laravel::hash::Password;
 use laravel::http::{Request, header};
 use laravel::session::Session;
 
 pub(crate) use self::factor::{Factor, Proof, next_factor};
+pub use self::recovery::RecoveryCodes;
 use self::throttle::{Account, Throttled};
 use crate::config::KeyringConfig;
 use crate::sessions::{self, EndReason, Owner, Started};
@@ -50,19 +55,22 @@ pub(crate) fn normalise_username(username: &str) -> String {
     username.trim().to_lowercase()
 }
 
+/// Codes as the user typed them, without the spaces and dashes they're
+/// shown or pasted with, as the PHP package's `normalizeCode()` strips them.
+pub(crate) fn normalise_code(code: &str) -> String {
+    code.chars()
+        .filter(|character| !character.is_whitespace() && *character != '-')
+        .collect()
+}
+
 /// Where a sign in got to.
 #[derive(Debug)]
 pub(crate) enum Outcome<U> {
     /// The user proved enough: sign them in.
     Authenticated(U),
-    /// The user proved their password, and the policy asks for `factor` next.
-    Challenge {
-        #[expect(dead_code, reason = "the challenge step comes in the next slice")]
-        user: U,
-        #[expect(dead_code, reason = "the challenge step comes in the next slice")]
-        proved: Vec<Proof>,
-        factor: Factor,
-    },
+    /// The user proved their password, and the policy asks for more: the
+    /// caller keeps it as a pending login for the challenge step.
+    Challenge { user: U, proved: Vec<Proof> },
     /// Nobody is signed in.
     Refused(Refusal),
 }
@@ -79,6 +87,9 @@ pub(crate) enum Refusal {
     /// Too many failures in a row, or a lock that's held: waiting won't end
     /// it, a password reset will.
     Locked,
+    /// Too many failures in a row on a second factor: waiting won't end it,
+    /// signing in another way and setting it up again will.
+    FactorLocked,
 }
 
 impl Refusal {
@@ -86,7 +97,7 @@ impl Refusal {
     pub fn status(&self) -> u16 {
         match self {
             Self::Credentials => 422,
-            Self::Throttled(_) | Self::Locked => 429,
+            Self::Throttled(_) | Self::Locked | Self::FactorLocked => 429,
         }
     }
 
@@ -102,6 +113,11 @@ impl Refusal {
             Self::Locked => {
                 "Too many failed attempts. Reset your password to sign in again.".to_owned()
             }
+            Self::FactorLocked => {
+                "Too many failed attempts. Sign in another way, then remove this \
+                sign-in method and add it again."
+                    .to_owned()
+            }
         }
     }
 
@@ -109,11 +125,22 @@ impl Refusal {
     /// `Throttle::lockedOut()` words it: a lock that lifts by itself says how
     /// long it has left, and one past `longest_lock` says what ends it.
     fn locked_out(retry_after: Option<u64>, config: &KeyringConfig) -> Self {
+        Self::locked_out_of(&Factor::Password, retry_after, config)
+    }
+
+    /// The same for any factor: one that can't start a sign in is set up
+    /// again rather than reset.
+    pub(crate) fn locked_out_of(
+        factor: &Factor,
+        retry_after: Option<u64>,
+        config: &KeyringConfig,
+    ) -> Self {
         match retry_after {
             Some(seconds) if seconds <= config.limits.longest_lock.as_secs() => {
                 Self::Throttled(Duration::from_secs(seconds))
             }
-            _ => Self::Locked,
+            _ if factor.starts_sign_in() => Self::Locked,
+            _ => Self::FactorLocked,
         }
     }
 }
@@ -157,7 +184,28 @@ where
             return Ok(None);
         };
 
-        let enrolled = enrolled_factors(config, user.auth_id().to_i64()?).await?;
+        let authenticators = authenticators::load(
+            config,
+            user.auth_id().to_i64()?,
+            user.auth_password().is_some(),
+        )
+        .await?;
+
+        // One Keyring can't check would be skipped, letting the password
+        // alone through, so the sign in is refused instead, as the PHP
+        // package's `DetermineRequirement` refuses it.
+        if authenticators
+            .iter()
+            .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+        {
+            return Err(unavailable(&config.username));
+        }
+
+        let enrolled = authenticators
+            .iter()
+            .filter(|authenticator| authenticator.usable())
+            .map(|authenticator| authenticator.factor.clone())
+            .collect::<Vec<_>>();
 
         Ok(Some((user, enrolled)))
     })
@@ -175,53 +223,19 @@ where
 
     Ok(match next_factor(&proved, &enrolled) {
         None => Outcome::Authenticated(user),
-        Some(factor) => Outcome::Challenge {
-            user,
-            proved,
-            factor,
-        },
+        Some(_) => Outcome::Challenge { user, proved },
     })
 }
 
-/// The user's confirmed authenticators' factors, their default first.
-///
-/// Fails closed: rows for this user ID under any type but the configured
-/// `authenticatable_type` mean the setting doesn't match what the PHP side
-/// writes, and reading none would sign a user with a second factor in on
-/// the password alone.
-async fn enrolled_factors(config: &KeyringConfig, id: i64) -> laravel::Result<Vec<Factor>> {
-    let kind = &config.authenticatable_type;
-
-    let rows = db::query!(
-        "SELECT authenticatable_type, factor,
-            CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
-        FROM keyring_authenticators
-        WHERE authenticatable_id = {id}
-        ORDER BY is_default DESC, created_at ASC"
-    )
-    .select()
-    .await?;
-
-    let mut factors = Vec::new();
-
-    for row in &rows {
-        let stored = row.try_get::<String>("authenticatable_type")?;
-
-        if &stored != kind {
-            return Err(laravel::Error::msg(format!(
-                "Keyring refused to sign in user {id}: keyring_authenticators has rows for them under \
-                 the type `{stored}`, but KeyringConfig::authenticatable_type is `{kind}`. Set it to the \
-                 morph class the PHP package writes for this user model, or the user's second factor \
-                 would be skipped."
-            )));
-        }
-
-        if row.try_get::<i64>("confirmed")? == 1 {
-            factors.push(Factor::from_key(&row.try_get::<String>("factor")?));
-        }
-    }
-
-    Ok(factors)
+/// The refusal for a user with an authenticator of a factor Keyring can't
+/// check: a 422 on `field`, as the PHP package's `unavailable` message.
+pub(crate) fn unavailable(field: &str) -> laravel::Error {
+    laravel::validation::InvalidInput::new()
+        .with(
+            field,
+            "Your account needs a sign-in method that isn't set up. Please contact support.",
+        )
+        .into()
 }
 
 /// The time as the tables keep it: whole seconds since the epoch.

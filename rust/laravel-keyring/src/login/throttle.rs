@@ -1,10 +1,12 @@
-//! The rate limits on signing in with a password, ported from the PHP
-//! package's `Throttle`, `EnsureNotThrottled` and `FailureCounts`.
+//! The rate limits on signing in, ported from the PHP package's `Throttle`,
+//! `EnsureNotThrottled` and `FailureCounts`.
 //!
-//! An attempt counts against five limits: its IP address, the username as
-//! typed (a minute's attempts, and its failures in a row), and the account
-//! the name found (a minute's attempts, and the failures in a row on its
-//! password). The address's and the name's limits say so when they refuse.
+//! A password attempt counts against five limits: its IP address, the
+//! username as typed (a minute's attempts, and its failures in a row), and
+//! the account the name found (a minute's attempts, and the failures in a
+//! row on its password). A second factor's answer, at the challenge step,
+//! counts against three of its own: the address, the account, and the
+//! failures in a row on the authenticator it's aimed at. The address's and the name's limits say so when they refuse.
 //! The account's refuse quietly: the attempt is answered like a wrong
 //! password without the password being looked at, so locking an account
 //! under one name doesn't show which other names are the same account's.
@@ -28,10 +30,11 @@ use std::time::Duration;
 use laravel::{cache, db};
 use sha1::{Digest, Sha1};
 
+use super::factor::Factor;
 use crate::config::Limits;
 
-/// The factor these limits are for. Every key is under it, as in the PHP
-/// package, so the factors that come later count apart from it.
+/// The factor a password sign in's limits are for. Every key is under its
+/// factor, as in the PHP package, so each factor counts apart.
 const FACTOR: &str = "password";
 
 /// A lockout counter lasts a day after the first lockout.
@@ -107,10 +110,12 @@ impl Limit {
 /// The failures in a row behind a [`Kind::Consecutive`] limit.
 #[derive(Debug, Clone)]
 struct Consecutive {
-    /// Whose password it is. `None` when the name typed found nobody: its
-    /// queries look for a row that can't exist, so they cost what a real
-    /// one's do.
+    /// Whose authenticator it is. `None` when the name typed found nobody:
+    /// its queries look for a row that can't exist, so they cost what a
+    /// real one's do.
     account: Option<Account>,
+    /// The factor's key.
+    factor: String,
     /// The authenticator's ID, or the factor's key for one with no row of
     /// its own, like the password.
     authenticator: String,
@@ -233,12 +238,74 @@ fn consecutive(settings: &Limits, account: Option<&Account>) -> Option<Consecuti
 
     Some(Consecutive {
         account: account.cloned(),
+        factor: FACTOR.to_owned(),
         authenticator: FACTOR.to_owned(),
         cap: settings.consecutive,
         share: settings.consecutive,
         count: None,
         reserved: false,
     })
+}
+
+/// The limits an answer at the challenge step runs under, as the PHP
+/// package's `Throttle::limitsFor()` and `aim()` make them for a sign in
+/// that already knows its user: the address, then the account's minute,
+/// then the failures in a row on the authenticator the answer is aimed at.
+/// None of them is quiet: the user is known, so there's nothing to hide.
+///
+/// `lock_after` only holds a factor that can start a sign in. An answer
+/// aimed at no authenticator checks no proof, so it counts no failure in a
+/// row either.
+pub(crate) fn challenge_limits(
+    settings: &Limits,
+    factor: &Factor,
+    ip: IpAddr,
+    account: &Account,
+    authenticator: Option<&str>,
+) -> Vec<Limit> {
+    let key = factor.key();
+    let hold_after = settings.lock_after.filter(|_| factor.starts_sign_in());
+    let mut limits = Vec::new();
+
+    if let Some(per_ip) = settings.per_ip {
+        limits.push(Limit {
+            kind: Kind::Shared,
+            ..Limit::per_minute(format!("{key}|ip|{ip}"), per_ip, false)
+        });
+    }
+
+    limits.push(Limit {
+        hold_after,
+        ..Limit::per_minute(
+            format!("{key}|account|user:{}:{}", account.kind, account.id),
+            settings.per_account,
+            false,
+        )
+    });
+
+    let counted = settings.consecutive.is_some() || hold_after.is_some();
+
+    if let Some(authenticator) = authenticator.filter(|_| counted) {
+        limits.push(Limit {
+            key: format!("{key}|consecutive"),
+            max: u64::MAX,
+            decay: Duration::ZERO,
+            kind: Kind::Consecutive(Consecutive {
+                account: Some(account.clone()),
+                factor: key.to_owned(),
+                authenticator: authenticator.to_owned(),
+                cap: settings.consecutive,
+                share: settings.consecutive,
+                count: None,
+                reserved: false,
+            }),
+            quiet: false,
+            unowned: false,
+            hold_after: None,
+        });
+    }
+
+    limits
 }
 
 /// Run an attempt under its limits, as the PHP package's
@@ -747,9 +814,10 @@ mod counts {
         };
 
         let row = laravel::str::ulid().to_string().to_lowercase();
-        let (kind, id, authenticator, now) = (
+        let (kind, id, factor, authenticator, now) = (
             &account.kind,
             account.id,
+            &limit.factor,
             &limit.authenticator,
             laravel::now(),
         );
@@ -758,7 +826,7 @@ mod counts {
             "INSERT INTO keyring_failure_counts
                 (id, authenticatable_type, authenticatable_id, factor, authenticator,
                     failures, known_failures, created_at, updated_at)
-            VALUES ({row}, {kind}, {id}, {authenticator}, {authenticator}, 1, 0, {now}, {now})"
+            VALUES ({row}, {kind}, {id}, {factor}, {authenticator}, 1, 0, {now}, {now})"
         )
         .insert()
         .await;
@@ -873,6 +941,58 @@ mod tests {
         settings.per_ip = None;
 
         let limits = limits_for(&settings, "a@b.test", "127.0.0.1".parse().unwrap(), None);
+
+        assert_eq!(limits.len(), 2);
+    }
+
+    #[test]
+    fn a_second_factor_counts_against_the_address_the_account_and_its_authenticator() {
+        let mut settings = KeyringConfig::default().limits;
+        settings.lock_after = Some(3);
+        let account = Account {
+            kind: "App\\Models\\User".into(),
+            id: 7,
+        };
+
+        let limits = challenge_limits(
+            &settings,
+            &Factor::Totp,
+            "127.0.0.1".parse().unwrap(),
+            &account,
+            Some("01jabc"),
+        );
+
+        assert_eq!(
+            keys(&limits),
+            [
+                ("totp|ip|127.0.0.1", false),
+                ("totp|account|user:App\\Models\\User:7", false),
+                ("totp|consecutive", false),
+            ]
+        );
+        // Only a factor that can start a sign in is held.
+        assert!(limits.iter().all(|limit| limit.hold_after.is_none()));
+        assert!(matches!(
+            &limits[2].kind,
+            Kind::Consecutive(consecutive) if consecutive.factor == "totp" && consecutive.authenticator == "01jabc"
+        ));
+    }
+
+    #[test]
+    fn an_answer_aimed_at_no_authenticator_counts_no_failure_in_a_row() {
+        let settings = KeyringConfig::default().limits;
+        let account = Account {
+            kind: "App\\Models\\User".into(),
+            id: 7,
+        };
+
+        let limits = challenge_limits(
+            &settings,
+            &Factor::Totp,
+            "127.0.0.1".parse().unwrap(),
+            &account,
+            None,
+        );
 
         assert_eq!(limits.len(), 2);
     }
