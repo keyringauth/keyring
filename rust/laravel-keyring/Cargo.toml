@@ -1,0 +1,22 @@
+[package]
+name = "laravel-keyring"
+version = "0.1.0"
+description = "Keyring for Laravel for Rust: sign in with factors, tracked sessions and step-up"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Keyring needs the database, but laravel-rust refuses `database` without a
+# driver, so the application's own dependency picks the driver.
+laravel-rust = { workspace = true, features = ["database"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+# A driver for the crate's own tests, for the reason above.
+laravel-rust = { workspace = true, features = ["database-sqlite"] }

@@ -1,0 +1,46 @@
+//! Keyring for Laravel for Rust: signing in with a password and other
+//! factors, and a registry of where each user is signed in.
+//!
+//! This is the Rust implementation of the PHP package in the same
+//! repository. The two share no code; the HTTP contract suite in
+//! `contract/` holds them to the same behaviour.
+//!
+//! An application adds [`KeyringServiceProvider`] for its user type, and
+//! registers that type's session guard itself:
+//!
+//! ```no_run
+//! # #[derive(Clone)] struct User;
+//! # impl laravel::auth::Authenticatable for User {
+//! #     type Id = i64;
+//! #     fn auth_id(&self) -> i64 { 1 }
+//! #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+//! #     fn remember_token(&self) -> Option<&str> { None }
+//! # }
+//! # struct Users;
+//! # impl laravel::auth::UserProvider for Users {
+//! #     type User = User;
+//! #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+//! #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+//! # }
+//! use laravel_keyring::KeyringServiceProvider;
+//!
+//! laravel::Application::configure()
+//!     .with_providers(|providers| {
+//!         providers.add(KeyringServiceProvider::<User>::new());
+//!     })
+//!     .with_auth(|auth, _| {
+//!         auth.session::<Users>();
+//!     });
+//! ```
+
+pub mod config;
+pub mod http;
+pub mod login;
+mod provider;
+pub mod sessions;
+pub mod timebox;
+
+pub use self::config::KeyringConfig;
+pub use self::provider::KeyringServiceProvider;
