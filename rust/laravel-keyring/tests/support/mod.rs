@@ -15,6 +15,7 @@ use laravel::hash::PasswordHash;
 use laravel::http::{Request, StatusCode};
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
+use laravel_keyring::http::RequireFreshVerification;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,9 +124,31 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
             routing.web(|route| {
                 route.post("/own-login", own_login);
                 route.post("/rewrite-pending", rewrite_pending);
+                // An application's own route that needs a verification from
+                // the last five minutes, such as deleting the account.
+                route
+                    .middleware(RequireFreshVerification::<Users>::within(
+                        std::time::Duration::from_secs(5 * 60),
+                    ))
+                    .group(|route| {
+                        route.get("/danger", danger);
+                        route.delete("/danger", danger);
+                    });
+            });
+            // The same outside the `web` group, where there's no session.
+            routing.api(|route| {
+                route
+                    .middleware(RequireFreshVerification::<Users>::new())
+                    .group(|route| {
+                        route.get("/sessionless", danger);
+                    });
             });
         })
         .refresh_database()
+}
+
+async fn danger() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 #[derive(Deserialize)]
@@ -180,6 +203,19 @@ async fn rewrite_pending(
     }
 
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A user with no password, who only the application's own sign in
+/// (`/own-login`) signs in.
+pub async fn user_without_password(email: &str) -> laravel::Result<i64> {
+    db::query!("INSERT INTO users (email) VALUES ({email})")
+        .insert()
+        .await?;
+
+    Ok(db::query!("SELECT id FROM users WHERE email = {email}")
+        .scalar::<i64>()
+        .await?
+        .expect("the user was just added"))
 }
 
 /// A user who signs in with [`PASSWORD`].
@@ -436,9 +472,14 @@ impl<'a> Browser<'a> {
     }
 
     pub async fn send(&mut self, request: TestRequest) -> &TestResponse {
-        let mut request = request
-            .header("accept", "application/json")
-            .header("user-agent", &self.user_agent);
+        self.send_for_page(request.header("accept", "application/json"))
+            .await
+    }
+
+    /// Send a request as a browser asks for a page, without asking for
+    /// JSON.
+    pub async fn send_for_page(&mut self, request: TestRequest) -> &TestResponse {
+        let mut request = request.header("user-agent", &self.user_agent);
 
         for (name, value) in &self.jar {
             request = request.cookie(name, value);

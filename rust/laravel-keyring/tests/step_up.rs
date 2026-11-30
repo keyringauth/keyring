@@ -13,7 +13,9 @@ use laravel::testing::prelude::*;
 use serde_json::Value;
 
 use self::support::passkey::VirtualPasskey;
-use self::support::{Browser, MORPH_CLASS, PASSWORD, code, totp, user};
+use self::support::{
+    Browser, MORPH_CLASS, PASSWORD, code, recovery_codes, totp, user, user_without_password,
+};
 
 const EMAIL: &str = "taylor@example.test";
 
@@ -34,11 +36,14 @@ fn assert_confirm_required(answer: &TestResponse) {
     }));
 }
 
+/// A confirm that's done. Where it sends the browser is the last page the
+/// session visited, which the tests below look at on their own.
 fn assert_confirmed(answer: &TestResponse) {
-    answer.assert_ok().assert_exact_json(json!({
-        "status": "authenticated",
-        "redirect": laravel::url::to("/dashboard"),
-    }));
+    answer
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(answer.json()["redirect"].is_string());
+    assert_eq!(answer.json().as_object().map(serde_json::Map::len), Some(2));
 }
 
 async fn signed_in<'a>(app: &'a Application, name: &str) -> Browser<'a> {
@@ -434,6 +439,257 @@ async fn a_guest_has_nothing_to_confirm(app: Application) -> laravel::Result<()>
         .await
         .assert_status(401);
     browser.delete("/user/sessions").await.assert_status(401);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_verification_exactly_15_minutes_old_still_counts(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+
+    app.travel(Duration::from_secs(15 * 60));
+    browser.delete("/user/sessions").await.assert_ok();
+
+    app.travel(Duration::from_secs(1));
+    assert_confirm_required(browser.delete("/user/sessions").await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_recovery_code_counts_beside_the_password_in_a_confirm(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let codes = recovery_codes(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    app.travel(STALE);
+
+    assert_confirm_required(browser.delete("/user/sessions").await);
+
+    // The authenticator app is lost: a recovery code stands in for it.
+    browser
+        .post("/confirm/recovery", json!({ "code": codes[0] }))
+        .await
+        .assert_status(202)
+        .assert_json_path("page", "confirm");
+    browser
+        .get("/confirm")
+        .await
+        .assert_ok()
+        .assert_json_path("props.factor", "password");
+    assert_confirmed(
+        browser
+            .post("/confirm/password", json!({ "password": PASSWORD }))
+            .await,
+    );
+    browser.delete("/user/sessions").await.assert_ok();
+
+    // Spent, as at sign in.
+    app.travel(STALE);
+    assert_confirm_required(browser.delete("/user/sessions").await);
+    browser
+        .post("/confirm/recovery", json!({ "code": codes[0] }))
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_user_who_couldnt_confirm_is_asked_to_set_something_up(
+    app: Application,
+) -> laravel::Result<()> {
+    user_without_password(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post("/own-login", json!({ "email": EMAIL }))
+        .await
+        .assert_no_content();
+
+    browser
+        .delete("/user/sessions")
+        .await
+        .assert_forbidden()
+        .assert_exact_json(json!({
+            "status": "enroll-first",
+            "message": "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
+            "redirect": null,
+        }));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_request_for_a_page_is_sent_to_the_confirm_page_and_back(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(STALE);
+
+    let request = app.get("/danger");
+    let sent = browser.send_for_page(request).await;
+    sent.assert_redirect_to(laravel::url::to("/confirm"));
+
+    // Keyring's own routes send a page there too.
+    let request = app.delete("/user/sessions");
+    browser
+        .send_for_page(request)
+        .await
+        .assert_redirect_to(laravel::url::to("/confirm"));
+
+    browser.get("/confirm").await.assert_ok();
+    let confirmed = browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await;
+    confirmed.assert_ok();
+    // Back to the page that asked: the last one asked for was the
+    // sessions route, whose previous page was the one that asked first.
+    assert_eq!(
+        confirmed.json()["redirect"],
+        laravel::url::to("/danger").as_str()
+    );
+
+    browser.get("/danger").await.assert_no_content();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_confirm_without_a_page_to_go_back_to_goes_home(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(STALE);
+
+    assert_confirm_required(browser.delete("/user/sessions").await);
+    let confirmed = browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(
+        confirmed.json()["redirect"],
+        laravel::url::to("/dashboard").as_str()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_json_request_goes_back_to_the_last_page_after_the_confirm(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(STALE);
+
+    // The page the browser was on when it asked.
+    browser.get("/user/sessions").await.assert_ok();
+    assert_confirm_required(browser.delete("/user/sessions").await);
+
+    let confirmed = browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await;
+    assert_eq!(
+        confirmed.json()["redirect"],
+        laravel::url::to("/user/sessions").as_str()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_applications_own_route_can_ask_for_a_window_of_its_own(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+
+    app.travel(Duration::from_secs(5 * 60));
+    browser.get("/danger").await.assert_no_content();
+
+    app.travel(Duration::from_secs(1));
+    assert_confirm_required(browser.get("/danger").await);
+    // Keyring's own routes go by their own window.
+    browser.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+fn no_changes_window() -> Application {
+    let app = support::configure(|keyring| keyring.changes_fresh_for = None).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = no_changes_window)]
+async fn turning_keyrings_window_off_leaves_the_applications_routes_asking(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(STALE);
+
+    browser.delete("/user/sessions").await.assert_ok();
+    assert_confirm_required(browser.get("/danger").await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn without_the_session_it_fails_closed(app: Application) -> laravel::Result<()> {
+    app.get("/api/sessionless")
+        .header("accept", "application/json")
+        .await
+        .assert_server_error();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_confirm_raises_the_level_with_what_the_session_proved_before(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    // Signed in by the application itself: Keyring saw nothing proved.
+    browser
+        .post("/own-login", json!({ "email": EMAIL }))
+        .await
+        .assert_no_content();
+
+    let level = async || {
+        db::query!("SELECT assurance FROM keyring_sessions WHERE revoked_at IS NULL")
+            .scalar::<i64>()
+            .await
+    };
+
+    // A confirm of one factor at a time, as visiting the page asks.
+    browser.get("/confirm/totp").await.assert_ok();
+    assert_confirmed(
+        browser
+            .post("/confirm/totp", json!({ "code": code(0) }))
+            .await,
+    );
+    assert_eq!(level().await?, Some(1));
+
+    browser.get("/confirm/password").await.assert_ok();
+    assert_confirmed(
+        browser
+            .post("/confirm/password", json!({ "password": PASSWORD }))
+            .await,
+    );
+    // The password beside the app proved a moment ago: two kinds.
+    assert_eq!(level().await?, Some(2));
 
     Ok(())
 }

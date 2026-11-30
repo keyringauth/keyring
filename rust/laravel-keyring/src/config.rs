@@ -58,11 +58,13 @@ pub struct KeyringConfig {
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
-    /// they're signed in, such as signing out their other sessions: the PHP
-    /// package's `changes_middleware`, `keyring.fresh:15m`. Older than this,
-    /// those routes answer `423` naming the confirm page. `None` lets them
-    /// through on any signed-in session, as an empty `changes_middleware`
-    /// does.
+    /// they're signed in on Keyring's own routes, such as signing out their
+    /// other sessions: the PHP package's `changes_middleware`,
+    /// `keyring.fresh:15m`. Older than this, those routes answer `423`
+    /// naming the confirm page. `None` lets them through on any signed-in
+    /// session, as an empty `changes_middleware` does. It doesn't reach an
+    /// application's own routes: [`RequireFreshVerification`](crate::http::RequireFreshVerification)
+    /// there goes by the window it was given.
     pub changes_fresh_for: Option<Duration>,
 }
 

@@ -3,7 +3,7 @@
 
 use std::marker::PhantomData;
 
-use laravel::auth::{Auth, Authenticatable};
+use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel::session::Session;
 
@@ -48,36 +48,39 @@ use crate::user::IntegerId;
 /// remember token. The PHP package signs out only this browser
 /// (`logoutCurrentDevice`); laravel-rust has no way to leave the token as
 /// it is, so the user's other remembered browsers are signed out too.
-pub struct AuthenticateSession<U>(PhantomData<fn() -> U>);
+///
+/// `P` is the user provider, as for [`KeyringServiceProvider`](crate::KeyringServiceProvider)
+/// and [`RequireFreshVerification`](super::RequireFreshVerification).
+pub struct AuthenticateSession<P>(PhantomData<fn() -> P>);
 
-impl<U> AuthenticateSession<U> {
+impl<P> AuthenticateSession<P> {
     pub fn new() -> Self {
         Self(PhantomData)
     }
 }
 
-impl<U> Default for AuthenticateSession<U> {
+impl<P> Default for AuthenticateSession<P> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<U> Clone for AuthenticateSession<U> {
+impl<P> Clone for AuthenticateSession<P> {
     fn clone(&self) -> Self {
         Self::new()
     }
 }
 
-impl<U> std::fmt::Debug for AuthenticateSession<U> {
+impl<P> std::fmt::Debug for AuthenticateSession<P> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("AuthenticateSession")
     }
 }
 
-impl<U> Middleware for AuthenticateSession<U>
+impl<P> Middleware for AuthenticateSession<P>
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
         let queued = QueuedCookie::default();
@@ -89,22 +92,24 @@ where
     }
 }
 
-impl<U> AuthenticateSession<U>
+impl<P> AuthenticateSession<P>
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn check(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let Some(session) = request.extension::<Session>().cloned() else {
             return Ok(next.run(request).await);
         };
-        let (request, auth) = auth_of::<U>(request).await?;
+        let (request, auth) = auth_of::<P::User>(request).await?;
         let config = config();
 
         // The guard gives the session a new ID when its remember cookie
         // signs the user in, and only then: a user it finds in the session
         // keeps the ID. laravel-rust doesn't say how the user was loaded any
-        // other way.
+        // other way. This only sees it while nothing ahead of it in the
+        // request has loaded the user, which is why the provider puts it at
+        // the end of the `web` group and the README says to keep it there.
         let before = session.id();
         let user = auth.user().await?;
         let recalled = user.is_some() && session.id() != before;

@@ -278,6 +278,30 @@ async fn signing_out_everywhere_else_stops_remember_cookies_working(
     Ok(())
 }
 
+#[laravel::test(app = app)]
+async fn anything_not_shaped_like_a_handle_is_a_404_before_asking_to_confirm(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(Duration::from_secs(16 * 60));
+
+    for malformed in ["not-a-handle", &"A".repeat(64), &"0".repeat(63)] {
+        browser
+            .delete(&format!("/user/sessions/{malformed}"))
+            .await
+            .assert_not_found();
+    }
+
+    // One shaped like a handle is asked to confirm first.
+    browser
+        .delete(&format!("/user/sessions/{}", "0".repeat(64)))
+        .await
+        .assert_status(423);
+
+    Ok(())
+}
+
 /// Two sign-outs everywhere else a minute from one session, and three from
 /// all the user's.
 fn few_changes() -> Application {

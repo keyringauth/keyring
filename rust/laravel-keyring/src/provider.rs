@@ -95,7 +95,7 @@ where
             // lock is taken after the cookies are decrypted and before the
             // session is read.
             web.replace((BlockSession, EndUnsavedSignIns, StartSession));
-            web.append(AuthenticateSession::<P::User>::new());
+            web.append(AuthenticateSession::<P>::new());
         });
     }
 }

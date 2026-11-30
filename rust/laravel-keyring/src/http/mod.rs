@@ -73,11 +73,19 @@ where
         route.post("/logout", destroy::<P::User>);
         route.get("/user/sessions", sessions::index::<P::User>);
 
-        // Changing how someone is signed in needs a recent verification.
+        // Changing how someone is signed in needs a recent verification,
+        // as long as `changes_fresh_for` asks for one.
         route
-            .middleware(RequireFreshVerification::<P>::new())
+            .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+            });
+        // Only something shaped like a handle gets as far as being looked
+        // for, or asked to confirm: the PHP package's route constraint.
+        route
+            .middleware(sessions::OnlyHandles)
+            .middleware(RequireFreshVerification::<P>::for_changes())
+            .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
     });
