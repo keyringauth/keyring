@@ -5,14 +5,14 @@ import { baseUrl } from './config'
  * test needs and are no part of Keyring's contract themselves. Every
  * implementation's contract app serves them as contract/README.md says.
  */
-async function hook<T>(path: string, body: Record<string, unknown>): Promise<T> {
+async function hook<T>(path: string, body: Record<string, unknown>, status = 201): Promise<T> {
   const response = await fetch(`${baseUrl()}/_keyring-test${path}`, {
     method: 'POST',
     headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
 
-  if (response.status !== 201) {
+  if (response.status !== status) {
     throw new Error(`The ${path} hook answered ${response.status}: ${await response.text()}`)
   }
 
@@ -56,4 +56,23 @@ export async function addRecoveryCodes(user: User): Promise<string[]> {
  */
 export async function addPasskey(user: User, credentialId: string, publicKey: JsonWebKey): Promise<string> {
   return (await hook<{ userHandle: string }>('/passkeys', { email: user.email, credentialId, publicKey })).userHandle
+}
+
+/** One row of the security log, as `keyring_events` holds it. */
+export interface LoggedEvent {
+  type: string
+  severity: 'info' | 'notice' | 'warning' | 'critical'
+  factor: string | null
+  device_id: string | null
+  ip: string | null
+  user_agent: string | null
+  request_id: string | null
+  meta: Record<string, unknown> | null
+  seen_at: string | null
+  created_at: string
+}
+
+/** The user's security log, oldest first. */
+export async function securityLog(user: User): Promise<LoggedEvent[]> {
+  return (await hook<{ events: LoggedEvent[] }>('/security-log', { email: user.email }, 200)).events
 }

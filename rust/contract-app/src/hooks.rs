@@ -18,6 +18,7 @@ pub fn routes(route: &mut Router) {
         route.post("/totp", add_totp);
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
+        route.post("/security-log", security_log);
     });
 }
 
@@ -301,6 +302,70 @@ async fn owner(request: &Request) -> laravel::Result<Result<i64, Response>> {
                 .with_status(StatusCode::NOT_FOUND),
         ),
     })
+}
+
+#[derive(db::FromRow)]
+struct LoggedEvent {
+    kind: String,
+    severity: String,
+    factor: Option<String>,
+    device_id: Option<String>,
+    ip: Option<String>,
+    user_agent: Option<String>,
+    request_id: Option<String>,
+    meta: Option<Value>,
+    seen_at: Option<String>,
+    created_at: String,
+}
+
+/// `POST /_keyring-test/security-log`: the user's rows in `keyring_events`,
+/// oldest first, as the table holds them, for a test to check what was
+/// logged. A read, so a `200`.
+async fn security_log(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+
+    // The times as text, as they're stored, so a test sees the format the
+    // other implementation reads.
+    let rows = db::query!(
+        "SELECT type AS kind, severity, factor, device_id, ip, user_agent, request_id, meta,
+            CAST(seen_at AS TEXT) AS seen_at, CAST(created_at AS TEXT) AS created_at
+        FROM keyring_events
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+        ORDER BY id"
+    )
+    .select_as::<LoggedEvent>()
+    .await?;
+
+    let events: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "type": row.kind,
+                "severity": row.severity,
+                "factor": row.factor,
+                "device_id": row.device_id,
+                "ip": row.ip,
+                "user_agent": row.user_agent,
+                "request_id": row.request_id,
+                // A JSON column, which SQLite hands back as text.
+                "meta": match row.meta {
+                    Some(Value::String(text)) => serde_json::from_str(&text).unwrap_or(Value::String(text)),
+                    meta => meta.unwrap_or(Value::Null),
+                },
+                "seen_at": row.seen_at,
+                "created_at": row.created_at,
+            })
+        })
+        .collect();
+
+    Ok(Response::new(Json(json!({ "events": events }))))
 }
 
 fn random_bytes<const N: usize>() -> laravel::Result<[u8; N]> {

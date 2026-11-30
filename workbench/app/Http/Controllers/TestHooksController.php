@@ -11,6 +11,7 @@ use CBOR\NegativeIntegerObject;
 use CBOR\UnsignedIntegerObject;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Models\Authenticator;
@@ -152,6 +153,36 @@ class TestHooksController
     /**
      * The user the request's "email" names, or a 404.
      */
+    /**
+     * The user's rows in keyring_events, oldest first, as the table holds
+     * them: the times as they're stored, so a test sees the format the other
+     * implementation reads. A read, so a 200.
+     */
+    public function securityLog(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+
+        $events = DB::table('keyring_events')
+            ->where('authenticatable_type', $user->getMorphClass())
+            ->where('authenticatable_id', $user->getKey())
+            ->orderBy('id')
+            ->get()
+            ->map(fn (object $row) => [
+                'type' => $row->type,
+                'severity' => $row->severity,
+                'factor' => $row->factor,
+                'device_id' => $row->device_id,
+                'ip' => $row->ip,
+                'user_agent' => $row->user_agent,
+                'request_id' => $row->request_id,
+                'meta' => is_string($row->meta) ? json_decode($row->meta, true) : null,
+                'seen_at' => $row->seen_at,
+                'created_at' => $row->created_at,
+            ]);
+
+        return new JsonResponse(['events' => $events]);
+    }
+
     protected function owner(Request $request): User
     {
         $email = $request->validate(['email' => ['required', 'string']])['email'];

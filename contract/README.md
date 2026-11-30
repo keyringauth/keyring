@@ -87,13 +87,13 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
 - The default rate limits for an account: five sign-in attempts a minute. Every request comes from `127.0.0.1`, so the limit for one IP address is raised out of the way (the PHP app sets it to 10,000 a minute).
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
-- Database sessions, a database cache, and JSON session serialization. Nothing is ever emailed, and no mail leaves the app: the PHP app keeps it in memory (`MAIL_MAILER=array`), and the Rust app writes it to its log (`MAIL_MAILER=log`), since laravel-rust has no mailer that keeps mail in memory.
+- Database sessions, a database cache, and JSON session serialization. Nothing is ever emailed, and no mail leaves the app: the PHP app keeps it in memory (`MAIL_MAILER=array`), and the Rust app writes it to its log (`MAIL_MAILER=log`), since laravel-rust has no mailer that keeps mail in memory. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 
 ## Test Hooks
 
 Routes under `/_keyring-test` that set up what a test needs. Only the contract app has them, never the implementation itself. They're outside the web middleware: no session, cookies or CSRF token, so calling one changes nothing about the browser a test simulates.
 
-Each takes a JSON body and answers `201` with a JSON body. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`. Users are named by their address everywhere, never by an ID.
+Each takes a JSON body and answers `201` with a JSON body, but for the security log's, which reads and answers `200`. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`. Users are named by their address everywhere, never by an ID.
 
 ### `POST /_keyring-test/users`
 
@@ -155,6 +155,20 @@ Registers a passkey whose private key the test holds, without running an enrollm
 
 `userHandle` is the user handle the server keeps for the user, base64url. The passkey sends it back as `response.userHandle` when it signs. The passkey is registered as user-verified, not backed up, with a counter of zero and `none` attestation.
 
+### `POST /_keyring-test/security-log`
+
+The user's rows in the security log, `keyring_events`, oldest first (by ID), as the table holds them.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+
+```json
+{ "events": [{ "type": "signed_in", "severity": "info", "factor": null, "device_id": "01k...", "ip": "127.0.0.1", "user_agent": "KeyringContract/1.0 (Browser 7)", "request_id": "...", "meta": { "factors": ["password"] }, "seen_at": null, "created_at": "2026-11-30 12:00:00" }] }
+```
+
+`meta` is decoded JSON, or `null`. `seen_at` and `created_at` are the text the table holds, so a test sees the format the other implementation reads: on SQLite, `Y-m-d H:i:s` in UTC. Entries that name nobody, such as a lockout of an address, aren't anyone's to read.
+
 ## The Clock Header
 
 ```
@@ -206,6 +220,18 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - `DELETE /user/sessions`: `200` `{ "status": "sessions-revoked", "message" }`. Every other browser gets the `signed-out` `401`, and this one is the only session left.
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
+
+### The security log (`security-log.test.ts`)
+
+Read through the [security log hook](#post-_keyring-testsecurity-log).
+
+- A sign in from a new browser writes `signed_in` (`info`, `meta` `{ "factors": ["password"] }`) and then `new_device` (`notice`, `meta` `{ "device": "Unknown device" }` for the suite's user agents), each with the session's device ID, `127.0.0.1`, the browser's user agent, one `request_id` for both, `seen_at` `null` and `created_at` as `Y-m-d H:i:s`. The same browser again is no new device, and signing out writes `signed_out`.
+- A wrong password writes `factor_failed` (`warning`, factor `password`, no `meta`).
+- A wrong code after a right password writes `factor_failed` and then `second_factor_failed` (factor `totp`), with one `request_id`. The owner's next sign in, on a browser the account already knew when it was written, answers it in `alerts` as `{ "type", "factor", "at", "ip" }` (`at` with a `+00:00` offset), notes `seen_at`, and doesn't answer it again.
+- A recovery code writes `recovery_code_used` (`notice`, factor `recovery`, `meta` `{ "remaining": 7 }`) ahead of the `signed_in`, whose `factors` are `["password", "recovery"]`.
+- A passkey whose counter didn't go up writes `clone_suspected` (`critical`, factor `passkey`, `meta` `{ "name" }`), then `factor_failed`.
+- Asking to end a session that isn't the user's writes `access_refused` (`meta` `{ "resource": "session", "id" }`, the handle sent). Ending another session writes `sessions_revoked` (`{ "count": 1 }`), and that browser's next request `session_ended` (`{ "reason": "revoked" }`).
+- A confirm writes `confirmed` (`{ "factors": ["password"] }`), and signing out everywhere else `sessions_revoked` with how many ended.
 
 ### Logout (`logout.test.ts`)
 
