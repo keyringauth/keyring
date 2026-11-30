@@ -29,6 +29,7 @@ pub(crate) use self::factor::{Factor, Proof, assurance, next_factor};
 pub use self::passkeys::PasskeyRecord;
 pub use self::recovery::RecoveryCodes;
 use self::throttle::{Account, Throttled};
+pub(crate) use self::totp::check_window;
 use crate::config::KeyringConfig;
 use crate::sessions::{self, EndReason, Owner, Started};
 use crate::user::IntegerId;

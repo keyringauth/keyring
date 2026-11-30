@@ -9,7 +9,7 @@ use super::factor::Factor;
 use crate::config::KeyringConfig;
 
 /// One way the user can prove who they are.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct Authenticator {
     /// The row's ID, or the factor's key for one with no row, like the
     /// password, as the PHP package's virtual authenticators have it.
@@ -27,6 +27,23 @@ pub(crate) struct Authenticator {
     /// How a passkey said the browser can reach it, such as `internal`: a
     /// hint passed on to the browser as it was stored.
     pub transports: Vec<String>,
+}
+
+// By hand, so the decrypted secret never reaches a log through `{:?}`.
+impl std::fmt::Debug for Authenticator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Authenticator")
+            .field("id", &self.id)
+            .field("factor", &self.factor)
+            .field("name", &self.name)
+            .field("is_default", &self.is_default)
+            .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
+            .field("meta", &self.meta)
+            .field("credential_id", &self.credential_id)
+            .field("transports", &self.transports)
+            .finish()
+    }
 }
 
 impl Authenticator {
@@ -182,26 +199,9 @@ impl Authenticator {
     }
 }
 
-/// Note that the authenticator was just used.
-pub(crate) async fn mark_used(authenticator: &Authenticator) -> laravel::Result<()> {
-    if authenticator.is_virtual() {
-        return Ok(());
-    }
-
-    let (id, now) = (&authenticator.id, laravel::now());
-
-    db::query!(
-        "UPDATE keyring_authenticators SET last_used_at = {now}, updated_at = {now} WHERE id = {id}"
-    )
-    .update()
-    .await?;
-
-    Ok(())
-}
-
 /// What [`consume`] hands its callback and writes back: the parts of a row
 /// that something single-use is kept in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Stored {
     /// The secret, decrypted, as [`Authenticator::secret`] has it.
     pub secret: Option<String>,
@@ -209,6 +209,19 @@ pub(crate) struct Stored {
     /// A passkey's credential record, as the PHP package stores it.
     pub public_key: Option<String>,
     pub sign_count: i64,
+}
+
+// By hand, so the decrypted secret never reaches a log through `{:?}`.
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Stored")
+            .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
+            .field("meta", &self.meta)
+            .field("public_key", &self.public_key)
+            .field("sign_count", &self.sign_count)
+            .finish()
+    }
 }
 
 /// Use up something single-use on an authenticator, as the PHP package's
@@ -221,7 +234,11 @@ pub(crate) struct Stored {
 /// database's write lock on SQLite) until the transaction ends, and the
 /// read after it sees whatever another request wrote first. That works the
 /// same on every database laravel-rust supports, where a `FOR UPDATE` would
-/// need SQL of its own for each.
+/// need SQL of its own for each. The race-freedom rests on that write being
+/// first: a read ahead of it could see a row another request is about to
+/// change. Whether the row exists is the read's to say, not the write's
+/// affected-row count, which MySQL reports as 0 for a write that changes
+/// nothing.
 pub(crate) async fn consume(
     authenticator: &Authenticator,
     spend: impl FnOnce(Stored) -> Option<Stored>,
@@ -229,7 +246,7 @@ pub(crate) async fn consume(
     let id = authenticator.id.clone();
 
     db::transaction(async move |tx| {
-        let locked = db::query!(
+        db::query!(
             tx,
             "UPDATE keyring_authenticators SET updated_at = updated_at
             WHERE id = {id} AND confirmed_at IS NOT NULL"
@@ -237,13 +254,10 @@ pub(crate) async fn consume(
         .update()
         .await?;
 
-        if locked == 0 {
-            return Ok(false);
-        }
-
         let Some(row) = db::query!(
             tx,
-            "SELECT secret, meta, public_key, sign_count FROM keyring_authenticators WHERE id = {id}"
+            "SELECT secret, meta, public_key, sign_count FROM keyring_authenticators
+            WHERE id = {id} AND confirmed_at IS NOT NULL"
         )
         .select_one()
         .await?
@@ -309,4 +323,199 @@ pub(crate) async fn consume(
         Ok(true)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use laravel::Application;
+
+    use super::*;
+    use crate::login::recovery::{self, RecoveryCodes};
+    use crate::login::totp::{self, Algorithm};
+
+    const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    const KIND: &str = "App\\Models\\User";
+
+    /// The name of the file-backed test's database files, which the
+    /// framework adds a suffix to.
+    static FILE_BACKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    fn remove_file_backed() {
+        let Some(name) = FILE_BACKED.get() else {
+            return;
+        };
+
+        for entry in std::fs::read_dir(std::env::temp_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(name.as_str())
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    // The migrations are the ones the provider adds, loaded again here.
+    #[allow(clippy::duplicate_mod)]
+    fn application(url: &str) -> Application {
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", url)])
+            .with_migrations(db::migrations!("database/migrations"))
+            .refresh_database()
+            .create();
+        app.freeze_second();
+        app
+    }
+
+    fn app() -> Application {
+        application("sqlite::memory:")
+    }
+
+    /// A database in a file, so two connections can use it at once: an
+    /// in-memory one is one connection's alone.
+    fn file_backed() -> Application {
+        let name = format!(
+            "keyring-{}",
+            laravel::str::ulid().to_string().to_lowercase()
+        );
+        let path = std::env::temp_dir().join(format!("{name}.sqlite"));
+        FILE_BACKED.get_or_init(|| name);
+
+        application(&format!("sqlite://{}?mode=rwc", path.display()))
+    }
+
+    async fn insert(factor: &str, secret: &str, meta: Value) -> laravel::Result<()> {
+        let row = laravel::str::ulid().to_string().to_lowercase();
+        let secret = laravel::crypt::encrypt_string(secret)?;
+        let now = laravel::now();
+
+        db::query!(
+            "INSERT INTO keyring_authenticators
+                (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, confirmed_at,
+                    created_at, updated_at)
+            VALUES ({row}, {KIND}, 1, {factor}, 'Test', {secret}, {meta}, {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        Ok(())
+    }
+
+    /// The user's one authenticator, loaded afresh.
+    async fn loaded() -> laravel::Result<Authenticator> {
+        let config = KeyringConfig::default();
+        let mut found = load(&config, 1, false).await?;
+
+        assert_eq!(found.len(), 1);
+
+        Ok(found.remove(0))
+    }
+
+    fn current_code() -> String {
+        let key = totp::base32_decode(SECRET).unwrap();
+
+        totp::code_at(
+            &key,
+            Algorithm::Sha1,
+            totp::timestep(crate::login::unix_now()),
+        )
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_stale_copy_cant_spend_a_code_again(_app: Application) -> laravel::Result<()> {
+        insert("totp", SECRET, json!({ "algorithm": "sha1" })).await?;
+        let (first, stale) = (loaded().await?, loaded().await?);
+        let code = current_code();
+
+        assert!(totp::verify(&first, &code, 0).await?);
+        // The copy still says the step is free, so only the check on the
+        // locked row stops it.
+        assert!(!totp::verify(&stale, &code, 0).await?);
+        assert!(!totp::verify(&loaded().await?, &code, 0).await?);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_stale_copy_cant_spend_a_recovery_code_again(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+        let set = RecoveryCodes::generate(&encrypter)?;
+        insert("recovery", &set.secret, json!({})).await?;
+        let (first, stale) = (loaded().await?, loaded().await?);
+
+        assert!(recovery::verify(&first, &set.codes[0], &encrypter).await?);
+        assert!(!recovery::verify(&stale, &set.codes[0], &encrypter).await?);
+        // The rest of the set is still good.
+        assert!(recovery::verify(&stale, &set.codes[1], &encrypter).await?);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn an_authenticator_confirmed_no_more_cant_be_spent(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        insert("totp", SECRET, json!({})).await?;
+        let stale = loaded().await?;
+
+        db::query!("UPDATE keyring_authenticators SET confirmed_at = NULL")
+            .update()
+            .await?;
+
+        assert!(!totp::verify(&stale, &current_code(), 0).await?);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = file_backed)]
+    async fn two_connections_spending_one_code_get_it_once(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        insert("totp", SECRET, json!({})).await?;
+        let (one, two) = (loaded().await?, loaded().await?);
+        let code = current_code();
+
+        let (one, two) = tokio::join!(totp::verify(&one, &code, 0), totp::verify(&two, &code, 0));
+
+        remove_file_backed();
+
+        assert_eq!([one?, two?].into_iter().filter(|spent| *spent).count(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn debug_leaves_the_secret_out() {
+        let authenticator = Authenticator {
+            secret: Some("hunter2-secret".to_owned()),
+            ..Authenticator::password()
+        };
+        let stored = Stored {
+            secret: Some("hunter2-secret".to_owned()),
+            meta: Map::new(),
+            public_key: None,
+            sign_count: 0,
+        };
+        let set = RecoveryCodes {
+            codes: vec!["plain-code".to_owned()],
+            secret: "hunter2-secret".to_owned(),
+        };
+
+        for shown in [
+            format!("{authenticator:?}"),
+            format!("{stored:?}"),
+            format!("{set:?}"),
+        ] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(!shown.contains("plain-code"), "{shown}");
+        }
+    }
 }

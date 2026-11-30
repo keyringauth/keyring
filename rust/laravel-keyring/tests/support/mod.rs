@@ -122,6 +122,7 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/own-login", own_login);
+                route.post("/rewrite-pending", rewrite_pending);
             });
         })
         .refresh_database()
@@ -148,6 +149,35 @@ async fn own_login(
         .ok_or_else(|| laravel::abort(404))?;
 
     auth.login(&user).remember(input.remember).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Change the pending login in the session, as someone with the application
+/// key could: `{ "field": "guard", "value": "api" }` sets a field of it,
+/// `{ "garbage": true }` puts something else in its place, and
+/// `{ "tamper": true }` flips a character of its ciphertext.
+async fn rewrite_pending(
+    session: laravel::session::Session,
+    request: Request,
+) -> laravel::Result<StatusCode> {
+    const KEY: &str = "keyring.attempt.login";
+
+    let input: Value = request.parse()?;
+    let payload: String = session.get(KEY).expect("a pending login");
+
+    if input["garbage"].as_bool() == Some(true) {
+        session.put(KEY, "not a pending login".to_owned());
+    } else if input["tamper"].as_bool() == Some(true) {
+        let mut tampered = payload.into_bytes();
+        let middle = tampered.len() / 2;
+        tampered[middle] = if tampered[middle] == b'A' { b'B' } else { b'A' };
+        session.put(KEY, String::from_utf8(tampered).unwrap());
+    } else {
+        let mut pending: Value = laravel::crypt::decrypt(&payload)?;
+        pending[input["field"].as_str().unwrap()] = input["value"].clone();
+        session.put(KEY, laravel::crypt::encrypt(&pending)?);
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -211,6 +241,88 @@ pub fn code(offset: i64) -> String {
     ]);
 
     format!("{:06}", binary % 1_000_000)
+}
+
+/// Give the user an authenticator app with its own digest and base32
+/// secret. Returns its ID.
+pub async fn totp_with(id: i64, algorithm: &str, secret: &str) -> laravel::Result<String> {
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let secret = laravel::crypt::encrypt_string(secret)?;
+    let meta = json!({ "algorithm": algorithm });
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'totp', 'Authenticator app', {secret}, {meta}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+/// A code for the step `offset` steps from now, for a key and digest,
+/// worked out here from RFC 6238 rather than with the crate's own code.
+pub fn code_for(algorithm: &str, key: &[u8], offset: i64) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    fn digest<M: Mac + KeyInit>(key: &[u8], step: i64) -> Vec<u8> {
+        let mut mac = <M as KeyInit>::new_from_slice(key).unwrap();
+        mac.update(&step.to_be_bytes());
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    let step = laravel::now().timestamp().as_second().div_euclid(30) + offset;
+    let digest = match algorithm {
+        "sha256" => digest::<Hmac<sha2::Sha256>>(key, step),
+        "sha512" => digest::<Hmac<sha2::Sha512>>(key, step),
+        _ => digest::<Hmac<sha1::Sha1>>(key, step),
+    };
+    let at = usize::from(digest[digest.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        digest[at] & 0x7f,
+        digest[at + 1],
+        digest[at + 2],
+        digest[at + 3],
+    ]);
+
+    format!("{:06}", binary % 1_000_000)
+}
+
+/// The keyed hash the PHP package keeps a recovery code under, made with
+/// `key`.
+pub fn recovery_hash(key: &[u8], code: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, key)
+        .expand(b"keyring:recovery-codes", &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(code.as_bytes());
+
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Give the user a set of recovery codes with this secret (a JSON list of
+/// hashes). Returns its ID.
+pub async fn recovery_set(id: i64, hashes: &[String]) -> laravel::Result<String> {
+    let secret = laravel::crypt::encrypt_string(&serde_json::to_string(hashes)?)?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'recovery', 'Recovery codes', {secret}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
 }
 
 /// Give the user a set of recovery codes, and return them.

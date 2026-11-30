@@ -10,6 +10,7 @@
 
 use laravel::crypt::Encrypter;
 use serde_json::{Value, json};
+use subtle::ConstantTimeEq;
 
 use super::authenticators::{self, Authenticator};
 use crate::sessions::keyed_hash;
@@ -26,10 +27,21 @@ const COUNT: usize = 8;
 
 /// A new set of recovery codes: the codes to show the user once, and the
 /// secret to store for them, which the caller encrypts as it stores it.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RecoveryCodes {
     pub codes: Vec<String>,
     pub secret: String,
+}
+
+// By hand, so the codes never reach a log through `{:?}`.
+impl std::fmt::Debug for RecoveryCodes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RecoveryCodes")
+            .field("codes", &"[redacted]")
+            .field("secret", &"[redacted]")
+            .finish()
+    }
 }
 
 impl RecoveryCodes {
@@ -112,7 +124,7 @@ pub(crate) async fn verify(
     let matches = |stored: &String| {
         candidates
             .iter()
-            .any(|candidate| constant_time_eq(stored.as_bytes(), candidate.as_bytes()))
+            .any(|candidate| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes())))
     };
 
     // Checked first against what was loaded, so a wrong code costs no
@@ -136,10 +148,6 @@ pub(crate) async fn verify(
         Some(stored)
     })
     .await
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 /// RFC 4648 base32 in lowercase, without padding.

@@ -16,6 +16,7 @@ use laravel::session::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use super::factor::{Factor, Proof};
 use crate::config::KeyringConfig;
@@ -179,18 +180,12 @@ where
     };
 
     // Compared in constant time: it's a hash, but of the password's hash.
-    let same = {
-        let stored = pending.credentials.as_bytes();
-        let current = credentials(&user);
-        let current = current.as_bytes();
-
-        stored.len() == current.len()
-            && stored
-                .iter()
-                .zip(current)
-                .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
-                == 0
-    };
+    let same = bool::from(
+        pending
+            .credentials
+            .as_bytes()
+            .ct_eq(credentials(&user).as_bytes()),
+    );
 
     if !same || !keeps_its_authenticators(&pending, config).await? {
         return Ok(None);

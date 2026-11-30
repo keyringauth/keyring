@@ -23,6 +23,8 @@ hmac = "0.13"
 hkdf = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
+# Constant-time comparisons, the crate laravel-rust uses for its own.
+subtle = "2"
 # WebAuthn assertions: the checks and signatures, with the stored record and
 # the ceremony JSON converted at the edges to what the PHP package keeps.
 webauthn-rs-core = "=0.6.2"

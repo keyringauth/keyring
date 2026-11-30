@@ -16,6 +16,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value, json};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
+use subtle::ConstantTimeEq;
 
 use super::authenticators::{self, Authenticator};
 
@@ -27,6 +28,20 @@ const LAST_TIMESTEP: &str = "last_timestep";
 /// for delay and a clock that's a little off; 0 takes only this step's, as
 /// OWASP ASVS 5.0.0 (6.5.5) asks.
 pub(crate) const MAX_WINDOW: u8 = 1;
+
+/// Refuse a `totp_window` wider than [`MAX_WINDOW`], at startup: a wider
+/// one keeps every code working for minutes.
+pub(crate) fn check_window(window: u8) -> laravel::Result<()> {
+    if window > MAX_WINDOW {
+        return Err(laravel::Error::msg(format!(
+            "KeyringConfig::totp_window is {window}. Keyring accepts 0 (a code works for its own 30 seconds, \
+             as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a \
+             little off): a wider one keeps every code working for minutes."
+        )));
+    }
+
+    Ok(())
+}
 
 const DIGITS: u32 = 6;
 const PERIOD: i64 = 30;
@@ -116,16 +131,12 @@ pub(crate) fn matching_step(
     for step in (now - window).max(after.saturating_add(1))..=now + window {
         let candidate = code_at(secret, algorithm, step);
 
-        if constant_time_eq(candidate.as_bytes(), code.as_bytes()) && found.is_none() {
+        if bool::from(candidate.as_bytes().ct_eq(code.as_bytes())) && found.is_none() {
             found = Some(step);
         }
     }
 
     found
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 /// RFC 4648 base32, as authenticator apps take a secret: any case, with
@@ -157,6 +168,17 @@ pub(crate) fn base32_decode(encoded: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// The fewest bytes a secret may decode to: 16 base32 characters, the least
+/// Google2FA takes, which is 80 bits.
+const MIN_SECRET_BYTES: usize = 10;
+
+/// The key an authenticator's base32 secret stands for, or `None` when it
+/// has characters base32 doesn't, or is too short to be one: an empty or
+/// short key would let codes be worked out by anyone, so nothing matches it.
+fn key(encoded: &str) -> Option<Vec<u8>> {
+    base32_decode(encoded).filter(|key| key.len() >= MIN_SECRET_BYTES)
+}
+
 /// Check a code against the authenticator, and use up its step if it's
 /// right, so the same code can't be used again, from this browser or any
 /// other. Strips the spaces and dashes users paste codes with.
@@ -165,18 +187,10 @@ pub(crate) async fn verify(
     code: &str,
     window: u8,
 ) -> laravel::Result<bool> {
-    if window > MAX_WINDOW {
-        return Err(laravel::Error::msg(format!(
-            "The totp factor was given a window of {window}. Keyring accepts 0 (a code works for its own 30 \
-             seconds, as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks \
-             that are a little off): a wider one keeps every code working for minutes."
-        )));
-    }
-
     let code = super::normalise_code(code);
     let now = timestep(super::unix_now());
     let found = |secret: Option<&str>, meta: &Map<String, Value>| {
-        let secret = base32_decode(secret?)?;
+        let secret = key(secret?)?;
         let algorithm = Algorithm::of(meta)?;
 
         matching_step(&secret, algorithm, &code, now, window, last_step(meta))
@@ -289,6 +303,35 @@ mod tests {
             Some(&b"foobar"[..])
         );
         assert_eq!(base32_decode("MZXW1"), None);
+    }
+
+    #[test]
+    fn a_secret_is_16_base32_characters_at_the_least() {
+        assert_eq!(key("GEZDGNBVGY3TQOJQ").as_deref(), Some(&b"1234567890"[..]));
+        assert_eq!(
+            key("gezd gnbv gy3t qojq").as_deref(),
+            Some(&b"1234567890"[..])
+        );
+
+        // Empty, short, and not base32 at all: no key, so no code matches.
+        for secret in [
+            "",
+            "A",
+            "=",
+            "====",
+            "GEZDGNBVGY3TQOJ",
+            "GEZDGNBVGY3TQO1Q",
+            "GEZDGNBV-Y3TQOJQ",
+        ] {
+            assert_eq!(key(secret), None, "[{secret}]");
+        }
+    }
+
+    #[test]
+    fn a_window_wider_than_one_is_refused() {
+        assert!(check_window(0).is_ok());
+        assert!(check_window(1).is_ok());
+        assert!(check_window(2).is_err());
     }
 
     #[test]

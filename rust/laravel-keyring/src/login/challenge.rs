@@ -9,7 +9,7 @@ use laravel::crypt::Encrypter;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value};
 
-use super::authenticators::{self, Authenticator};
+use super::authenticators::Authenticator;
 use super::factor::{Factor, Proof, next_factor};
 use super::pending::PendingLogin;
 use super::throttle::{self, Account, Throttled};
@@ -190,8 +190,6 @@ where
         }
     };
 
-    authenticators::mark_used(authenticator).await?;
-
     let proof = if authenticator.is_virtual() {
         Proof::new(authenticator.factor.clone())
     } else {
@@ -292,10 +290,14 @@ fn validated<'a>(factor: &Factor, input: &'a Map<String, Value>) -> laravel::Res
         Some(Value::String(value)) if value.trim().is_empty() => {
             Err(invalid(format!("The {field} field is required.")))
         }
-        Some(Value::String(value)) if value.chars().count() > factor.max_input() => {
+        Some(Value::String(value))
+            if factor
+                .max_input()
+                .is_some_and(|max| value.chars().count() > max) =>
+        {
             Err(invalid(format!(
                 "The {field} field must not be greater than {} characters.",
-                factor.max_input()
+                factor.max_input().unwrap_or_default()
             )))
         }
         Some(Value::String(value)) => Ok(value),
@@ -414,5 +416,8 @@ mod tests {
         assert!(validated(&Factor::Totp, &input(json!("1".repeat(17)))).is_err());
         assert!(validated(&Factor::Recovery, &input(json!("1".repeat(64)))).is_ok());
         assert!(validated(&Factor::Totp, &Map::new()).is_err());
+
+        let password = json!({ "password": "x".repeat(1_000) });
+        assert!(validated(&Factor::Password, password.as_object().unwrap()).is_ok());
     }
 }

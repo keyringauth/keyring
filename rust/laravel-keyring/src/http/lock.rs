@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use laravel::cache::{self, LockTimeout};
-use laravel::http::{Middleware, Next, Request, Response};
+use laravel::http::{Method, Middleware, Next, Request, Response};
 
 use super::BLOCKING;
 use crate::login::{SignInRecord, unix_now};
@@ -41,10 +41,16 @@ pub struct BlockSession;
 
 impl Middleware for BlockSession {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        // A HEAD request runs the GET route's handler, so it reads the same
+        // state and takes the same lock.
+        let method = match request.method() {
+            &Method::HEAD => &Method::GET,
+            method => method,
+        };
         let blocks = request.current_route().is_some_and(|route| {
             BLOCKING
                 .iter()
-                .any(|(method, uri)| request.method() == method && route.uri() == *uri)
+                .any(|(blocking, uri)| method == blocking && route.uri() == *uri)
         });
 
         // A browser with no session yet gets one with a new random ID, which

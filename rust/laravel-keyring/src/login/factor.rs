@@ -82,11 +82,13 @@ impl Factor {
     }
 
     /// The longest proof the field takes, as the PHP package's rules have
-    /// it: anything longer is a validation error, never checked.
-    pub fn max_input(&self) -> usize {
+    /// it: anything longer is a validation error, never checked. The
+    /// password has no limit, as its rule is only `required|string`.
+    pub fn max_input(&self) -> Option<usize> {
         match self {
-            Self::Totp => 16,
-            _ => 64,
+            Self::Totp => Some(16),
+            Self::Password => None,
+            _ => Some(64),
         }
     }
 

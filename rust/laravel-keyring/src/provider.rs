@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::config::{Config, Env};
-use laravel::container::Registrar;
+use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::session::StartSession;
 
@@ -75,6 +75,12 @@ where
 {
     fn config(&self, config: &mut Config, env: &Env) {
         config.set(KeyringConfig::from_env(env));
+    }
+
+    // A setting that can't work stops the application at startup, as the PHP
+    // package throws when the factor is constructed.
+    async fn boot(&self, _app: &Container) -> laravel::Result<()> {
+        crate::login::check_window(laravel::config().section::<KeyringConfig>().totp_window)
     }
 
     fn register(&self, app: &mut Registrar) {

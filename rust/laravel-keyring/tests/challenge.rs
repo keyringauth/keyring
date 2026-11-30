@@ -8,10 +8,14 @@ use std::time::{Duration, Instant};
 use laravel::Application;
 use laravel::cache;
 use laravel::db;
-use laravel::testing::TestResponse;
+use laravel::http::Method;
 use laravel::testing::prelude::*;
+use laravel::testing::{TestRequest, TestResponse};
 
-use self::support::{Browser, MORPH_CLASS, PASSWORD, code, recovery_codes, totp, user};
+use self::support::{
+    Browser, MORPH_CLASS, PASSWORD, code, code_for, recovery_codes, recovery_hash, recovery_set,
+    totp, totp_with, user,
+};
 
 const EMAIL: &str = "taylor@example.test";
 
@@ -627,4 +631,316 @@ async fn the_page_shows_the_app_asked_for_and_an_answer_goes_to_the_one_shown(
     answer(&mut browser, "totp", &code(0)).await.assert_ok();
 
     Ok(())
+}
+
+/// The password step on a browser's own session: its answer, and the lock
+/// the session's routes take.
+async fn password_step_locked(app: &Application) -> laravel::Result<(TestResponse, cache::Lock)> {
+    let first = app
+        .post("/login")
+        .header("accept", "application/json")
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .await;
+    first.assert_status(202);
+    let id = first
+        .cookie(&laravel::config().session.cookie)
+        .expect("the password step moved the browser to a new session");
+
+    let lock = cache::lock(&format!("session:{id}"), Duration::from_secs(10))?;
+    assert!(lock.acquire().await?);
+
+    Ok((first, lock))
+}
+
+/// Send a request on the session while another request holds its lock for
+/// 300 milliseconds, and say how long it waited.
+async fn waited(
+    request: TestRequest,
+    first: &TestResponse,
+    lock: cache::Lock,
+) -> laravel::Result<Duration> {
+    let started = Instant::now();
+
+    let sent = async {
+        request
+            .with_cookies_from(first)
+            .header("accept", "application/json")
+            .await;
+
+        started.elapsed()
+    };
+    let other_request = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lock.release().await
+    };
+
+    let (waited, released) = tokio::join!(sent, other_request);
+    assert!(released?);
+
+    Ok(waited)
+}
+
+#[laravel::test(app = support::app)]
+async fn the_challenge_page_waits_for_another_request_on_its_session(
+    app: Application,
+) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let (first, lock) = password_step_locked(&app).await?;
+
+    let waited = waited(app.get("/login/challenge"), &first, lock).await?;
+
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = support::app)]
+async fn a_head_request_for_the_challenge_page_waits_too(app: Application) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let (first, lock) = password_step_locked(&app).await?;
+
+    let waited = waited(app.request(Method::HEAD, "/login/challenge"), &first, lock).await?;
+
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+
+    Ok(())
+}
+
+#[laravel::test(app = support::app)]
+async fn sending_a_code_waits_for_another_request_on_its_session(
+    app: Application,
+) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let (first, lock) = password_step_locked(&app).await?;
+
+    let waited = waited(app.post("/login/challenge/totp/send"), &first, lock).await?;
+
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+
+    Ok(())
+}
+
+/// A pending login that has been changed or replaced no longer stands: the
+/// page and an answer both send the browser back to the password.
+async fn assert_started_over(browser: &mut Browser<'_>) {
+    browser
+        .get("/login/challenge")
+        .await
+        .assert_unprocessable()
+        .assert_json_path("page", "login");
+    answer(browser, "totp", &code(0))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("page", "login");
+    assert!(!browser.signed_in().await);
+}
+
+#[laravel::test(app = app)]
+async fn a_pending_login_with_its_ciphertext_changed_doesnt_stand(
+    app: Application,
+) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    browser
+        .post("/rewrite-pending", json!({ "tamper": true }))
+        .await
+        .assert_status(204);
+
+    assert_started_over(&mut browser).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn something_else_in_its_place_isnt_a_pending_login(app: Application) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    browser
+        .post("/rewrite-pending", json!({ "garbage": true }))
+        .await
+        .assert_status(204);
+
+    assert_started_over(&mut browser).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_pending_login_for_a_user_who_is_gone_doesnt_stand(
+    app: Application,
+) -> laravel::Result<()> {
+    let (id, _) = user_with_totp(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    db::query!("DELETE FROM users WHERE id = {id}")
+        .update()
+        .await?;
+
+    assert_started_over(&mut browser).await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_pending_login_from_another_guard_doesnt_stand(app: Application) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    browser
+        .post(
+            "/rewrite-pending",
+            json!({ "field": "guard", "value": "admin" }),
+        )
+        .await
+        .assert_status(204);
+
+    assert_started_over(&mut browser).await;
+
+    Ok(())
+}
+
+/// The application's key as it was before a rotation.
+const OLD_KEY: &str = "base64:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+
+fn rotated() -> Application {
+    let app = support::configure(|_| {})
+        .with_config(|config, _| config.app.previous_keys = vec![OLD_KEY.to_owned()])
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = rotated)]
+async fn recovery_codes_hashed_under_a_previous_key_still_work(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let cipher = laravel::config().app.cipher;
+    let old = laravel::crypt::Encrypter::new(OLD_KEY, cipher)?;
+    let set = laravel_keyring::RecoveryCodes::generate(&old)?;
+    let hashes: Vec<String> = serde_json::from_str(&set.secret)?;
+    recovery_set(id, &hashes).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    answer(&mut browser, "recovery", &set.codes[0])
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    // Spent, and the rest of the set stands.
+    let mut again = Browser::new(&app, "Browser 2");
+    password_step(&mut again, EMAIL).await;
+    answer(&mut again, "recovery", &set.codes[0])
+        .await
+        .assert_unprocessable();
+    answer(&mut again, "recovery", &set.codes[1])
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_fortify_recovery_code_works_once_and_its_case_counts(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let key = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let key = key.keys().next().unwrap();
+    // Fortify's own form: 20 letters and digits.
+    let fortify = "AbCdEfGhIj0123456789";
+    recovery_set(id, &[recovery_hash(key, fortify)]).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    password_step(&mut browser, EMAIL).await;
+
+    // A lowercased copy is a different code.
+    answer(&mut browser, "recovery", &fortify.to_lowercase())
+        .await
+        .assert_unprocessable();
+    // Typed with the spaces and dashes it may be copied with.
+    answer(&mut browser, "recovery", "AbCdEfGhIj-0123456789")
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn sha256_and_sha512_authenticators_sign_in(app: Application) -> laravel::Result<()> {
+    for (algorithm, key, secret) in [
+        (
+            "sha256",
+            &b"12345678901234567890123456789012"[..],
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA====",
+        ),
+        (
+            "sha512",
+            &b"1234567890123456789012345678901234567890123456789012345678901234"[..],
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA=",
+        ),
+    ] {
+        let email = format!("{algorithm}@example.test");
+        let id = user(&email).await?;
+        totp_with(id, algorithm, secret).await?;
+        let mut browser = Browser::new(&app, "Browser 1");
+        password_step(&mut browser, &email).await;
+
+        // A SHA-1 code for the same secret is wrong.
+        answer(&mut browser, "totp", &code_for("sha1", key, 0))
+            .await
+            .assert_unprocessable();
+        answer(&mut browser, "totp", &code_for(algorithm, key, 0))
+            .await
+            .assert_ok();
+        assert!(browser.signed_in().await, "{algorithm}");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_secret_too_short_to_be_one_matches_nothing(app: Application) -> laravel::Result<()> {
+    // Empty and short keys, with the codes anyone could work out for them:
+    // 15 base32 characters decode to 9 bytes, 80 bits being the least taken.
+    for (secret, key) in [
+        ("A", &b""[..]),
+        ("=", &b""[..]),
+        ("GEZDGNBVGY3TQOJ", &b"123456789"[..]),
+    ] {
+        let email = format!(
+            "{}@example.test",
+            secret.trim_end_matches('=').to_lowercase()
+        );
+        let id = user(&email).await?;
+        totp_with(id, "sha1", secret).await?;
+        let mut browser = Browser::new(&app, "Browser 1");
+        password_step(&mut browser, &email).await;
+
+        answer(&mut browser, "totp", &code_for("sha1", key, 0))
+            .await
+            .assert_unprocessable();
+        assert!(!browser.signed_in().await, "[{secret}]");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_window_wider_than_one_stops_the_application_booting() {
+    let app = support::configure(|keyring| keyring.totp_window = 2).create();
+
+    let error = app.boot().await.expect_err("a window of 2 can't boot");
+
+    assert!(error.to_string().contains("totp_window"), "{error}");
 }

@@ -27,6 +27,7 @@ use laravel::{cache, db};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
+use subtle::ConstantTimeEq;
 use url::Url;
 use webauthn_rs_core::WebauthnCore;
 use webauthn_rs_core::proto::{
@@ -311,7 +312,7 @@ pub(crate) async fn verify(
             .response
             .user_handle
             .as_ref()
-            .is_some_and(|handle| !handle.is_empty() && !same(handle, &stored_handle))
+            .is_some_and(|handle| !handle.is_empty() && !bool::from(handle.ct_eq(&stored_handle)))
         {
             return None;
         }
@@ -518,10 +519,6 @@ fn decode(value: &str) -> Option<Vec<u8>> {
         .collect();
 
     URL_SAFE_NO_PAD.decode(normalised).ok()
-}
-
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0_u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
 /// A passkey's record as the PHP package stores it in `public_key`: the
