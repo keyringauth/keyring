@@ -133,20 +133,40 @@ rust() {
     step contract/bin/run-rust --randomize
 }
 
+# A value escaped for a URL's user or password.
+urlencode() {
+    local LC_ALL=C value=$1 encoded= char i
+
+    for ((i = 0; i < ${#value}; i++)); do
+        char=${value:i:1}
+
+        case $char in
+            [a-zA-Z0-9.~_-]) encoded+=$char ;;
+            *) encoded+=$(printf '%%%02X' "'$char") ;;
+        esac
+    done
+
+    printf '%s' "$encoded"
+}
+
 # The crate's tests again on PostgreSQL and MySQL, where requests race on
 # connections of their own. They make numbered copies of keyring_rust_test
 # for themselves, and race on keyring_rust_test itself.
 rust-databases() {
-    local pgsql="postgres://${PGUSER:-postgres}:${PGPASSWORD-password}@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_rust_test"
+    local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_rust_test"
+    local status=0
 
-    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked) || return 1
+    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked) || status=1
 
-    start_mysql keyring_rust_test || return 1
+    # MySQL runs even when PostgreSQL failed, as CI's matrix does, and both
+    # results are reported.
+    if start_mysql keyring_rust_test; then
+        (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:$(urlencode password)@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked) || status=1
 
-    (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:password@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked)
-    local status=$?
-
-    stop_mysql
+        stop_mysql
+    else
+        status=1
+    fi
 
     return $status
 }

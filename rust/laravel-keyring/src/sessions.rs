@@ -830,7 +830,8 @@ mod tests {
                 revoke(&owner, &record, EndReason::Revoked, now).await
             };
             let release = async {
-                hold.waiting(2).await;
+                hold.waiting(1).await;
+                hold.second_racer_reaches_its_lock().await;
                 hold.release();
             };
 
@@ -874,7 +875,8 @@ mod tests {
                 revoke_others(&owner, Some(&kept), now).await
             };
             let release = async {
-                hold.waiting(2).await;
+                hold.waiting(1).await;
+                hold.second_racer_reaches_its_lock().await;
                 hold.release();
             };
 
