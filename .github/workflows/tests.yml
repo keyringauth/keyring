@@ -208,3 +208,45 @@ jobs:
       # With no arguments it runs the contract files the crate passes, listed
       # in the script. It needs python3 and curl, which the runner has.
       - run: contract/bin/run-rust --randomize
+
+  # The crate's tests again on PostgreSQL and MySQL, as the databases job
+  # runs the package's. Requests race there on connections of their own,
+  # where SQLite runs one writer at a time, so the locks Keyring takes for
+  # those races only show here.
+  rust-databases:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - connection: pgsql
+            url: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
+          - connection: mysql
+            url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+    services:
+      pgsql:
+        image: postgres:18
+        env:
+          POSTGRES_DB: keyring_rust_test
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+        options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_rust_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    # The tests make numbered copies of this database for themselves, and
+    # race on the database itself, which has to exist.
+    env:
+      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
+    name: rust (${{ matrix.connection }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+        working-directory: rust

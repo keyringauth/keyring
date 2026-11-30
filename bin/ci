@@ -4,12 +4,14 @@
 # GitHub can't run it, or before pushing.
 #
 #   bin/ci              every job
-#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust
+#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
+#                       rust-databases
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
-# has to exist. MySQL is started in Docker for the run, on MYSQL_PORT (3307),
-# bound to this machine only.
+# has to exist, and so does keyring_rust_test on the same server for
+# rust-databases. MySQL is started in Docker for the run, on MYSQL_PORT
+# (3307), bound to this machine only.
 #
 # One run at a time: the installer's tests publish into the test app every
 # run shares, so two at once fail each other.
@@ -18,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-databases)
 
 failed=()
 
@@ -66,24 +68,34 @@ pgsql() {
         DB_USERNAME=${PGUSER:-postgres} DB_PASSWORD=${PGPASSWORD-password} database
 }
 
-mysql() {
-    local name=keyring-ci-mysql port=${MYSQL_PORT:-3307}
+mysql_name=keyring-ci-mysql
+mysql_port=${MYSQL_PORT:-3307}
 
-    docker run -d --rm --name "$name" -e MYSQL_DATABASE=keyring -e MYSQL_ROOT_PASSWORD=password \
-        -p "127.0.0.1:$port:3306" mysql:8.4 >/dev/null || return 1
+# MySQL in Docker, with an empty database by this name.
+start_mysql() {
+    docker run -d --rm --name "$mysql_name" -e MYSQL_DATABASE="$1" -e MYSQL_ROOT_PASSWORD=password \
+        -p "127.0.0.1:$mysql_port:3306" mysql:8.4 >/dev/null || return 1
 
     # It answers a ping before it takes connections, so ask it a question,
     # and over TCP: while it sets itself up it runs a first server that only
     # listens on its socket, then stops it and starts the real one.
     for _ in $(seq 60); do
-        docker exec "$name" mysql --protocol=tcp -h127.0.0.1 -ppassword -e 'select 1' keyring >/dev/null 2>&1 && break
+        docker exec "$mysql_name" mysql --protocol=tcp -h127.0.0.1 -ppassword -e 'select 1' "$1" >/dev/null 2>&1 && break
         sleep 2
     done
+}
 
-    DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=$port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
+stop_mysql() {
+    docker stop "$mysql_name" >/dev/null
+}
+
+mysql() {
+    start_mysql keyring || return 1
+
+    DB_CONNECTION=mysql DB_HOST=127.0.0.1 DB_PORT=$mysql_port DB_DATABASE=keyring DB_USERNAME=root DB_PASSWORD=password database
     local status=$?
 
-    docker stop "$name" >/dev/null
+    stop_mysql
 
     return $status
 }
@@ -121,14 +133,32 @@ rust() {
     step contract/bin/run-rust --randomize
 }
 
+# The crate's tests again on PostgreSQL and MySQL, where requests race on
+# connections of their own. They make numbered copies of keyring_rust_test
+# for themselves, and race on keyring_rust_test itself.
+rust-databases() {
+    local pgsql="postgres://${PGUSER:-postgres}:${PGPASSWORD-password}@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_rust_test"
+
+    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked) || return 1
+
+    start_mysql keyring_rust_test || return 1
+
+    (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:password@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked)
+    local status=$?
+
+    stop_mysql
+
+    return $status
+}
+
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract | rust)
+        tests | lowest | pgsql | mysql | js | contract | rust | rust-databases)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-databases." >&2
             exit 2
             ;;
     esac
