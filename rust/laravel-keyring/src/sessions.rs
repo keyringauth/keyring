@@ -570,10 +570,10 @@ mod tests {
 
     use laravel::Application;
     use laravel::crypt::Cipher;
-    use laravel::testing::MakesConsoleRequests;
     use tokio::sync::Notify;
 
     use super::*;
+    use crate::test_support::{self, Hold, Shared, Table};
 
     /// Where a test holds a revocation running in its task, once: after it
     /// has found the record, before it ends anything.
@@ -603,51 +603,50 @@ mod tests {
 
     // The migrations are the ones the provider adds, loaded again here.
     #[allow(clippy::duplicate_mod)]
-    fn configure(url: &str) -> laravel::foundation::ApplicationBuilder {
+    fn configure() -> laravel::foundation::ApplicationBuilder {
         Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
-            .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", url)])
             .with_migrations(db::migrations!("database/migrations"))
     }
 
     fn app() -> Application {
-        configure("sqlite::memory:").refresh_database().create()
+        configure()
+            .with_envs(test_support::database::refreshed())
+            .refresh_database()
+            .create()
     }
 
-    /// The path of a new SQLite file for one test.
-    fn new_file() -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "keyring-sessions-{}.sqlite",
-            laravel::str::ulid().to_string().to_lowercase()
-        ))
-    }
-
-    thread_local! {
-        static FILE: std::cell::RefCell<Option<std::path::PathBuf>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    /// A database in a file of its own, outside a test's transaction, so
-    /// each request's queries take a connection of their own and commit as
-    /// they would in production. The test migrates it.
-    fn two_connections() -> Application {
-        let path = new_file();
-        FILE.with(|file| *file.borrow_mut() = Some(path.clone()));
-
-        configure(&format!("sqlite://{}?mode=rwc", path.display())).create()
+    /// Requests on connections of their own, which commit as they would in
+    /// production. The test starts it with [`Shared::start`], and has an
+    /// owner of its own, from [`fresh_owner`].
+    fn shared() -> Application {
+        test_support::shared(configure())
     }
 
     fn owner() -> Account {
+        owner_with(1)
+    }
+
+    fn owner_with(id: i64) -> Account {
         Account {
-            id: 1,
+            id,
             kind: "App\\Models\\User".into(),
             session_kind: "sqlite:users".into(),
         }
     }
 
+    /// An owner no other test on a shared database has.
+    fn fresh_owner() -> Account {
+        owner_with(test_support::fresh_id())
+    }
+
     async fn started(now: i64) -> laravel::Result<String> {
+        started_for(&owner(), now).await
+    }
+
+    async fn started_for(owner: &Account, now: i64) -> laravel::Result<String> {
         start(Started {
-            account: &owner(),
+            account: owner,
             guard: "web",
             assurance: 1,
             device_id: None,
@@ -735,19 +734,16 @@ mod tests {
         Ok(())
     }
 
-    #[laravel::test(app = two_connections)]
+    #[laravel::test(app = shared)]
     async fn signing_out_everywhere_else_catches_a_session_moving_at_the_time(
         app: Application,
     ) -> laravel::Result<()> {
-        let path = FILE
-            .with(|file| file.borrow().clone())
-            .expect("the test's file");
-        app.command("migrate --force").await.assert_successful();
-
+        let _shared = Shared::start(&app).await;
         let now = crate::login::unix_now();
-        let kept = started(now).await?;
-        let other = started(now).await?;
-        let (owner, pause) = (owner(), Pause::default());
+        let owner = fresh_owner();
+        let kept = started_for(&owner, now).await?;
+        let other = started_for(&owner, now).await?;
+        let pause = Pause::default();
 
         let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
         let moving = async {
@@ -768,10 +764,6 @@ mod tests {
             .map(|record| record.id)
             .collect();
 
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-
         assert_eq!(ended?, 1);
         assert_eq!(moved?, None);
         assert_eq!(left, [kept]);
@@ -779,19 +771,16 @@ mod tests {
         Ok(())
     }
 
-    #[laravel::test(app = two_connections)]
+    #[laravel::test(app = shared)]
     async fn signing_out_everywhere_else_ends_where_a_session_moved_while_it_waited(
         app: Application,
     ) -> laravel::Result<()> {
-        let path = FILE
-            .with(|file| file.borrow().clone())
-            .expect("the test's file");
-        app.command("migrate --force").await.assert_successful();
-
+        let _shared = Shared::start(&app).await;
         let now = crate::login::unix_now();
-        let kept = started(now).await?;
-        let other = started(now).await?;
-        let (owner, pause) = (owner(), Pause::default());
+        let owner = fresh_owner();
+        let kept = started_for(&owner, now).await?;
+        let other = started_for(&owner, now).await?;
+        let pause = Pause::default();
 
         let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
         // Moved past the owner's lock, on a connection of its own, and
@@ -812,12 +801,102 @@ mod tests {
         let successor = moved?.expect("the record moved");
         let reason = end_reason(&successor).await?;
 
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-
         assert_eq!(ended?, 1);
         assert_eq!(reason.as_deref(), Some("signed_out_everywhere"));
+        assert_eq!(left, [kept]);
+
+        Ok(())
+    }
+
+    // A revocation and a rotation of the same session, each on a
+    // connection of its own, with the rotation held at the record's row
+    // until the revocation has started too: wherever the session ends up,
+    // it ends.
+    #[laravel::test(app = shared)]
+    async fn a_revocation_racing_a_rotation_ends_the_session_it_moved_to(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let now = crate::login::unix_now();
+        let owner = fresh_owner();
+        let id = started_for(&owner, now).await?;
+        let record = find(&id).await?.expect("the record");
+        let hold = Hold::default();
+
+        let racing = async {
+            hold.held().await;
+            let revoking = async {
+                hold.waiting(1).await;
+                revoke(&owner, &record, EndReason::Revoked, now).await
+            };
+            let release = async {
+                hold.waiting(2).await;
+                hold.release();
+            };
+
+            let (moved, revoked, ()) = tokio::join!(swap(&owner, &id, now), revoking, release);
+
+            (moved, revoked)
+        };
+        let (held, (moved, revoked)) = tokio::join!(hold.run(Table::Sessions, &id), racing);
+        held?;
+
+        assert!(revoked?);
+        if let Some(successor) = moved? {
+            assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
+        }
+        assert!(active(&owner, now, 7_200).await?.is_empty());
+
+        Ok(())
+    }
+
+    // Signing out everywhere else while another session rotates, each on a
+    // connection of its own, with the rotation held at the record's row
+    // until signing out has started too. On PostgreSQL an `UPDATE` that
+    // waited on the old record skips it once it has moved, and can't see
+    // the new one, inserted after the `UPDATE` began: only the lock on the
+    // owner makes signing out wait for the rotation to finish.
+    #[laravel::test(app = shared)]
+    async fn signing_out_everywhere_else_racing_a_rotation_ends_the_session_it_moved_to(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let now = crate::login::unix_now();
+        let owner = fresh_owner();
+        let kept = started_for(&owner, now).await?;
+        let other = started_for(&owner, now).await?;
+        let hold = Hold::default();
+
+        let racing = async {
+            hold.held().await;
+            let signing_out = async {
+                hold.waiting(1).await;
+                revoke_others(&owner, Some(&kept), now).await
+            };
+            let release = async {
+                hold.waiting(2).await;
+                hold.release();
+            };
+
+            let (moved, ended, ()) = tokio::join!(swap(&owner, &other, now), signing_out, release);
+
+            (moved, ended)
+        };
+        let (held, (moved, ended)) = tokio::join!(hold.run(Table::Sessions, &other), racing);
+        held?;
+        let left: Vec<String> = active(&owner, now, 7_200)
+            .await?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+
+        assert_eq!(ended?, 1);
+        if let Some(successor) = moved? {
+            assert_eq!(
+                end_reason(&successor).await?.as_deref(),
+                Some("signed_out_everywhere")
+            );
+        }
         assert_eq!(left, [kept]);
 
         Ok(())

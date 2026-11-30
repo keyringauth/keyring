@@ -34,8 +34,9 @@ testing = []
 [dev-dependencies]
 # The tests use `PasskeyRecord`.
 laravel-keyring = { path = ".", features = ["testing"] }
-# A driver for the crate's own tests, for the reason above.
-laravel-rust = { workspace = true, features = ["database-sqlite"] }
+# The drivers for the crate's own tests, for the reason above: SQLite by
+# default, PostgreSQL or MySQL when KEYRING_TEST_DATABASE_URL names one.
+laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql"] }
 # The tests' software passkey signs with it.
 p256 = "0.14"
 # To read the attributes of the cookies Keyring makes, as laravel-rust

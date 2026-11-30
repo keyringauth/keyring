@@ -6,7 +6,9 @@ use laravel::Application;
 use laravel::db;
 use laravel::testing::prelude::*;
 
-use self::support::{Browser, MORPH_CLASS, PASSWORD, totp, user};
+use self::support::{
+    Browser, MORPH_CLASS, PASSWORD, accept_sessions, refuse_sessions, session_user_type, totp, user,
+};
 
 async fn sessions() -> laravel::Result<i64> {
     Ok(db::query!("SELECT COUNT(*) FROM keyring_sessions")
@@ -37,7 +39,7 @@ async fn a_password_signs_in_a_user_without_a_second_factor_and_records_the_sess
             .expect("the sign in was recorded");
 
     assert_eq!(row.try_get::<String>("user_id")?, id.to_string());
-    assert_eq!(row.try_get::<String>("user_type")?, "sqlite:users");
+    assert_eq!(row.try_get::<String>("user_type")?, session_user_type());
     assert_eq!(row.try_get::<String>("guard")?, "web");
     assert_eq!(row.try_get::<i64>("assurance")?, 1);
     assert_eq!(
@@ -174,19 +176,14 @@ async fn signing_out_signs_the_browser_out_even_when_the_record_cant_be_ended(
         .await
         .assert_ok();
 
-    db::query!(
-        "CREATE TRIGGER keep_sessions BEFORE UPDATE OF revoked_at ON keyring_sessions
-        BEGIN SELECT RAISE(ABORT, 'records can''t be ended'); END"
-    )
-    .statement()
-    .await?;
+    refuse_sessions("keep_sessions", "UPDATE", "NEW.revoked_at IS NOT NULL").await?;
 
     browser
         .post("/logout", json!({}))
         .await
         .assert_server_error();
 
-    db::query!("DROP TRIGGER keep_sessions").statement().await?;
+    accept_sessions("keep_sessions").await?;
 
     // The session was emptied all the same. Its record is still open, so
     // the next request finds the browser signed out with nothing to check.

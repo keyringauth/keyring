@@ -1,9 +1,11 @@
 //! An application with Keyring for the integration tests: users in a
-//! `users` table, an in-memory SQLite database migrated for each test, and
-//! the memory cache and session drivers.
+//! `users` table, a database migrated for each test (SQLite in memory, or
+//! the server `KEYRING_TEST_DATABASE_URL` names; see [`database`]), and the
+//! memory cache and session drivers.
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod database;
 pub mod passkey;
 
 use laravel::Application;
@@ -24,6 +26,12 @@ pub const PASSWORD: &str = "correct horse battery staple";
 
 /// The morph class the tests' authenticators are stored under.
 pub const MORPH_CLASS: &str = "App\\Models\\User";
+
+/// What `keyring_sessions.user_type` holds for the tests' users by default:
+/// the connection's name and the `users` table.
+pub fn session_user_type() -> String {
+    format!("{}:users", database::driver().connection())
+}
 
 #[derive(Clone, db::FromRow)]
 pub struct User {
@@ -100,10 +108,7 @@ pub fn app() -> Application {
 pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs([
-            ("DB_CONNECTION", "sqlite"),
-            ("DATABASE_URL", "sqlite::memory:"),
-        ])
+        .with_envs(database::refreshed())
         .with_providers(|providers| {
             providers.add(KeyringServiceProvider::<Users>::new());
         })
@@ -379,6 +384,71 @@ pub async fn recovery_codes(id: i64) -> laravel::Result<Vec<String>> {
     .await?;
 
     Ok(set.codes)
+}
+
+/// Make `keyring_sessions` refuse an `INSERT` or `UPDATE` of a row the
+/// condition holds for, as a registry that's gone away would: a trigger
+/// called `name`, in the database's own dialect. The condition reads the
+/// row as `NEW`.
+///
+/// On MySQL creating a trigger commits the test's transaction, and
+/// laravel-rust rebuilds the database before the next test borrows it.
+pub async fn refuse_sessions(name: &str, event: &str, when: &str) -> laravel::Result<()> {
+    let statements = match database::driver() {
+        database::Driver::Sqlite => vec![format!(
+            "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions WHEN {when}
+            BEGIN SELECT RAISE(ABORT, 'the registry is down'); END"
+        )],
+        database::Driver::Postgres => vec![
+            format!(
+                "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql
+                AS $$ BEGIN RAISE EXCEPTION 'the registry is down'; END $$"
+            ),
+            format!(
+                "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions
+                FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION {name}()"
+            ),
+        ],
+        database::Driver::MySql => vec![format!(
+            "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions FOR EACH ROW
+            BEGIN IF {when} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the registry is down'; END IF; END"
+        )],
+    };
+
+    for statement in statements {
+        ddl(statement).await?;
+    }
+
+    Ok(())
+}
+
+/// Remove a trigger [`refuse_sessions`] added.
+pub async fn accept_sessions(name: &str) -> laravel::Result<()> {
+    let statement = match database::driver() {
+        database::Driver::Postgres => format!("DROP TRIGGER {name} ON keyring_sessions"),
+        database::Driver::Sqlite | database::Driver::MySql => format!("DROP TRIGGER {name}"),
+    };
+
+    ddl(statement).await
+}
+
+/// Change the schema in the test's transaction. Unprepared, as MySQL can't
+/// prepare a trigger. MySQL commits the transaction before the change, and
+/// everything after it would commit as it ran, which the application's own
+/// transactions, savepoints in the test's, can't do: so a transaction
+/// starts again for them.
+async fn ddl(statement: String) -> laravel::Result<()> {
+    let connection = db::default_connection()?;
+    connection
+        .query(db::sqlx::AssertSqlSafe(statement))
+        .unprepared()
+        .await?;
+
+    if database::driver() == database::Driver::MySql {
+        connection.query("START TRANSACTION").unprepared().await?;
+    }
+
+    Ok(())
 }
 
 /// One browser: it keeps the cookies each answer sets, and sends a user

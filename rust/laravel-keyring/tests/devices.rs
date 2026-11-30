@@ -26,8 +26,12 @@ async fn devices() -> laravel::Result<Vec<(String, i64)>> {
         .collect()
 }
 
-async fn session_devices() -> laravel::Result<Vec<Option<String>>> {
-    db::query!("SELECT device_id FROM keyring_sessions ORDER BY authenticated_at, rowid")
+/// The devices the user's sessions are on, in no particular order: the
+/// tests' clock is frozen, so they all signed in at once.
+async fn session_devices(user: i64) -> laravel::Result<Vec<Option<String>>> {
+    let user = user.to_string();
+
+    db::query!("SELECT device_id FROM keyring_sessions WHERE user_id = {user}")
         .select()
         .await?
         .iter()
@@ -75,7 +79,7 @@ async fn a_sign_in_gives_the_browser_a_device_cookie_as_the_php_package_sets_it(
 async fn signing_in_again_from_the_browser_is_the_same_device(
     app: Application,
 ) -> laravel::Result<()> {
-    user(EMAIL).await?;
+    let id = user(EMAIL).await?;
     let mut browser = Browser::new(&app, "Browser 1");
 
     browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
@@ -91,7 +95,7 @@ async fn signing_in_again_from_the_browser_is_the_same_device(
     let devices = devices().await?;
     assert_eq!(devices.len(), 1);
     assert_eq!(
-        session_devices().await?,
+        session_devices(id).await?,
         [Some(devices[0].0.clone()), Some(devices[0].0.clone())]
     );
 
@@ -171,8 +175,9 @@ async fn everyone_on_the_browser_moves_to_a_new_token_together(
         .await?;
     assert_eq!(hashes, Some(1));
     // Taylor signed in on the device she had.
-    let sessions = session_devices().await?;
-    assert_eq!(sessions[0], sessions[2]);
+    let sessions = session_devices(taylor).await?;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0], sessions[1]);
 
     Ok(())
 }

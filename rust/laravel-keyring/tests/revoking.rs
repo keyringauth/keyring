@@ -13,7 +13,7 @@ use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use self::support::{Browser, PASSWORD, user};
+use self::support::{Browser, PASSWORD, refuse_sessions, user};
 
 const EMAIL: &str = "taylor@example.test";
 
@@ -410,12 +410,11 @@ async fn a_failed_sign_out_everywhere_still_gives_a_new_remember_token_and_moves
     let token = remember_token().await?;
 
     // The registry fails as the others are signed out.
-    db::query!(
-        "CREATE TRIGGER fail_sign_out BEFORE UPDATE ON keyring_sessions
-        WHEN NEW.end_reason = 'signed_out_everywhere'
-        BEGIN SELECT RAISE(FAIL, 'the registry is down'); END"
+    refuse_sessions(
+        "fail_sign_out",
+        "UPDATE",
+        "NEW.end_reason = 'signed_out_everywhere'",
     )
-    .update()
     .await?;
 
     browser.delete("/user/sessions").await.assert_server_error();
@@ -441,13 +440,7 @@ async fn a_failed_move_to_a_new_record_ends_the_one_the_browser_is_on(
     let mut browser = signed_in(&app, "Browser 1").await;
 
     // The registry fails as the session moves to a new record.
-    db::query!(
-        "CREATE TRIGGER fail_move BEFORE INSERT ON keyring_sessions
-        WHEN NEW.origin IS NOT NULL
-        BEGIN SELECT RAISE(FAIL, 'the registry is down'); END"
-    )
-    .update()
-    .await?;
+    refuse_sessions("fail_move", "INSERT", "NEW.origin IS NOT NULL").await?;
 
     browser.delete("/user/sessions").await.assert_server_error();
 

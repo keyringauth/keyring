@@ -49,6 +49,8 @@ mod login;
 mod provider;
 mod sessions;
 mod step_up;
+#[cfg(test)]
+mod test_support;
 mod timebox;
 mod user;
 

@@ -703,6 +703,7 @@ mod tests {
     use sha2::Sha256;
 
     use super::*;
+    use crate::test_support::Table;
 
     #[test]
     fn stored_ids_are_read_whichever_base64_they_are() {
@@ -879,61 +880,30 @@ mod tests {
         assert!(Answer::parse(&broken).is_none());
     }
 
-    /// A database in a file, so two connections can use it at once: an
-    /// in-memory one is one connection's alone.
-    fn file_backed() -> Application {
-        let name = format!(
-            "keyring-passkeys-{}",
-            laravel::str::ulid().to_string().to_lowercase()
-        );
-        let path = std::env::temp_dir().join(format!("{name}.sqlite"));
-        FILE_BACKED.get_or_init(|| name);
-
+    /// Requests on connections of their own, which commit as they would in
+    /// production.
+    fn shared() -> Application {
         // The migrations are the ones the provider adds, loaded again here.
         #[allow(clippy::duplicate_mod)]
-        let app = Application::configure()
-            .for_testing(env!("CARGO_MANIFEST_DIR"))
-            .with_envs([
-                ("DB_CONNECTION", "sqlite".to_owned()),
-                (
-                    "DATABASE_URL",
-                    format!("sqlite://{}?mode=rwc", path.display()),
-                ),
-                ("APP_URL", "http://localhost".to_owned()),
-            ])
-            .with_migrations(db::migrations!("database/migrations"))
-            .refresh_database()
-            .create();
+        let app = crate::test_support::shared(
+            Application::configure()
+                .for_testing(env!("CARGO_MANIFEST_DIR"))
+                .with_env("APP_URL", "http://localhost")
+                .with_migrations(db::migrations!("database/migrations")),
+        );
         app.freeze_second();
         app
     }
 
-    static FILE_BACKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-    fn remove_file_backed() {
-        let Some(name) = FILE_BACKED.get() else {
-            return;
-        };
-
-        for entry in std::fs::read_dir(std::env::temp_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(name.as_str())
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-
-    #[laravel::test(app = file_backed)]
-    async fn two_connections_asserting_one_stored_count_get_it_once(
-        _app: Application,
+    // Both requests loaded the passkey while its row said 0, and both reach
+    // the row while the test holds it: only the check on the locked row
+    // stops the second.
+    #[laravel::test(app = shared)]
+    async fn two_requests_asserting_one_stored_count_at_once_get_it_once(
+        app: Application,
     ) -> laravel::Result<()> {
+        let _shared = crate::test_support::Shared::start(&app).await;
+        let user = crate::test_support::fresh_id();
         let config = KeyringConfig::default();
         let key = SigningKey::from_slice(&[9; 32]).unwrap();
         let point = key.verifying_key().to_sec1_point(false);
@@ -942,7 +912,8 @@ mod tests {
             point[1..33].try_into().unwrap(),
             point[33..65].try_into().unwrap(),
         );
-        let credential_id = vec![5_u8; 16];
+        // Its own credential ID, as the column is unique.
+        let credential_id = user.to_be_bytes().repeat(2);
         let record = PasskeyRecord {
             credential_id: credential_id.clone(),
             public_key: PasskeyRecord::es256_key(&x, &y),
@@ -963,7 +934,7 @@ mod tests {
             "INSERT INTO keyring_authenticators
                 (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
                     sign_count, meta, confirmed_at, created_at, updated_at)
-            VALUES ({row}, {KIND}, 1, 'passkey', 'Passkey', {id}, {record}, 0, '{{}}', {now}, {now}, {now})"
+            VALUES ({row}, {KIND}, {user}, 'passkey', 'Passkey', {id}, {record}, 0, '{{}}', {now}, {now}, {now})"
         )
         .insert()
         .await?;
@@ -997,21 +968,23 @@ mod tests {
 
         // Two requests that loaded the row while it still said 0.
         let load = async || -> laravel::Result<Authenticator> {
-            let mut found = authenticators::load(&config, 1, false).await?;
+            let mut found = authenticators::load(&config, user, false).await?;
             assert_eq!(found.len(), 1);
 
             Ok(found.remove(0))
         };
         let (one, two) = (load().await?, load().await?);
 
-        let (one, two) = tokio::join!(
-            verify(&config, &one, &answer, &issued.kept),
-            verify(&config, &two, &answer, &issued.kept),
-        );
+        let passed = async |authenticator| {
+            Ok(verify(&config, authenticator, &answer, &issued.kept)
+                .await?
+                .is_some())
+        };
+        let passed =
+            crate::test_support::race(Table::Authenticators, &row, passed(&one), passed(&two))
+                .await?;
 
-        remove_file_backed();
-
-        assert_eq!([one?, two?].into_iter().flatten().count(), 1);
+        assert_eq!(passed, 1);
 
         Ok(())
     }

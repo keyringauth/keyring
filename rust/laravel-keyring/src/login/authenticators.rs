@@ -332,65 +332,50 @@ mod tests {
     use super::*;
     use crate::login::recovery::{self, RecoveryCodes};
     use crate::login::totp::{self, Algorithm};
+    use crate::test_support::{self, Shared, Table};
 
     const SECRET: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
     const KIND: &str = "App\\Models\\User";
 
-    /// The name of the file-backed test's database files, which the
-    /// framework adds a suffix to.
-    static FILE_BACKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-    fn remove_file_backed() {
-        let Some(name) = FILE_BACKED.get() else {
-            return;
-        };
-
-        for entry in std::fs::read_dir(std::env::temp_dir())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(name.as_str())
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-
     // The migrations are the ones the provider adds, loaded again here.
     #[allow(clippy::duplicate_mod)]
-    fn application(url: &str) -> Application {
-        let app = Application::configure()
+    fn configure() -> laravel::foundation::ApplicationBuilder {
+        Application::configure()
             .for_testing(env!("CARGO_MANIFEST_DIR"))
-            .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", url)])
             .with_migrations(db::migrations!("database/migrations"))
+    }
+
+    fn app() -> Application {
+        let app = configure()
+            .with_envs(test_support::database::refreshed())
             .refresh_database()
             .create();
         app.freeze_second();
         app
     }
 
-    fn app() -> Application {
-        application("sqlite::memory:")
+    /// Requests on connections of their own, which commit as they would in
+    /// production.
+    fn shared() -> Application {
+        let app = test_support::shared(configure());
+        app.freeze_second();
+        app
     }
 
-    /// A database in a file, so two connections can use it at once: an
-    /// in-memory one is one connection's alone.
-    fn file_backed() -> Application {
-        let name = format!(
-            "keyring-{}",
-            laravel::str::ulid().to_string().to_lowercase()
-        );
-        let path = std::env::temp_dir().join(format!("{name}.sqlite"));
-        FILE_BACKED.get_or_init(|| name);
-
-        application(&format!("sqlite://{}?mode=rwc", path.display()))
-    }
-
+    /// Give user 1 an authenticator.
     async fn insert(factor: &str, secret: &str, meta: Value) -> laravel::Result<()> {
+        insert_for(1, factor, secret, meta).await?;
+
+        Ok(())
+    }
+
+    /// Give the user an authenticator, and return its ID.
+    async fn insert_for(
+        user: i64,
+        factor: &str,
+        secret: &str,
+        meta: Value,
+    ) -> laravel::Result<String> {
         let row = laravel::str::ulid().to_string().to_lowercase();
         let secret = laravel::crypt::encrypt_string(secret)?;
         let now = laravel::now();
@@ -399,18 +384,23 @@ mod tests {
             "INSERT INTO keyring_authenticators
                 (id, authenticatable_type, authenticatable_id, factor, name, secret, meta, confirmed_at,
                     created_at, updated_at)
-            VALUES ({row}, {KIND}, 1, {factor}, 'Test', {secret}, {meta}, {now}, {now}, {now})"
+            VALUES ({row}, {KIND}, {user}, {factor}, 'Test', {secret}, {meta}, {now}, {now}, {now})"
         )
         .insert()
         .await?;
 
-        Ok(())
+        Ok(row)
+    }
+
+    /// User 1's one authenticator, loaded afresh.
+    async fn loaded() -> laravel::Result<Authenticator> {
+        loaded_for(1).await
     }
 
     /// The user's one authenticator, loaded afresh.
-    async fn loaded() -> laravel::Result<Authenticator> {
+    async fn loaded_for(user: i64) -> laravel::Result<Authenticator> {
         let config = KeyringConfig::default();
-        let mut found = load(&config, 1, false).await?;
+        let mut found = load(&config, user, false).await?;
 
         assert_eq!(found.len(), 1);
 
@@ -475,19 +465,55 @@ mod tests {
         Ok(())
     }
 
-    #[laravel::test(app = file_backed)]
-    async fn two_connections_spending_one_code_get_it_once(
-        _app: Application,
+    // Both requests have loaded the authenticator and checked the code
+    // against what they loaded before either reaches the row, held by the
+    // test until both wait on it: only the check on the locked row stops
+    // the second.
+    #[laravel::test(app = shared)]
+    async fn two_requests_spending_one_code_at_once_get_it_once(
+        app: Application,
     ) -> laravel::Result<()> {
-        insert("totp", SECRET, json!({})).await?;
-        let (one, two) = (loaded().await?, loaded().await?);
+        let _shared = Shared::start(&app).await;
+        let user = test_support::fresh_id();
+        let row = insert_for(user, "totp", SECRET, json!({})).await?;
+        let (one, two) = (loaded_for(user).await?, loaded_for(user).await?);
         let code = current_code();
 
-        let (one, two) = tokio::join!(totp::verify(&one, &code, 0), totp::verify(&two, &code, 0));
+        let spent = test_support::race(
+            Table::Authenticators,
+            &row,
+            totp::verify(&one, &code, 0),
+            totp::verify(&two, &code, 0),
+        )
+        .await?;
 
-        remove_file_backed();
+        assert_eq!(spent, 1);
 
-        assert_eq!([one?, two?].into_iter().filter(|spent| *spent).count(), 1);
+        Ok(())
+    }
+
+    #[laravel::test(app = shared)]
+    async fn two_requests_spending_one_recovery_code_at_once_get_it_once(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+        let set = RecoveryCodes::generate(&encrypter)?;
+        let user = test_support::fresh_id();
+        let row = insert_for(user, "recovery", &set.secret, json!({})).await?;
+        let (one, two) = (loaded_for(user).await?, loaded_for(user).await?);
+
+        let spent = test_support::race(
+            Table::Authenticators,
+            &row,
+            recovery::verify(&one, &set.codes[0], &encrypter),
+            recovery::verify(&two, &set.codes[0], &encrypter),
+        )
+        .await?;
+
+        assert_eq!(spent, 1);
+        // The rest of the set is still good.
+        assert!(recovery::verify(&loaded_for(user).await?, &set.codes[1], &encrypter).await?);
 
         Ok(())
     }
