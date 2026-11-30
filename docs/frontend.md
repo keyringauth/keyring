@@ -32,7 +32,7 @@ Keyring is headless. It renders [pages](sign-in-flow.md#pages) with props and an
 npm install @keyringjs/keyring
 ```
 
-The package works with the PHP package and with the [Rust crate](laravel-rust.md), since both answer the same JSON.
+The package works with the PHP package. It should work with the [Rust crate](laravel-rust.md) too, since both answer the same JSON, and the contract suite simulates its requests, but only for the routes the crate has: see what it [supports](laravel-rust.md#whats-supported).
 
 The package is plain ES modules. Pick the entry point that matches your setup:
 

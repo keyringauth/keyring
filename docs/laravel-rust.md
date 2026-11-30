@@ -100,7 +100,7 @@ The PHP package writes a user's type in two places, and the crate has a setting 
 
 | Setting | Column | What the PHP package writes | Default |
 |---|---|---|---|
-| `authenticatable_type` | `keyring_authenticators.authenticatable_type`, `keyring_failure_counts.authenticatable_type` | The user model's morph class, such as `App\Models\User`, or its morph map alias | `App\Models\User` |
+| `authenticatable_type` | `keyring_authenticators.authenticatable_type`, `keyring_failure_counts.authenticatable_type`, `keyring_devices.authenticatable_type` | The user model's morph class, such as `App\Models\User`, or its morph map alias | `App\Models\User` |
 | `session_user_type` (`KEYRING_SESSION_USER_TYPE`) | `keyring_sessions.user_type` | The connection and table the user's ID is unique in, as `connection:table`, such as `pgsql:users` | `DB_CONNECTION:users`, or `postgres:users` when `DB_CONNECTION` is unset |
 
 When the two share a database, set both to what the PHP side writes. A sign in with authenticators stored under any other `authenticatable_type` fails with a server error that names both types, rather than signing in on the password alone. So an application supports one user type.
@@ -184,7 +184,7 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `DELETE` | `/user/sessions` |
 | `DELETE` | `/user/sessions/{session}` |
 
-Answers are JSON whatever the request accepts. Three answers still redirect a request that doesn't ask for JSON, as in the PHP package: a signed-in browser at a guest page goes to `home`, a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts": [] }`. The contract suite checks these bodies, status codes and cookies against both implementations.
+Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts": [] }`. The contract suite checks these bodies, status codes and cookies against both implementations.
 
 The `@keyringjs/keyring` package should work with the crate unchanged, since it sends the same requests the suite does (see [`contract/src/browser.ts`](../contract/src/browser.ts)). The suite simulates those requests rather than running the package, so check the package against your application as well.
 
