@@ -6,7 +6,7 @@ use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::routing::Router;
 use laravel::validation::InvalidInput;
-use laravel_keyring::KeyringConfig;
+use laravel_keyring::{KeyringConfig, RecoveryCodes};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -14,6 +14,7 @@ pub fn routes(route: &mut Router) {
     route.prefix("/_keyring-test").group(|route| {
         route.post("/users", create_user);
         route.post("/totp", add_totp);
+        route.post("/recovery-codes", add_recovery_codes);
     });
 }
 
@@ -125,6 +126,37 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
         "period": 30,
     })))
     .with_status(StatusCode::CREATED))
+}
+
+/// `POST /_keyring-test/recovery-codes`: a set of recovery codes, stored as
+/// the PHP package stores them: their keyed hashes, as a JSON list
+/// encrypted with the application key.
+async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+
+    let set = RecoveryCodes::generate(request.encrypter()?)?;
+    let encrypted = laravel::crypt::encrypt_string(&set.secret)?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let (is_default, now) = (false, laravel::now());
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, is_default,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'recovery', 'Recovery codes', {encrypted}, {is_default},
+            {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({ "codes": set.codes }))).with_status(StatusCode::CREATED))
 }
 
 /// The ID of the user the request's `email` names, or the answer when it

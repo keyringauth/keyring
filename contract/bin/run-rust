@@ -75,7 +75,7 @@ fi
 # and `bun run test:rust` stay green. Add a file here once the crate passes
 # all of it. Give an option its value as --option=value, or the value counts
 # as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/logout.test.ts)
 named=
 for argument in "$@"; do
     [[ $argument != -* ]] && named=1
