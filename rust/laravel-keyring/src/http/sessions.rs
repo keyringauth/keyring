@@ -15,22 +15,12 @@ use laravel::session::Session;
 use serde_json::{Value, json};
 
 use super::{config, iso8601};
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::devices;
 use crate::login::{self, SignInRecord, unix_now};
-use crate::sessions::{self, EndReason, Owner};
+use crate::sessions::{self, EndReason};
 use crate::user::IntegerId;
-
-fn owner<U>(user: &U, config: &KeyringConfig) -> laravel::Result<Owner>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    Ok(Owner {
-        id: user.auth_id().to_i64()?.to_string(),
-        kind: config.session_user_type.clone(),
-    })
-}
 
 fn idle(config: &KeyringConfig) -> i64 {
     i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX)
@@ -48,9 +38,9 @@ where
     U::Id: IntegerId,
 {
     let config = config();
-    let owner = owner(&*user, &config)?;
+    let account = Account::of(&*user, &config)?;
     let current = session.get::<String>(sessions::KEY);
-    let records = sessions::active(&owner, unix_now(), idle(&config)).await?;
+    let records = sessions::active(&account, unix_now(), idle(&config)).await?;
     let encrypter = request.encrypter()?;
 
     let sessions = records
@@ -133,9 +123,10 @@ where
     }
 
     let now = unix_now();
-    let owner = owner(&*user, &config)?;
+    let account = Account::of(&*user, &config)?;
     let Some(record) =
-        sessions::find_by_handle(&owner, handle, request.encrypter()?, now, idle(&config)).await?
+        sessions::find_by_handle(&account, handle, request.encrypter()?, now, idle(&config))
+            .await?
     else {
         return Err(laravel::abort(404));
     };
@@ -146,7 +137,7 @@ where
         return Ok(super::signed_out_of_this_browser());
     }
 
-    sessions::revoke(&owner, &record, EndReason::Revoked, now).await?;
+    sessions::revoke(&account, &record, EndReason::Revoked, now).await?;
 
     Ok(status(
         "session-revoked",
@@ -258,7 +249,7 @@ where
 {
     let config = config();
     let now = unix_now();
-    let owner = owner(&*user, &config)?;
+    let account = Account::of(&*user, &config)?;
 
     limit_session_changes(
         &config,
@@ -273,9 +264,8 @@ where
     .await?;
 
     let current = session.get::<String>(sessions::KEY);
-    let signed_out =
-        sign_out_everywhere(&*users, &user, &config, &owner, current.as_deref(), now).await;
-    let rotated = sessions::rotate(&owner, &session, now).await;
+    let signed_out = sign_out_everywhere(&*users, &user, &account, current.as_deref(), now).await;
+    let rotated = sessions::rotate(&account, &session, now).await;
 
     signed_out.and(rotated)?;
 
@@ -303,8 +293,7 @@ where
 async fn sign_out_everywhere<P>(
     users: &P,
     user: &P::User,
-    config: &KeyringConfig,
-    owner: &Owner,
+    account: &Account,
     except: Option<&str>,
     now: i64,
 ) -> laravel::Result<()>
@@ -321,7 +310,7 @@ where
         None => None,
     };
 
-    let revoked = sessions::revoke_others(owner, except, now).await;
+    let revoked = sessions::revoke_others(account, except, now).await;
 
     // As the PHP package's `cycleRememberToken()`: only a user who has a
     // token gets a new one.
@@ -334,14 +323,7 @@ where
         None => Ok(()),
     };
 
-    let distrusted = devices::distrust(
-        &devices::Owner {
-            kind: config.authenticatable_type.clone(),
-            id: user.auth_id().to_i64()?,
-        },
-        kept.as_deref(),
-    )
-    .await;
+    let distrusted = devices::distrust(account, kept.as_deref()).await;
 
     revoked.map(|_| ()).and(cycled).and(distrusted)
 }

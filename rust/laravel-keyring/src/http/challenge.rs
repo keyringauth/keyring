@@ -14,6 +14,7 @@ use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
 use super::{config, home, iso8601, page, refused};
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
 use crate::login::authenticators::{self, Authenticator};
@@ -316,10 +317,7 @@ where
 
     let input: Map<String, Value> = request.parse()?;
     let timebox = Timebox::start(config.timebox);
-    let account = login::throttle::Account {
-        kind: config.authenticatable_type.clone(),
-        id: attempt.user_id,
-    };
+    let account = Account::of(&user, &config)?;
     let device = crate::devices::token(request, &config);
     let known = login::known_browser(device.as_deref(), Some(&account)).await?;
 

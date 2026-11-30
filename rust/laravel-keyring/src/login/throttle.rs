@@ -42,6 +42,7 @@ use laravel::{cache, db};
 use sha1::{Digest, Sha1};
 
 use super::factor::Factor;
+use crate::account::Account;
 use crate::config::{KeyringConfig, Limits};
 use crate::user::IntegerId;
 
@@ -51,14 +52,6 @@ const FACTOR: &str = "password";
 
 /// A lockout counter lasts a day after the first lockout.
 const LOCKOUTS_FOR: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// The account an attempt is for: the user the typed name found, as the
-/// `keyring_failure_counts` table names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Account {
-    pub kind: String,
-    pub id: i64,
-}
 
 /// How a throttled attempt ended.
 #[derive(Debug)]
@@ -309,13 +302,6 @@ fn ip_key(factor: &str, ip: IpAddr, known_to: Option<&String>) -> String {
     }
 }
 
-impl Account {
-    /// The account as its limits name it, the PHP package's `accountOf()`.
-    pub(crate) fn key(&self) -> String {
-        format!("user:{}:{}", self.kind, self.id)
-    }
-}
-
 /// The limits a sign in that names no account runs under, such as one with
 /// a passkey alone: only the address's, as the PHP package's
 /// `Throttle::limitsFor()` gives a factor whose proof is what finds the
@@ -427,12 +413,7 @@ pub(crate) async fn known_since(account: &str) -> laravel::Result<i64> {
 /// Stop the browsers the account has signed in from counting as known,
 /// until each signs in again, as the PHP package's
 /// `Throttle::forgetBrowsers()` does when it signs out everywhere else.
-pub(crate) async fn forget_browsers(owner: &crate::devices::Owner) -> laravel::Result<()> {
-    let account = Account {
-        kind: owner.kind.clone(),
-        id: owner.id,
-    };
-
+pub(crate) async fn forget_browsers(account: &Account) -> laravel::Result<()> {
     cache::put(
         &mark_key("known-since", &account.key()),
         super::unix_now(),
@@ -489,10 +470,7 @@ where
     U::Id: IntegerId,
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
-    let account = Account {
-        kind: config.authenticatable_type,
-        id: user.auth_id().to_i64()?,
-    };
+    let account = Account::of(user, &config)?;
 
     // Never the same twice, so no lock outlasts the mark it was made under
     // and comes back with a later one.
@@ -1133,8 +1111,9 @@ mod tests {
     fn a_name_with_an_account_counts_against_the_address_the_name_and_the_account() {
         let settings = KeyringConfig::default().limits;
         let account = Account {
-            kind: "App\\Models\\User".into(),
             id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         };
 
         let limits = limits_for(
@@ -1202,8 +1181,9 @@ mod tests {
         let mut settings = KeyringConfig::default().limits;
         settings.lock_after = Some(3);
         let account = Account {
-            kind: "App\\Models\\User".into(),
             id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         };
 
         let limits = challenge_limits(
@@ -1236,8 +1216,9 @@ mod tests {
     fn an_answer_aimed_at_no_authenticator_counts_no_failure_in_a_row() {
         let settings = KeyringConfig::default().limits;
         let account = Account {
-            kind: "App\\Models\\User".into(),
             id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         };
 
         let limits = challenge_limits(
@@ -1257,8 +1238,9 @@ mod tests {
     fn a_known_browser_counts_apart_from_everyone_else() {
         let settings = KeyringConfig::default().limits;
         let account = Account {
-            kind: "App\\Models\\User".into(),
             id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         };
 
         let limits = limits_for(
@@ -1296,8 +1278,9 @@ mod tests {
     fn a_stranger_may_only_make_part_of_the_failures_in_a_row() {
         let settings = KeyringConfig::default().limits;
         let account = Account {
-            kind: "App\\Models\\User".into(),
             id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         };
 
         let limits = limits_for(

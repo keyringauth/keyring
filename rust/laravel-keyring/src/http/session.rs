@@ -8,10 +8,11 @@ use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel::session::Session;
 
 use super::{config, signed_out};
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::devices::{self, QueuedCookie};
 use crate::login::{self, unix_now};
-use crate::sessions::{self, EndReason, Owner, Record};
+use crate::sessions::{self, EndReason, Record};
 use crate::user::IntegerId;
 
 /// Checks every request of a signed-in session against its record, so
@@ -129,10 +130,7 @@ where
             return Ok(response);
         };
 
-        let owner = Owner {
-            id: user.auth_id().to_i64()?.to_string(),
-            kind: config.session_user_type.clone(),
-        };
+        let account = Account::of(&user, &config)?;
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
             if recalled {
@@ -153,7 +151,7 @@ where
         let now = unix_now();
         let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
 
-        if let Some(reason) = ended(&record, &owner, now, idle) {
+        if let Some(reason) = ended(&record, &account, now, idle) {
             return sign_out(&auth, &session, &request, reason).await;
         }
 
@@ -167,7 +165,7 @@ where
 
 /// Why the user can't carry on with this record, if they can't, as the PHP
 /// package's `AuthenticateSession::ended()` decides.
-fn ended(record: &Record, owner: &Owner, now: i64, idle: i64) -> Option<EndReason> {
+fn ended(record: &Record, account: &Account, now: i64, idle: i64) -> Option<EndReason> {
     match record.revoked_at {
         // Revoked for timing out, as a sweep ends them, says so.
         Some(revoked_at) if record.replaced_by.is_none() && record.expires_at <= revoked_at => {
@@ -178,7 +176,7 @@ fn ended(record: &Record, owner: &Owner, now: i64, idle: i64) -> Option<EndReaso
         }
         Some(_) => Some(EndReason::Revoked),
         None if record.expires_at <= now => Some(EndReason::Expired),
-        None if !record.belongs_to(owner) => Some(EndReason::OtherUser),
+        None if !record.belongs_to(account) => Some(EndReason::OtherUser),
         // One "remember me" carried on from, which the PHP package moves
         // without ending: the browser still on it isn't the one that carried
         // on. A record a confirm or signing out everywhere else moved on from
@@ -234,24 +232,14 @@ where
     U::Id: IntegerId,
 {
     let now = unix_now();
-    let owner = Owner {
-        id: user.auth_id().to_i64()?.to_string(),
-        kind: config.session_user_type.clone(),
-    };
+    let account = Account::of(user, config)?;
     let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
     // The browser's device, if the account has signed in from it: nothing
     // was proved, so it gets no new one.
-    let device = devices::find(
-        visit.device.as_deref(),
-        &devices::Owner {
-            kind: config.authenticatable_type.clone(),
-            id: user.auth_id().to_i64()?,
-        },
-    )
-    .await?;
+    let device = devices::find(visit.device.as_deref(), &account).await?;
 
     let id = sessions::start(sessions::Started {
-        owner: &owner,
+        account: &account,
         guard: &config.guard,
         assurance: 0,
         device_id: device,
@@ -302,10 +290,11 @@ mod tests {
         }
     }
 
-    fn owner() -> Owner {
-        Owner {
-            id: "1".into(),
-            kind: "sqlite:users".into(),
+    fn owner() -> Account {
+        Account {
+            id: 1,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         }
     }
 
@@ -351,10 +340,7 @@ mod tests {
 
     #[test]
     fn another_users_record_signs_the_browser_out() {
-        let theirs = Owner {
-            id: "2".into(),
-            ..owner()
-        };
+        let theirs = Account { id: 2, ..owner() };
 
         assert_eq!(
             ended(&record(), &theirs, 1_500, 7_200),

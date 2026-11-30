@@ -13,8 +13,9 @@ use serde_json::{Map, Value};
 use super::attempts::Attempt;
 use super::authenticators::Authenticator;
 use super::factor::{Factor, Proof};
-use super::throttle::{self, Account, Throttled};
+use super::throttle::{self, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::user::IntegerId;
 
@@ -108,10 +109,7 @@ where
         )
     };
 
-    let account = Account {
-        kind: config.authenticatable_type.clone(),
-        id: user.auth_id().to_i64()?,
-    };
+    let account = Account::of(user, config)?;
     let cleared = throttle::cleared(&account.key()).await?;
     let limits = throttle::challenge_limits(
         &config.limits,

@@ -17,20 +17,13 @@ use laravel::db;
 use laravel::http::{Request, Response, header};
 use sha2::{Digest, Sha256};
 
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::sessions::describe_device;
 
 /// The cookie's name without a prefix, as the PHP package names it: for
 /// what it does, so it doesn't tell anyone what the app runs.
 const COOKIE: &str = "known_device";
-
-/// The account a device belongs to, as `keyring_devices` keeps it: the user
-/// model's morph class and the user's ID.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Owner {
-    pub kind: String,
-    pub id: i64,
-}
 
 /// The device cookie a sign in gave the browser, for
 /// [`AuthenticateSession`](crate::http::AuthenticateSession) to attach to the
@@ -120,13 +113,13 @@ fn hash(token: &str) -> String {
 /// seconds), only one seen after it.
 async fn find_since(
     token: Option<&str>,
-    owner: &Owner,
+    account: &Account,
     since: Option<i64>,
 ) -> laravel::Result<Option<String>> {
     let Some(token) = token else {
         return Ok(None);
     };
-    let (hash, kind, id) = (hash(token), &owner.kind, owner.id);
+    let (hash, kind, id) = (hash(token), &account.kind, account.id);
 
     let Some(since) = since else {
         return db::query!(
@@ -151,17 +144,24 @@ async fn find_since(
 
 /// The owner's device for this browser, by its ID, as the PHP package's
 /// `DeviceManager::find()`.
-pub(crate) async fn find(token: Option<&str>, owner: &Owner) -> laravel::Result<Option<String>> {
-    find_since(token, owner, None).await
+pub(crate) async fn find(
+    token: Option<&str>,
+    account: &Account,
+) -> laravel::Result<Option<String>> {
+    find_since(token, account, None).await
 }
 
 /// Whether the browser is one the owner has signed in from since their
 /// browsers were last forgotten (`since`, in seconds, 0 for never), as the
 /// PHP package's `Throttle::knownBrowser()` asks.
-pub(crate) async fn known(token: Option<&str>, owner: &Owner, since: i64) -> laravel::Result<bool> {
+pub(crate) async fn known(
+    token: Option<&str>,
+    account: &Account,
+    since: i64,
+) -> laravel::Result<bool> {
     let since = (since > 0).then_some(since);
 
-    Ok(find_since(token, owner, since).await?.is_some())
+    Ok(find_since(token, account, since).await?.is_some())
 }
 
 /// Record a sign in from this browser, and return its device's ID, as the
@@ -176,11 +176,11 @@ pub(crate) async fn known(token: Option<&str>, owner: &Owner, since: i64) -> lar
 pub(crate) async fn sign_in(
     request: &Request,
     config: &KeyringConfig,
-    owner: &Owner,
+    account: &Account,
     proved_second_factor: bool,
 ) -> laravel::Result<String> {
     let presented = token(request, config);
-    let found = find(presented.as_deref(), owner).await?;
+    let found = find(presented.as_deref(), account).await?;
     let now = laravel::now();
     let name = describe_device(request.header(header::USER_AGENT));
     let user_agent = request
@@ -220,7 +220,7 @@ pub(crate) async fn sign_in(
         }
 
         if new {
-            let (kind, user) = (&owner.kind, owner.id);
+            let (kind, user) = (&account.kind, account.id);
 
             db::query!(
                 "INSERT INTO keyring_devices
@@ -249,7 +249,7 @@ pub(crate) async fn sign_in(
     }
 
     if new {
-        forget_oldest(config, owner, &id).await?;
+        forget_oldest(config, account, &id).await?;
     }
 
     Ok(id)
@@ -300,11 +300,15 @@ fn make(config: &KeyringConfig, app: &laravel::config::Config, token: String) ->
 /// one, seen longest ago first, is signed out everywhere and forgotten.
 /// Every sign in from a browser without the cookie makes a device, so
 /// without a limit one account could fill the table just by signing in.
-async fn forget_oldest(config: &KeyringConfig, owner: &Owner, new: &str) -> laravel::Result<()> {
+async fn forget_oldest(
+    config: &KeyringConfig,
+    account: &Account,
+    new: &str,
+) -> laravel::Result<()> {
     let Some(limit) = config.devices.limit else {
         return Ok(());
     };
-    let (kind, id) = (&owner.kind, owner.id);
+    let (kind, id) = (&account.kind, account.id);
     let keep = i64::from(limit.saturating_sub(1));
 
     let devices: Vec<String> = db::query!(
@@ -329,13 +333,8 @@ async fn forget_oldest(config: &KeyringConfig, owner: &Owner, new: &str) -> lara
         return Ok(());
     }
 
-    let sessions = crate::sessions::Owner {
-        id: owner.id.to_string(),
-        kind: config.session_user_type.clone(),
-    };
-
     crate::sessions::end_on_devices(
-        &sessions,
+        account,
         &oldest,
         crate::sessions::EndReason::DeviceLimit,
         crate::login::unix_now(),
@@ -354,10 +353,10 @@ async fn forget_oldest(config: &KeyringConfig, owner: &Owner, new: &str) -> lara
 /// `Sessions::distrustDevices()` does after signing out everywhere else.
 /// Whoever held the account may still hold its device cookies, and those
 /// get no rate limits of their own against what's set now.
-pub(crate) async fn distrust(owner: &Owner, except: Option<&str>) -> laravel::Result<()> {
-    crate::login::throttle::forget_browsers(owner).await?;
+pub(crate) async fn distrust(account: &Account, except: Option<&str>) -> laravel::Result<()> {
+    crate::login::throttle::forget_browsers(account).await?;
 
-    let (kind, id, now) = (&owner.kind, owner.id, laravel::now());
+    let (kind, id, now) = (&account.kind, account.id, laravel::now());
     let except = except.unwrap_or("");
 
     db::query!(

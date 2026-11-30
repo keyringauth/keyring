@@ -34,12 +34,13 @@ pub use self::passkeys::PasskeyRecord;
 pub(crate) use self::passkeys::check_origins;
 pub use self::recovery::RecoveryCodes;
 pub(crate) use self::requirement::Requirement;
+use self::throttle::Throttled;
 pub use self::throttle::clear_account;
-use self::throttle::{Account, Throttled};
 pub(crate) use self::totp::check_window;
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::devices;
-use crate::sessions::{self, EndReason, Owner, Started};
+use crate::sessions::{self, EndReason, Started};
 use crate::user::IntegerId;
 
 /// What a sign-in form sent, once validated.
@@ -182,10 +183,7 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let account = match users.find_for_login(&credentials.username).await? {
-        Some(user) => Some(Account {
-            kind: config.authenticatable_type.clone(),
-            id: user.auth_id().to_i64()?,
-        }),
+        Some(user) => Some(Account::of(&user, config)?),
         None => None,
     };
     let known = known_browser(device, account.as_ref()).await?;
@@ -276,12 +274,8 @@ pub(crate) async fn known_browser(
     let Some(account) = account else {
         return Ok(false);
     };
-    let owner = devices::Owner {
-        kind: account.kind.clone(),
-        id: account.id,
-    };
 
-    devices::known(device, &owner, since).await
+    devices::known(device, account, since).await
 }
 
 /// The refusal for a user with an authenticator of a factor Keyring can't
@@ -350,29 +344,17 @@ where
     let signed_in = async {
         auth.login(user).await?;
         crate::assurance::reset(session, proved);
+        let account = Account::of(user, config)?;
 
         // A sign in that proved a second factor gives the browser a new
         // device token, as the PHP package's does.
-        let device = devices::sign_in(
-            request,
-            config,
-            &devices::Owner {
-                kind: config.authenticatable_type.clone(),
-                id: user.auth_id().to_i64()?,
-            },
-            assurance >= 2,
-        )
-        .await?;
+        let device = devices::sign_in(request, config, &account, assurance >= 2).await?;
 
         let now = unix_now();
-        let owner = Owner {
-            id: user.auth_id().to_i64()?.to_string(),
-            kind: config.session_user_type.clone(),
-        };
         let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
 
         let id = sessions::start(Started {
-            owner: &owner,
+            account: &account,
             guard: &config.guard,
             assurance,
             device_id: Some(device),

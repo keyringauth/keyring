@@ -40,6 +40,7 @@
 //!
 //! See the crate's README for what's ported so far.
 
+mod account;
 mod assurance;
 pub mod config;
 mod devices;

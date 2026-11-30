@@ -22,22 +22,16 @@ use laravel::session::Session;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::account::Account;
+
 /// The session key that holds the ID of the browser's record. The PHP
 /// package's `Sessions::KEY`.
 pub(crate) const KEY: &str = "keyring.session";
 
-/// Who a record belongs to, as the table keeps it: the user's ID as text and
-/// the `session_user_type` setting.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Owner {
-    pub id: String,
-    pub kind: String,
-}
-
 /// A new record's details, from the sign-in request.
 #[derive(Debug, Clone)]
 pub(crate) struct Started<'a> {
-    pub owner: &'a Owner,
+    pub account: &'a Account,
     pub guard: &'a str,
     pub assurance: u8,
     /// The device the browser signed in from.
@@ -74,8 +68,8 @@ impl Record {
         self.origin.as_deref().unwrap_or(&self.id)
     }
 
-    pub fn belongs_to(&self, owner: &Owner) -> bool {
-        self.user_id == owner.id && self.user_type == owner.kind
+    pub fn belongs_to(&self, account: &Account) -> bool {
+        self.user_id == account.session_user_id() && self.user_type == account.session_kind
     }
 
     /// Whether the record has gone unused for longer than `idle` by `now`.
@@ -137,14 +131,17 @@ const WAIT_FOR: Duration = Duration::from_secs(10);
 /// that every server shares. Every change commits before the lock goes.
 ///
 /// The changes never nest, so one never waits on a lock it holds itself.
-async fn holding<T, F, Fut>(owner: &Owner, change: F) -> laravel::Result<T>
+async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
 {
     let key = format!(
         "keyring:sessions:{}",
-        hex::encode(Sha256::digest(format!("{}|{}", owner.kind, owner.id)))
+        hex::encode(Sha256::digest(format!(
+            "{}|{}",
+            account.session_kind, account.id
+        )))
     );
     let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
 
@@ -161,15 +158,15 @@ where
 
 /// Record a session that just signed in, and return the record's ID.
 pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
-    let owner = started.owner;
+    let account = started.account;
 
-    holding(owner, || insert(started)).await
+    holding(account, || insert(started)).await
 }
 
 async fn insert(started: Started<'_>) -> laravel::Result<String> {
     let id = new_id();
     let Started {
-        owner,
+        account,
         guard,
         assurance,
         device_id,
@@ -178,7 +175,7 @@ async fn insert(started: Started<'_>) -> laravel::Result<String> {
         now,
         expires_at,
     } = started;
-    let (user_id, user_type) = (&owner.id, &owner.kind);
+    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
     db::query!(
         "INSERT INTO keyring_sessions
@@ -264,8 +261,8 @@ pub(crate) async fn touch(id: &str, now: i64) -> laravel::Result<()> {
 /// The owner's records that can still be carried on, most recently active
 /// first. One that has idled out is over, though its record only says so
 /// once something comes across it.
-pub(crate) async fn active(owner: &Owner, now: i64, idle: i64) -> laravel::Result<Vec<Record>> {
-    let (user_id, user_type) = (&owner.id, &owner.kind);
+pub(crate) async fn active(account: &Account, now: i64, idle: i64) -> laravel::Result<Vec<Record>> {
+    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
     let records = db::query!(
         "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
@@ -290,20 +287,23 @@ pub(crate) async fn active(owner: &Owner, now: i64, idle: i64) -> laravel::Resul
 /// still counts. Every handle is compared, whichever matches, so how long it
 /// takes doesn't say which.
 pub(crate) async fn find_by_handle(
-    owner: &Owner,
+    account: &Account,
     handle: &str,
     encrypter: &Encrypter,
     now: i64,
     idle: i64,
 ) -> laravel::Result<Option<Record>> {
-    Ok(active(owner, now, idle).await?.into_iter().find(|record| {
-        // Counted rather than found, so every handle is compared.
-        handles(encrypter, record.origin())
-            .iter()
-            .filter(|candidate| bool::from(candidate.as_bytes().ct_eq(handle.as_bytes())))
-            .count()
-            > 0
-    }))
+    Ok(active(account, now, idle)
+        .await?
+        .into_iter()
+        .find(|record| {
+            // Counted rather than found, so every handle is compared.
+            handles(encrypter, record.origin())
+                .iter()
+                .filter(|candidate| bool::from(candidate.as_bytes().ct_eq(handle.as_bytes())))
+                .count()
+                > 0
+        }))
 }
 
 /// The record this one has become by now, following each move to a new
@@ -338,12 +338,12 @@ pub(crate) async fn latest(id: &str) -> laravel::Result<Option<Record>> {
 /// record and ending it. A record that moved anyway is followed: ending it
 /// changes nothing once it has moved, so the latest is looked for again.
 pub(crate) async fn revoke(
-    owner: &Owner,
+    account: &Account,
     record: &Record,
     reason: EndReason,
     now: i64,
 ) -> laravel::Result<bool> {
-    holding(owner, || async {
+    holding(account, || async {
         // A record only ever moves to a newer one, so this ends; the bound
         // only guards against a table someone else wrote a loop into.
         for _ in 0..64 {
@@ -371,15 +371,15 @@ pub(crate) async fn revoke(
 /// End every one of the owner's sessions but `except`, for signing out
 /// everywhere else. Returns how many ended.
 pub(crate) async fn revoke_others(
-    owner: &Owner,
+    account: &Account,
     except: Option<&str>,
     now: i64,
 ) -> laravel::Result<u64> {
-    let (user_id, user_type) = (&owner.id, &owner.kind);
+    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
     let except = except.unwrap_or("");
     let reason = EndReason::SignedOutEverywhere.as_str();
 
-    holding(owner, || async {
+    holding(account, || async {
         #[cfg(test)]
         tests::pause().await;
 
@@ -397,7 +397,7 @@ pub(crate) async fn revoke_others(
 /// End the owner's sessions on these devices, for `reason`: a device past
 /// `devices.limit` is signed out everywhere.
 pub(crate) async fn end_on_devices(
-    owner: &Owner,
+    account: &Account,
     devices: &[&str],
     reason: EndReason,
     now: i64,
@@ -406,9 +406,13 @@ pub(crate) async fn end_on_devices(
         return Ok(0);
     }
 
-    let (user_id, user_type, reason) = (&owner.id, &owner.kind, reason.as_str());
+    let (user_id, user_type, reason) = (
+        &account.session_user_id(),
+        &account.session_kind,
+        reason.as_str(),
+    );
 
-    holding(owner, || async {
+    holding(account, || async {
         db::query!(
             "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
             WHERE user_type = {user_type} AND user_id = {user_id} AND device_id IN ({...devices})
@@ -447,9 +451,9 @@ pub(crate) async fn elevate(id: &str, assurance: u8) -> laravel::Result<()> {
 /// revoked before the failure is returned, as the PHP package's
 /// `revokeCurrent()` does: a copy is cut off, and so is this browser,
 /// rather than both staying signed in.
-pub(crate) async fn rotate(owner: &Owner, session: &Session, now: i64) -> laravel::Result<()> {
+pub(crate) async fn rotate(account: &Account, session: &Session, now: i64) -> laravel::Result<()> {
     let swapped = match session.get::<String>(KEY) {
-        Some(id) => swap(owner, &id, now).await.map(|moved| {
+        Some(id) => swap(account, &id, now).await.map(|moved| {
             if let Some(new) = moved {
                 session.put(KEY, &new);
             }
@@ -472,8 +476,8 @@ pub(crate) async fn rotate(owner: &Owner, session: &Session, now: i64) -> larave
 /// Move the record to a new one, and return the new record's ID. `None`
 /// when another request moved or ended it first, which ends wherever it is
 /// now.
-async fn swap(owner: &Owner, id: &str, now: i64) -> laravel::Result<Option<String>> {
-    holding(owner, || move_record(id, now)).await
+async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Option<String>> {
+    holding(account, || move_record(id, now)).await
 }
 
 /// [`swap`] without the owner's lock, which its caller holds.
@@ -633,16 +637,17 @@ mod tests {
         configure(&format!("sqlite://{}?mode=rwc", path.display())).create()
     }
 
-    fn owner() -> Owner {
-        Owner {
-            id: "1".into(),
-            kind: "sqlite:users".into(),
+    fn owner() -> Account {
+        Account {
+            id: 1,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
         }
     }
 
     async fn started(now: i64) -> laravel::Result<String> {
         start(Started {
-            owner: &owner(),
+            account: &owner(),
             guard: "web",
             assurance: 1,
             device_id: None,

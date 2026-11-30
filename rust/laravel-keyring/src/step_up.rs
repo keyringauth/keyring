@@ -11,10 +11,11 @@ use laravel::http::{Json, Method, Redirect, Request, Response, StatusCode};
 use laravel::session::Session;
 use serde_json::json;
 
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
 use crate::login::{Purpose, Requirement, SignInRecord, authenticators, unix_now};
-use crate::sessions::{self, Owner};
+use crate::sessions;
 use crate::user::IntegerId;
 
 /// The confirm page's URL.
@@ -151,12 +152,9 @@ where
     U::Id: IntegerId,
 {
     let now = unix_now();
-    let owner = Owner {
-        id: user.auth_id().to_i64()?.to_string(),
-        kind: config.session_user_type.clone(),
-    };
+    let account = Account::of(user, config)?;
 
-    sessions::rotate(&owner, session, now).await?;
+    sessions::rotate(&account, session, now).await?;
     crate::assurance::confirm(session, &attempt.verifications, attempt.added());
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
