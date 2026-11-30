@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use laravel::cache::{self, LockTimeout};
+use laravel::config::session::Driver;
 use laravel::http::{Method, Middleware, Next, Request, Response};
+use serde::Deserialize;
 
 use super::BLOCKING;
 use crate::login::{SignInRecord, unix_now};
@@ -31,6 +33,13 @@ const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 /// store, which has to support locks; the `memory` store is one process's
 /// alone.
 ///
+/// It's keyed on the session's ID on every driver, as Laravel's is. The
+/// `cookie` driver keeps the ID inside the session cookie, with the data, so
+/// it's read from there. Two requests sent with the same cookie then take
+/// turns, but each still carries its own copy of the data, so the second
+/// doesn't see what the first wrote: the record each moves to is what stops
+/// a copy carrying on.
+///
 /// A request that can't take the lock within 10 seconds fails with a server
 /// error, as the PHP package's does unless the app renders Laravel's
 /// `LockTimeoutException` itself. laravel-rust would answer its own
@@ -55,10 +64,10 @@ impl Middleware for BlockSession {
 
         // A browser with no session yet gets one with a new random ID, which
         // nothing else can be using.
-        let session = laravel::config().session.cookie.clone();
+        let config = laravel::config();
         let Some(id) = request
-            .cookie(&session)
-            .filter(|id| id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            .cookie(&config.session.cookie)
+            .and_then(|cookie| session_id(&config.session.driver, cookie))
             .filter(|_| blocks)
         else {
             return Ok(next.run(request).await);
@@ -84,6 +93,23 @@ impl Middleware for BlockSession {
     }
 }
 
+/// The session's ID from its cookie, as `StartSession` reads it: the cookie
+/// itself, or with the `cookie` driver, the `id` in the session it holds.
+/// `None` for anything that isn't a session ID.
+fn session_id(driver: &Driver, cookie: String) -> Option<String> {
+    #[derive(Deserialize)]
+    struct CookieSession {
+        id: String,
+    }
+
+    let id = match driver {
+        Driver::Cookie => serde_json::from_str::<CookieSession>(&cookie).ok()?.id,
+        _ => cookie,
+    };
+
+    (id.len() == 40 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(id)
+}
+
 /// Ends a sign in's record when the request fails after it was written, as
 /// when the session can't be saved. The session is saved after the handler
 /// returns, and a session that wasn't saved never reaches the browser, so
@@ -106,5 +132,31 @@ impl Middleware for EndUnsavedSignIns {
         }
 
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_lock_is_keyed_on_the_session_id_whichever_driver_keeps_it() {
+        let id = "a".repeat(40);
+
+        assert_eq!(session_id(&Driver::Memory, id.clone()), Some(id.clone()));
+        assert_eq!(
+            session_id(
+                &Driver::Cookie,
+                format!(r#"{{"id":"{id}","data":{{}},"expires":1}}"#)
+            ),
+            Some(id.clone())
+        );
+        // What another driver's cookie holds isn't a session in a cookie.
+        assert_eq!(session_id(&Driver::Cookie, id), None);
+        assert_eq!(session_id(&Driver::Database, "short".to_owned()), None);
+        assert_eq!(
+            session_id(&Driver::Cookie, r#"{"id":"../../etc"}"#.to_owned()),
+            None
+        );
     }
 }
