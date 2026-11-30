@@ -47,6 +47,7 @@ pub mod http;
 mod login;
 mod provider;
 mod sessions;
+mod step_up;
 mod timebox;
 mod user;
 

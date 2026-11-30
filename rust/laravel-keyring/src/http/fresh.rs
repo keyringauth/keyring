@@ -5,14 +5,13 @@ use std::marker::PhantomData;
 use std::time::Duration;
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Json, Method, Middleware, Next, Redirect, Request, Response, StatusCode};
+use laravel::http::{Middleware, Next, Request, Response};
 use laravel::session::Session;
-use serde_json::json;
 
-use super::challenge::{self, CONFIRM_PAGE, INTENDED};
 use super::config;
 use super::session::auth_of;
-use crate::login::{Requirement, authenticators, unix_now};
+use crate::login::unix_now;
+use crate::step_up;
 use crate::user::IntegerId;
 
 /// How long a verification counts for when nothing says otherwise: the
@@ -170,91 +169,10 @@ where
         };
 
         let since = unix_now() - i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
-        let authenticators = authenticators::load(
-            &config,
-            user.auth_id().to_i64()?,
-            user.auth_password().is_some(),
-        )
-        .await?;
-        let requirement = Requirement::fresh(&authenticators, &config);
 
-        if requirement.is_met_by(&crate::assurance::proved_since(&session, since).await?) {
-            return Ok(next.run(request).await);
+        match step_up::unless_fresh::<P>(&request, &session, &config, &user, since).await? {
+            Some(response) => Ok(response),
+            None => Ok(next.run(request).await),
         }
-
-        // Without the sign-in methods to meet it on the confirm page,
-        // confirming can't help.
-        if !requirement.can_confirm(&authenticators, &config) {
-            return Ok(challenge::enroll_first());
-        }
-
-        let users = laravel::container::resolve::<P>().await?;
-        challenge::begin_confirm(&session, &*users, &config, &user, requirement).await?;
-        session.put(INTENDED, intended(&request, &session, &config.home));
-
-        Ok(confirmation_required(&request))
-    }
-}
-
-/// Where the confirm sends the browser once it's done, as the PHP package's
-/// `ChoosesFormat::intendedUrl()`: the page itself for a `GET` that isn't
-/// for JSON, otherwise the last page the session visited when it's on this
-/// site, or `home`.
-fn intended(request: &Request, session: &Session, home: &str) -> String {
-    if request.method() == Method::GET && !request.expects_json() {
-        return request.full_url();
-    }
-
-    session
-        .previous_url()
-        .filter(|previous| same_origin(previous, &request.full_url()))
-        .unwrap_or_else(|| laravel::url::to(home))
-}
-
-/// Whether two URLs have the same scheme, host and port.
-fn same_origin(one: &str, other: &str) -> bool {
-    match (url::Url::parse(one), url::Url::parse(other)) {
-        (Ok(one), Ok(other)) => one.origin() == other.origin(),
-        _ => false,
-    }
-}
-
-/// To the confirm page, as the PHP package's `ConfirmationRequiredResponse`
-/// sends a browser there: a `423` with the page by name and where it is for
-/// a JSON request.
-fn confirmation_required(request: &Request) -> Response {
-    let url = laravel::url::to(CONFIRM_PAGE);
-
-    if !request.expects_json() {
-        return Response::new(Redirect::to(url));
-    }
-
-    Response::new(Json(json!({
-        "message": "Please confirm it's you to continue.",
-        "page": "confirm",
-        "redirect": url,
-    })))
-    .with_status(StatusCode::LOCKED)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_page_on_this_site_is_gone_back_to() {
-        assert!(same_origin(
-            "https://example.test/settings?tab=1",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin(
-            "https://elsewhere.test/settings",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin(
-            "http://example.test/settings",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin("not a url", "https://example.test/"));
     }
 }

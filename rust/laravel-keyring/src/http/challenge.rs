@@ -18,8 +18,8 @@ use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::challenge::{self, Answer, Answered};
-use crate::login::{self, Factor, Purpose, Requirement, SignInRecord, passkeys, unix_now};
-use crate::sessions::{self, Owner};
+use crate::login::{self, Factor, Purpose, Requirement, passkeys, unix_now};
+use crate::step_up::{self, CONFIRM_PAGE};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -31,13 +31,6 @@ struct Aimed {
 
 /// The challenge page's URL.
 pub(super) const PAGE: &str = "/login/challenge";
-
-/// The confirm page's URL.
-pub(super) const CONFIRM_PAGE: &str = "/confirm";
-
-/// The session key a confirm's answer takes the browser back to, as
-/// Laravel's `redirect()->setIntendedUrl()` keeps it.
-pub(super) const INTENDED: &str = "url.intended";
 
 const EXPIRED: &str = "Your sign in timed out. Please start again.";
 const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
@@ -133,7 +126,7 @@ where
     let (mut attempt, user) = match (current, &who) {
         (Some(found), _) => found,
         (None, Who::User(user)) => (
-            confirming(
+            step_up::start(
                 session,
                 &config,
                 user,
@@ -162,7 +155,7 @@ where
 
         return Ok(match purpose {
             Purpose::Login => start_again(Purpose::Login, &config.username, UNAVAILABLE),
-            Purpose::Confirm => enroll_first(),
+            Purpose::Confirm => step_up::enroll_first(),
         });
     }
 
@@ -370,14 +363,9 @@ where
                     .into_response())
                 }
                 Purpose::Confirm => {
-                    confirmed(session, request, &config, &user, &attempt).await?;
-
-                    // Back where the step-up was asked for, as Laravel's
-                    // `redirect()->intended()`. No alerts: a confirm signs
-                    // nobody in.
-                    let redirect = session
-                        .pull::<String>(INTENDED)
-                        .unwrap_or_else(|| laravel::url::to(&config.home));
+                    // No alerts: a confirm signs nobody in.
+                    let redirect =
+                        step_up::confirmed(session, request, &config, &user, &attempt).await?;
 
                     Ok(Json(json!({
                         "status": "authenticated",
@@ -420,45 +408,6 @@ where
             Err(error)
         }
     }
-}
-
-/// A confirm that met its requirement, as the PHP package's
-/// `SignIn::confirm()`: the browser moves to a new session ID and a new
-/// record, so a copy of the session from before doesn't carry on beside the
-/// one that just proved more; what it proved is kept, with when; and the
-/// record notes the level the session has reached, with what it proved
-/// before and what the confirm added together.
-async fn confirmed<U>(
-    session: &Session,
-    request: &Request,
-    config: &KeyringConfig,
-    user: &U,
-    attempt: &Attempt,
-) -> laravel::Result<()>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let now = unix_now();
-    let owner = Owner {
-        id: user.auth_id().to_i64()?.to_string(),
-        kind: config.session_user_type.clone(),
-    };
-
-    sessions::rotate(&owner, session, now).await?;
-    crate::assurance::confirm(session, &attempt.verifications, attempt.added());
-
-    if let Some(id) = session.get::<String>(sessions::KEY) {
-        sessions::elevate(&id, crate::assurance::level(session).await?).await?;
-
-        // The session's new record, for `EndUnsavedSignIns` to end if the
-        // session it's in can't be saved.
-        if let Some(record) = request.extension::<SignInRecord>() {
-            record.note(&id);
-        }
-    }
-
-    Ok(())
 }
 
 /// `POST /login/challenge/{factor}/send`.
@@ -578,7 +527,7 @@ where
         return Ok(start_again(Purpose::Login, &config.username, message));
     };
 
-    let attempt = confirming(
+    let attempt = step_up::start(
         session,
         config,
         user,
@@ -609,77 +558,6 @@ fn start_again(purpose: Purpose, field: &str, message: &str) -> Response {
         "redirect": laravel::url::to(url),
     })))
     .with_status(StatusCode::UNPROCESSABLE_ENTITY)
-}
-
-/// The answer for a user who hasn't set up what a confirm would need, as
-/// the PHP package's `EnrollmentRequiredResponse` gives it to a JSON client
-/// without an `enrollment_url`: a `403`.
-pub(super) fn enroll_first() -> Response {
-    Response::new(Json(json!({
-        "status": "enroll-first",
-        "message": "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
-        "redirect": null,
-    })))
-    .with_status(StatusCode::FORBIDDEN)
-}
-
-/// Start a confirm for the signed-in user, or carry on with the one in
-/// progress when it's for the same requirement, so a page that asks again
-/// halfway through doesn't lose what the user already proved: the PHP
-/// package's `StepUp::begin()`. The caller has looked for the one in
-/// progress; this starts one and keeps it in the session.
-fn confirming<U>(
-    session: &Session,
-    config: &KeyringConfig,
-    user: &U,
-    requirement: Requirement,
-) -> laravel::Result<Attempt>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let attempt = Attempt::start(
-        Purpose::Confirm,
-        user,
-        requirement,
-        Vec::new(),
-        config,
-        unix_now(),
-    )?;
-    attempts::save(session, &attempt)?;
-
-    Ok(attempt)
-}
-
-/// Begin a confirm for `requirement`, keeping the one in progress when it's
-/// for the same requirement, as the PHP package's `StepUp::begin()`.
-pub(super) async fn begin_confirm<P>(
-    session: &Session,
-    users: &P,
-    config: &KeyringConfig,
-    user: &P::User,
-    requirement: Requirement,
-) -> laravel::Result<()>
-where
-    P: UserProvider,
-    <P::User as Authenticatable>::Id: IntegerId,
-{
-    let id = user.auth_id().to_i64()?;
-    let current = attempts::current_for(
-        session,
-        Purpose::Confirm,
-        Some(id),
-        users,
-        config,
-        unix_now(),
-    )
-    .await?;
-
-    if current.is_some_and(|(attempt, _)| attempt.requirement == requirement) {
-        return Ok(());
-    }
-
-    confirming(session, config, user, requirement).map(|_| ())
 }
 
 /// Starts a pending login for a user whose password was right, which has to
