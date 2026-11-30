@@ -176,7 +176,12 @@ async fn add_passkey(request: Request) -> laravel::Result<Response> {
         Err(response) => return Ok(response),
     };
 
-    let user_handle = PasskeyRecord::user_handle(request.encrypter()?, id).await?;
+    let user_handle = PasskeyRecord::user_handle(
+        laravel::config().section::<KeyringConfig>(),
+        request.encrypter()?,
+        id,
+    )
+    .await?;
     let record = PasskeyRecord {
         credential_id: URL_SAFE_NO_PAD
             .decode(&credential_id)

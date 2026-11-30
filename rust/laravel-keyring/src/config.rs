@@ -93,8 +93,9 @@ pub struct WebAuthn {
     /// there's none. `KEYRING_WEBAUTHN_RP_ID` sets it without code.
     pub relying_party_id: Option<String>,
     /// The origins a passkey's answer may come from, as full URLs. Empty
-    /// takes `APP_URL`'s origin. When none of them is a full URL, every
-    /// answer is refused.
+    /// takes `APP_URL`'s origin. One that isn't a full URL, or whose host the
+    /// relying party ID isn't (or a parent domain of), stops the application
+    /// booting.
     pub origins: Vec<String>,
     /// How long the browser waits for the user, sent as the options'
     /// `timeout`.

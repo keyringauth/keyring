@@ -235,6 +235,47 @@ async fn a_passkey_that_verifies_the_user_confirms_in_one_step(
 }
 
 #[laravel::test(app = app)]
+async fn a_passkey_answer_from_inside_another_page_never_confirms(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut key = VirtualPasskey::new();
+    let mut browser = signed_in_with_a_passkey(&app, &mut key).await?;
+    app.travel(STALE);
+
+    for (cross_origin, top_origin) in [(true, None), (false, Some(key.origin.clone()))] {
+        let options =
+            browser.get("/confirm/passkey").await.json()["props"]["challenge"]["options"].clone();
+        key.cross_origin = cross_origin;
+        key.top_origin = top_origin;
+
+        browser
+            .post(
+                "/confirm/passkey",
+                json!({ "credential": key.assert(&options) }),
+            )
+            .await
+            .assert_unprocessable();
+        assert_confirm_required(browser.delete("/user/sessions").await);
+    }
+
+    // The same key, answering as it should.
+    key.cross_origin = false;
+    key.top_origin = None;
+    let options =
+        browser.get("/confirm/passkey").await.json()["props"]["challenge"]["options"].clone();
+    assert_confirmed(
+        browser
+            .post(
+                "/confirm/passkey",
+                json!({ "credential": key.assert(&options) }),
+            )
+            .await,
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn the_options_of_a_sign_in_never_answer_a_confirm(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let mut key = VirtualPasskey::new();

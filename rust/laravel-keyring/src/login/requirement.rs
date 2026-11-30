@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::authenticators::Authenticator;
-use super::factor::{Category, Factor, Proof};
+use super::factor::{Category, Factor, Proof, categories_in};
 use crate::config::KeyringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,18 +206,6 @@ pub(crate) fn would_prove(authenticator: &Authenticator, config: &KeyringConfig)
         user_verified,
         ..Proof::new(authenticator.factor.clone())
     }
-}
-
-fn categories_in(proved: &[Proof]) -> Vec<Category> {
-    let mut categories = Vec::new();
-
-    for category in proved.iter().flat_map(Proof::categories) {
-        if !categories.contains(category) {
-            categories.push(*category);
-        }
-    }
-
-    categories
 }
 
 #[cfg(test)]

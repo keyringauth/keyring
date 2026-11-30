@@ -26,7 +26,14 @@ serde_cbor_2.workspace = true
 base64.workspace = true
 url.workspace = true
 
+[features]
+# `PasskeyRecord`, which adds passkeys without an enrollment, for tests and
+# contract apps.
+testing = []
+
 [dev-dependencies]
+# The tests use `PasskeyRecord`.
+laravel-keyring = { path = ".", features = ["testing"] }
 # A driver for the crate's own tests, for the reason above.
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
 # The tests' software passkey signs with it.

@@ -21,9 +21,11 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use laravel::cache;
+#[cfg(feature = "testing")]
 use laravel::crypt::Encrypter;
+use laravel::db;
 use laravel::session::Session;
-use laravel::{cache, db};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
@@ -46,6 +48,7 @@ pub(crate) const LOGIN_OPTIONS: &str = "keyring.webauthn.login.passkey";
 
 /// The keyed hash purpose of user handles, the PHP package's
 /// `KeyedHash::USER_HANDLES`.
+#[cfg(feature = "testing")]
 const USER_HANDLES: &str = "webauthn-user-handles";
 
 /// `navigator.credentials.get()` options, as the PHP package sends and keeps
@@ -195,19 +198,50 @@ pub(crate) async fn once(
         .then(|| options.to_owned()))
 }
 
-/// The answer a browser posted as `credential`: the JSON
-/// `PublicKeyCredential.toJSON()` gives, or that JSON as a string.
-fn credential(input: &Value) -> Option<PublicKeyCredential> {
-    match input {
-        Value::String(json) => serde_json::from_str(json).ok(),
-        value => serde_json::from_value(value.clone()).ok(),
-    }
+/// A browser's answer, read and checked once for the request.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    credential: PublicKeyCredential,
+    /// Whether the client data says the page that asked wasn't the top one:
+    /// `crossOrigin` set, or a `topOrigin` named.
+    cross_origin: bool,
 }
 
-/// The credential ID an answer is for, base64url without padding as the
-/// table keeps it, without checking anything.
-pub(crate) fn credential_id(input: &Value) -> Option<String> {
-    credential(input).map(|credential| URL_SAFE_NO_PAD.encode(credential.raw_id))
+impl Answer {
+    /// The answer a browser posted as `credential`: the JSON
+    /// `PublicKeyCredential.toJSON()` gives, or that JSON as a string. As
+    /// webauthn-lib's denormalizer takes it: a `public-key` whose `id` is
+    /// its `rawId`, base64url without padding, and client data that's JSON.
+    /// `None` for anything else.
+    pub(crate) fn parse(input: &Value) -> Option<Self> {
+        let credential: PublicKeyCredential = match input {
+            Value::String(json) => serde_json::from_str(json).ok()?,
+            value => serde_json::from_value(value.clone()).ok()?,
+        };
+
+        if credential.type_ != "public-key"
+            || credential.id != URL_SAFE_NO_PAD.encode(&credential.raw_id)
+        {
+            return None;
+        }
+
+        // webauthn-rs-core never looks at these two on an assertion.
+        let client_data: Value =
+            serde_json::from_slice(credential.response.client_data_json.as_ref()).ok()?;
+        let cross_origin = client_data.get("crossOrigin").and_then(Value::as_bool) == Some(true)
+            || client_data.get("topOrigin").is_some();
+
+        Some(Self {
+            credential,
+            cross_origin,
+        })
+    }
+
+    /// The credential ID the answer is for, base64url without padding as
+    /// the table keeps it, without checking anything.
+    pub(crate) fn credential_id(&self) -> String {
+        self.credential.id.clone()
+    }
 }
 
 /// Whose passkey an answer is from, as the PHP package's `identify()`: the
@@ -216,11 +250,9 @@ pub(crate) fn credential_id(input: &Value) -> Option<String> {
 /// to another kind of account, so it's nobody's here.
 pub(crate) async fn identify(
     config: &KeyringConfig,
-    input: &Value,
+    answer: &Answer,
 ) -> laravel::Result<Option<(Authenticator, i64)>> {
-    let Some(id) = credential_id(input) else {
-        return Ok(None);
-    };
+    let id = answer.credential_id();
 
     let row = db::query!(
         "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
@@ -260,15 +292,19 @@ pub(crate) struct Asserted {
 pub(crate) async fn verify(
     config: &KeyringConfig,
     authenticator: &Authenticator,
-    input: &Value,
+    answer: &Answer,
     options: &str,
 ) -> laravel::Result<Option<Asserted>> {
-    let (Some(response), Ok(options)) = (
-        credential(input),
-        serde_json::from_str::<RequestOptions>(options),
-    ) else {
+    let response = &answer.credential;
+    let Ok(options) = serde_json::from_str::<RequestOptions>(options) else {
         return Ok(None);
     };
+
+    // webauthn-lib's `CheckTopOrigin`, with no top origin validator, refuses
+    // an answer from inside another page's frame.
+    if answer.cross_origin {
+        return Ok(None);
+    }
 
     let Some(core) = core(config) else {
         // APP_URL, or every origin listed, isn't a full URL: nothing can be
@@ -301,7 +337,7 @@ pub(crate) async fn verify(
     authenticators::consume(authenticator, |mut stored| {
         let mut record: Map<String, Value> =
             serde_json::from_str(stored.public_key.as_deref()?).ok()?;
-        let flags = Flags::of(&response)?;
+        let flags = Flags::of(response)?;
         let credential = from_record(&record, flags)?;
 
         // The answer may name the user it's for. It has to be this key's,
@@ -321,7 +357,7 @@ pub(crate) async fn verify(
         // (`CredentialPossibleCompromise`) may be a copy of the key: the PHP
         // package's `CloneSuspected` event for it isn't ported.
         let result = core
-            .authenticate_single_credential(&response, &state, &credential)
+            .authenticate_single_credential(response, &state, &credential)
             .ok()?;
 
         // As webauthn-lib updates a record after an assertion.
@@ -486,23 +522,67 @@ pub(crate) fn relying_party_id(config: &KeyringConfig) -> String {
 /// The origins answers may come from, as scheme, host and port: the ones
 /// set, or `APP_URL`'s. One that isn't a full URL is left out.
 fn origins(config: &KeyringConfig) -> Vec<Url> {
-    let listed = if config.webauthn.origins.is_empty() {
+    listed_origins(config)
+        .iter()
+        .filter_map(|origin| parse_origin(origin))
+        .collect()
+}
+
+fn listed_origins(config: &KeyringConfig) -> Vec<String> {
+    if config.webauthn.origins.is_empty() {
         vec![laravel::config().app.url.clone()]
     } else {
         config.webauthn.origins.clone()
+    }
+}
+
+/// An origin as scheme, host and port, or `None` when it isn't a web URL.
+fn parse_origin(origin: &str) -> Option<Url> {
+    let origin = Url::parse(origin).ok()?.origin();
+
+    origin
+        .is_tuple()
+        .then(|| Url::parse(&origin.ascii_serialization()).ok())
+        .flatten()
+}
+
+/// Refuse origins and a relying party ID that no answer could ever match,
+/// at startup: every origin is a full URL, and the ID is each origin's host
+/// or a parent domain of it, as a browser requires.
+pub(crate) fn check_origins(config: &KeyringConfig) -> laravel::Result<()> {
+    let id = relying_party_id(config);
+    let named = !config.webauthn.origins.is_empty();
+    let source = if named {
+        "KeyringConfig::webauthn.origins"
+    } else {
+        "APP_URL"
     };
 
-    listed
-        .iter()
-        .filter_map(|origin| {
-            let origin = Url::parse(origin).ok()?.origin();
+    for listed in listed_origins(config) {
+        let Some(origin) = parse_origin(&listed) else {
+            return Err(laravel::Error::msg(format!(
+                "{source} has {listed:?}, which isn't a full URL. Keyring checks passkey answers \
+                 against it, so give an origin such as https://example.com{}.",
+                if named {
+                    " in KeyringConfig::webauthn.origins"
+                } else {
+                    " as APP_URL"
+                }
+            )));
+        };
 
-            origin
-                .is_tuple()
-                .then(|| Url::parse(&origin.ascii_serialization()).ok())
-                .flatten()
-        })
-        .collect()
+        let host = origin.host_str().unwrap_or_default();
+
+        if id.is_empty() || !(host == id || host.ends_with(&format!(".{id}"))) {
+            return Err(laravel::Error::msg(format!(
+                "The passkey relying party ID {id:?} isn't the host of {listed:?} or a parent \
+                 domain of it, so no browser would make a passkey for it. Set \
+                 KeyringConfig::webauthn.relying_party_id to {host:?} or a domain it's under."
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// Base64url, or plain base64, with or without padding, as webauthn-lib's
@@ -525,7 +605,8 @@ fn decode(value: &str) -> Option<Vec<u8>> {
 /// JSON web-auth/webauthn-lib writes for a `CredentialRecord`, for a key
 /// added without attestation. For code that adds passkeys without an
 /// enrollment, such as a contract app's test hooks; enrollment itself isn't
-/// ported yet.
+/// ported yet. Behind the `testing` feature.
+#[cfg(feature = "testing")]
 #[derive(Debug, Clone)]
 pub struct PasskeyRecord {
     pub credential_id: Vec<u8>,
@@ -542,6 +623,7 @@ pub struct PasskeyRecord {
     pub backed_up: bool,
 }
 
+#[cfg(feature = "testing")]
 impl PasskeyRecord {
     /// A P-256 public key as COSE, from its coordinates: the key type (EC2),
     /// the algorithm (ES256), the curve (P-256), then `x` and `y`.
@@ -577,11 +659,12 @@ impl PasskeyRecord {
     /// already has, so a key added after the application key changed
     /// doesn't look like another account in their password manager, or
     /// else a keyed hash of their type and ID, never the ID itself.
-    pub async fn user_handle(encrypter: &Encrypter, user_id: i64) -> laravel::Result<Vec<u8>> {
-        let kind = laravel::config()
-            .section::<KeyringConfig>()
-            .authenticatable_type
-            .clone();
+    pub async fn user_handle(
+        config: &KeyringConfig,
+        encrypter: &Encrypter,
+        user_id: i64,
+    ) -> laravel::Result<Vec<u8>> {
+        let kind = config.authenticatable_type.clone();
 
         let existing = db::query!(
             "SELECT public_key FROM keyring_authenticators
@@ -614,6 +697,11 @@ impl PasskeyRecord {
 
 #[cfg(test)]
 mod tests {
+    use laravel::Application;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{Signature, SigningKey};
+    use sha2::Sha256;
+
     use super::*;
 
     #[test]
@@ -683,4 +771,250 @@ mod tests {
             })
         );
     }
+
+    fn options_for(challenge: &[u8; 32], verification: &str) -> RequestOptions {
+        RequestOptions {
+            challenge: URL_SAFE_NO_PAD.encode(challenge),
+            timeout: Some(60_000),
+            rp_id: "localhost".into(),
+            allow_credentials: vec![],
+            user_verification: verification.into(),
+        }
+    }
+
+    /// The JSON webauthn-rs-core reads its state from. A new version that
+    /// changes the shape of it fails here, rather than refusing every
+    /// passkey: `state()` builds it from outside, as its fields are private.
+    #[test]
+    fn webauthn_rss_state_has_the_shape_state_makes() {
+        let challenge = [7_u8; 32];
+
+        for (asked, policy) in [("required", "required"), ("preferred", "preferred")] {
+            let state = state(&options_for(&challenge, asked)).expect("a state");
+
+            assert_eq!(
+                serde_json::to_value(&state).unwrap(),
+                json!({
+                    "credentials": [],
+                    "policy": policy,
+                    "challenge": URL_SAFE_NO_PAD.encode(challenge),
+                    "appid": null,
+                    "allow_backup_eligible_upgrade": false,
+                })
+            );
+        }
+
+        // Anything else asks for no more than preferred, and a challenge
+        // that isn't base64 makes none.
+        assert!(state(&options_for(&challenge, "discouraged")).is_some());
+        let mut broken = options_for(&challenge, "required");
+        broken.challenge = "not base64!".into();
+        assert!(state(&broken).is_none());
+    }
+
+    fn answer(change: impl FnOnce(&mut Value)) -> Value {
+        let mut credential = json!({
+            "id": "AQID",
+            "rawId": "AQID",
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(
+                    json!({ "type": "webauthn.get", "crossOrigin": false }).to_string()
+                ),
+                "authenticatorData": "AAAA",
+                "signature": "AAAA",
+            },
+        });
+        change(&mut credential);
+        credential
+    }
+
+    #[test]
+    fn an_answer_is_read_once_as_json_or_a_string() {
+        let credential = answer(|_| {});
+
+        assert_eq!(Answer::parse(&credential).unwrap().credential_id(), "AQID");
+        assert!(Answer::parse(&Value::String(credential.to_string())).is_some());
+        assert!(!Answer::parse(&credential).unwrap().cross_origin);
+        assert!(Answer::parse(&json!("not json")).is_none());
+        assert!(Answer::parse(&json!({})).is_none());
+    }
+
+    #[test]
+    fn an_answer_is_a_public_key_with_the_id_of_its_raw_id() {
+        assert!(Answer::parse(&answer(|c| c["type"] = json!("password"))).is_none());
+        assert!(Answer::parse(&answer(|c| c["id"] = json!("AQIE"))).is_none());
+        assert!(Answer::parse(&answer(|c| c["id"] = json!("AQID="))).is_none());
+        assert!(Answer::parse(&answer(|c| c["rawId"] = json!("AQIE"))).is_none());
+    }
+
+    #[test]
+    fn an_answer_from_another_page_is_marked() {
+        let with = |data: Value| {
+            answer(|c| {
+                c["response"]["clientDataJSON"] = json!(URL_SAFE_NO_PAD.encode(data.to_string()));
+            })
+        };
+
+        for data in [
+            json!({ "crossOrigin": true }),
+            json!({ "topOrigin": "https://example.com" }),
+            json!({ "crossOrigin": false, "topOrigin": null }),
+        ] {
+            assert!(
+                Answer::parse(&with(data.clone())).unwrap().cross_origin,
+                "{data}"
+            );
+        }
+
+        for data in [json!({}), json!({ "crossOrigin": false })] {
+            assert!(
+                !Answer::parse(&with(data.clone())).unwrap().cross_origin,
+                "{data}"
+            );
+        }
+
+        // Client data that isn't JSON isn't an answer.
+        let broken = answer(|c| c["response"]["clientDataJSON"] = json!("AAAA"));
+        assert!(Answer::parse(&broken).is_none());
+    }
+
+    /// A database in a file, so two connections can use it at once: an
+    /// in-memory one is one connection's alone.
+    fn file_backed() -> Application {
+        let name = format!(
+            "keyring-passkeys-{}",
+            laravel::str::ulid().to_string().to_lowercase()
+        );
+        let path = std::env::temp_dir().join(format!("{name}.sqlite"));
+        FILE_BACKED.get_or_init(|| name);
+
+        // The migrations are the ones the provider adds, loaded again here.
+        #[allow(clippy::duplicate_mod)]
+        let app = Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([
+                ("DB_CONNECTION", "sqlite".to_owned()),
+                (
+                    "DATABASE_URL",
+                    format!("sqlite://{}?mode=rwc", path.display()),
+                ),
+                ("APP_URL", "http://localhost".to_owned()),
+            ])
+            .with_migrations(db::migrations!("database/migrations"))
+            .refresh_database()
+            .create();
+        app.freeze_second();
+        app
+    }
+
+    static FILE_BACKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+    fn remove_file_backed() {
+        let Some(name) = FILE_BACKED.get() else {
+            return;
+        };
+
+        for entry in std::fs::read_dir(std::env::temp_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(name.as_str())
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    #[laravel::test(app = file_backed)]
+    async fn two_connections_asserting_one_stored_count_get_it_once(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let config = KeyringConfig::default();
+        let key = SigningKey::from_slice(&[9; 32]).unwrap();
+        let point = key.verifying_key().to_sec1_point(false);
+        let point = point.as_bytes();
+        let (x, y): ([u8; 32], [u8; 32]) = (
+            point[1..33].try_into().unwrap(),
+            point[33..65].try_into().unwrap(),
+        );
+        let credential_id = vec![5_u8; 16];
+        let record = PasskeyRecord {
+            credential_id: credential_id.clone(),
+            public_key: PasskeyRecord::es256_key(&x, &y),
+            user_handle: b"handle".to_vec(),
+            transports: vec![],
+            counter: 0,
+            user_verified: true,
+            backup_eligible: false,
+            backed_up: false,
+        }
+        .to_json();
+        let (row, id) = (
+            laravel::str::ulid().to_string().to_lowercase(),
+            URL_SAFE_NO_PAD.encode(&credential_id),
+        );
+        let now = laravel::now();
+        db::query!(
+            "INSERT INTO keyring_authenticators
+                (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                    sign_count, meta, confirmed_at, created_at, updated_at)
+            VALUES ({row}, {KIND}, 1, 'passkey', 'Passkey', {id}, {record}, 0, '{{}}', {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        let issued = request_options(&config, &[], true)?;
+        let options: RequestOptions = serde_json::from_str(&issued.kept)?;
+        let client_data = json!({
+            "type": "webauthn.get",
+            "challenge": options.challenge,
+            "origin": laravel::config().app.url,
+            "crossOrigin": false,
+        })
+        .to_string();
+        let mut data = Sha256::digest(b"localhost").to_vec();
+        data.push(0x05);
+        data.extend_from_slice(&1_u32.to_be_bytes());
+        let mut signed = data.clone();
+        signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+        let signature: Signature = key.sign(&signed);
+        let answer = Answer::parse(&json!({
+            "id": id,
+            "rawId": id,
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "authenticatorData": URL_SAFE_NO_PAD.encode(&data),
+                "signature": URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
+            },
+        }))
+        .expect("an answer");
+
+        // Two requests that loaded the row while it still said 0.
+        let load = async || -> laravel::Result<Authenticator> {
+            let mut found = authenticators::load(&config, 1, false).await?;
+            assert_eq!(found.len(), 1);
+
+            Ok(found.remove(0))
+        };
+        let (one, two) = (load().await?, load().await?);
+
+        let (one, two) = tokio::join!(
+            verify(&config, &one, &answer, &issued.kept),
+            verify(&config, &two, &answer, &issued.kept),
+        );
+
+        remove_file_backed();
+
+        assert_eq!([one?, two?].into_iter().flatten().count(), 1);
+
+        Ok(())
+    }
+
+    const KIND: &str = "App\\Models\\User";
 }

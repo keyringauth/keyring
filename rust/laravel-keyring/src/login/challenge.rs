@@ -229,7 +229,7 @@ async fn passkey<'a>(
     input: &Map<String, Value>,
     config: &KeyringConfig,
 ) -> laravel::Result<Option<(&'a Authenticator, bool)>> {
-    let credential = credential(input)?;
+    let answer = passkeys::Answer::parse(credential(input)?);
 
     let Some(shown) = shown else {
         return Ok(None);
@@ -244,14 +244,15 @@ async fn passkey<'a>(
         None => None,
     };
 
-    let id = passkeys::credential_id(credential);
-    let answered = if id.is_some() && shown.credential_id == id {
+    let Some(answer) = answer else {
+        return Ok(None);
+    };
+    let id = Some(answer.credential_id());
+    let answered = if shown.credential_id == id {
         Some(shown)
     } else {
         authenticators.iter().find(|authenticator| {
-            authenticator.factor == Factor::Passkey
-                && id.is_some()
-                && authenticator.credential_id == id
+            authenticator.factor == Factor::Passkey && authenticator.credential_id == id
         })
     };
 
@@ -259,7 +260,7 @@ async fn passkey<'a>(
         return Ok(None);
     };
 
-    Ok(passkeys::verify(config, answered, credential, &options)
+    Ok(passkeys::verify(config, answered, &answer, &options)
         .await?
         .map(|asserted| (answered, asserted.user_verified)))
 }

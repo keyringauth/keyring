@@ -9,11 +9,11 @@ use laravel::rate_limit::{self, Limit};
 use laravel::session::Session;
 use serde_json::{Map, Value, json};
 
-use super::{challenge, config, home, refused};
+use super::{config, home, refused};
 use crate::login::authenticators;
 use crate::login::passkeys;
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Proof, Refusal, next_factor, pending, unix_now};
+use crate::login::{self, Factor, Proof, Refusal, pending, unix_now};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -54,8 +54,8 @@ pub(super) async fn options<U: Authenticatable>(
 /// before the answer is checked is the address's.
 ///
 /// A passkey that verified the user is two factors, and signs in. One that
-/// didn't is one, and the policy asks for more on the challenge page, as
-/// after a password.
+/// didn't isn't enough alone, and is refused as any wrong answer is: the
+/// options ask the key to verify the user, and the answer is checked for it.
 pub(super) async fn store<P>(
     auth: Auth<P::User>,
     users: Inject<P>,
@@ -83,6 +83,7 @@ where
 
     let outcome = throttle::run(limits, &config.limits, async || {
         let credential = login::challenge::credential(&input)?;
+        let answer = passkeys::Answer::parse(credential);
 
         // Taken out of the session, and used up on the server, before anyone
         // is looked up: an answer from a key nobody has does the same work
@@ -90,7 +91,10 @@ where
         // same.
         let options = passkeys::pull_login_options(&session, unix_now()).await?;
 
-        let Some((passkey, owner)) = passkeys::identify(&config, credential).await? else {
+        let Some(answer) = answer else {
+            return Ok(None);
+        };
+        let Some((passkey, owner)) = passkeys::identify(&config, &answer).await? else {
             return Ok(None);
         };
         let Some(user) = users.find(&IntegerId::from_i64(owner)?).await? else {
@@ -99,10 +103,16 @@ where
         let Some(options) = options else {
             return Ok(None);
         };
-        let Some(asserted) = passkeys::verify(&config, &passkey, credential, &options).await?
-        else {
+        let Some(asserted) = passkeys::verify(&config, &passkey, &answer, &options).await? else {
             return Ok(None);
         };
+
+        // The options asked the key to verify the user, and webauthn-rs
+        // enforces it, but what makes a passkey enough alone is checked
+        // here, where it's relied on.
+        if !asserted.user_verified {
+            return Ok(None);
+        }
 
         let authenticators =
             authenticators::load(&config, owner, user.auth_password().is_some()).await?;
@@ -116,22 +126,17 @@ where
             return Err(login::unavailable(factor.error_key()));
         }
 
-        let enrolled = authenticators
-            .iter()
-            .filter(|authenticator| authenticator.usable())
-            .map(|authenticator| authenticator.factor.clone())
-            .collect::<Vec<_>>();
         let proof = Proof {
             user_verified: asserted.user_verified,
             ..Proof::by(Factor::Passkey, passkey.id.clone())
         }
         .proved_now();
 
-        Ok(Some((user, proof, enrolled)))
+        Ok(Some((user, proof)))
     })
     .await;
 
-    let (user, proof, enrolled) = match outcome {
+    let (user, proof) = match outcome {
         Ok(Throttled::Verified(verified)) => verified,
         Ok(Throttled::Failed) => {
             timebox.wait().await;
@@ -154,12 +159,6 @@ where
     };
 
     let proved = vec![proof];
-
-    if next_factor(&proved, &enrolled).is_some() {
-        challenge::begin(&session, &config, &user, proved)?;
-
-        return Ok(challenge::challenged(login::Purpose::Login));
-    }
 
     login::complete(&auth, &session, &request, &config, &user, &proved).await?;
 

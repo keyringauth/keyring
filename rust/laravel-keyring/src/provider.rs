@@ -80,7 +80,10 @@ where
     // A setting that can't work stops the application at startup, as the PHP
     // package throws when the factor is constructed.
     async fn boot(&self, _app: &Container) -> laravel::Result<()> {
-        crate::login::check_window(laravel::config().section::<KeyringConfig>().totp_window)
+        let config = laravel::config().section::<KeyringConfig>().clone();
+
+        crate::login::check_window(config.totp_window)?;
+        crate::login::check_origins(&config)
     }
 
     fn register(&self, app: &mut Registrar) {

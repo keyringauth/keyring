@@ -161,16 +161,6 @@ impl Proof {
             ..Self::new(factor)
         }
     }
-
-    /// What this proof counts for: a passkey that verified the user is
-    /// something the user has and something they are or know, so two.
-    fn strength(&self) -> usize {
-        if self.factor == Factor::Passkey && self.user_verified {
-            2
-        } else {
-            1
-        }
-    }
 }
 
 /// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
@@ -237,14 +227,32 @@ pub fn assurance(proved: &[Proof]) -> u8 {
     }
 }
 
-/// The default policy: a second factor once the user has one, where a
-/// passkey that verified the user counts as two.
+/// The kinds of factor these proofs cover, each once.
+pub(crate) fn categories_in(proved: &[Proof]) -> Vec<Category> {
+    let mut categories = Vec::new();
+
+    for category in proved.iter().flat_map(Proof::categories) {
+        if !categories.contains(category) {
+            categories.push(*category);
+        }
+    }
+
+    categories
+}
+
+/// The default policy, as the PHP package's `Requirement::aal2()` with
+/// `ifEnrolled()`: a second factor once the user has one. Two kinds of
+/// factor, one of them something the user has, so a passkey that verified
+/// the user is enough alone, and two proofs of one kind (a passkey that
+/// didn't verify the user and an authenticator app) aren't.
 ///
 /// `enrolled` is the user's confirmed factors in the order to offer them,
 /// their default first. Returns the factor to ask for next, or `None` once
 /// the user has proved enough to sign in.
 pub fn next_factor(proved: &[Proof], enrolled: &[Factor]) -> Option<Factor> {
-    if proved.iter().map(Proof::strength).sum::<usize>() >= 2 {
+    let verified = categories_in(proved);
+
+    if verified.len() >= 2 && verified.contains(&Category::Possession) {
         return None;
     }
 
@@ -253,13 +261,24 @@ pub fn next_factor(proved: &[Proof], enrolled: &[Factor]) -> Option<Factor> {
     }
 
     let unproved = |factor: &&Factor| !proved.iter().any(|proof| &proof.factor == *factor);
+    // One that would bring a kind not proved yet. A factor this crate
+    // doesn't know proves none, and is asked for all the same.
+    let progresses = |factor: &&Factor| {
+        let would = Proof::new((*factor).clone());
+        would.categories().is_empty()
+            || would
+                .categories()
+                .iter()
+                .any(|category| !verified.contains(category))
+    };
 
-    // With every second factor proved and still one short, as after a
-    // passkey that didn't verify the user, the password is what's left.
+    // With every second factor that would help proved, as after a passkey
+    // that didn't verify the user, the password is what's left.
     enrolled
         .iter()
         .filter(|factor| factor.asks_for_a_second())
-        .find(unproved)
+        .filter(unproved)
+        .find(progresses)
         .or_else(|| Some(&Factor::Password).filter(unproved))
         .cloned()
 }
@@ -316,12 +335,31 @@ mod tests {
     }
 
     #[test]
-    fn a_passkey_that_didnt_verify_the_user_counts_as_one() {
+    fn a_passkey_that_didnt_verify_the_user_counts_as_one_kind_of_factor() {
         let proved = [Proof::new(Factor::Passkey)];
+
+        // An authenticator app is something the user has too, so it doesn't
+        // help: the password does.
+        assert_eq!(
+            next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
+            Some(Factor::Password)
+        );
+    }
+
+    #[test]
+    fn two_proofs_of_one_kind_arent_enough() {
+        let proved = [Proof::new(Factor::Passkey), Proof::new(Factor::Totp)];
 
         assert_eq!(
             next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
-            Some(Factor::Totp)
+            Some(Factor::Password)
+        );
+        assert_eq!(
+            next_factor(
+                &[proved[0].clone(), Proof::new(Factor::Password)],
+                &[Factor::Passkey, Factor::Totp]
+            ),
+            None
         );
     }
 

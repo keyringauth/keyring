@@ -499,6 +499,622 @@ async fn a_signed_in_browser_is_sent_home(app: Application) -> laravel::Result<(
     Ok(())
 }
 
+/// An answer refused, then the same key accepted with fresh options, so
+/// the refusal was about what the test changed.
+async fn refused_then_fine(
+    browser: &mut Browser<'_>,
+    key: &mut VirtualPasskey,
+    change: impl FnOnce(&mut VirtualPasskey),
+    undo: impl FnOnce(&mut VirtualPasskey),
+) {
+    let options = options(browser).await;
+    change(key);
+    refused(sign_in(browser, key.assert(&options)).await);
+    assert!(!browser.signed_in().await);
+
+    undo(key);
+    let options = self::options(browser).await;
+    sign_in(browser, key.assert(&options)).await.assert_ok();
+    browser.post("/logout", json!({})).await.assert_status(204);
+}
+
+#[laravel::test(app = app)]
+async fn an_answer_from_inside_another_page_is_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // webauthn-rs never looks at these: webauthn-lib refuses a top origin.
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.cross_origin = true,
+        |key| key.cross_origin = false,
+    )
+    .await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.top_origin = Some("https://evil.example".to_owned()),
+        |key| key.top_origin = None,
+    )
+    .await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.top_origin = Some(key.origin.clone()),
+        |key| key.top_origin = None,
+    )
+    .await;
+
+    // On the challenge page too.
+    let options = challenge_options(&mut browser).await;
+    key.cross_origin = true;
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    let page = browser.get("/login/challenge/passkey").await;
+    let options = page.json()["props"]["challenge"]["options"].clone();
+    key.cross_origin = false;
+    key.top_origin = Some(key.origin.clone());
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_answer_that_isnt_a_public_key_credential_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.credential_type = "password".to_owned(),
+        |key| key.credential_type = "public-key".to_owned(),
+    )
+    .await;
+    // An `id` that isn't the `rawId`, even for another key's.
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.id = Some(base64_url(b"another key")),
+        |key| key.id = None,
+    )
+    .await;
+    // The same bytes in padded base64.
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.id = Some(format!("{}=", base64_url(&key.credential_id))),
+        |key| key.id = None,
+    )
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_answer_that_fails_a_check_is_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    let row = key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.rp_id = Some("example.com".to_owned()),
+        |key| key.rp_id = None,
+    )
+    .await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.user_present = false,
+        |key| key.user_present = true,
+    )
+    .await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.client_data_type = "webauthn.create".to_owned(),
+        |key| key.client_data_type = "webauthn.get".to_owned(),
+    )
+    .await;
+    refused_then_fine(
+        &mut browser,
+        &mut key,
+        |key| key.corrupt_signature = true,
+        |key| key.corrupt_signature = false,
+    )
+    .await;
+
+    // Only the three right answers moved the count.
+    assert_eq!(sign_count(&row).await?.0, 8);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_synced_passkey_signs_in_with_its_count_at_zero(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.backup_eligible = true;
+    key.backed_up = true;
+    key.counter_stays_zero = true;
+    let row = key
+        .add_with(id, |record| record.backup_eligible = true)
+        .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Twice: a count that stays 0 is no sign of a copy.
+    for _ in 0..2 {
+        let options = options(&mut browser).await;
+        sign_in(&mut browser, key.assert(&options))
+            .await
+            .assert_ok();
+        browser.post("/logout", json!({})).await.assert_status(204);
+    }
+
+    let (count, record) = sign_count(&row).await?;
+    assert_eq!(count, 0);
+    assert_eq!(record["counter"], 0);
+    assert_eq!(record["backupEligible"], true);
+    assert_eq!(record["backupStatus"], true);
+
+    // It can lose its backup, and the record follows.
+    key.backed_up = false;
+    let options = self::options(&mut browser).await;
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+    assert_eq!(sign_count(&row).await?.1["backupStatus"], false);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_record_that_never_noted_backup_eligibility_takes_the_answers(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.backup_eligible = true;
+    let row = key.add_to(id).await?;
+    passkey::edit_record(&row, |record| record["backupEligible"] = Value::Null).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = options(&mut browser).await;
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+
+    assert_eq!(sign_count(&row).await?.1["backupEligible"], true);
+
+    // And it's fixed from then on: it can't change back.
+    browser.post("/logout", json!({})).await.assert_status(204);
+    key.backup_eligible = false;
+    let options = self::options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_change_in_backup_eligibility_is_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    let row = key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Added as not eligible, and now says it is.
+    key.backup_eligible = true;
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+
+    // Added as eligible, and now says it isn't.
+    passkey::edit_record(&row, |record| record["backupEligible"] = json!(true)).await?;
+    key.backup_eligible = false;
+    let options = self::options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+
+    assert_eq!(sign_count(&row).await?.0, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_backup_without_eligibility_is_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    key.backed_up = true;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+
+    Ok(())
+}
+
+#[laravel::test(app = verification_preferred)]
+async fn a_key_that_verified_the_user_for_the_first_time_is_noted(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    let row = key
+        .add_with(id, |record| record.user_verified = false)
+        .await?;
+    assert_eq!(sign_count(&row).await?.1["uvInitialized"], false);
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Not yet verified, as the PHP package leaves it.
+    key.user_verified = false;
+    let options = challenge_options(&mut browser).await;
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+    assert_eq!(sign_count(&row).await?.1["uvInitialized"], false);
+    browser.post("/logout", json!({})).await.assert_status(204);
+
+    key.user_verified = true;
+    let options = self::options(&mut browser).await;
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+    assert_eq!(sign_count(&row).await?.1["uvInitialized"], true);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn fields_of_a_record_that_arent_ours_are_written_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    let row = key.add_to(id).await?;
+    let extra = json!({
+        "futureField": { "nested": [1, { "deeper": null }], "flag": false },
+        "trustPath": [{ "type": "x5c", "certificate": "AAAA" }],
+        "attestationObject": null,
+        "otherCounter": 18_446_744_073_709_551_615_u64,
+    });
+    passkey::edit_record(&row, |record| {
+        for (field, value) in extra.as_object().unwrap() {
+            record[field] = value.clone();
+        }
+    })
+    .await?;
+    let before = sign_count(&row).await?.1;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = options(&mut browser).await;
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+
+    let (_, after) = sign_count(&row).await?;
+    let mut expected = before;
+    expected["counter"] = json!(1);
+    assert_eq!(after, expected);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_record_that_cant_be_read_is_refused(app: Application) -> laravel::Result<()> {
+    // An Ed25519 key, which the PHP package takes and this crate can't check.
+    let mut ed25519 = vec![0xa4, 0x01, 0x01, 0x03, 0x27, 0x20, 0x06, 0x21, 0x58, 0x20];
+    ed25519.extend_from_slice(&[7; 32]);
+
+    type Change = Box<dyn Fn(&mut Value)>;
+    let broken: Vec<(&str, Change)> = vec![
+        (
+            "ed25519",
+            Box::new(move |record| record["credentialPublicKey"] = json!(base64_url(&ed25519))),
+        ),
+        (
+            "not a key",
+            Box::new(|record| record["credentialPublicKey"] = json!("not a key")),
+        ),
+        (
+            "no key",
+            Box::new(|record| {
+                record
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("credentialPublicKey");
+            }),
+        ),
+        (
+            "no counter",
+            Box::new(|record| {
+                record.as_object_mut().unwrap().remove("counter");
+            }),
+        ),
+        (
+            "a counter too big",
+            Box::new(|record| record["counter"] = json!(u64::MAX)),
+        ),
+        (
+            "no user handle",
+            Box::new(|record| {
+                record.as_object_mut().unwrap().remove("userHandle");
+            }),
+        ),
+    ];
+
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    let row = key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for (what, change) in broken {
+        let intact = sign_count(&row).await?.1;
+        passkey::edit_record(&row, |record| change(record)).await?;
+
+        let options = options(&mut browser).await;
+        let answer = sign_in(&mut browser, key.assert(&options)).await;
+        assert_eq!(answer.status(), 422, "{what}");
+        assert!(!browser.signed_in().await, "{what}");
+
+        passkey::edit_record(&row, |record| *record = intact).await?;
+    }
+
+    // A column that isn't JSON at all.
+    db::query!("UPDATE keyring_authenticators SET public_key = 'not json' WHERE id = {row}")
+        .update()
+        .await?;
+    let options = options(&mut browser).await;
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+    assert_eq!(
+        db::query!("SELECT sign_count FROM keyring_authenticators WHERE id = {row}")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn options_that_ran_out_are_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = options(&mut browser).await;
+    app.travel(std::time::Duration::from_secs(5 * 60 + 1));
+    refused(sign_in(&mut browser, key.assert(&options)).await);
+    assert!(!browser.signed_in().await);
+
+    // Just inside, they still work.
+    let options = self::options(&mut browser).await;
+    app.travel(std::time::Duration::from_secs(5 * 60));
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = limited_options)]
+async fn asking_for_login_options_too_often_is_a_429(app: Application) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    options(&mut browser).await;
+    options(&mut browser).await;
+    browser
+        .get("/login/passkey/options")
+        .await
+        .assert_status(429);
+
+    // A minute later it's allowed again.
+    app.travel(std::time::Duration::from_secs(61));
+    options(&mut browser).await;
+
+    Ok(())
+}
+
+fn limited_options() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.login_options = Some(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = app)]
+async fn another_users_passkey_cant_answer_the_challenge(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut mine = VirtualPasskey::new();
+    mine.add_to(id).await?;
+    let other = user("other@example.test").await?;
+    let mut theirs = VirtualPasskey::new();
+    let their_row = theirs.add_to(other).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = challenge_options(&mut browser).await;
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": theirs.assert(&options) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+    assert_eq!(sign_count(&their_row).await?.0, 0);
+
+    // Not even with options of its own for them.
+    let page = browser.get("/login/challenge/passkey").await;
+    let options = page.json()["props"]["challenge"]["options"].clone();
+    let mut again = VirtualPasskey::new();
+    again.credential_id = theirs.credential_id.clone();
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": again.assert(&options) }),
+        )
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_challenge_pages_options_dont_sign_in(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let challenge = challenge_options(&mut browser).await;
+    options(&mut browser).await;
+
+    refused(sign_in(&mut browser, key.assert(&challenge)).await);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn options_that_name_other_keys_refuse_this_one(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // The page's options, with the list of keys the browser may use
+    // rewritten in the attempt, as nothing else can make a list that
+    // leaves out a key the user has.
+    for (allowed, accepted) in [
+        (vec![base64_url(b"another key")], false),
+        (
+            vec![base64_url(b"another key"), base64_url(&key.credential_id)],
+            true,
+        ),
+    ] {
+        let mut options = challenge_options(&mut browser).await;
+        options["allowCredentials"] = json!(
+            allowed
+                .iter()
+                .map(|id| json!({ "type": "public-key", "id": id }))
+                .collect::<Vec<_>>()
+        );
+        browser
+            .post(
+                "/rewrite-pending",
+                json!({
+                    "field": "state",
+                    "value": { "passkey": { "options": options.to_string() } },
+                }),
+            )
+            .await
+            .assert_status(204);
+
+        let answer = browser
+            .post(
+                "/login/challenge/passkey",
+                json!({ "credential": key.assert(&options) }),
+            )
+            .await;
+
+        if accepted {
+            answer.assert_ok();
+        } else {
+            answer.assert_unprocessable();
+            assert!(!browser.signed_in().await);
+        }
+
+        browser.post("/logout", json!({})).await;
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn origins_and_an_id_that_cant_match_stop_the_application_booting() {
+    for (origins, id, says) in [
+        (vec!["example.com"], None, "isn't a full URL"),
+        (
+            vec!["https://example.com", "nope"],
+            Some("example.com"),
+            "isn't a full URL",
+        ),
+        (vec!["https://example.com"], None, "relying party ID"),
+        (
+            vec!["https://example.com"],
+            Some("example.org"),
+            "relying party ID",
+        ),
+        (
+            vec!["https://notexample.com"],
+            Some("example.com"),
+            "relying party ID",
+        ),
+        (vec!["https://example.com"], Some(""), "relying party ID"),
+    ] {
+        let app = support::configure(move |keyring| {
+            keyring.webauthn.origins = origins.iter().map(ToString::to_string).collect();
+            keyring.webauthn.relying_party_id = id.map(ToString::to_string);
+        })
+        .create();
+
+        let error = app.boot().await.expect_err("these can't boot");
+
+        assert!(error.to_string().contains(says), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn origins_a_browser_could_answer_from_boot() {
+    for (origins, id) in [
+        (vec![], None),
+        (vec!["http://localhost:8000"], None),
+        (vec!["https://example.com"], Some("example.com")),
+        (
+            vec!["https://app.example.com", "https://www.example.com:8443"],
+            Some("example.com"),
+        ),
+    ] {
+        let app = support::configure(move |keyring| {
+            keyring.webauthn.origins = origins.iter().map(ToString::to_string).collect();
+            keyring.webauthn.relying_party_id = id.map(ToString::to_string);
+        })
+        .create();
+
+        app.boot().await.expect("these boot");
+    }
+}
+
 fn base64_url(bytes: &[u8]) -> String {
     use base64::Engine;
 

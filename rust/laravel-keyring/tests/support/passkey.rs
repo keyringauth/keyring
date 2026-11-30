@@ -22,8 +22,25 @@ pub struct VirtualPasskey {
     pub user_handle: Option<Vec<u8>>,
     /// Whether it verifies the user, with a PIN or biometric, as it answers.
     pub user_verified: bool,
+    /// Whether it's a synced passkey: eligible for backup, and backed up.
+    pub backup_eligible: bool,
+    pub backed_up: bool,
     /// Where it says the answer comes from: the application's origin.
     pub origin: String,
+    /// What the client data says besides the origin, and what the
+    /// authenticator data hashes as the relying party: right unless a test
+    /// changes them.
+    pub cross_origin: bool,
+    pub top_origin: Option<String>,
+    pub client_data_type: String,
+    pub rp_id: Option<String>,
+    pub user_present: bool,
+    pub corrupt_signature: bool,
+    /// Answers with a count of 0 whatever it has been, as synced passkeys
+    /// do.
+    pub counter_stays_zero: bool,
+    pub credential_type: String,
+    pub id: Option<String>,
 }
 
 impl VirtualPasskey {
@@ -41,7 +58,18 @@ impl VirtualPasskey {
             counter: 0,
             user_handle: None,
             user_verified: true,
+            backup_eligible: false,
+            backed_up: false,
             origin: laravel::config().app.url.clone(),
+            cross_origin: false,
+            top_origin: None,
+            client_data_type: "webauthn.get".to_owned(),
+            rp_id: None,
+            user_present: true,
+            corrupt_signature: false,
+            counter_stays_zero: false,
+            credential_type: "public-key".to_owned(),
+            id: None,
         }
     }
 
@@ -59,8 +87,22 @@ impl VirtualPasskey {
     /// Add it to the user's account, as the contract app's passkeys hook
     /// does, and return the authenticator's ID.
     pub async fn add_to(&mut self, user: i64) -> laravel::Result<String> {
+        self.add_with(user, |_| {}).await
+    }
+
+    /// The same, with the record changed before it's stored.
+    pub async fn add_with(
+        &mut self,
+        user: i64,
+        change: impl FnOnce(&mut laravel_keyring::PasskeyRecord),
+    ) -> laravel::Result<String> {
         let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
-        let handle = laravel_keyring::PasskeyRecord::user_handle(&encrypter, user).await?;
+        let handle = laravel_keyring::PasskeyRecord::user_handle(
+            laravel::config().section::<laravel_keyring::KeyringConfig>(),
+            &encrypter,
+            user,
+        )
+        .await?;
         let point = self.key.verifying_key().to_sec1_point(false);
         let point = point.as_bytes();
         let (x, y): ([u8; 32], [u8; 32]) = (
@@ -68,7 +110,7 @@ impl VirtualPasskey {
             point[33..65].try_into().unwrap(),
         );
 
-        let record = laravel_keyring::PasskeyRecord {
+        let mut record = laravel_keyring::PasskeyRecord {
             credential_id: self.credential_id.clone(),
             public_key: laravel_keyring::PasskeyRecord::es256_key(&x, &y),
             user_handle: handle.clone(),
@@ -78,6 +120,7 @@ impl VirtualPasskey {
             backup_eligible: false,
             backed_up: false,
         };
+        change(&mut record);
         self.user_handle = Some(handle);
 
         store(
@@ -90,42 +133,81 @@ impl VirtualPasskey {
 
     /// Answer the options, as `PublicKeyCredential.toJSON()` gives it.
     pub fn assert(&mut self, options: &Value) -> Value {
-        let rp_id = options["rpId"]
-            .as_str()
-            .expect("the options name the relying party");
-        let client_data = json!({
-            "type": "webauthn.get",
+        let rp_id = self.rp_id.as_deref().unwrap_or_else(|| {
+            options["rpId"]
+                .as_str()
+                .expect("the options name the relying party")
+        });
+        let mut client_data = json!({
+            "type": self.client_data_type,
             "challenge": options["challenge"],
             "origin": self.origin,
-            "crossOrigin": false,
-        })
-        .to_string();
+            "crossOrigin": self.cross_origin,
+        });
+        if let Some(top) = &self.top_origin {
+            client_data["topOrigin"] = json!(top);
+        }
+        let client_data = client_data.to_string();
 
         // The relying party's hash, the flags (user present, and verified),
         // then the count.
-        self.counter += 1;
+        if !self.counter_stays_zero {
+            self.counter += 1;
+        }
         let mut data = Sha256::digest(rp_id.as_bytes()).to_vec();
-        data.push(0x01 | if self.user_verified { 0x04 } else { 0 });
+        data.push(
+            if self.user_present { 0x01 } else { 0 }
+                | if self.user_verified { 0x04 } else { 0 }
+                | if self.backup_eligible { 0x08 } else { 0 }
+                | if self.backed_up { 0x10 } else { 0 },
+        );
         data.extend_from_slice(&self.counter.to_be_bytes());
 
         let mut signed = data.clone();
         signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
         let signature: Signature = self.key.sign(&signed);
+        let mut signature = signature.to_der().as_bytes().to_vec();
+        if self.corrupt_signature {
+            let last = signature.len() - 1;
+            signature[last] ^= 0xff;
+        }
+        let id = self
+            .id
+            .clone()
+            .unwrap_or_else(|| URL_SAFE_NO_PAD.encode(&self.credential_id));
 
         json!({
-            "id": URL_SAFE_NO_PAD.encode(&self.credential_id),
+            "id": id,
             "rawId": URL_SAFE_NO_PAD.encode(&self.credential_id),
-            "type": "public-key",
+            "type": self.credential_type,
             "authenticatorAttachment": "platform",
             "response": {
                 "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
                 "authenticatorData": URL_SAFE_NO_PAD.encode(&data),
-                "signature": URL_SAFE_NO_PAD.encode(signature.to_der().as_bytes()),
+                "signature": URL_SAFE_NO_PAD.encode(&signature),
                 "userHandle": self.user_handle.as_ref().map(|handle| URL_SAFE_NO_PAD.encode(handle)),
             },
             "clientExtensionResults": {},
         })
     }
+}
+
+/// A passkey's record, changed in place, as a newer webauthn-lib or the
+/// application might have left it.
+pub async fn edit_record(row: &str, change: impl FnOnce(&mut Value)) -> laravel::Result<()> {
+    let found = db::query!("SELECT public_key FROM keyring_authenticators WHERE id = {row}")
+        .scalar::<String>()
+        .await?
+        .expect("the passkey's row");
+    let mut record: Value = serde_json::from_str(&found)?;
+    change(&mut record);
+    let record = record.to_string();
+
+    db::query!("UPDATE keyring_authenticators SET public_key = {record} WHERE id = {row}")
+        .update()
+        .await?;
+
+    Ok(())
 }
 
 /// A passkey's row, as the PHP package's contract app writes one.

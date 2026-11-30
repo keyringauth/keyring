@@ -2057,6 +2057,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "laravel-keyring",
  "laravel-rust",
  "p256",
  "serde",

@@ -51,6 +51,8 @@ mod timebox;
 mod user;
 
 pub use self::config::KeyringConfig;
-pub use self::login::{PasskeyRecord, RecoveryCodes};
+#[cfg(feature = "testing")]
+pub use self::login::PasskeyRecord;
+pub use self::login::RecoveryCodes;
 pub use self::provider::KeyringServiceProvider;
 pub use self::user::IntegerId;
