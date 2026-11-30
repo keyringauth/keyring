@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Workbench\App\Http\Middleware;
 
 use Closure;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,7 +29,12 @@ class MoveClock
         // clock would otherwise carry over to the next one.
         Date::setTestNow();
 
-        if ($offset !== null && preg_match('/^\d{1,9}$/', $offset) === 1) {
+        if ($offset !== null) {
+            // Only a plain whole number of seconds, 0 to 999,999,999.
+            if (preg_match('/^[0-9]{1,9}$/D', $offset) !== 1) {
+                return new JsonResponse(['message' => 'The clock header must be a whole number of seconds, 0 to 999999999.'], 400);
+            }
+
             Date::setTestNow(Date::now()->addSeconds((int) $offset));
         }
 

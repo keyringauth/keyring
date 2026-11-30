@@ -36,7 +36,7 @@ app=$root/rust/target/debug/keyring-contract-app
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
-export KEYRING_CONTRACT_URL=http://127.0.0.1:$port
+export KEYRING_CONTRACT_URL=http://localhost:$port
 export SERVER_PORT=$port
 export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
 # The app's working directory, so nothing it writes lands in the checkout.
@@ -47,8 +47,12 @@ export APP_BASE_PATH=$tmp
 "$app" >>"$log" 2>&1 &
 server=$!
 
+ready=
 for _ in $(seq 100); do
-    curl -s -f -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login" && break
+    if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+        ready=1
+        break
+    fi
 
     if ! kill -0 "$server" 2>/dev/null; then
         echo "The contract app didn't start:" >&2
@@ -58,6 +62,12 @@ for _ in $(seq 100); do
 
     sleep 0.1
 done
+
+if [ -z "$ready" ]; then
+    echo "The contract app never answered:" >&2
+    cat "$log" >&2
+    exit 1
+fi
 
 (cd contract && bun test "$@")
 status=$?

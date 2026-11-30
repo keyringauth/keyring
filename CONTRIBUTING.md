@@ -10,10 +10,10 @@ composer lint      # fix code style with Pint
 composer analyse   # static analysis
 composer refactor  # apply Rector's rules
 composer contract  # the HTTP contract suite, against the package served over HTTP
-composer check     # everything CI runs: Rector (dry run), Pint, PHPStan, and Pest
+composer check     # the PHP checks CI runs: Rector (dry run), Pint, PHPStan, and Pest
 ```
 
-Run `composer check` before opening a pull request.
+Run `composer check` before opening a pull request. It doesn't cover the contract suite or the JavaScript package, which `composer contract` and `bin/ci` run.
 
 CI also requires every line of `src/` and `js/src/` to be covered by a test. That needs a coverage driver, pcov or Xdebug, and PHP runs with assertions on so the `assert()` calls count too. `bin/ci tests js` checks coverage the same way CI does. If a line really can't be reached by a test, such as one that only runs when two requests race each other, give it a `@codeCoverageIgnore` comment that says why.
 

@@ -22,6 +22,7 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use RuntimeException;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
@@ -52,6 +53,9 @@ class ContractServiceProvider extends ServiceProvider
             'keyring.features' => Features::all(),
             // What a new Laravel app uses, so nothing relies on PHP serialization.
             'session.serialization' => 'json',
+            // Never sweep sessions: a request on a moved clock would see
+            // other browsers' sessions as long idle and delete them.
+            'session.lottery' => [0, 100],
             // Every request comes from 127.0.0.1, so the limit on one address
             // would otherwise be reached by the suite as a whole. The limits
             // on one account still apply.
@@ -61,9 +65,13 @@ class ContractServiceProvider extends ServiceProvider
         // Where this run keeps its data and is served, which contract/bin/run-php
         // sets. Read from the process itself: under PHP's built-in server,
         // env() only sees what testbench loaded, not what the process inherited.
-        if (is_string($database = getenv('KEYRING_CONTRACT_DATABASE'))) {
-            config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => $database]);
+        $database = getenv('KEYRING_CONTRACT_DATABASE');
+
+        if (! is_string($database) || $database === '') {
+            throw new RuntimeException('Set KEYRING_CONTRACT_DATABASE to the SQLite file the contract app keeps its data in, or run contract/bin/run-php.');
         }
+
+        config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => $database]);
 
         if (is_string($url = getenv('KEYRING_CONTRACT_URL'))) {
             config(['app.url' => $url]);

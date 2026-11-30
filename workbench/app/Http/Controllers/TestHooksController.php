@@ -102,8 +102,8 @@ class TestHooksController
             'publicKey' => ['required', 'array'],
             'publicKey.kty' => ['required', 'in:EC'],
             'publicKey.crv' => ['required', 'in:P-256'],
-            'publicKey.x' => ['required', 'string'],
-            'publicKey.y' => ['required', 'string'],
+            'publicKey.x' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{43}$/'],
+            'publicKey.y' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{43}$/'],
         ]);
 
         $user = $this->owner($request);

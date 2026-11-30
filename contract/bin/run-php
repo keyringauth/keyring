@@ -32,7 +32,7 @@ trap 'exit 130' INT TERM
 port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrchr(stream_socket_get_name($s, false), ":"), 1);')
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
-export KEYRING_CONTRACT_URL=http://127.0.0.1:$port
+export KEYRING_CONTRACT_URL=http://localhost:$port
 
 touch "$KEYRING_CONTRACT_DATABASE"
 php workbench/artisan migrate --force --no-interaction >"$log" 2>&1 || { cat "$log"; exit 1; }
@@ -40,8 +40,12 @@ php workbench/artisan migrate --force --no-interaction >"$log" 2>&1 || { cat "$l
 php -S "127.0.0.1:$port" "$root/workbench/server.php" >>"$log" 2>&1 &
 server=$!
 
+ready=
 for _ in $(seq 100); do
-    curl -s -f -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login" && break
+    if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+        ready=1
+        break
+    fi
 
     if ! kill -0 "$server" 2>/dev/null; then
         echo "The contract app didn't start:" >&2
@@ -51,6 +55,12 @@ for _ in $(seq 100); do
 
     sleep 0.1
 done
+
+if [ -z "$ready" ]; then
+    echo "The contract app never answered:" >&2
+    cat "$log" >&2
+    exit 1
+fi
 
 (cd contract && bun test "$@")
 status=$?
