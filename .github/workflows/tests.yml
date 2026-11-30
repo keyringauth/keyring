@@ -21,8 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         # The 8.5 job keeps the name "tests": main requires a check by that name.
-        # Rector, Pint and PHPStan check the code, not the PHP it runs on,
-        # so they only run once, in the 8.5 job.
+        # Rector, Pint and PHPStan run once, in the 8.5 job: Rector and Pint
+        # give the same result on any PHP, and PHPStan analyses for the PHP it
+        # runs on, so it checks the 8.5 floor composer.json allows.
         include:
           - php: '8.5'
             name: tests
