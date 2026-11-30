@@ -3,6 +3,7 @@
 # Run the contract suite against the Rust crate in rust/:
 #
 #   contract/bin/run-rust                   the files the Rust crate passes
+#   contract/bin/run-rust --randomize       those, in a random order
 #   contract/bin/run-rust tests/logout      bun test's own arguments, from contract/
 #
 # Builds the contract app in rust/contract-app, migrates a SQLite file of its
@@ -69,12 +70,17 @@ if [ -z "$ready" ]; then
     exit 1
 fi
 
-# The crate doesn't cover every flow yet, so with no arguments only the files
-# it's expected to pass run, and CI and `bun run test:rust` stay green. Add a
-# file here once the crate passes all of it.
-if [ $# -eq 0 ]; then
-    set -- tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts
-fi
+# The crate doesn't cover every flow yet, so unless the arguments name files
+# (anything but an option), only the files it's expected to pass run, and CI
+# and `bun run test:rust` stay green. Add a file here once the crate passes
+# all of it. Give an option its value as --option=value, or the value counts
+# as a file.
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts)
+named=
+for argument in "$@"; do
+    [[ $argument != -* ]] && named=1
+done
+[ -z "$named" ] && set -- "$@" "${passing[@]}"
 
 (cd contract && bun test "$@")
 status=$?

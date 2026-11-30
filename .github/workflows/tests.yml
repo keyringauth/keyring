@@ -179,3 +179,32 @@ jobs:
         working-directory: contract
       # Starts the contract app on a free port, runs the suite, stops it.
       - run: contract/bin/run-php --randomize
+
+  # The Rust implementation in rust/: formatted, lint-free and tested, then
+  # held to the files of the HTTP contract it passes so far, served by its
+  # own contract app.
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup comes with the runner, so no third-party action is needed for
+      # the toolchain. Stable is at least the crates' rust-version.
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: cargo fmt --check
+        working-directory: rust
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust
+      - run: cargo test --locked
+        working-directory: rust
+      - run: bun install --frozen-lockfile
+        working-directory: contract
+      # With no arguments it runs the contract files the crate passes, listed
+      # in the script. It needs python3 and curl, which the runner has.
+      - run: contract/bin/run-rust --randomize

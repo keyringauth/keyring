@@ -4,7 +4,7 @@
 # GitHub can't run it, or before pushing.
 #
 #   bin/ci              every job
-#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract
+#   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
@@ -18,7 +18,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust)
 
 failed=()
 
@@ -108,14 +108,27 @@ contract() {
     step contract/bin/run-php --randomize
 }
 
+# The Rust crate in rust/, and the contract files it passes (the list is in
+# contract/bin/run-rust).
+rust() {
+    (
+        cd rust &&
+        step cargo fmt --check &&
+        step cargo clippy --all-targets --locked -- -D warnings &&
+        step cargo test --locked
+    ) &&
+    (cd contract && step bun install --frozen-lockfile) &&
+    step contract/bin/run-rust --randomize
+}
+
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract)
+        tests | lowest | pgsql | mysql | js | contract | rust)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust." >&2
             exit 2
             ;;
     esac
