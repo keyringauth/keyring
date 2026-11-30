@@ -497,11 +497,17 @@ where
 
 /// Run an attempt under its limits, as the PHP package's
 /// `EnsureNotThrottled` step does. `verify` checks the proof, `Some` when
-/// it's right, and isn't called when a limit refuses the attempt.
+/// it's right, and isn't called when a limit refuses the attempt. Each
+/// refusal is dispatched as a [`Lockout`](crate::events::Lockout) for
+/// `factor`, where the PHP package dispatches it, and `locked` is called
+/// when a failure got the factor refused for the account until its limits
+/// are cleared, for the caller to say so (`AccountLocked`).
 pub(crate) async fn run<T>(
     limits: Vec<Limit>,
     settings: &Limits,
+    factor: &Factor,
     verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
     let (mut quiet, mut announced): (Vec<_>, Vec<_>) =
         limits.into_iter().partition(|limit| limit.quiet);
@@ -510,12 +516,10 @@ pub(crate) async fn run<T>(
     // attempt one of them refuses is counted against none.
     if quiet.is_empty() {
         if let Some(refusing) = hit(&mut announced).await? {
-            return Ok(Throttled::LockedOut(
-                retry_after(&announced[refusing]).await?,
-            ));
+            return locked_out(factor, retry_after(&announced[refusing]).await?).await;
         }
 
-        return counted(announced, settings, false, verify).await;
+        return counted(announced, settings, factor, None, verify, locked).await;
     }
 
     let (mut shared, mut named): (Vec<_>, Vec<_>) =
@@ -524,7 +528,7 @@ pub(crate) async fn run<T>(
     // The address first, so an attempt it refuses is never counted against
     // the account.
     if let Some(refusing) = hit(&mut shared).await? {
-        return Ok(Throttled::LockedOut(retry_after(&shared[refusing]).await?));
+        return locked_out(factor, retry_after(&shared[refusing]).await?).await;
     }
 
     // A typed name that's refused says so, but only once the attempt has
@@ -543,41 +547,65 @@ pub(crate) async fn run<T>(
     // A quiet limit's refusal isn't answered here. The attempt carries on,
     // to fail like a wrong password and count like one against the limits
     // that let it through.
-    let refused = if hit(&mut quiet).await?.is_some() {
-        true
-    } else if held.is_some()
-        && quiet
+    let refused = if let Some(refusing) = hit(&mut quiet).await? {
+        Some(retry_after(&quiet[refusing]).await?)
+    } else if let Some(held) = held.filter(|_| {
+        quiet
             .iter()
             .all(|limit| limit.is_account() && limit.unowned)
-    {
+    }) {
         // Nobody is behind the name, so there's no password to look at.
-        true
+        Some(held)
     } else {
         limits.append(&mut quiet);
-        false
+        None
     };
 
-    let outcome = counted(limits, settings, refused, verify).await?;
+    let outcome = counted(limits, settings, factor, refused, verify, locked).await?;
 
     // A name that was refused stays so when the attempt goes through, and
-    // says so when it fails.
-    Ok(match (outcome, held) {
-        (Throttled::Failed, Some(retry)) => Throttled::LockedOut(retry),
-        (outcome, _) => outcome,
-    })
+    // says so when it fails: as a lockout, unless the quiet refusal already
+    // said so where the proof would have been checked.
+    match (outcome, held) {
+        (Throttled::Failed, Some(retry)) if refused.is_none() => locked_out(factor, retry).await,
+        (Throttled::Failed, Some(retry)) => Ok(Throttled::LockedOut(retry)),
+        (outcome, _) => Ok(outcome),
+    }
 }
 
-/// Look at the proof, unless a limit refused the attempt, and settle the
-/// limits by how it went.
+/// A refusal that says so: dispatched as a lockout for the factor.
+async fn locked_out<T>(factor: &Factor, retry_after: Option<u64>) -> laravel::Result<Throttled<T>> {
+    crate::events::dispatch(crate::events::Lockout {
+        factor: factor.key().to_owned(),
+        retry_after,
+    })
+    .await?;
+
+    Ok(Throttled::LockedOut(retry_after))
+}
+
+/// Look at the proof, unless a limit refused the attempt (`refused`, with
+/// its wait), and settle the limits by how it went.
 async fn counted<T>(
     mut limits: Vec<Limit>,
     settings: &Limits,
-    refused: bool,
+    factor: &Factor,
+    refused: Option<Option<u64>>,
     verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
     // A refused attempt costs no hash here: the caller's timebox evens out
-    // its answer with a wrong password's.
-    let verified = if refused { Ok(None) } else { verify().await };
+    // its answer with a wrong password's. Its lockout is announced where
+    // the proof would have been checked, as in the PHP package.
+    let verified = match refused {
+        Some(retry_after) => crate::events::dispatch(crate::events::Lockout {
+            factor: factor.key().to_owned(),
+            retry_after,
+        })
+        .await
+        .map(|()| None),
+        None => verify().await,
+    };
 
     match verified {
         Ok(Some(value)) => {
@@ -586,7 +614,9 @@ async fn counted<T>(
             Ok(Throttled::Verified(value))
         }
         Ok(None) => {
-            failed(&mut limits, settings).await?;
+            if failed(&mut limits, settings).await? {
+                locked().await?;
+            }
 
             Ok(Throttled::Failed)
         }
@@ -658,8 +688,10 @@ async fn retry_after(limit: &Limit) -> laravel::Result<Option<u64>> {
 /// lock twice as long as the last up to `longest_lock` (`longest_ip_lock`
 /// for an address), and the lockouts are counted for a day. The failure is
 /// also one more in a row, and with `lock_after` that many lockouts in a
-/// day hold the account as if it had used its failures in a row up.
-async fn failed(limits: &mut [Limit], settings: &Limits) -> laravel::Result<()> {
+/// day hold the account as if it had used its failures in a row up. Returns
+/// whether this failure got the factor refused for the account until its
+/// limits are cleared.
+async fn failed(limits: &mut [Limit], settings: &Limits) -> laravel::Result<bool> {
     // The account's hold, and the typed name's, each for its own lockouts.
     let (mut hold, mut named) = (false, false);
 
@@ -701,18 +733,22 @@ async fn failed(limits: &mut [Limit], settings: &Limits) -> laravel::Result<()> 
         named |= reached && typed;
     }
 
+    let mut refused = false;
+
     // After the locks, which decide whether to hold.
     for limit in limits.iter_mut() {
         match &mut limit.kind {
             Kind::Name if named => {
                 rate::hit(&lock(&limit.key), limit.decay).await?;
             }
-            Kind::Consecutive(consecutive) => counts::failed(consecutive, hold).await?,
+            Kind::Consecutive(consecutive) => {
+                refused |= counts::failed(consecutive, hold).await?;
+            }
             _ => {}
         }
     }
 
-    Ok(())
+    Ok(refused)
 }
 
 /// How long the lock after `lockouts` lockouts in a day lasts: twice the
@@ -780,7 +816,7 @@ async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
 
 /// Laravel's `RateLimiter`, on laravel-rust's cache: a count that expires a
 /// window after its first hit, and a timer that says when.
-mod rate {
+pub(crate) mod rate {
     use std::time::Duration;
 
     use super::cache;
@@ -793,13 +829,13 @@ mod rate {
         format!("{key}:timer")
     }
 
-    pub(super) async fn attempts(key: &str) -> laravel::Result<u64> {
+    pub(crate) async fn attempts(key: &str) -> laravel::Result<u64> {
         Ok(cache::get::<i64>(key)
             .await?
             .map_or(0, |count| u64::try_from(count).unwrap_or(0)))
     }
 
-    pub(super) async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
+    pub(crate) async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
         if attempts(key).await? >= max {
             if cache::has(&timer(key)).await? {
                 return Ok(true);
@@ -813,7 +849,7 @@ mod rate {
 
     /// Count a hit, starting the window if there's none, and return the
     /// count.
-    pub(super) async fn hit(key: &str, decay: Duration) -> laravel::Result<u64> {
+    pub(crate) async fn hit(key: &str, decay: Duration) -> laravel::Result<u64> {
         let decay = decay.max(Duration::from_secs(1));
         let available_at = now().saturating_add(i64::try_from(decay.as_secs()).unwrap_or(i64::MAX));
 
@@ -823,20 +859,20 @@ mod rate {
         Ok(u64::try_from(hits).unwrap_or(0))
     }
 
-    pub(super) async fn decrement(key: &str) -> laravel::Result<()> {
+    pub(crate) async fn decrement(key: &str) -> laravel::Result<()> {
         cache::decrement(key, 1).await?;
 
         Ok(())
     }
 
     /// Seconds until the window ends.
-    pub(super) async fn available_in(key: &str) -> laravel::Result<u64> {
+    pub(crate) async fn available_in(key: &str) -> laravel::Result<u64> {
         let at = cache::get::<i64>(&timer(key)).await?.unwrap_or(0);
 
         Ok(u64::try_from(at.saturating_sub(now())).unwrap_or(0))
     }
 
-    pub(super) async fn clear(key: &str) -> laravel::Result<()> {
+    pub(crate) async fn clear(key: &str) -> laravel::Result<()> {
         cache::forget(key).await?;
         cache::forget(&timer(key)).await?;
 
@@ -914,7 +950,8 @@ mod counts {
 
     /// The attempt failed. Count it if it wasn't counted going in, then mark
     /// the password refused if that used up the cap, or `hold` says to.
-    pub(super) async fn failed(limit: &mut Consecutive, hold: bool) -> laravel::Result<()> {
+    /// Returns whether this failure marked it.
+    pub(super) async fn failed(limit: &mut Consecutive, hold: bool) -> laravel::Result<bool> {
         if !limit.reserved {
             count(limit).await?;
         }
@@ -928,7 +965,7 @@ mod counts {
             laravel::now(),
         );
 
-        db::query!(
+        let marked = db::query!(
             "UPDATE keyring_failure_counts
             SET locked_at = CASE WHEN {known} = 0 THEN {now} ELSE locked_at END,
                 known_locked_at = CASE WHEN {known} = 1 THEN {now} ELSE known_locked_at END,
@@ -942,7 +979,7 @@ mod counts {
         .update()
         .await?;
 
-        Ok(())
+        Ok(marked > 0)
     }
 
     /// The attempt succeeded, which clears what its own kind of browser had

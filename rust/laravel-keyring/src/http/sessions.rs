@@ -18,6 +18,7 @@ use super::{config, iso8601};
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::devices;
+use crate::events;
 use crate::login::{self, SignInRecord, unix_now};
 use crate::sessions::{self, EndReason};
 use crate::user::IntegerId;
@@ -128,16 +129,33 @@ where
         sessions::find_by_handle(&account, handle, request.encrypter()?, now, idle(&config))
             .await?
     else {
+        // Someone else's, one that has ended, or one that never existed:
+        // the 404 a missing one gets, and the attempt goes on record.
+        events::dispatch(events::AccessRefused {
+            user: user.0,
+            resource: "session".to_owned(),
+            id: handle.to_owned(),
+        })
+        .await?;
+
         return Err(laravel::abort(404));
     };
 
     if session.get::<String>(sessions::KEY).as_deref() == Some(record.id.as_str()) {
         login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
 
+        events::dispatch(events::LoggedOut { user: user.0 }).await?;
+
         return Ok(super::signed_out_of_this_browser());
     }
 
     sessions::revoke(&account, &record, EndReason::Revoked, now).await?;
+
+    events::dispatch(events::SessionsRevoked {
+        user: user.0,
+        count: 1,
+    })
+    .await?;
 
     Ok(status(
         "session-revoked",
@@ -157,9 +175,10 @@ where
 ///
 /// Every limit is checked before any is counted, as Laravel's throttle
 /// middleware does with several.
-async fn limit_session_changes(
+async fn limit_session_changes<U: Authenticatable>(
     config: &KeyringConfig,
     user: &str,
+    signed_in: &U,
     session: &Session,
     now: i64,
 ) -> laravel::Result<()> {
@@ -206,6 +225,14 @@ async fn limit_session_changes(
 
     for (key, limit) in &limits {
         if let Err(refused) = rate_limit::check(key, *limit).await? {
+            events::dispatch(events::RateLimited {
+                user: Some(signed_in.clone()),
+                limiter: "keyring-session-changes".to_owned(),
+                route: Some("keyring.sessions.destroy-others".to_owned()),
+                retry_after: super::retry_after(&refused),
+            })
+            .await?;
+
             return Err(refused.into());
         }
     }
@@ -258,6 +285,7 @@ where
             config.authenticatable_type,
             user.auth_id().to_i64()?
         ),
+        &*user,
         &session,
         now,
     )
@@ -267,7 +295,8 @@ where
     let signed_out = sign_out_everywhere(&*users, &user, &account, current.as_deref(), now).await;
     let rotated = sessions::rotate(&account, &session, now).await;
 
-    signed_out.and(rotated)?;
+    let count = signed_out?;
+    contested(&*user, rotated?, request.encrypter()?).await?;
 
     // The session's new record, for `EndUnsavedSignIns` to end if the
     // session it's in can't be saved. Only once nothing else has failed:
@@ -279,6 +308,14 @@ where
         record.note(&new);
     }
 
+    // After the session has its new ID, so a listener that fails can't keep
+    // it from one, as the PHP package's `signOutOthersThen()` has it.
+    events::dispatch(events::SessionsRevoked {
+        user: user.0,
+        count,
+    })
+    .await?;
+
     Ok(status(
         "sessions-revoked",
         "You've been signed out everywhere else.",
@@ -289,14 +326,14 @@ where
 /// token and stop trusting their devices, as the PHP package's
 /// `signOutEverywhere()`. The token and the devices are seen to whether or
 /// not the revocation failed, and the revocation's failure is the one
-/// returned.
+/// returned. Returns how many sessions ended.
 async fn sign_out_everywhere<P>(
     users: &P,
     user: &P::User,
     account: &Account,
     except: Option<&str>,
     now: i64,
-) -> laravel::Result<()>
+) -> laravel::Result<u64>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
@@ -325,7 +362,42 @@ where
 
     let distrusted = devices::distrust(account, kept.as_deref()).await;
 
-    revoked.map(|_| ()).and(cycled).and(distrusted)
+    let revoked = revoked?;
+    cycled.and(distrusted)?;
+
+    Ok(revoked)
+}
+
+/// Say a session was contested ([`SessionContested`](events::SessionContested)),
+/// when moving it to a new record found another request had moved it
+/// first, and ended wherever it had got to.
+pub(crate) async fn contested<U: Authenticatable>(
+    user: &U,
+    ended: Option<sessions::Record>,
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<()> {
+    let Some(ended) = ended else {
+        return Ok(());
+    };
+    let handle = sessions::handles(encrypter, ended.origin())
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+
+    events::dispatch(events::SessionContested {
+        user: user.clone(),
+        session: events::RegisteredSession {
+            handle: handle.clone(),
+            device_id: ended.device_id,
+            ip: ended.ip,
+            user_agent: ended.user_agent,
+            authenticated_at: ended.authenticated_at,
+            last_activity_at: ended.last_activity_at,
+            expires_at: ended.expires_at,
+        },
+        handle,
+    })
+    .await
 }
 
 /// A status answer, as the PHP package's `StatusResponse` gives a JSON

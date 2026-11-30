@@ -36,6 +36,9 @@ fn main() -> ExitCode {
         // in memory, as the PHP app's `array` mailer does, so anything sent
         // would only be written to the log.
         ("MAIL_MAILER", "log".to_owned()),
+        // Keyring queues its security emails, so they go out as the request
+        // runs, as the PHP app's sync queue sends them.
+        ("QUEUE_CONNECTION", "sync".to_owned()),
     ];
 
     if let Ok(database) = std::env::var("KEYRING_CONTRACT_DATABASE") {

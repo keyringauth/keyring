@@ -182,6 +182,13 @@ where
     let challenge = challenge_for(chosen, &mut attempt, &authenticators, &config)?;
     attempts::save(session, &attempt)?;
 
+    crate::events::dispatch(crate::events::FactorChallenged {
+        user: user.clone(),
+        attempt: crate::events::Attempt::of(purpose, &attempt.verifications),
+        authenticator: crate::events::Authenticator::from(chosen),
+    })
+    .await?;
+
     let alternatives: Vec<Value> = options
         .iter()
         .filter(|option| option.id != chosen.id)
@@ -343,7 +350,7 @@ where
 
             match purpose {
                 Purpose::Login => {
-                    login::complete(
+                    let alerts = login::complete(
                         auth,
                         session,
                         request,
@@ -356,7 +363,7 @@ where
                     Ok(Json(json!({
                         "status": "authenticated",
                         "redirect": laravel::url::to(&config.home),
-                        "alerts": [],
+                        "alerts": alerts,
                     }))
                     .into_response())
                 }

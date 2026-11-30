@@ -1,0 +1,702 @@
+//! The security emails: a notice to the user for each event worth telling
+//! them about, as the PHP package's `SendSecurityNotifications` sends them,
+//! through laravel-rust's notifications and mail.
+//!
+//! Each is a [`SecurityNotice`] queued to the user, who has to implement
+//! laravel-rust's [`ReceivesMail`]: a user whose `mail_address()` is `None`
+//! gets none. A user type that derives laravel-rust's `MustVerifyEmail`
+//! gets none until their address is verified, as in the PHP package. Each
+//! kind can be turned off in [`KeyringConfig::notifications`](crate::config::Notifications),
+//! and an account gets each kind at most `limits.notices` times every
+//! `limits.notices_per`. The security log has every event either way.
+//!
+//! Queued, as the PHP package's notices are queued once any open database
+//! transaction commits: the application needs a queue worker, or the `sync`
+//! queue connection.
+
+use std::any::{Any, TypeId};
+
+use laravel::auth::Authenticatable;
+use laravel::event::{Dispatcher, Event};
+use laravel::mail::{Mailable, Message};
+use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
+use laravel::time::Timestamp;
+use sha1::{Digest, Sha1};
+
+use crate::config::KeyringConfig;
+use crate::events;
+use crate::login::throttle::rate;
+use crate::security_log;
+use crate::sessions::describe_device;
+use crate::user::IntegerId;
+
+/// Every kind of security notice, as the PHP package's notification types
+/// name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NoticeKind {
+    NewDevice,
+    PasswordChanged,
+    AuthenticatorAdded,
+    AuthenticatorRemoved,
+    SecondFactorFailed,
+    RecoveryCodeUsed,
+    RecoveryCodesGenerated,
+    SuspiciousActivity,
+    CloneSuspected,
+    AccountLocked,
+    EmailChanged,
+    EmailChangeReverted,
+}
+
+impl NoticeKind {
+    /// Its type, as the PHP package's `Keyring::notifications()` names it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NewDevice => "new_device",
+            Self::PasswordChanged => "password_changed",
+            Self::AuthenticatorAdded => "authenticator_added",
+            Self::AuthenticatorRemoved => "authenticator_removed",
+            Self::SecondFactorFailed => "second_factor_failed",
+            Self::RecoveryCodeUsed => "recovery_code_used",
+            Self::RecoveryCodesGenerated => "recovery_codes_generated",
+            Self::SuspiciousActivity => "suspicious_activity",
+            Self::CloneSuspected => "clone_suspected",
+            Self::AccountLocked => "account_locked",
+            Self::EmailChanged => "email_changed",
+            Self::EmailChangeReverted => "email_change_reverted",
+        }
+    }
+}
+
+/// A security notice, as the PHP package's `SecurityNotice` holds it: what
+/// happened, and whichever of these it has to say. Some hold what users and
+/// browsers sent (a key's name, a user agent), cut to one line of at most
+/// 500 characters, so escape them wherever you show them.
+#[derive(Debug, Clone)]
+pub struct SecurityNotice {
+    pub kind: NoticeKind,
+    /// `at` as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC.
+    pub when: String,
+    pub at: Timestamp,
+    /// A readable name for the browser of the request it happened in.
+    pub device: Option<String>,
+    pub ip: Option<String>,
+    /// The authenticator it's about, or for `second_factor_failed` the first
+    /// step's method when it wasn't the password.
+    pub name: Option<String>,
+    /// For `recovery_code_used`, how many codes are left.
+    pub remaining: Option<usize>,
+    pub reasons: Option<String>,
+    /// Where its button goes, for a notice with one.
+    pub url: Option<String>,
+    /// `support_contact`: a URL or an address.
+    pub contact: Option<String>,
+}
+
+impl SecurityNotice {
+    /// The email's subject.
+    pub fn subject(&self) -> String {
+        match self.kind {
+            NoticeKind::NewDevice => "New sign-in to your account".into(),
+            NoticeKind::PasswordChanged => "Your password was changed".into(),
+            NoticeKind::AuthenticatorAdded => "A sign-in method was added".into(),
+            NoticeKind::AuthenticatorRemoved => "A sign-in method was removed".into(),
+            NoticeKind::SecondFactorFailed if self.name.is_none() => {
+                "Someone entered your password".into()
+            }
+            NoticeKind::SecondFactorFailed => "Someone started signing in to your account".into(),
+            NoticeKind::RecoveryCodeUsed => "A recovery code was used".into(),
+            NoticeKind::RecoveryCodesGenerated => {
+                "New recovery codes were made for your account".into()
+            }
+            NoticeKind::SuspiciousActivity => "Unusual activity on your account".into(),
+            NoticeKind::CloneSuspected => "A security key may have been copied".into(),
+            NoticeKind::AccountLocked => "Your account is locked".into(),
+            NoticeKind::EmailChanged => "Your email address was changed".into(),
+            NoticeKind::EmailChangeReverted => "Your email address change was undone".into(),
+        }
+    }
+
+    /// What happened, the email's first line.
+    pub fn intro(&self) -> String {
+        let name = self.name.as_deref().unwrap_or_default();
+
+        match self.kind {
+            NoticeKind::NewDevice => {
+                "Your account was just signed in to from a device we haven't seen before.".into()
+            }
+            NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
+            NoticeKind::AuthenticatorAdded => {
+                format!("\"{name}\" was added as a way to sign in to your account.")
+            }
+            NoticeKind::AuthenticatorRemoved => {
+                format!("\"{name}\" was removed from your account.")
+            }
+            NoticeKind::SecondFactorFailed if self.name.is_none() => {
+                "Someone signed in with your password but couldn't complete the second step. If \
+                this wasn't you, your password is probably known to someone else."
+                    .into()
+            }
+            NoticeKind::SecondFactorFailed => format!(
+                "Someone signed in with {name} but couldn't complete the second step. If this \
+                wasn't you, someone else can probably sign in to that account."
+            ),
+            NoticeKind::RecoveryCodeUsed => format!(
+                "A recovery code was used to sign in to your account. You have {} left.",
+                self.remaining.unwrap_or_default()
+            ),
+            NoticeKind::RecoveryCodesGenerated => {
+                "A new set of recovery codes was made for your account. Any codes you saved \
+                before no longer work."
+                    .into()
+            }
+            NoticeKind::SuspiciousActivity => format!(
+                "We noticed something unusual and asked for extra verification: {}",
+                self.reasons.as_deref().unwrap_or_default()
+            ),
+            NoticeKind::CloneSuspected => format!(
+                "\"{name}\" answered with an out-of-date counter, which can mean it was copied. \
+                We refused the sign-in."
+            ),
+            NoticeKind::AccountLocked => {
+                "Too many failed attempts to sign in have locked your account. Reset your \
+                password to unlock it."
+                    .into()
+            }
+            NoticeKind::EmailChanged => {
+                "The email address on your account was just changed. You now sign in and recover \
+                your account with the new address. To undo it, use the link in the email we \
+                sent to the old address when the change was requested."
+                    .into()
+            }
+            NoticeKind::EmailChangeReverted => {
+                "A change to the email address on your account was just undone, and you were \
+                signed out everywhere."
+                    .into()
+            }
+        }
+    }
+
+    /// The label of the button to `url`, for notices that have one.
+    pub fn action(&self) -> Option<&'static str> {
+        match self.kind {
+            NoticeKind::NewDevice => Some("This wasn't me"),
+            NoticeKind::AuthenticatorAdded | NoticeKind::RecoveryCodesGenerated => {
+                Some("Review your sign-in methods")
+            }
+            NoticeKind::AccountLocked => Some("Reset your password"),
+            _ => None,
+        }
+    }
+
+    /// What to do if it wasn't the user, the email's last word before who
+    /// to contact.
+    pub fn if_not_you(&self) -> &'static str {
+        match self.kind {
+            NoticeKind::AuthenticatorAdded => {
+                "If you didn't add it, someone else may be signed in to your account. Remove it, \
+                sign out of your account everywhere, and change your password straight away."
+            }
+            NoticeKind::RecoveryCodesGenerated => {
+                "If you didn't make them, someone else may be signed in to your account. Sign out \
+                of your account everywhere, change your password, and remove any sign-in method \
+                you don't recognise straight away."
+            }
+            _ => {
+                "If this wasn't you, change your password and check your sign-in methods straight \
+                away."
+            }
+        }
+    }
+
+    /// The details the email lists: when, the device and the IP address.
+    fn details(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("When", Some(self.when.as_str())),
+            ("Device", self.device.as_deref()),
+            ("IP address", self.ip.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| {
+            value
+                .filter(|value| !value.is_empty())
+                .map(|value| (label, value))
+        })
+        .collect()
+    }
+
+    /// Keyring's own email for the notice, as the PHP package's
+    /// `SecurityNotice::toMail()` builds it: the intro, the details, the
+    /// button when it has one, what to do if it wasn't the user, and who to
+    /// contact. A plain-text body, and an HTML one with everything escaped.
+    pub fn message(&self) -> Message {
+        let mut text = vec![self.intro()];
+        let mut html = vec![paragraph(&self.intro())];
+
+        for (label, value) in self.details() {
+            text.push(format!("{label}: {value}"));
+            html.push(paragraph(&format!("{label}: {value}")));
+        }
+
+        if let (Some(url), Some(action)) = (&self.url, self.action()) {
+            text.push(format!("{action}: {url}"));
+            html.push(format!(
+                "<p><a href=\"{}\">{}</a></p>",
+                escape(url),
+                escape(action)
+            ));
+        }
+
+        text.push(self.if_not_you().to_owned());
+        html.push(paragraph(self.if_not_you()));
+
+        if let Some(contact) = &self.contact {
+            let line = "If this wasn't you and you need help, contact us:";
+            text.push(format!("{line} {contact}"));
+            html.push(match contact_href(contact) {
+                Some(href) => format!(
+                    "<p>{} <a href=\"{}\">{}</a></p>",
+                    escape(line),
+                    escape(&href),
+                    escape(contact)
+                ),
+                None => paragraph(&format!("{line} {contact}")),
+            });
+        }
+
+        Message::new()
+            .subject(self.subject())
+            .text(text.join("\n\n"))
+            .html(html.join("\n"))
+    }
+}
+
+impl<U: ReceivesMail + Send + Sync + 'static> Notification<U> for SecurityNotice {
+    type Channels = Mail;
+}
+
+impl<U: ReceivesMail> ToMail<U> for SecurityNotice {
+    fn mail(&self, _user: &U) -> laravel::Result<impl Mailable> {
+        Ok(match config().notifications.mail_using {
+            Some(build) => build(self),
+            None => self.message(),
+        })
+    }
+}
+
+fn paragraph(text: &str) -> String {
+    format!("<p>{}</p>", escape(text))
+}
+
+/// Text as HTML that shows it as it is.
+fn escape(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+
+    escaped
+}
+
+/// Where the support contact links to, as the PHP package's
+/// `MailText::contact()`: an address as `mailto:`, a web page as it is, and
+/// anything else, like a phone number, not at all.
+fn contact_href(contact: &str) -> Option<String> {
+    let is_address = contact.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty()
+            && domain.contains('.')
+            && !contact
+                .chars()
+                .any(|character| character.is_whitespace() || "<>()".contains(character))
+    });
+
+    if is_address && !contact.contains("://") {
+        return Some(format!("mailto:{contact}"));
+    }
+
+    ((contact.starts_with("https://") || contact.starts_with("http://"))
+        && !contact
+            .chars()
+            .any(|character| character.is_whitespace() || "<>()".contains(character)))
+    .then(|| contact.to_owned())
+}
+
+fn config() -> KeyringConfig {
+    laravel::config().section::<KeyringConfig>().clone()
+}
+
+/// One capped line, whatever the application does with it: a key's name and
+/// a user agent are whatever was sent. As the PHP package's `clean()`: at
+/// most 500 characters (and "..."), with its whitespace squished.
+fn clean(value: &str) -> String {
+    let limited: String = if value.chars().count() > 500 {
+        let cut: String = value.chars().take(500).collect();
+        format!("{}...", cut.trim_end())
+    } else {
+        value.to_owned()
+    };
+
+    limited.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the user may be told: a user type that derives laravel-rust's
+/// `MustVerifyEmail` only once the address is verified, since until then it
+/// may be anyone's.
+fn address_proven<U: Any>(user: &U) -> bool {
+    inventory::iter::<laravel::auth::__VerifiedUser>
+        .into_iter()
+        .find(|registered| (registered.user)() == TypeId::of::<U>())
+        .is_none_or(|registered| (registered.verified)(user))
+}
+
+/// What a notice has beyond when, the device and the IP address.
+#[derive(Debug, Default)]
+struct With {
+    name: Option<String>,
+    remaining: Option<usize>,
+    url: Option<String>,
+}
+
+/// Send a notice to the user, as the PHP package's `send()`: unless it's
+/// turned off, the user has no address, their address isn't proven, or
+/// they've had `limits.notices` of this kind lately.
+async fn send<U>(
+    user: &U,
+    kind: NoticeKind,
+    with: With,
+    address_proven_anyway: bool,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let config = config();
+
+    if !config.notifications.enabled(kind) || user.mail_address().is_none() {
+        return Ok(());
+    }
+
+    if !address_proven_anyway && !address_proven(user) {
+        return Ok(());
+    }
+
+    // A few of each kind, however often the event comes.
+    if let Some(limit) = config.limits.notices {
+        let recipient = format!(
+            "{}:{}",
+            config.authenticatable_type,
+            user.auth_id().to_i64()?
+        );
+        let key = format!(
+            "keyring-notice:{}",
+            hex::encode(Sha1::digest(
+                format!("{}|{recipient}", kind.key()).as_bytes()
+            ))
+        );
+
+        if rate::too_many_attempts(&key, u64::from(limit)).await? {
+            return Ok(());
+        }
+
+        rate::hit(&key, config.limits.notices_per).await?;
+    }
+
+    let visitor = security_log::visitor().await;
+    let at = laravel::now();
+
+    let notice = SecurityNotice {
+        kind,
+        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
+        at: at.timestamp(),
+        device: describe_device(visitor.user_agent.as_deref()).map(|device| clean(&device)),
+        ip: visitor.ip,
+        name: with.name.map(|name| clean(&name)),
+        remaining: with.remaining,
+        reasons: None,
+        url: with.url,
+        contact: config.support_contact.clone(),
+    };
+
+    // laravel-rust builds the email as it queues it, where the PHP package
+    // builds it in the queue worker: an address the mailer won't take is
+    // reported, and the request carries on, as it would in PHP.
+    if let Err(error) = laravel::notification::to(user).queue(notice).await {
+        laravel::report(error);
+    }
+
+    Ok(())
+}
+
+/// The application's page for sign-in methods, `authenticators_url`, when
+/// it has one, as a full URL.
+fn authenticators_page(config: &KeyringConfig) -> Option<String> {
+    let url = config
+        .authenticators_url
+        .as_deref()
+        .filter(|url| !url.is_empty())?;
+
+    Some(
+        if url.starts_with("https://") || url.starts_with("http://") {
+            url.to_owned()
+        } else {
+            laravel::url::to(url)
+        },
+    )
+}
+
+/// The PHP package's `SendSecurityNotifications`: the notices for
+/// Keyring's events, for the users `U`.
+pub(crate) fn listen<U>(events: &mut Dispatcher)
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    events
+        .listen(new_device::<U>)
+        .listen(unrecorded_device::<U>)
+        .listen(password_changed::<U>)
+        .listen(password_reset::<U>)
+        .listen(authenticator_added::<U>)
+        .listen(authenticator_removed::<U>)
+        .listen(factor_failed::<U>)
+        .listen(recovery_code_used::<U>)
+        .listen(recovery_codes_generated::<U>)
+        .listen(clone_suspected::<U>)
+        .listen(account_locked::<U>);
+}
+
+/// The PHP package's "this wasn't me" link isn't ported (the devices pages
+/// aren't), so the notice has no button.
+async fn new_device<U>(event: Event<events::NewDeviceSignedIn<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(&event.user, NoticeKind::NewDevice, With::default(), false).await
+}
+
+async fn unrecorded_device<U>(
+    event: Event<events::UnrecordedDeviceSignedIn<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(&event.user, NoticeKind::NewDevice, With::default(), false).await
+}
+
+async fn password_changed<U>(event: Event<events::PasswordChanged<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordChanged,
+        With::default(),
+        false,
+    )
+    .await
+}
+
+/// The reset link went to the account's address, so whoever finished the
+/// reset reads that mailbox: it's told even if nobody verified it before.
+async fn password_reset<U>(event: Event<events::PasswordReset<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordChanged,
+        With::default(),
+        true,
+    )
+    .await
+}
+
+async fn authenticator_added<U>(event: Event<events::AuthenticatorAdded<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let with = With {
+        name: Some(event.authenticator.name.clone()),
+        url: authenticators_page(&config()),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::AuthenticatorAdded, with, false).await
+}
+
+async fn authenticator_removed<U>(
+    event: Event<events::AuthenticatorRemoved<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let with = With {
+        name: Some(event.authenticator.name.clone()),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::AuthenticatorRemoved, with, false).await
+}
+
+/// A later step of a sign in failed once the first had passed. After the
+/// password, the notice says the password was used. The password is the
+/// only first step ported, so it never names another method yet.
+async fn factor_failed<U>(event: Event<events::FactorFailed<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let (Some(user), Some(first)) = (&event.user, event.first_factor()) else {
+        return Ok(());
+    };
+
+    let with = if event.after_password() {
+        With::default()
+    } else {
+        With {
+            name: Some(first.factor.clone()),
+            ..With::default()
+        }
+    };
+
+    send(user, NoticeKind::SecondFactorFailed, with, false).await
+}
+
+async fn recovery_code_used<U>(event: Event<events::RecoveryCodeUsed<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let with = With {
+        remaining: Some(event.remaining),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::RecoveryCodeUsed, with, false).await
+}
+
+async fn recovery_codes_generated<U>(
+    event: Event<events::RecoveryCodesGenerated<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let with = With {
+        url: authenticators_page(&config()),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::RecoveryCodesGenerated, with, false).await
+}
+
+async fn clone_suspected<U>(event: Event<events::CloneSuspected<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let with = With {
+        name: Some(event.authenticator.name.clone()),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::CloneSuspected, with, false).await
+}
+
+/// The account stays locked until its limits are cleared. Password resets
+/// aren't ported, so there's no reset form for the notice to link to.
+async fn account_locked<U>(event: Event<events::AccountLocked<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::AccountLocked,
+        With::default(),
+        false,
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(kind: NoticeKind) -> SecurityNotice {
+        SecurityNotice {
+            kind,
+            when: "Mon, Nov 30, 2026 3:04 PM".into(),
+            at: Timestamp::UNIX_EPOCH,
+            device: Some("Firefox on Windows".into()),
+            ip: Some("203.0.113.9".into()),
+            name: None,
+            remaining: None,
+            reasons: None,
+            url: None,
+            contact: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_second_step_after_the_password_says_the_password_was_used() {
+        let failed = notice(NoticeKind::SecondFactorFailed);
+
+        assert_eq!(failed.subject(), "Someone entered your password");
+        assert!(failed.intro().contains("your password is probably known"));
+    }
+
+    #[test]
+    fn whatever_a_user_named_a_key_is_escaped_in_the_html() {
+        let cloned = SecurityNotice {
+            name: Some("<a href=\"https://evil.test\">key</a>".into()),
+            ..notice(NoticeKind::CloneSuspected)
+        };
+        let message = format!("{:?}", cloned.message());
+
+        assert!(!cloned.intro().is_empty());
+        assert!(!message.contains("<a href=\"https://evil.test\">"));
+    }
+
+    #[test]
+    fn the_support_contact_is_a_link_when_its_an_address_or_a_web_page() {
+        assert_eq!(
+            contact_href("help@example.com").as_deref(),
+            Some("mailto:help@example.com")
+        );
+        assert_eq!(
+            contact_href("https://example.com/help").as_deref(),
+            Some("https://example.com/help")
+        );
+        assert_eq!(contact_href("+44 20 7946 0000"), None);
+    }
+
+    #[test]
+    fn what_a_browser_sent_is_one_line_of_at_most_500_characters() {
+        assert_eq!(clean("  Firefox \n on\tWindows "), "Firefox on Windows");
+        assert_eq!(clean(&"a".repeat(600)).chars().count(), 503);
+    }
+
+    #[test]
+    fn a_suspected_clone_starts_off_and_the_others_on() {
+        let config = KeyringConfig::default();
+
+        assert!(!config.notifications.enabled(NoticeKind::CloneSuspected));
+        assert!(config.notifications.enabled(NoticeKind::NewDevice));
+        assert!(config.notifications.enabled(NoticeKind::AccountLocked));
+    }
+}

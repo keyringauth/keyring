@@ -66,6 +66,96 @@ pub struct KeyringConfig {
     /// application's own routes: [`RequireFreshVerification`](crate::http::RequireFreshVerification)
     /// there goes by the window it was given.
     pub changes_fresh_for: Option<Duration>,
+    pub security_log: SecurityLog,
+    /// Which security emails Keyring sends, as the PHP package's
+    /// `Keyring::notifications()` turns them on and off.
+    pub notifications: Notifications,
+    /// Where to reach the application's support, a URL or an address, which
+    /// every security email ends with as who to contact, as NIST SP
+    /// 800-63B-4 (Sec. 4.6) asks. `None` leaves the line out.
+    pub support_contact: Option<String>,
+    /// The application's page for sign-in methods, which the emails about a
+    /// sign-in method added or recovery codes made link to: a path, such as
+    /// `/settings/security`, or a full URL. `None` for no link.
+    pub authenticators_url: Option<String>,
+}
+
+/// The security log, as the PHP package's `security_log` section and
+/// `Features::securityLog()` have it.
+#[derive(Debug, Clone)]
+pub struct SecurityLog {
+    /// Whether entries are written to `keyring_events`, as
+    /// `Features::securityLog()` turns it on. Off, each entry is a line in
+    /// the application's log instead (a `tracing` event under the
+    /// `keyring::security_log` target), so it's always recorded somewhere.
+    pub enabled: bool,
+    /// Where the application keeps a request's ID in laravel-rust's
+    /// context (`laravel::context::add`), so a request's entries carry it.
+    /// Without a value there, Keyring makes a UUID for the request and keeps
+    /// it hidden. `None` leaves `request_id` empty.
+    pub context_key: Option<String>,
+    /// How many entries of one refused kind are written every
+    /// `refusals_per` about one account, or from one IP address when the
+    /// entry names nobody. The first one left out is a `refusals_limited`
+    /// entry. `None` writes every one.
+    pub refusals: Option<u32>,
+    pub refusals_per: Duration,
+    /// The entry types a sign in answers as "was this you?" alerts.
+    pub alerts: Vec<String>,
+    /// Types of the application's own that [`activity`](crate::security_log::activity)
+    /// leaves out. Keyring's own types are never left out.
+    pub unlisted: Vec<String>,
+}
+
+/// The security emails Keyring sends, each on unless it's turned off here,
+/// as the PHP package's `Keyring::notifications()` turns one off with
+/// `null`. A suspected clone is the one that starts off.
+///
+/// Only those whose event a ported feature raises are ever sent so far:
+/// `new_device`, `second_factor_failed`, `recovery_code_used`,
+/// `clone_suspected` and `account_locked`. The rest are here for the
+/// features that will raise them.
+#[derive(Debug, Clone)]
+pub struct Notifications {
+    pub new_device: bool,
+    pub password_changed: bool,
+    pub authenticator_added: bool,
+    pub authenticator_removed: bool,
+    pub second_factor_failed: bool,
+    pub recovery_code_used: bool,
+    pub recovery_codes_generated: bool,
+    pub suspicious_activity: bool,
+    pub clone_suspected: bool,
+    pub account_locked: bool,
+    pub email_changed: bool,
+    pub email_change_reverted: bool,
+    /// The application's own email for every notice, in place of Keyring's,
+    /// as the PHP package's `SecurityNotice::toMailUsing()`: given the
+    /// notice, it returns the message. The recipient's address is added to
+    /// it.
+    pub mail_using: Option<fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message>,
+}
+
+impl Notifications {
+    /// Whether the email of this type is on.
+    pub fn enabled(&self, kind: crate::notifications::NoticeKind) -> bool {
+        use crate::notifications::NoticeKind;
+
+        match kind {
+            NoticeKind::NewDevice => self.new_device,
+            NoticeKind::PasswordChanged => self.password_changed,
+            NoticeKind::AuthenticatorAdded => self.authenticator_added,
+            NoticeKind::AuthenticatorRemoved => self.authenticator_removed,
+            NoticeKind::SecondFactorFailed => self.second_factor_failed,
+            NoticeKind::RecoveryCodeUsed => self.recovery_code_used,
+            NoticeKind::RecoveryCodesGenerated => self.recovery_codes_generated,
+            NoticeKind::SuspiciousActivity => self.suspicious_activity,
+            NoticeKind::CloneSuspected => self.clone_suspected,
+            NoticeKind::AccountLocked => self.account_locked,
+            NoticeKind::EmailChanged => self.email_changed,
+            NoticeKind::EmailChangeReverted => self.email_change_reverted,
+        }
+    }
 }
 
 /// The browsers each account signs in from, as the PHP package's `devices`
@@ -165,6 +255,12 @@ pub struct Limits {
     /// The same a minute from all the user's sessions together, thirty, so
     /// signing in again and again doesn't buy more. `None` for no limit.
     pub session_changes_per_user: Option<u32>,
+    /// How many security emails of one kind an account gets every
+    /// `notices_per`, however often the event comes, so nobody can make the
+    /// application mail one person without end. The security log still has
+    /// every one. `None` for no limit.
+    pub notices: Option<u32>,
+    pub notices_per: Duration,
 }
 
 /// How long a signed-in session lasts in Keyring's registry.
@@ -208,6 +304,8 @@ impl KeyringConfig {
                 login_options: Some(60),
                 session_changes: Some(6),
                 session_changes_per_user: Some(30),
+                notices: Some(5),
+                notices_per: Duration::from_secs(60 * 60),
             },
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),
@@ -228,6 +326,40 @@ impl KeyringConfig {
                 limit: Some(50),
             },
             changes_fresh_for: Some(Duration::from_secs(15 * 60)),
+            security_log: SecurityLog {
+                enabled: true,
+                context_key: Some("trace_id".to_owned()),
+                refusals: Some(20),
+                refusals_per: Duration::from_secs(60 * 60),
+                alerts: [
+                    "second_factor_failed",
+                    "device_reported",
+                    "email_change_reverted",
+                    "clone_suspected",
+                    "remember_me_reused",
+                    "session_contested",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+                unlisted: Vec::new(),
+            },
+            notifications: Notifications {
+                new_device: true,
+                password_changed: true,
+                authenticator_added: true,
+                authenticator_removed: true,
+                second_factor_failed: true,
+                recovery_code_used: true,
+                recovery_codes_generated: true,
+                suspicious_activity: true,
+                clone_suspected: false,
+                account_locked: true,
+                email_changed: true,
+                email_change_reverted: true,
+                mail_using: None,
+            },
+            support_contact: None,
+            authenticators_url: None,
         }
     }
 }

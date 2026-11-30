@@ -31,3 +31,9 @@ webauthn-rs-core = "=0.6.2"
 serde_cbor_2 = "0.13"
 base64 = "0.22"
 url = "2"
+# The security log's lines in the application's log, when the table is off
+# or won't take an entry, through the logging laravel-rust sets up.
+tracing = "0.1"
+# laravel-rust's registry of user types that derive `MustVerifyEmail`, so
+# the security emails wait for a verified address, as the PHP package's do.
+inventory = "0.3"

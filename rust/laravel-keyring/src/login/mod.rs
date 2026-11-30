@@ -40,6 +40,7 @@ pub(crate) use self::totp::check_window;
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::devices;
+use crate::events;
 use crate::sessions::{self, EndReason, Started};
 use crate::user::IntegerId;
 
@@ -182,8 +183,15 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let account = match users.find_for_login(&credentials.username).await? {
-        Some(user) => Some(Account::of(&user, config)?),
+    events::dispatch(events::Attempting {
+        factor: Factor::Password.key().to_owned(),
+        purpose: events::Purpose::Login,
+    })
+    .await?;
+
+    let found = users.find_for_login(&credentials.username).await?;
+    let account = match &found {
+        Some(user) => Some(Account::of(user, config)?),
         None => None,
     };
     let known = known_browser(device, account.as_ref()).await?;
@@ -206,37 +214,72 @@ where
     // The authenticators are looked up within the attempt, so a lookup that
     // fails gives back the failure in a row it counted, as one that throws
     // does in the PHP package's pipeline.
-    let verified = throttle::run(limits, &config.limits, async || {
-        // Auth::validate takes as long for a name nobody has as for a wrong
-        // password, and the caller's timebox evens out the rest.
-        let Some(user) = auth
-            .validate(&credentials.username, &credentials.password)
-            .await?
-        else {
-            return Ok(None);
-        };
+    // Who the attempt is for, once the name found them, as the PHP
+    // package's attempt starts when the password factor identifies them.
+    let attempt = found
+        .as_ref()
+        .map(|_| events::Attempt::of(Purpose::Login, &[]));
+    let password = events::Authenticator {
+        id: None,
+        factor: Factor::Password.key().to_owned(),
+        name: "Password".to_owned(),
+    };
 
-        let authenticators = authenticators::load(
-            config,
-            user.auth_id().to_i64()?,
-            user.auth_password().is_some(),
-        )
-        .await?;
+    let verified = throttle::run(
+        limits,
+        &config.limits,
+        &Factor::Password,
+        async || {
+            // Auth::validate takes as long for a name nobody has as for a wrong
+            // password, and the caller's timebox evens out the rest.
+            let Some(user) = auth
+                .validate(&credentials.username, &credentials.password)
+                .await?
+            else {
+                events::dispatch(events::FactorFailed {
+                    attempt: attempt.clone(),
+                    user: found.clone(),
+                    authenticator: found.as_ref().map(|_| password.clone()),
+                    factor: Factor::Password.key().to_owned(),
+                    username: Some(credentials.username.clone()),
+                })
+                .await?;
 
-        // One Keyring can't check would be skipped, letting the password
-        // alone through, so the sign in is refused instead, as the PHP
-        // package's `DetermineRequirement` refuses it.
-        if authenticators
-            .iter()
-            .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
-        {
-            return Err(unavailable(&config.username));
-        }
+                return Ok(None);
+            };
 
-        let requirement = Requirement::sign_in(&authenticators, config);
+            let authenticators = authenticators::load(
+                config,
+                user.auth_id().to_i64()?,
+                user.auth_password().is_some(),
+            )
+            .await?;
 
-        Ok(Some((user, requirement)))
-    })
+            // One Keyring can't check would be skipped, letting the password
+            // alone through, so the sign in is refused instead, as the PHP
+            // package's `DetermineRequirement` refuses it.
+            if authenticators
+                .iter()
+                .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+            {
+                return Err(unavailable(&config.username));
+            }
+
+            let requirement = Requirement::sign_in(&authenticators, config);
+
+            Ok(Some((user, requirement)))
+        },
+        async || match &found {
+            Some(user) => {
+                events::dispatch(events::AccountLocked {
+                    user: user.clone(),
+                    factor: Factor::Password.key().to_owned(),
+                })
+                .await
+            }
+            None => Ok(()),
+        },
+    )
     .await?;
 
     let (user, requirement) = match verified {
@@ -248,6 +291,14 @@ where
     };
 
     let proved = vec![Proof::new(Factor::Password).proved_now()];
+
+    events::dispatch(events::FactorVerified {
+        user: user.clone(),
+        attempt: events::Attempt::of(Purpose::Login, &proved),
+        authenticator: password,
+        verification: events::Verification::from(&proved[0]),
+    })
+    .await?;
 
     Ok(if requirement.is_met_by(&proved) {
         Outcome::Authenticated { user, proved }
@@ -326,6 +377,12 @@ impl SignInRecord {
 /// All of it or none: if anything after `Auth::login` fails, the record is
 /// ended and the browser signed out before the error is returned, as the
 /// PHP package's `SignIn::complete()` does.
+///
+/// Once the user is signed in, it dispatches [`Authenticated`](events::Authenticated),
+/// and [`NewDeviceSignedIn`](events::NewDeviceSignedIn) for a browser the
+/// account hasn't used, and returns the "was this you?" alerts, which it
+/// also flashes to the session as `keyring.alerts`, as the PHP package's
+/// `SignIn::complete()` does.
 pub(crate) async fn complete<U>(
     auth: &Auth<U>,
     session: &Session,
@@ -333,7 +390,7 @@ pub(crate) async fn complete<U>(
     config: &KeyringConfig,
     user: &U,
     proved: &[Proof],
-) -> laravel::Result<()>
+) -> laravel::Result<Vec<serde_json::Value>>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -357,7 +414,7 @@ where
             account: &account,
             guard: &config.guard,
             assurance,
-            device_id: Some(device),
+            device_id: Some(device.id.clone()),
             ip: Some(request.ip().to_string()),
             user_agent: request.header(header::USER_AGENT).map(user_agent),
             now,
@@ -377,20 +434,72 @@ where
             sessions::end(&previous, EndReason::SignedInAgain, now).await?;
         }
 
-        laravel::Result::Ok(())
+        laravel::Result::Ok(device)
     }
     .await;
 
-    if let Err(error) = signed_in {
-        // Whatever failed may fail again as the record is ended, and the
-        // browser is signed out all the same.
-        let _ = sign_out(auth, session, EndReason::LoggedOut).await;
+    let device = match signed_in {
+        Ok(device) => device,
+        Err(error) => {
+            // Whatever failed may fail again as the record is ended, and the
+            // browser is signed out all the same.
+            let _ = sign_out(auth, session, EndReason::LoggedOut).await;
 
-        return Err(error);
+            return Err(error);
+        }
+    };
+
+    let signed_in_on = events::Device {
+        id: device.id.clone(),
+        name: device.name.clone(),
+    };
+
+    events::dispatch(events::Authenticated {
+        user: user.clone(),
+        attempt: events::Attempt::of(Purpose::Login, proved),
+        device: Some(signed_in_on.clone()),
+    })
+    .await?;
+
+    // "Was this you?" for anything suspicious since they last signed in. A
+    // browser the account hasn't used before could be whoever caused them,
+    // so they wait for one it has: one the account had already used when
+    // they happened.
+    let alerts: Vec<serde_json::Value> = if device.new {
+        Vec::new()
+    } else {
+        crate::security_log::pull_alerts(user, device.created_at)
+            .await
+            .into_iter()
+            .map(|alert| {
+                serde_json::json!({
+                    "type": alert.event_type,
+                    "factor": alert.factor,
+                    "at": alert.created_at.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string(),
+                    "ip": alert.ip,
+                })
+            })
+            .collect()
+    };
+
+    // Flashed for the next page, JSON requests included, as the PHP package
+    // flashes them. The JSON answer carries them too.
+    session.flash(ALERTS, &alerts);
+
+    if device.new {
+        events::dispatch(events::NewDeviceSignedIn {
+            user: user.clone(),
+            device: signed_in_on,
+        })
+        .await?;
     }
 
-    Ok(())
+    Ok(alerts)
 }
+
+/// Where a sign in flashes its "was this you?" alerts, as the PHP package's
+/// `SignIn::ALERTS`.
+pub(crate) const ALERTS: &str = "keyring.alerts";
 
 /// The user agent as the table keeps it: at most 500 characters, as the
 /// PHP package's `UserAgent::from()` trims it.

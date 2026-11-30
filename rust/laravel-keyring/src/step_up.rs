@@ -154,7 +154,8 @@ where
     let now = unix_now();
     let account = Account::of(user, config)?;
 
-    sessions::rotate(&account, session, now).await?;
+    let contested = sessions::rotate(&account, session, now).await?;
+    crate::http::contested(user, contested, request.encrypter()?).await?;
     crate::assurance::confirm(session, &attempt.verifications, attempt.added());
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
@@ -166,6 +167,12 @@ where
             record.note(&id);
         }
     }
+
+    crate::events::dispatch(crate::events::Confirmed {
+        user: user.clone(),
+        attempt: crate::events::Attempt::of(attempt.purpose, &attempt.verifications),
+    })
+    .await?;
 
     Ok(session
         .pull::<String>(INTENDED)

@@ -2058,6 +2058,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "inventory",
  "laravel-keyring",
  "laravel-rust",
  "p256",
@@ -2068,6 +2069,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "tracing",
  "url",
  "webauthn-rs-core",
 ]

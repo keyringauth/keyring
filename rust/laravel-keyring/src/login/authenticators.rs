@@ -441,10 +441,20 @@ mod tests {
         insert("recovery", &set.secret, json!({})).await?;
         let (first, stale) = (loaded().await?, loaded().await?);
 
-        assert!(recovery::verify(&first, &set.codes[0], &encrypter).await?);
-        assert!(!recovery::verify(&stale, &set.codes[0], &encrypter).await?);
+        // Each says how many are left once it's spent.
+        assert_eq!(
+            recovery::verify(&first, &set.codes[0], &encrypter).await?,
+            Some(7)
+        );
+        assert_eq!(
+            recovery::verify(&stale, &set.codes[0], &encrypter).await?,
+            None
+        );
         // The rest of the set is still good.
-        assert!(recovery::verify(&stale, &set.codes[1], &encrypter).await?);
+        assert_eq!(
+            recovery::verify(&stale, &set.codes[1], &encrypter).await?,
+            Some(6)
+        );
 
         Ok(())
     }
@@ -506,14 +516,26 @@ mod tests {
         let spent = test_support::race(
             Table::Authenticators,
             &row,
-            recovery::verify(&one, &set.codes[0], &encrypter),
-            recovery::verify(&two, &set.codes[0], &encrypter),
+            async {
+                Ok(recovery::verify(&one, &set.codes[0], &encrypter)
+                    .await?
+                    .is_some())
+            },
+            async {
+                Ok(recovery::verify(&two, &set.codes[0], &encrypter)
+                    .await?
+                    .is_some())
+            },
         )
         .await?;
 
         assert_eq!(spent, 1);
         // The rest of the set is still good.
-        assert!(recovery::verify(&loaded_for(user).await?, &set.codes[1], &encrypter).await?);
+        assert!(
+            recovery::verify(&loaded_for(user).await?, &set.codes[1], &encrypter)
+                .await?
+                .is_some()
+        );
 
         Ok(())
     }

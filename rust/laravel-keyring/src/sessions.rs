@@ -451,14 +451,23 @@ pub(crate) async fn elevate(id: &str, assurance: u8) -> laravel::Result<()> {
 /// revoked before the failure is returned, as the PHP package's
 /// `revokeCurrent()` does: a copy is cut off, and so is this browser,
 /// rather than both staying signed in.
-pub(crate) async fn rotate(account: &Account, session: &Session, now: i64) -> laravel::Result<()> {
+///
+/// Returns the record a contest ended, for the caller to say so
+/// (`SessionContested`), as the PHP package's `contested()` does.
+pub(crate) async fn rotate(
+    account: &Account,
+    session: &Session,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
     let swapped = match session.get::<String>(KEY) {
-        Some(id) => swap(account, &id, now).await.map(|moved| {
-            if let Some(new) = moved {
+        Some(id) => swap(account, &id, now).await.map(|moved| match moved {
+            Moved::To(new) => {
                 session.put(KEY, &new);
+                None
             }
+            Moved::Contested(ended) => ended.map(|ended| *ended),
         }),
-        None => Ok(()),
+        None => Ok(None),
     };
 
     let regenerated = session.regenerate();
@@ -470,18 +479,40 @@ pub(crate) async fn rotate(account: &Account, session: &Session, now: i64) -> la
         let _ = end(&id, EndReason::Revoked, now).await;
     }
 
-    swapped.and(regenerated)
+    let ended = swapped?;
+    regenerated?;
+
+    Ok(ended)
 }
 
-/// Move the record to a new one, and return the new record's ID. `None`
-/// when another request moved or ended it first, which ends wherever it is
-/// now.
-async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Option<String>> {
+/// Where moving a record went.
+#[derive(Debug)]
+enum Moved {
+    /// To a new record, by its ID.
+    To(String),
+    /// Another request moved or ended it first, which ends wherever it is
+    /// now: that record, when this ended it, or `None` when it had ended
+    /// some other way already.
+    Contested(Option<Box<Record>>),
+}
+
+impl Moved {
+    #[cfg(test)]
+    fn new_record(self) -> Option<String> {
+        match self {
+            Self::To(new) => Some(new),
+            Self::Contested(_) => None,
+        }
+    }
+}
+
+/// Move the record to a new one.
+async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
     holding(account, || move_record(id, now)).await
 }
 
 /// [`swap`] without the owner's lock, which its caller holds.
-async fn move_record(id: &str, now: i64) -> laravel::Result<Option<String>> {
+async fn move_record(id: &str, now: i64) -> laravel::Result<Moved> {
     let new = new_id();
 
     let moved = db::transaction(async |_| {
@@ -512,14 +543,16 @@ async fn move_record(id: &str, now: i64) -> laravel::Result<Option<String>> {
     .await?;
 
     if moved {
-        return Ok(Some(new));
+        return Ok(Moved::To(new));
     }
 
-    if let Some(latest) = latest(id).await? {
-        end(&latest.id, EndReason::Contested, now).await?;
+    if let Some(latest) = latest(id).await?
+        && end(&latest.id, EndReason::Contested, now).await? > 0
+    {
+        return Ok(Moved::Contested(Some(Box::new(latest))));
     }
 
-    Ok(None)
+    Ok(Moved::Contested(None))
 }
 
 /// A user agent as a name people recognise, like "Firefox on Windows", as
@@ -687,7 +720,7 @@ mod tests {
         };
 
         let (revoked, moved) = tokio::join!(revoking, moving);
-        let successor = moved?.expect("the record moved");
+        let successor = moved?.new_record().expect("the record moved");
 
         assert!(revoked?);
         assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
@@ -727,7 +760,7 @@ mod tests {
         // It waited for the revocation, then found the record ended: there's
         // no successor to carry on with.
         assert!(waited >= Duration::from_millis(200));
-        assert_eq!(moved?, None);
+        assert_eq!(moved?.new_record(), None);
         assert_eq!(end_reason(&id).await?.as_deref(), Some("revoked"));
         assert!(active(&owner, now, 7_200).await?.is_empty());
 
@@ -765,7 +798,7 @@ mod tests {
             .collect();
 
         assert_eq!(ended?, 1);
-        assert_eq!(moved?, None);
+        assert_eq!(moved?.new_record(), None);
         assert_eq!(left, [kept]);
 
         Ok(())
@@ -798,7 +831,7 @@ mod tests {
             .into_iter()
             .map(|record| record.id)
             .collect();
-        let successor = moved?.expect("the record moved");
+        let successor = moved?.new_record().expect("the record moved");
         let reason = end_reason(&successor).await?;
 
         assert_eq!(ended?, 1);
@@ -843,7 +876,7 @@ mod tests {
         held?;
 
         assert!(revoked?);
-        if let Some(successor) = moved? {
+        if let Some(successor) = moved?.new_record() {
             assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
         }
         assert!(active(&owner, now, 7_200).await?.is_empty());
@@ -893,7 +926,7 @@ mod tests {
             .collect();
 
         assert_eq!(ended?, 1);
-        if let Some(successor) = moved? {
+        if let Some(successor) = moved?.new_record() {
             assert_eq!(
                 end_reason(&successor).await?.as_deref(),
                 Some("signed_out_everywhere")

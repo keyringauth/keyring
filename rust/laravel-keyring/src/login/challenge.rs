@@ -13,10 +13,12 @@ use serde_json::{Map, Value};
 use super::attempts::Attempt;
 use super::authenticators::Authenticator;
 use super::factor::{Factor, Proof};
+use super::passkeys::Checked;
 use super::throttle::{self, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
 use crate::account::Account;
 use crate::config::KeyringConfig;
+use crate::events;
 use crate::user::IntegerId;
 
 /// The option of `factor` with the ID given, or the one the page last
@@ -121,33 +123,107 @@ where
         &cleared,
     );
 
-    let outcome = throttle::run(limits, &config.limits, async || {
-        if *factor == Factor::Passkey {
-            return passkey(attempt, authenticator, authenticators, input, config).await;
-        }
+    let purpose = attempt.purpose;
+    let before = events::Attempt::of(purpose, &attempt.verifications);
+    let shown = authenticator.map(events::Authenticator::from);
 
-        // Inside the limits, as the PHP package validates in the pipeline: an
-        // answer that doesn't validate is counted, but not as a failure in a
-        // row.
-        let proof = validated(factor, input)?;
-
-        let Some(authenticator) = authenticator else {
-            return Ok(None);
-        };
-
-        let right = match &authenticator.factor {
-            Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
-            Factor::Recovery => recovery::verify(authenticator, proof, encrypter).await?,
-            Factor::Password => match user.auth_password() {
-                Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
-                None => false,
-            },
-            // Checked above, or never offered: see `answers_challenges()`.
-            Factor::Passkey | Factor::Other(_) => false,
-        };
-
-        Ok(right.then_some((authenticator, false)))
+    events::dispatch(events::Attempting {
+        factor: factor.key().to_owned(),
+        purpose: purpose.into(),
     })
+    .await?;
+
+    // A wrong answer, dispatched where the PHP package's pipeline dispatches
+    // it: inside the limits, before the failure is counted.
+    let failed = async || {
+        events::dispatch(events::FactorFailed {
+            attempt: Some(before.clone()),
+            user: Some(user.clone()),
+            authenticator: shown.clone(),
+            factor: factor.key().to_owned(),
+            username: None,
+        })
+        .await
+    };
+
+    let outcome = throttle::run(
+        limits,
+        &config.limits,
+        factor,
+        async || {
+            if *factor == Factor::Passkey {
+                let checked =
+                    passkey(attempt, authenticator, authenticators, input, config).await?;
+
+                if let Some((answered, Checked::Cloned)) = &checked {
+                    events::dispatch(events::CloneSuspected {
+                        user: user.clone(),
+                        authenticator: events::Authenticator::from(*answered),
+                    })
+                    .await?;
+                }
+
+                return match checked {
+                    Some((answered, Checked::Right(asserted))) => {
+                        Ok(Some((answered, asserted.user_verified)))
+                    }
+                    _ => failed().await.map(|()| None),
+                };
+            }
+
+            // Inside the limits, as the PHP package validates in the pipeline: an
+            // answer that doesn't validate is counted, but not as a failure in a
+            // row.
+            let proof = validated(factor, input)?;
+
+            let Some(authenticator) = authenticator else {
+                return failed().await.map(|()| None);
+            };
+
+            let right = match &authenticator.factor {
+                Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
+                Factor::Recovery => {
+                    let used = recovery::verify(authenticator, proof, encrypter).await?;
+
+                    if let Some(remaining) = used {
+                        events::dispatch(events::RecoveryCodeUsed {
+                            user: user.clone(),
+                            authenticator: events::Authenticator::from(authenticator),
+                            remaining,
+                        })
+                        .await?;
+                    }
+
+                    used.is_some()
+                }
+                Factor::Password => match user.auth_password() {
+                    Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
+                    None => false,
+                },
+                // Checked above, or never offered: see `answers_challenges()`.
+                Factor::Passkey | Factor::Other(_) => false,
+            };
+
+            if !right {
+                failed().await?;
+            }
+
+            Ok(right.then_some((authenticator, false)))
+        },
+        // A factor that can start a sign in is refused for the account until
+        // its limits are cleared, and the user is told, as after a password.
+        async || {
+            if !factor.starts_sign_in() {
+                return Ok(());
+            }
+
+            events::dispatch(events::AccountLocked {
+                user: user.clone(),
+                factor: factor.key().to_owned(),
+            })
+            .await
+        },
+    )
     .await?;
 
     let (authenticator, user_verified) = match outcome {
@@ -167,10 +243,19 @@ where
     } else {
         Proof::by(authenticator.factor.clone(), authenticator.id.clone())
     };
-    attempt.record(Proof {
+    let proof = Proof {
         user_verified,
         ..proof
-    });
+    };
+    attempt.record(proof.clone());
+
+    events::dispatch(events::FactorVerified {
+        user: user.clone(),
+        attempt: events::Attempt::of(purpose, &attempt.verifications),
+        authenticator: events::Authenticator::from(authenticator),
+        verification: events::Verification::from(attempt.verifications.last().unwrap_or(&proof)),
+    })
+    .await?;
 
     Ok(if attempt.complete() {
         Answered::Complete
@@ -186,15 +271,14 @@ where
 /// Options from a sign in with a passkey alone never count here.
 ///
 /// The browser may answer with any of the user's passkeys, not just the one
-/// the page showed. Returns the one that answered, and whether it verified
-/// the user.
+/// the page showed. Returns the one that answered, and how checking it went.
 async fn passkey<'a>(
     attempt: &mut Attempt,
     shown: Option<&'a Authenticator>,
     authenticators: &'a [Authenticator],
     input: &Map<String, Value>,
     config: &KeyringConfig,
-) -> laravel::Result<Option<(&'a Authenticator, bool)>> {
+) -> laravel::Result<Option<(&'a Authenticator, Checked)>> {
     let answer = passkeys::Answer::parse(credential(input)?);
 
     let Some(shown) = shown else {
@@ -226,9 +310,10 @@ async fn passkey<'a>(
         return Ok(None);
     };
 
-    Ok(passkeys::verify(config, answered, &answer, &options)
-        .await?
-        .map(|asserted| (answered, asserted.user_verified)))
+    Ok(Some((
+        answered,
+        passkeys::verify(config, answered, &answer, &options).await?,
+    )))
 }
 
 /// A passkey's answer, as its rule takes it: required, as the JSON a

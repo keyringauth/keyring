@@ -178,7 +178,7 @@ pub(crate) async fn sign_in(
     config: &KeyringConfig,
     account: &Account,
     proved_second_factor: bool,
-) -> laravel::Result<String> {
+) -> laravel::Result<SignedIn> {
     let presented = token(request, config);
     let found = find(presented.as_deref(), account).await?;
     let now = laravel::now();
@@ -252,7 +252,33 @@ pub(crate) async fn sign_in(
         forget_oldest(config, account, &id).await?;
     }
 
-    Ok(id)
+    // When the account first used the browser, which the "was this you?"
+    // alerts go by.
+    let created_at = if new {
+        Some(now.timestamp())
+    } else {
+        db::query!("SELECT created_at FROM keyring_devices WHERE id = {id}")
+            .scalar::<laravel::time::Timestamp>()
+            .await?
+    };
+
+    Ok(SignedIn {
+        id,
+        new,
+        name,
+        created_at,
+    })
+}
+
+/// The device a sign in was recorded on.
+#[derive(Debug, Clone)]
+pub(crate) struct SignedIn {
+    pub id: String,
+    /// Whether the account hadn't used the browser before.
+    pub new: bool,
+    /// A readable name for its browser.
+    pub name: Option<String>,
+    pub created_at: Option<laravel::time::Timestamp>,
 }
 
 /// 40 random letters and digits, as the PHP package's `Str::random(40)`.

@@ -8,8 +8,17 @@ use laravel::hash::PasswordHash;
 #[derive(Clone, db::FromRow)]
 pub struct User {
     pub id: i64,
+    pub email: String,
     pub password: Option<PasswordHash>,
     pub remember_token: Option<String>,
+}
+
+// Keyring's security emails go to the user's address. Nothing leaves the
+// app: its mailer only writes them to the log.
+impl laravel::notification::ReceivesMail for User {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.email))
+    }
 }
 
 impl Authenticatable for User {
@@ -34,14 +43,14 @@ impl UserProvider for Users {
     type User = User;
 
     async fn find(&self, id: &i64) -> laravel::Result<Option<User>> {
-        db::query!("SELECT id, password, remember_token FROM users WHERE id = {id}")
+        db::query!("SELECT id, email, password, remember_token FROM users WHERE id = {id}")
             .select_one_as()
             .await
     }
 
     // Addresses are stored lowercased, and Keyring lowercases what's typed.
     async fn find_for_login(&self, email: &str) -> laravel::Result<Option<User>> {
-        db::query!("SELECT id, password, remember_token FROM users WHERE email = {email}")
+        db::query!("SELECT id, email, password, remember_token FROM users WHERE email = {email}")
             .select_one_as()
             .await
     }

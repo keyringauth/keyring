@@ -1,0 +1,670 @@
+//! Keyring's events, as the PHP package's `Keyring\Events` has them: one for
+//! each thing that happens to an account, dispatched through laravel-rust's
+//! event system, so an application listens for them as for any event:
+//!
+//! ```no_run
+//! # #[derive(Clone)] struct User;
+//! # impl laravel::auth::Authenticatable for User {
+//! #     type Id = i64;
+//! #     fn auth_id(&self) -> i64 { 1 }
+//! #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+//! #     fn remember_token(&self) -> Option<&str> { None }
+//! # }
+//! use laravel::event::Event;
+//! use laravel_keyring::events::Authenticated;
+//!
+//! async fn note_sign_in(event: Event<Authenticated<User>>) {
+//!     // event.user, event.attempt, event.device
+//! }
+//!
+//! laravel::Application::configure().with_events(|events, _| {
+//!     events.listen(note_sign_in);
+//! });
+//! ```
+//!
+//! Events about a user are generic over the application's user type, the
+//! `User` of the provider [`KeyringServiceProvider`](crate::KeyringServiceProvider)
+//! was given, so a listener names it: `Event<Authenticated<User>>`.
+//!
+//! Keyring's own listeners, which write the [security log](crate::security_log)
+//! and send the [security emails](crate::notifications), are registered by
+//! the provider, ahead of the application's. Keyring dispatches every event
+//! whether or not anything listens. A listener of the application's that
+//! fails fails the request with its error, as in the PHP package, once the
+//! change behind the event is done.
+//!
+//! None carries a password, code, token or session ID. Where the PHP
+//! package's event carries the request, the event here carries what was
+//! read from it instead: the factor, and for [`FactorFailed`] the username
+//! that was typed.
+//!
+//! Every event the PHP package dispatches has a type here except those of
+//! features that aren't ported and whose payload is a model of their own:
+//! `EmailChangeRequested`, `EmailChanged`, `EmailChangeReverted` (a pending
+//! change), `RiskAssessed` (a risk assessment), `ProviderIdentityAccepted`
+//! (an identity provider's identity) and `VerificationRefused` (the steps of
+//! a pipeline). Types for features that aren't ported yet are defined for
+//! the slices that port them, and nothing dispatches them so far: the crate
+//! README says which.
+
+use serde::Serialize;
+
+use crate::login::{Category, Factor, Proof};
+
+/// What an attempt is for, as the PHP package's `Purpose`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// Signing in.
+    Login,
+    /// A signed-in user proving who they are again (step-up).
+    Confirm,
+}
+
+impl Purpose {
+    /// Its name, as the PHP package's `Purpose` values are named.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Confirm => "confirm",
+        }
+    }
+}
+
+impl From<crate::login::Purpose> for Purpose {
+    fn from(purpose: crate::login::Purpose) -> Self {
+        match purpose {
+            crate::login::Purpose::Login => Self::Login,
+            crate::login::Purpose::Confirm => Self::Confirm,
+        }
+    }
+}
+
+/// One factor an attempt proved, as the PHP package's `Verification`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Verification {
+    /// The factor's key, such as `password` or `totp`.
+    pub factor: String,
+    /// The authenticator that proved it, by its row's ID, or `None` for a
+    /// factor with no row of its own, like the password.
+    pub authenticator: Option<String>,
+    /// Whether a passkey verified the user itself, with a PIN or biometric.
+    pub user_verified: bool,
+    /// When Keyring checked it, in seconds since the epoch.
+    pub at: i64,
+    /// What kinds of factor it proved: `knowledge`, `possession`,
+    /// `inherence`.
+    pub categories: Vec<&'static str>,
+}
+
+impl From<&Proof> for Verification {
+    fn from(proof: &Proof) -> Self {
+        Self {
+            factor: proof.factor.key().to_owned(),
+            authenticator: proof.authenticator.clone(),
+            user_verified: proof.user_verified,
+            at: proof.at,
+            categories: proof
+                .categories()
+                .iter()
+                .map(|category| category.key())
+                .collect(),
+        }
+    }
+}
+
+/// A sign in or step-up in progress or done, as the PHP package's `Attempt`
+/// is seen by its events: what it's for and what it has proved so far.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attempt {
+    pub purpose: Purpose,
+    /// What it has proved, in order: the password first, for a sign in that
+    /// started with one.
+    pub verifications: Vec<Verification>,
+}
+
+impl Attempt {
+    pub(crate) fn of(purpose: impl Into<Purpose>, proved: &[Proof]) -> Self {
+        Self {
+            purpose: purpose.into(),
+            verifications: proved.iter().map(Verification::from).collect(),
+        }
+    }
+
+    /// The factor keys it proved, in order, as the security log keeps them.
+    pub fn factors(&self) -> Vec<&str> {
+        self.verifications
+            .iter()
+            .map(|verification| verification.factor.as_str())
+            .collect()
+    }
+}
+
+/// An authenticator, as an event names it. Never its secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Authenticator {
+    /// The row's ID in `keyring_authenticators`, or `None` for a factor
+    /// with no row of its own, like the password.
+    pub id: Option<String>,
+    /// The factor's key, such as `totp`.
+    pub factor: String,
+    /// What the user calls it, such as "Authenticator app".
+    pub name: String,
+}
+
+impl From<&crate::login::authenticators::Authenticator> for Authenticator {
+    fn from(authenticator: &crate::login::authenticators::Authenticator) -> Self {
+        Self {
+            id: (!authenticator.is_virtual()).then(|| authenticator.id.clone()),
+            factor: authenticator.factor.key().to_owned(),
+            name: authenticator.name.clone(),
+        }
+    }
+}
+
+/// A device in `keyring_devices`, as an event names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Device {
+    /// Its ULID.
+    pub id: String,
+    /// A readable name for its browser, such as "Firefox on Windows", or
+    /// `None` when the user agent names neither a browser nor a platform
+    /// Keyring knows.
+    pub name: Option<String>,
+}
+
+impl Device {
+    /// How the security log and the emails describe it, as the PHP
+    /// package's `Device::description()`: its name, or "Unknown device".
+    /// Locations aren't ported, so it's never "near" anywhere.
+    pub fn description(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| "Unknown device".to_owned())
+    }
+}
+
+/// A factor is about to be checked.
+#[derive(Debug, Clone)]
+pub struct Attempting {
+    /// The factor's key.
+    pub factor: String,
+    pub purpose: Purpose,
+}
+
+/// The challenge page showed an authenticator.
+#[derive(Clone)]
+pub struct FactorChallenged<U> {
+    pub user: U,
+    pub attempt: Attempt,
+    pub authenticator: Authenticator,
+}
+
+/// A factor's proof was right, at sign in or step-up. When the policy asks
+/// for more than one, each fires this: [`Authenticated`] or [`Confirmed`]
+/// says the whole attempt is done.
+#[derive(Clone)]
+pub struct FactorVerified<U> {
+    pub user: U,
+    /// The attempt, with this verification recorded.
+    pub attempt: Attempt,
+    pub authenticator: Authenticator,
+    pub verification: Verification,
+}
+
+/// A factor's proof was wrong, or nobody has the account it named.
+#[derive(Clone)]
+pub struct FactorFailed<U> {
+    /// The attempt it failed in, or `None` when the user wasn't identified:
+    /// a name nobody has, or a passkey nobody added.
+    pub attempt: Option<Attempt>,
+    /// Who it was for, when they were identified.
+    pub user: Option<U>,
+    /// The authenticator the answer was checked against, when there was one.
+    pub authenticator: Option<Authenticator>,
+    /// The factor's key.
+    pub factor: String,
+    /// The username that was typed, for a factor that asks for one, as the
+    /// PHP package puts it on Laravel's `Failed` event. Never the password
+    /// or code.
+    pub username: Option<String>,
+}
+
+impl<U> FactorFailed<U> {
+    /// The first step of the sign in this failed in, when it had already
+    /// passed: the password, or another proof of the same kind. `None` for
+    /// a first step that failed, and outside a sign in.
+    pub fn first_factor(&self) -> Option<&Verification> {
+        let attempt = self.attempt.as_ref()?;
+
+        if attempt.purpose != Purpose::Login {
+            return None;
+        }
+
+        attempt
+            .verifications
+            .iter()
+            .find(|verification| verification.categories.contains(&Category::Knowledge.key()))
+    }
+
+    /// Whether this was a later step of a sign in whose first step passed,
+    /// which suggests someone else can get that far.
+    pub fn after_first_factor(&self) -> bool {
+        self.first_factor().is_some()
+    }
+
+    /// Whether that first step was the password, which suggests the
+    /// password is known to someone.
+    pub fn after_password(&self) -> bool {
+        self.first_factor()
+            .is_some_and(|verification| verification.factor == Factor::Password.key())
+    }
+}
+
+/// Too many attempts were made for a factor, and a limit refused one. It
+/// fires for every refused request.
+#[derive(Debug, Clone)]
+pub struct Lockout {
+    /// The factor's key.
+    pub factor: String,
+    /// Seconds until one would be let through, or `None` when waiting won't
+    /// do it: the factor is refused for the account until its failures in
+    /// a row are cleared.
+    pub retry_after: Option<u64>,
+}
+
+/// Failed attempts got a factor that can start a sign in refused for the
+/// account, until [`clear_account`](crate::clear_account) clears it: it used
+/// up its failures in a row, or `limits.lock_after` held it.
+#[derive(Clone)]
+pub struct AccountLocked<U> {
+    pub user: U,
+    /// The factor's key.
+    pub factor: String,
+}
+
+/// A sign in completed and the user was signed in.
+#[derive(Clone)]
+pub struct Authenticated<U> {
+    pub user: U,
+    pub attempt: Attempt,
+    /// The device the browser signed in on.
+    pub device: Option<Device>,
+}
+
+/// A step-up confirmation completed.
+#[derive(Clone)]
+pub struct Confirmed<U> {
+    pub user: U,
+    pub attempt: Attempt,
+}
+
+/// The user signed out on purpose. A session Keyring ends on its own is
+/// [`SessionEnded`].
+#[derive(Clone)]
+pub struct LoggedOut<U> {
+    pub user: U,
+}
+
+/// Someone signed in from a device the account hasn't used before.
+///
+/// The PHP package's `revokeUrl()`, the "this wasn't me" link, isn't here:
+/// the devices pages aren't ported.
+#[derive(Clone)]
+pub struct NewDeviceSignedIn<U> {
+    pub user: U,
+    pub device: Device,
+}
+
+/// "Remember me" signed in a browser the account hasn't used while it was at
+/// `devices.limit`, so no device was recorded. Keyring's remember me isn't
+/// ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct UnrecordedDeviceSignedIn<U> {
+    pub user: U,
+    /// The session's handle, as the sessions list shows it.
+    pub handle: String,
+    /// A readable name for the browser.
+    pub device: Option<String>,
+}
+
+/// A device was signed out. `reported` when the user said it wasn't them.
+/// The devices pages aren't ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct DeviceRevoked<U> {
+    pub user: U,
+    pub device: Device,
+    pub reported: bool,
+}
+
+/// Sessions were signed out: "sign out everywhere else", or one ended from
+/// the sessions list.
+#[derive(Clone)]
+pub struct SessionsRevoked<U> {
+    pub user: U,
+    pub count: u64,
+}
+
+/// Keyring signed a session out on its own. Signing out on purpose is
+/// [`LoggedOut`].
+#[derive(Clone)]
+pub struct SessionEnded<U> {
+    pub user: U,
+    /// `revoked`, `expired`, `idle` or `other_user` so far. The PHP
+    /// package's `reused`, `risk` and `not_allowed` come with features that
+    /// aren't ported.
+    pub reason: String,
+}
+
+/// A registered session, as [`RememberMeReused`], [`SessionContested`] and
+/// [`SessionResumed`] carry it: the record without its registry IDs, which
+/// stay on the server, and the handle the sessions list shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredSession {
+    /// The handle, as `GET /user/sessions` names the session.
+    pub handle: String,
+    pub device_id: Option<String>,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    /// When it signed in, in seconds since the epoch.
+    pub authenticated_at: i64,
+    pub last_activity_at: i64,
+    pub expires_at: i64,
+}
+
+/// Two requests holding one session both moved its record, so the session
+/// ended for both. `session` is where it had got to by then.
+#[derive(Clone)]
+pub struct SessionContested<U> {
+    pub user: U,
+    pub session: RegisteredSession,
+    pub handle: String,
+}
+
+/// A "remember me" cookie was used twice. Keyring's remember me isn't
+/// ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct RememberMeReused<U> {
+    pub user: U,
+    pub session: RegisteredSession,
+    pub handle: String,
+}
+
+/// "Remember me" signed a browser back in after its session went unused.
+/// Keyring's remember me isn't ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct SessionResumed<U> {
+    pub user: U,
+    pub session: RegisteredSession,
+    pub handle: String,
+}
+
+/// A registered session ended, in any request: the PHP package's
+/// announcement of each record its registry revoked, which a single
+/// sign-on provider uses to sign the user out elsewhere. The registry's
+/// announcements (and the sweep that sends one again when it was lost)
+/// aren't ported, so nothing dispatches it yet.
+#[derive(Debug, Clone)]
+pub struct RegisteredSessionEnded {
+    pub handle: String,
+    /// The handle under the current key and each previous one.
+    pub handles: Vec<String>,
+    pub user_id: String,
+    /// The connection and table the ID is unique in, such as `pgsql:users`.
+    pub user_type: String,
+    pub guard: String,
+    pub device_id: Option<String>,
+    pub ended_at: i64,
+    /// The PHP package's `SessionEndReason` value, such as `logged_out`.
+    pub reason: String,
+}
+
+/// Every user's sessions ended at once (`keyring:sign-out --all`). The
+/// console commands aren't ported, so nothing dispatches it yet.
+#[derive(Debug, Clone)]
+pub struct EveryoneSignedOut {
+    /// A Unix timestamp: every session that signed in up to it ended.
+    pub at: i64,
+}
+
+/// The user added a sign-in method. Authenticator management isn't ported,
+/// so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct AuthenticatorAdded<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+}
+
+/// The user removed a sign-in method. Authenticator management isn't
+/// ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct AuthenticatorRemoved<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+}
+
+/// A sign-in method was kept: removing it would have broken the user's
+/// sign-in policy (`last_factor`), or the methods are frozen (`frozen`).
+/// Authenticator management isn't ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct AuthenticatorRemovalRefused<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+    pub reason: String,
+}
+
+/// New recovery codes were made, and the old ones stopped working.
+/// Authenticator management isn't ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct RecoveryCodesGenerated<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+}
+
+/// A recovery code was used.
+#[derive(Clone)]
+pub struct RecoveryCodeUsed<U> {
+    /// Whose codes they are: the PHP package's `authenticator->user()`.
+    pub user: U,
+    pub authenticator: Authenticator,
+    /// How many codes are left.
+    pub remaining: usize,
+}
+
+/// A passkey's counter didn't go up, which happens when a key has been
+/// copied. The answer was refused.
+#[derive(Clone)]
+pub struct CloneSuspected<U> {
+    /// Whose passkey it is: the PHP package's `authenticator->user()`.
+    pub user: U,
+    pub authenticator: Authenticator,
+}
+
+/// A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or
+/// `password`. Authenticator management isn't ported, so nothing dispatches
+/// it yet.
+#[derive(Clone)]
+pub struct EnrollmentRefused<U> {
+    pub user: U,
+    /// The factor's key.
+    pub factor: String,
+    pub reason: String,
+}
+
+/// The user changed their password. Password changes aren't ported, so
+/// nothing dispatches it yet.
+#[derive(Clone)]
+pub struct PasswordChanged<U> {
+    pub user: U,
+}
+
+/// The password was reset from a reset link. Password resets aren't ported,
+/// so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct PasswordReset<U> {
+    pub user: U,
+}
+
+/// A user was held until they choose a new password. Password holds aren't
+/// ported, so nothing dispatches it yet.
+#[derive(Clone)]
+pub struct PasswordChangeRequired<U> {
+    pub user: U,
+    pub reason: Option<String>,
+}
+
+/// Protected attributes were changed without their flows. Protected changes
+/// aren't ported, so nothing dispatches it yet.
+#[derive(Debug, Clone)]
+pub struct ProtectionBypassed {
+    pub reason: Option<String>,
+}
+
+/// A signed-in user asked for something that isn't theirs, or that doesn't
+/// exist: both get the same `404`.
+#[derive(Clone)]
+pub struct AccessRefused<U> {
+    pub user: U,
+    /// What was asked for: `session` so far. The PHP package's
+    /// `authenticator`, `device` and `email_verification` come with
+    /// features that aren't ported.
+    pub resource: String,
+    /// The ID the request sent, whatever it was: for a session, its handle.
+    pub id: String,
+}
+
+/// A rate limiter on one of Keyring's routes refused a request, outside
+/// the sign-in limits (which have [`Lockout`]): `keyring-login-options` on
+/// passkey options, and `keyring-session-changes` on signing out everywhere
+/// else, so far.
+#[derive(Clone)]
+pub struct RateLimited<U> {
+    /// Whoever is signed in, if anyone is.
+    pub user: Option<U>,
+    pub limiter: String,
+    /// The PHP package's name for the route that was asked for.
+    pub route: Option<String>,
+    /// Seconds until a request would be let through.
+    pub retry_after: u64,
+}
+
+/// An emailed link was refused. Emailed links aren't ported, so nothing
+/// dispatches it yet.
+#[derive(Clone)]
+pub struct LinkRefused<U> {
+    pub link: String,
+    pub reason: String,
+    pub user: Option<U>,
+}
+
+/// Why an impersonation ended, as the PHP package's
+/// `ImpersonationEndReason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpersonationEndReason {
+    Stopped,
+    Expired,
+    Revoked,
+    ImpersonatorSessionEnded,
+    Lost,
+    SignedOut,
+    Failed,
+}
+
+impl ImpersonationEndReason {
+    /// Its value, as the PHP package stores it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stopped => "stopped",
+            Self::Expired => "expired",
+            Self::Revoked => "revoked",
+            Self::ImpersonatorSessionEnded => "impersonator_session_ended",
+            Self::Lost => "lost",
+            Self::SignedOut => "signed_out",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Someone signed in as another user. Impersonation isn't ported, so
+/// nothing dispatches it yet.
+#[derive(Clone)]
+pub struct ImpersonationStarted<U> {
+    pub impersonator: U,
+    pub user: U,
+    /// The impersonated session's handle.
+    pub handle: String,
+}
+
+/// An impersonation ended. Impersonation isn't ported, so nothing
+/// dispatches it yet.
+#[derive(Clone)]
+pub struct ImpersonationEnded<U> {
+    pub impersonator: Option<U>,
+    pub user: Option<U>,
+    pub reason: ImpersonationEndReason,
+    /// Whether the browser went back to the impersonator's own session.
+    pub returned: bool,
+    pub handle: Option<String>,
+}
+
+/// Dispatch an event, waiting for its listeners, as the PHP package's
+/// `Event::dispatch()` does: a listener's error is returned.
+pub(crate) async fn dispatch<E: Send + Sync + 'static>(event: E) -> laravel::Result<()> {
+    laravel::event::dispatch(event).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed(purpose: Purpose, factors: &[Proof]) -> FactorFailed<()> {
+        FactorFailed {
+            attempt: Some(Attempt::of(purpose, factors)),
+            user: Some(()),
+            authenticator: None,
+            factor: "totp".into(),
+            username: None,
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_password_says_so() {
+        let event = failed(Purpose::Login, &[Proof::new(Factor::Password)]);
+
+        assert!(event.after_first_factor());
+        assert!(event.after_password());
+        assert_eq!(event.first_factor().unwrap().factor, "password");
+    }
+
+    #[test]
+    fn a_failure_after_a_passkey_or_in_a_confirm_has_no_first_factor() {
+        let passkey = Proof {
+            user_verified: true,
+            ..Proof::new(Factor::Passkey)
+        };
+
+        assert!(!failed(Purpose::Login, &[passkey]).after_first_factor());
+        assert!(!failed(Purpose::Confirm, &[Proof::new(Factor::Password)]).after_first_factor());
+        assert!(
+            FactorFailed::<()> {
+                attempt: None,
+                user: None,
+                authenticator: None,
+                factor: "password".into(),
+                username: Some("a@b.test".into()),
+            }
+            .first_factor()
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn devices_without_a_name_are_unknown() {
+        let device = Device {
+            id: "01".into(),
+            name: None,
+        };
+
+        assert_eq!(device.description(), "Unknown device");
+    }
+}

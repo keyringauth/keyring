@@ -21,6 +21,7 @@ pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
+pub(crate) use self::sessions::contested;
 use crate::config::KeyringConfig;
 use crate::login::{self, Credentials, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
@@ -163,12 +164,13 @@ where
         Outcome::Authenticated { user, proved } => {
             // A sign in that was half done in this browser is over.
             attempts::forget(&session);
-            login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+            let alerts =
+                login::complete(&auth, &session, &request, &config, &user, &proved).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",
                 "redirect": laravel::url::to(&config.home),
-                "alerts": [],
+                "alerts": alerts,
             }))
             .into_response())
         }
@@ -237,11 +239,13 @@ fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
 /// `POST /logout`: end the session's record and sign the browser out, which
 /// moves it to a new session for the guest that's left.
 async fn destroy<U: Authenticatable>(
-    _user: Authenticated<U>,
+    user: Authenticated<U>,
     auth: Auth<U>,
     session: Session,
 ) -> laravel::Result<Response> {
     login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
+
+    crate::events::dispatch(crate::events::LoggedOut { user: user.0 }).await?;
 
     Ok(signed_out_of_this_browser())
 }
@@ -251,6 +255,16 @@ async fn destroy<U: Authenticatable>(
 /// nothing the session cached stays in the browser.
 fn signed_out_of_this_browser() -> Response {
     Response::new(StatusCode::NO_CONTENT).with_header("clear-site-data", "\"cache\", \"storage\"")
+}
+
+/// The seconds a refused request is told to wait, as its `Retry-After`
+/// header says: whole seconds, rounded up, at least one.
+fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
+    let wait: std::time::Duration = *refused.retry_after();
+
+    u64::try_from(wait.as_millis().div_ceil(1_000))
+        .unwrap_or(u64::MAX)
+        .max(1)
 }
 
 /// A time from the table as ISO 8601, as the PHP package answers them.

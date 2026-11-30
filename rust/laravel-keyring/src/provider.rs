@@ -4,6 +4,7 @@ use laravel::auth::{Authenticatable, UserProvider};
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
+use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::config::KeyringConfig;
@@ -18,7 +19,9 @@ use crate::user::IntegerId;
 /// can't add a guard from a provider, since the `Registrar` has no handle on
 /// the auth config. Keyring resolves `P` to find the user a typed username
 /// names before checking the password, so the account's rate limits are its
-/// user's.
+/// user's. Its user implements laravel-rust's `ReceivesMail`, the address
+/// Keyring's [security emails](crate::notifications) go to: `None` for a
+/// user who gets none.
 ///
 /// ```no_run
 /// # #[derive(Clone)] struct User;
@@ -27,6 +30,9 @@ use crate::user::IntegerId;
 /// #     fn auth_id(&self) -> i64 { 1 }
 /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
 /// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
 /// # }
 /// # struct Users;
 /// # impl laravel::auth::UserProvider for Users {
@@ -54,6 +60,10 @@ use crate::user::IntegerId;
 /// just ahead of `StartSession`, and [`AuthenticateSession`] at the end. An
 /// application that replaces `StartSession` with middleware of its own type
 /// gets neither of the first two.
+///
+/// It registers Keyring's own listeners for its [events](crate::events):
+/// the [security log](crate::security_log)'s and the
+/// [security emails](crate::notifications)'.
 pub struct KeyringServiceProvider<P>(PhantomData<fn() -> P>);
 
 impl<P> KeyringServiceProvider<P> {
@@ -71,6 +81,7 @@ impl<P> Default for KeyringServiceProvider<P> {
 impl<P> ServiceProvider for KeyringServiceProvider<P>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     fn config(&self, config: &mut Config, env: &Env) {
@@ -97,5 +108,9 @@ where
             web.replace((BlockSession, EndUnsavedSignIns, StartSession));
             web.append(AuthenticateSession::<P>::new());
         });
+        // Ahead of the application's own, as the PHP package subscribes
+        // its listeners when it boots.
+        crate::security_log::listen::<P::User>(app.events());
+        crate::notifications::listen::<P::User>(app.events());
     }
 }

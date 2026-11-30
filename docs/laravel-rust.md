@@ -8,6 +8,7 @@
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
+    - [Events](#events)
 - [Settings](#settings)
 - [Routes and JSON](#routes-and-json)
 - [Running on More Than One Server](#running-on-more-than-one-server)
@@ -38,6 +39,9 @@ Compared with the PHP package:
 | Passkeys | Yes, ES256 keys only | Signing in alone, or as a second factor. Adding or removing one isn't ported. |
 | Sessions and devices | Yes | Listing sessions, ending one or every other one, and the `known_device` cookie. The devices pages and trusted devices aren't ported. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. |
+| Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
+| Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
+| Security emails | Yes, for what's ported | `new_device`, `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`, queued through laravel-rust's notifications. |
 
 Not yet:
 
@@ -46,9 +50,10 @@ Not yet:
 - Changing the password or the email address.
 - Single sign-on.
 - Impersonation.
-- Risk signals, the activity log, and security emails. The crate dispatches no events and sends no notifications.
+- Risk signals.
+- The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout` and `PasswordReset` events, which laravel-rust doesn't have.
 - Remember me and trusted devices.
-- Console commands. The provider adds migrations, routes and middleware, and nothing else.
+- Console commands, `keyring:prune` among them. The provider adds migrations, routes, middleware and its own event listeners, and nothing else.
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
@@ -68,7 +73,7 @@ The crate needs laravel-rust's `database` feature, and laravel-rust refuses that
 
 ## Registering It
 
-Your application needs a user provider for its session guard. It finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names. Register the provider as a service, register the session guard for it, and add `KeyringServiceProvider` for the same provider:
+Your application needs a user provider for its session guard. It finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names. Its user implements laravel-rust's `ReceivesMail`, the address Keyring's security emails go to, or `None` for a user who gets none. Register the provider as a service, register the session guard for it, and add `KeyringServiceProvider` for the same provider:
 
 ```rust
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
@@ -92,7 +97,7 @@ laravel::Application::configure()
 
 `Users` is your own provider. The `with_config` lines only need changing when the defaults don't match what the PHP side writes. A user's ID must be an integer, as the [caveats](#caveats) say.
 
-The provider adds Keyring's migrations, routes and middleware. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`.
+The provider adds Keyring's migrations, routes and middleware, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection.
 
 ### The Two User Types
 
@@ -137,6 +142,26 @@ laravel::Application::configure()
 
 `delete_account` is your handler. `RequireFreshVerification::<Users>::within(duration)` gives a route a window of its own. A JSON request that's too old gets a `423` naming the confirm page, and any other request is redirected there. Put these routes in the `web` group, after the session has started. Without a session the middleware is a server error, not a way past it.
 
+### Events
+
+Keyring's events are in `laravel_keyring::events`. Those about a user are generic over your user type, so a listener names it:
+
+```rust
+use laravel::event::Event;
+use laravel_keyring::events::Authenticated;
+
+async fn note_sign_in(event: Event<Authenticated<User>>) {
+    // event.user, event.attempt.factors(), event.device
+}
+
+laravel::Application::configure()
+    .with_events(|events, _| {
+        events.listen(note_sign_in);
+    });
+```
+
+They carry plain values where the PHP package's carry models, and never the request: `FactorFailed` has the `username` that was typed instead. The [crate's README](../rust/laravel-keyring/README.md#whats-ported) lists which are dispatched so far.
+
 ## Settings
 
 Keyring's settings are a `KeyringConfig` section, set in `with_config` as above. There's no `config/keyring.php` here, and no settings for factor lists, policies, page names or route prefixes. The crate reads three environment variables of its own: `KEYRING_HOME`, `KEYRING_SESSION_USER_TYPE` and `KEYRING_WEBAUTHN_RP_ID`. It also reads `APP_URL` and `DB_CONNECTION`.
@@ -162,6 +187,15 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `webauthn.timeout` | 60 seconds | |
 | `webauthn.login_options_for` | 5 minutes | How long the options for a passkey sign in are kept for the answer. |
 | `webauthn.require_user_verification` | `true` | Whether a passkey on the challenge page has to verify the user. Signing in with a passkey alone always asks for it. |
+| `security_log.enabled` | `true` | Whether entries go to `keyring_events`, as `Features::securityLog()`. Off, each is a `tracing` event under `keyring::security_log`. |
+| `security_log.context_key` | `trace_id` | Where your application keeps a request's ID in laravel-rust's context. Without one, Keyring makes a UUID per request. |
+| `security_log.refusals`, `refusals_per` | 20, one hour | How many entries of one refused kind are written per account or address. |
+| `security_log.alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
+| `security_log.unlisted` | Empty | Your own types that `security_log::activity()` leaves out. |
+| `notifications` | All on but `clone_suspected` | A switch for each security email, and `mail_using` to write every notice's email yourself. |
+| `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
+| `support_contact` | `None` | Where to get help, which every security email ends with. |
+| `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
 
 ## Routes and JSON
 
@@ -184,13 +218,13 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `DELETE` | `/user/sessions` |
 | `DELETE` | `/user/sessions/{session}` |
 
-Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts": [] }`. The contract suite checks these bodies, status codes and cookies against both implementations.
+Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
 
 The `@keyringjs/keyring` package should work with the crate unchanged, since it sends the same requests the suite does (see [`contract/src/browser.ts`](../contract/src/browser.ts)). The suite simulates those requests rather than running the package, so check the package against your application as well.
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the lock on each user's sessions, the sign-in rate limits, the passkey challenges already answered, and the session changes limiter. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the lock on each user's sessions, the sign-in rate limits, the passkey challenges already answered, the session changes limiter, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
@@ -221,6 +255,7 @@ laravel::Application::configure()
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
 - **Device cookies.** A device cookie from before the application was served over HTTPS isn't moved to the new name.
 - **User IDs.** They're integers. Each application has one user type.
-- **Events.** None are dispatched, so there are no clone warnings and no security log entries from the crate.
+- **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. The new-device email has no "this wasn't me" button, as the devices pages aren't ported. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
+- **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
 
 For what laravel-rust would need to match the PHP package exactly, see [What laravel-rust Would Need](../rust/laravel-keyring/README.md#what-laravel-rust-would-need).

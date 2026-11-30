@@ -16,6 +16,9 @@
 //! #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
 //! #     fn remember_token(&self) -> Option<&str> { None }
 //! # }
+//! # impl laravel::notification::ReceivesMail for User {
+//! #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+//! # }
 //! # struct Users;
 //! # impl laravel::auth::UserProvider for Users {
 //! #     type User = User;
@@ -44,9 +47,12 @@ mod account;
 mod assurance;
 pub mod config;
 mod devices;
+pub mod events;
 pub mod http;
 mod login;
+pub mod notifications;
 mod provider;
+pub mod security_log;
 mod sessions;
 mod step_up;
 #[cfg(test)]

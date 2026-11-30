@@ -32,6 +32,7 @@ use sha1::{Digest, Sha1};
 use subtle::ConstantTimeEq;
 use url::Url;
 use webauthn_rs_core::WebauthnCore;
+use webauthn_rs_core::error::WebauthnError;
 use webauthn_rs_core::proto::{
     AttestationFormat, AttestationMetadata, AuthenticationState, COSEAlgorithm, COSEKey,
     Credential, ParsedAttestation, ParsedAttestationData, PublicKeyCredential,
@@ -284,26 +285,46 @@ pub(crate) struct Asserted {
     pub user_verified: bool,
 }
 
+/// How checking a passkey's answer went.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Checked {
+    Right(Asserted),
+    /// Wrong, or the stored record can't be read.
+    Wrong,
+    /// Signed by the key, with a count that didn't go up, which can mean
+    /// it was copied: refused, as the PHP package refuses it, and worth
+    /// saying so (`CloneSuspected`).
+    Cloned,
+}
+
+impl Checked {
+    pub fn asserted(self) -> Option<Asserted> {
+        match self {
+            Self::Right(asserted) => Some(asserted),
+            Self::Wrong | Self::Cloned => None,
+        }
+    }
+}
+
 /// Check an answer from `authenticator` against the options it answers,
 /// and store what it changed (the sign count, the backup flags) under the
 /// row's lock, as the PHP package's `verify()` does with `consume()`, so
-/// two answers can't both pass one stored count. `None` when it's wrong, or
-/// the stored record can't be read.
+/// two answers can't both pass one stored count.
 pub(crate) async fn verify(
     config: &KeyringConfig,
     authenticator: &Authenticator,
     answer: &Answer,
     options: &str,
-) -> laravel::Result<Option<Asserted>> {
+) -> laravel::Result<Checked> {
     let response = &answer.credential;
     let Ok(options) = serde_json::from_str::<RequestOptions>(options) else {
-        return Ok(None);
+        return Ok(Checked::Wrong);
     };
 
     // webauthn-lib's `CheckTopOrigin`, with no top origin validator, refuses
     // an answer from inside another page's frame.
     if answer.cross_origin {
-        return Ok(None);
+        return Ok(Checked::Wrong);
     }
 
     let Some(core) = core(config) else {
@@ -314,7 +335,7 @@ pub(crate) async fn verify(
              such as https://example.com, or list full URLs in KeyringConfig::webauthn.origins.",
         ));
 
-        return Ok(None);
+        return Ok(Checked::Wrong);
     };
 
     // Options that name the keys they're for take only those, as
@@ -325,14 +346,14 @@ pub(crate) async fn verify(
             .iter()
             .any(|allowed| decode(&allowed.id).is_some_and(|allowed| allowed == response.raw_id))
     {
-        return Ok(None);
+        return Ok(Checked::Wrong);
     }
 
     let Some(state) = state(&options) else {
-        return Ok(None);
+        return Ok(Checked::Wrong);
     };
 
-    let mut asserted = None;
+    let mut checked = Checked::Wrong;
 
     authenticators::consume(authenticator, |mut stored| {
         let mut record: Map<String, Value> =
@@ -354,11 +375,17 @@ pub(crate) async fn verify(
         }
 
         // Any failure is refused alike. A count that didn't go up
-        // (`CredentialPossibleCompromise`) may be a copy of the key: the PHP
-        // package's `CloneSuspected` event for it isn't ported.
-        let result = core
-            .authenticate_single_credential(response, &state, &credential)
-            .ok()?;
+        // (`CredentialPossibleCompromise`) may be a copy of the key, which
+        // the caller says, as the PHP package's `CounterException` does.
+        let result = match core.authenticate_single_credential(response, &state, &credential) {
+            Ok(result) => result,
+            Err(WebauthnError::CredentialPossibleCompromise) => {
+                checked = Checked::Cloned;
+
+                return None;
+            }
+            Err(_) => return None,
+        };
 
         // As webauthn-lib updates a record after an assertion.
         record.insert("counter".to_owned(), json!(result.counter()));
@@ -379,7 +406,7 @@ pub(crate) async fn verify(
             .meta
             .insert("backed_up".to_owned(), json!(flags.backed_up));
 
-        asserted = Some(Asserted {
+        checked = Checked::Right(Asserted {
             user_verified: result.user_verified(),
         });
 
@@ -387,7 +414,7 @@ pub(crate) async fn verify(
     })
     .await?;
 
-    Ok(asserted)
+    Ok(checked)
 }
 
 /// webauthn-rs's state for checking an answer, made from the options as
@@ -978,6 +1005,7 @@ mod tests {
         let passed = async |authenticator| {
             Ok(verify(&config, authenticator, &answer, &issued.kept)
                 .await?
+                .asserted()
                 .is_some())
         };
         let passed =

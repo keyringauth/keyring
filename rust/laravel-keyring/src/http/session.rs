@@ -84,6 +84,10 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        // Where the security log and emails take the request's address and
+        // browser from, wherever in the request they're written.
+        crate::security_log::note_request(&request).await;
+
         let queued = QueuedCookie::default();
         request.extensions_mut().insert(queued.clone());
 
@@ -134,7 +138,7 @@ where
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
             if recalled {
-                return sign_out(&auth, &session, &request, EndReason::Expired).await;
+                return sign_out(&auth, &session, &request, &user, EndReason::Expired).await;
             }
 
             register(&session, &config, &user, &Visit::of(&request)).await?;
@@ -145,14 +149,14 @@ where
         // The session was recorded, but its record is gone: treated as
         // signed out rather than started over with a new window.
         let Some(record) = sessions::find(&id).await? else {
-            return sign_out(&auth, &session, &request, EndReason::Revoked).await;
+            return sign_out(&auth, &session, &request, &user, EndReason::Revoked).await;
         };
 
         let now = unix_now();
         let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
 
         if let Some(reason) = ended(&record, &account, now, idle) {
-            return sign_out(&auth, &session, &request, reason).await;
+            return sign_out(&auth, &session, &request, &user, reason).await;
         }
 
         if now - record.last_activity_at >= 60 {
@@ -187,14 +191,22 @@ fn ended(record: &Record, account: &Account, now: i64, idle: i64) -> Option<EndR
     }
 }
 
-/// Sign the browser out for `reason`, and answer as a signed-out session.
+/// Sign the browser out for `reason`, say so ([`SessionEnded`](crate::events::SessionEnded)),
+/// and answer as a signed-out session.
 async fn sign_out<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
     request: &Request,
+    user: &U,
     reason: EndReason,
 ) -> laravel::Result<Response> {
     login::sign_out(auth, session, reason).await?;
+
+    crate::events::dispatch(crate::events::SessionEnded {
+        user: user.clone(),
+        reason: reason.as_str().to_owned(),
+    })
+    .await?;
 
     Ok(signed_out(request))
 }

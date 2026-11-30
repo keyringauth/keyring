@@ -41,6 +41,13 @@ pub struct User {
     pub remember_token: Option<String>,
 }
 
+// Security emails go to the user's address.
+impl laravel::notification::ReceivesMail for User {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.email))
+    }
+}
+
 impl Authenticatable for User {
     type Id = i64;
 

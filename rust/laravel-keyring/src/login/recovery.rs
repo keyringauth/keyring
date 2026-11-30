@@ -108,14 +108,15 @@ fn canonical(code: &str) -> Option<String> {
 
 /// Check a code against the set, and spend it if it's there, so it can't
 /// be used again. Its hash is made with every application key, the current
-/// one first, so codes made before the key was rotated still work.
+/// one first, so codes made before the key was rotated still work. Returns
+/// how many codes are left once it's spent, or `None` when it isn't one.
 pub(crate) async fn verify(
     authenticator: &Authenticator,
     code: &str,
     encrypter: &Encrypter,
-) -> laravel::Result<bool> {
+) -> laravel::Result<Option<usize>> {
     let Some(code) = canonical(code) else {
-        return Ok(false);
+        return Ok(None);
     };
     let candidates: Vec<String> = encrypter
         .keys()
@@ -131,13 +132,16 @@ pub(crate) async fn verify(
     // write, then again on the locked row, which another request may have
     // spent it from since.
     if !authenticator.hashes().iter().any(matches) {
-        return Ok(false);
+        return Ok(None);
     }
 
-    authenticators::consume(authenticator, |mut stored| {
+    let mut remaining = 0;
+
+    let used = authenticators::consume(authenticator, |mut stored| {
         let mut hashes: Vec<String> = serde_json::from_str(stored.secret.as_deref()?).ok()?;
         let index = hashes.iter().position(matches)?;
         hashes.remove(index);
+        remaining = hashes.len();
 
         // Kept on the set until a new one takes its place.
         stored
@@ -147,7 +151,9 @@ pub(crate) async fn verify(
 
         Some(stored)
     })
-    .await
+    .await?;
+
+    Ok(used.then_some(remaining))
 }
 
 /// RFC 4648 base32 in lowercase, without padding.
