@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { sessionCookie, signedIn } from '../src/flows'
+import { signedIn, signInWithPassword } from '../src/flows'
 import { createUser } from '../src/hooks'
 
 describe('signing in with a password', () => {
@@ -15,22 +15,19 @@ describe('signing in with a password', () => {
     expect(await signedIn(browser)).toBe(true)
   })
 
-  test('signing in moves the browser to a new session id', async () => {
+  test('signing in moves the browser to a new session, so cookies from before it are no use', async () => {
     const user = await createUser()
     const browser = new Browser()
 
     await browser.get('/login')
-    const before = browser.cookies.get(sessionCookie())!.value
 
-    const answer = await browser.post('/login', { email: user.email, password: user.password })
+    // Someone who kept the cookies from before the sign in, as in a session
+    // fixation attack.
+    const fixed = browser.copy('KeyringContract/1.0 (Copy)')
 
-    expect(answer.set[sessionCookie()]).toBeTruthy()
-    expect(browser.cookies.get(sessionCookie())!.value).not.toBe(before)
+    await signInWithPassword(browser, user)
 
-    // The ID the browser had before is no longer signed in, if anyone kept it.
-    const fixed = new Browser()
-    fixed.cookies.set(sessionCookie(), { name: sessionCookie(), value: before, httpOnly: true, secure: false, sameSite: 'lax' })
-
+    expect(await signedIn(browser)).toBe(true)
     expect(await signedIn(fixed)).toBe(false)
   })
 

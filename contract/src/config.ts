@@ -1,12 +1,12 @@
 /**
  * Where the implementation under test is served, such as
- * "http://127.0.0.1:8765", without a trailing slash.
+ * "http://localhost:8765", without a trailing slash.
  */
 export function baseUrl(): string {
   const url = process.env.KEYRING_CONTRACT_URL
 
   if (!url) {
-    throw new Error('Set KEYRING_CONTRACT_URL to the contract app\'s URL, such as http://127.0.0.1:8765, or run bin/run-php.')
+    throw new Error('Set KEYRING_CONTRACT_URL to the contract app\'s URL, such as http://localhost:8765, or run bin/run-php.')
   }
 
   return url.replace(/\/+$/, '')

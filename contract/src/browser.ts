@@ -39,6 +39,9 @@ export const CLOCK_HEADER = 'X-Keyring-Test-Clock'
  * Redirects aren't followed, so a test sees them.
  */
 export class Browser {
+  /** How many browsers there have been, to give each its own user agent. */
+  static made = 0
+
   readonly cookies = new Map<string, Cookie>()
 
   /** How far this browser's requests run ahead of now, in seconds. */
@@ -46,8 +49,8 @@ export class Browser {
 
   constructor(
     readonly base: string = baseUrl(),
-    // A browser of its own, to tell sessions apart in a list.
-    readonly userAgent: string = 'KeyringContract/1.0 (Browser)',
+    // A device of its own, to tell sessions apart in a list.
+    readonly userAgent: string = `KeyringContract/1.0 (Browser ${++Browser.made})`,
   ) {}
 
   get(path: string, headers: Record<string, string> = {}): Promise<Answer> {

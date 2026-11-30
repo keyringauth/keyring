@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Browser } from '../src/browser'
+import { Browser, CLOCK_HEADER } from '../src/browser'
 import { sessionCookie, signedIn } from '../src/flows'
 import { createUser } from '../src/hooks'
 
@@ -65,6 +65,39 @@ describe('cookies and csrf', () => {
 
     expect(answer.status).toBe(419)
     expect(await signedIn(browser)).toBe(false)
+  })
+})
+
+describe('csrf is bound to the session', () => {
+  test('another browser\'s token, sent as both cookie and header, is refused', async () => {
+    const user = await createUser()
+    const first = new Browser()
+    const second = new Browser()
+
+    await first.get('/login')
+    await second.get('/login')
+
+    // The token is valid, for the first browser's session.
+    second.cookies.set('XSRF-TOKEN', { ...first.cookies.get('XSRF-TOKEN')! })
+
+    const answer = await second.post('/login', { email: user.email, password: user.password })
+
+    expect(answer.status).toBe(419)
+    expect(await signedIn(second)).toBe(false)
+  })
+})
+
+describe('the clock header', () => {
+  test('takes a plain whole number of seconds', async () => {
+    for (const seconds of ['0', '960', '999999999']) {
+      expect((await new Browser().get('/login', { [CLOCK_HEADER]: seconds })).status).toBe(200)
+    }
+  })
+
+  test('anything else is a 400', async () => {
+    for (const seconds of ['960.5', '-5', '+960', '1e3', '', '0x10', 'soon', '1000000000']) {
+      expect((await new Browser().get('/login', { [CLOCK_HEADER]: seconds })).status, `[${seconds}]`).toBe(400)
+    }
   })
 })
 

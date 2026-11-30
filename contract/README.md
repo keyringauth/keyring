@@ -21,7 +21,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1`, waits for it, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, waits for it, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -30,13 +30,13 @@ Against the Rust crate in `rust/`, the same way:
 contract/bin/run-rust tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts
 ```
 
-`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1` with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. The Rust crate doesn't cover every flow yet, so name the files it passes: `requests`, `password-login` and `logout` for now.
+`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. The Rust crate doesn't cover every flow yet, so name the files it passes: `requests`, `password-login` and `logout` for now.
 
 Against any other server, start it yourself and point the suite at it:
 
 ```bash
 cd contract
-KEYRING_CONTRACT_URL=http://127.0.0.1:8765 bun test
+KEYRING_CONTRACT_URL=http://localhost:8765 bun test
 ```
 
 `bun run typecheck` checks the suite's TypeScript.
@@ -49,9 +49,9 @@ The suite reads:
 
 | Variable | |
 |---|---|
-| `KEYRING_CONTRACT_URL` | Required. The server's base URL, such as `http://127.0.0.1:8765`, with Keyring's routes at its root (no prefix). |
+| `KEYRING_CONTRACT_URL` | Required. The server's base URL, such as `http://localhost:8765`, with Keyring's routes at its root (no prefix). |
 | `KEYRING_CONTRACT_ORIGIN` | The origin WebAuthn answers claim to come from. Defaults to the origin of `KEYRING_CONTRACT_URL`. |
-| `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the tests that check a sign in or sign out moves the browser to a new session read it. |
+| `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
 
 The PHP contract app reads two of its own, which `bin/run-php` sets:
 
@@ -70,7 +70,7 @@ The Rust contract app reads the same two, which `bin/run-rust` sets with laravel
 - It keeps a cookie jar of its own and sends it back on every request. Cookies a response expires (`Max-Age=0`, an `Expires` in the past, or an empty value) are dropped.
 - Before anything but a `GET`, it sends the `XSRF-TOKEN` cookie's value, URL-decoded, as the `X-XSRF-TOKEN` header. A browser with no `XSRF-TOKEN` cookie yet first loads `GET /login`, as a frontend's first page would.
 - Redirects aren't followed, so a test sees them.
-- Each browser sends its own `User-Agent`, so two browsers are two devices.
+- Each browser sends a `User-Agent` of its own (`KeyringContract/1.0 (Browser 7)`, numbered in the order they're made), so two browsers are two devices.
 
 `src/totp.ts` makes RFC 6238 codes (SHA-1, six digits, 30 seconds) for the time on a browser's [clock](#the-clock-header). `src/passkey.ts` is a software passkey: a P-256 key pair, registered through the [passkeys hook](#post-_keyring-testpasskeys), that answers `navigator.credentials.get()` options with a real ES256 assertion, as `PublicKeyCredential.toJSON()` gives it: `id`, `rawId`, `type`, `authenticatorAttachment`, `clientExtensionResults`, and `response` with `clientDataJSON`, `authenticatorData` (user present and verified, a counter that goes up by one each time), a DER-encoded `signature` and the `userHandle`, all base64url.
 
@@ -78,6 +78,7 @@ The Rust contract app reads the same two, which `bin/run-rust` sets with laravel
 
 A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks) and [clock header](#the-clock-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
 
+- Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props.
 - Every feature on.
 - The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp` and `recovery`.
@@ -85,13 +86,14 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - `home` is `/dashboard`.
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
 - The default rate limits for an account: five sign-in attempts a minute. Every request comes from `127.0.0.1`, so the limit for one IP address is raised out of the way (the PHP app sets it to 10,000 a minute).
+- Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, JSON session serialization, and mail kept in memory. Nothing is ever emailed.
 
 ## Test Hooks
 
 Routes under `/_keyring-test` that set up what a test needs. Only the contract app has them, never the implementation itself. They're outside the web middleware: no session, cookies or CSRF token, so calling one changes nothing about the browser a test simulates.
 
-Each takes a JSON body and answers `201` with a JSON body. A body that fails validation is a `422`, and an `email` that has no account is a `404` with a `message`. Users are named by their address everywhere, never by an ID.
+Each takes a JSON body and answers `201` with a JSON body. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`. Users are named by their address everywhere, never by an ID.
 
 ### `POST /_keyring-test/users`
 
@@ -121,7 +123,7 @@ Gives the user an authenticator app, confirmed, as if they'd set it up. The user
 { "secret": "JBSWY3DPEHPK3PXP...", "algorithm": "SHA1", "digits": 6, "period": 30 }
 ```
 
-The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator.
+The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user.
 
 ### `POST /_keyring-test/recovery-codes`
 
@@ -135,7 +137,7 @@ Gives the user a set of recovery codes.
 { "codes": ["onsz-yrgi-oas5-vfo6-x4vm-i4ks-ea", "..."] }
 ```
 
-Eight codes, each 26 lowercase base32 characters in groups of four with the last two on their own. Each works once.
+Eight codes, each 26 lowercase base32 characters in groups of four with the last two on their own. Each works once. Each call adds another set, so a test calls it once per user.
 
 ### `POST /_keyring-test/passkeys`
 
@@ -159,7 +161,9 @@ Registers a passkey whose private key the test holds, without running an enrollm
 X-Keyring-Test-Clock: 960
 ```
 
-The contract app runs a request with this header as if it were that many seconds later: a whole number from 0 to 999,999,999. Everything that request does sees that time, from loading the session to what runs after the response. A request without it runs at the real time. The suite's browsers send it once a test moves their clock with `browser.travel(seconds)`, so one browser's verification can go stale without moving time for any other test. TOTP codes for that browser are made for its time.
+The contract app runs a request with this header as if it were that many seconds later: a plain whole number of seconds from 0 to 999,999,999 (no sign, fraction or exponent). Anything else is a `400` with a `message`. Everything that request does sees that time, from loading the session to what runs after the response. A request without it runs at the real time. The suite's browsers send it once a test moves their clock with `browser.travel(seconds)`, so one browser's verification can go stale without moving time for any other test. TOTP codes for that browser are made for its time.
+
+A test mustn't move a clock by two hours or more, however far the range reaches: that is the session idle lifetime, and past it a session counts as expired and may be swept. The suite's own jumps are 30 seconds and 16 minutes.
 
 ## What's Covered
 
@@ -169,12 +173,12 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 - `GET /login` answers `200` `{ "page": "login", "props": { "canResetPassword", "canRegister", "status": null, "providers": [] } }` with `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
 - The first answer sets the session cookie (`HttpOnly`, `SameSite=Lax`) and `XSRF-TOKEN` (readable by scripts, `SameSite=Lax`).
-- A `POST` without `X-XSRF-TOKEN`, or with one that isn't the cookie's, is a `419` `{ "message" }`, and signs nobody in.
+- A `POST` without `X-XSRF-TOKEN`, or with one that isn't the cookie's, is a `419` `{ "message" }`, and signs nobody in. So is one with another browser's token, sent as both cookie and header.
 - A signed-in route asked by a guest is a `401` `{ "message" }`, naming no page.
 
 ### Password login (`password-login.test.ts`)
 
-- `POST /login` `{ "email", "password" }` for a user without a second factor: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. The browser is signed in, on a new session ID, and the old ID isn't.
+- `POST /login` `{ "email", "password" }` for a user without a second factor: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. The browser is signed in, on a new session, and cookies from before the sign in are signed out.
 - The address is matched without regard to case.
 - A wrong password, or an address nobody has: the same `422` `{ "message", "errors": { "email": [...] } }`.
 - Missing fields: `422` with `errors.email` and `errors.password`.
@@ -192,30 +196,31 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 - `GET /login/passkey/options`: `200` `{ "options": { "challenge", "rpId", "allowCredentials": [], "userVerification": "required", "timeout" } }`, where `challenge` is base64url (32 bytes or more) and `rpId` is the server's host.
 - `POST /login/passkey` `{ "credential" }` with the assertion: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, even for a user with an authenticator app as well.
-- `422` `{ "message", "errors": { "credential": [...] } }` for an assertion sent a second time, from a key nobody registered, made for another origin, or answering options issued to another browser's session.
+- `422` `{ "message", "errors": { "credential": [...] } }` for an assertion sent a second time, from a key nobody registered, made for another origin, with a sign counter that didn't go up, or answering options issued to another browser's session (when this browser has none, or has its own). A failed answer spends the options: a right answer to the same options is refused after it.
 
 ### Sessions (`sessions.test.ts`)
 
 - `GET /user/sessions`: `200` `{ "sessions": [...] }`, one per browser signed in, only the user's own, each `{ "id", "name": null, "ip", "device", "remembered": false, "signedInAt", "lastActiveAt", "expiresAt", "current", "impersonated": false, "impersonator": null }`. `id` is 64 lowercase hex characters, and only the asking browser's is `current`.
-- `DELETE /user/sessions/{id}` for another session: `200` `{ "status": "session-revoked", "message" }`. That browser's next request is a `401` `{ "status": "signed-out", "message", "page": "login", "redirect" }`, and the others stay signed in. Someone else's session, or one that has ended: `404`. The current session: `204`, signed out.
+- `DELETE /user/sessions/{id}` for another session: `200` `{ "status": "session-revoked", "message" }`. That browser's next request is a `401` `{ "status": "signed-out", "message", "page": "login", "redirect" }`, and the others stay signed in. Someone else's session, one that has ended, or one that never existed: `404`. The current session: `204`, signed out.
 - `DELETE /user/sessions`: `200` `{ "status": "sessions-revoked", "message" }`. Every other browser gets the `signed-out` `401`, and this one is the only session left.
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
 
 ### Logout (`logout.test.ts`)
 
-- `POST /logout`: `204`, no body. The browser is signed out, on a new session ID, and a copy of its old cookies is signed out too. Other browsers stay signed in.
+- `POST /logout`: `204`, no body. The browser is signed out, on a new session, and a copy of its old cookies is signed out too. Other browsers stay signed in.
 - A guest: `401` `{ "message" }`.
 
 ## Details an Implementation Must Match
 
 What the PHP package does that's easy to get wrong:
 
-- **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
-- **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session ID.
+- **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
+- **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
 - **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, and `DELETE /user/sessions`. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
-- **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://127.0.0.1:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
+- **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
+- **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such. `device` in the sessions list is a string.
 - **Not found.** A session handle that isn't the user's is a `404` `{ "message": "" }`.

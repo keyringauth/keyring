@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { codeFor, confirm, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
+import { codeFor, confirm, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
 import { addTotp, createUser, type User } from '../src/hooks'
 
 // The user's sessions: one per browser they signed in from. Ending them
@@ -41,11 +41,11 @@ describe('listing sessions', () => {
         id: expect.stringMatching(/^[0-9a-f]{64}$/),
         name: null,
         ip: expect.any(String),
-        device: expect.anything(),
+        device: expect.any(String),
         remembered: false,
-        signedInAt: expect.any(String),
-        lastActiveAt: expect.any(String),
-        expiresAt: expect.any(String),
+        signedInAt: expect.stringMatching(RFC_3339),
+        lastActiveAt: expect.stringMatching(RFC_3339),
+        expiresAt: expect.stringMatching(RFC_3339),
         current: expect.any(Boolean),
         impersonated: false,
         impersonator: null,
@@ -90,7 +90,7 @@ describe('signing out one other session', () => {
     expect(left).not.toContain(theirs.id)
   })
 
-  test('someone else\'s session, or one that has ended, is a 404', async () => {
+  test('someone else\'s session, or one that never existed, is a 404', async () => {
     const { browsers: [stranger] } = await signedInFrom(1)
     const { browsers: [mine] } = await signedInFrom(1)
     const theirs = (await stranger.get('/user/sessions')).body.sessions[0]
@@ -98,6 +98,14 @@ describe('signing out one other session', () => {
     expect((await mine.delete(`/user/sessions/${theirs.id}`)).status).toBe(404)
     expect((await mine.delete(`/user/sessions/${'0'.repeat(64)}`)).status).toBe(404)
     expect(await signedIn(stranger)).toBe(true)
+  })
+
+  test('a session that has ended is a 404', async () => {
+    const { browsers: [first, second] } = await signedInFrom(2)
+    const theirs = (await second.get('/user/sessions')).body.sessions.find((session: any) => session.current)
+
+    expect((await first.delete(`/user/sessions/${theirs.id}`)).status).toBe(200)
+    expect((await first.delete(`/user/sessions/${theirs.id}`)).status).toBe(404)
   })
 
   test('ending the current one is signing out', async () => {
@@ -152,13 +160,14 @@ describe('a verification that has gone stale', () => {
     expect(wrong.status).toBe(422)
     expect(wrong.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] } })
 
-    const before = first.cookies.get(sessionCookie())!.value
+    // Someone holding the cookies from before the confirm.
+    const stale = first.copy('KeyringContract/1.0 (Copy)')
     const confirmed = await first.post('/confirm/password', { password: user.password })
 
     expect(confirmed.status).toBe(200)
     expect(confirmed.body).toEqual({ status: 'authenticated', redirect: expect.any(String) })
-    // A confirm moves the browser to a new session ID, as signing in does.
-    expect(first.cookies.get(sessionCookie())!.value).not.toBe(before)
+    // A confirm moves the browser to a new session, as signing in does.
+    expect(await signedIn(stale)).toBe(false)
 
     expect((await first.delete('/user/sessions')).status).toBe(200)
     expect(await signedIn(second)).toBe(false)

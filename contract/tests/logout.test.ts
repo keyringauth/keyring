@@ -1,24 +1,22 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { sessionCookie, signedIn, signInWithPassword } from '../src/flows'
+import { signedIn, signInWithPassword } from '../src/flows'
 import { createUser } from '../src/hooks'
 
 describe('signing out', () => {
-  test('answers 204 and leaves the browser signed out, on a new session', async () => {
+  test('answers 204 and leaves the browser signed out', async () => {
     const user = await createUser()
     const browser = new Browser()
     await signInWithPassword(browser, user)
-    const before = browser.cookies.get(sessionCookie())!.value
 
     const answer = await browser.post('/logout')
 
     expect(answer.status).toBe(204)
     expect(answer.body).toBeNull()
-    expect(browser.cookies.get(sessionCookie())?.value).not.toBe(before)
     expect(await signedIn(browser)).toBe(false)
   })
 
-  test('ends the session for any copy of its cookies too', async () => {
+  test('moves the browser to a new session, so any copy of its old cookies is signed out too', async () => {
     const user = await createUser()
     const browser = new Browser()
     await signInWithPassword(browser, user)

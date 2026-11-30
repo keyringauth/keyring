@@ -4,9 +4,15 @@ import type { User } from './hooks'
 import { totp } from './totp'
 
 /**
+ * A timestamp as the server writes it: RFC 3339, such as
+ * 2026-01-02T03:04:05+00:00 or 2026-01-02T03:04:05.000000Z.
+ */
+export const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
+
+/**
  * The name of the session cookie. Laravel names it after APP_NAME, and
- * nothing in the contract depends on the name, but a test that checks the
- * session moved to a new ID needs to find it.
+ * nothing in the contract depends on the name, but the test that checks
+ * its attributes needs to find it.
  */
 export function sessionCookie(): string {
   return process.env.KEYRING_CONTRACT_SESSION_COOKIE ?? 'laravel_session'

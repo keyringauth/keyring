@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
-import { codeFor, signedIn } from '../src/flows'
+import { codeFor, RFC_3339, signedIn } from '../src/flows'
 import { addRecoveryCodes, addTotp, createUser } from '../src/hooks'
 
 // A user with an authenticator app: a right password is only the first
@@ -47,7 +47,7 @@ describe('a password, then a second factor', () => {
       factor: 'totp',
       authenticator: { factor: 'totp', id: expect.any(String), name: expect.any(String) },
       canTrustDevice: expect.any(Boolean),
-      expiresAt: expect.any(String),
+      expiresAt: expect.stringMatching(RFC_3339),
     })
     expect(page.body.props).toHaveProperty('challenge')
     expect(page.body.props.alternatives).toEqual([

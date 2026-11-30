@@ -7,6 +7,11 @@ import { VirtualPasskey } from '../src/passkey'
 // Signing in with a passkey and nothing else: the browser asks for
 // usernameless options, the key signs them, and the answer is posted back.
 
+function expectRefused(answer: { status: number, body: any }) {
+  expect(answer.status).toBe(422)
+  expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] } })
+}
+
 async function options(browser: Browser): Promise<{ challenge: string, rpId: string }> {
   const answer = await browser.get('/login/passkey/options')
 
@@ -55,7 +60,7 @@ describe('signing in with a passkey', () => {
     expect(answer.body.status).toBe('authenticated')
   })
 
-  test('an answer sent a second time is refused with a 422 on "credential"', async () => {
+  test('an answer sent again after signing out is refused with a 422 on "credential"', async () => {
     const user = await createUser()
     const passkey = await VirtualPasskey.for(user)
     const browser = new Browser()
@@ -64,10 +69,7 @@ describe('signing in with a passkey', () => {
     expect((await browser.post('/login/passkey', { credential })).status).toBe(200)
     expect((await browser.post('/logout')).status).toBe(204)
 
-    const again = await browser.post('/login/passkey', { credential })
-
-    expect(again.status).toBe(422)
-    expect(again.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] } })
+    expectRefused(await browser.post('/login/passkey', { credential }))
     expect(await signedIn(browser)).toBe(false)
   })
 
@@ -75,10 +77,7 @@ describe('signing in with a passkey', () => {
     const browser = new Browser()
     const stranger = await VirtualPasskey.create()
 
-    const answer = await browser.post('/login/passkey', { credential: await stranger.assert(await options(browser)) })
-
-    expect(answer.status).toBe(422)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { credential: [expect.any(String)] } })
+    expectRefused(await browser.post('/login/passkey', { credential: await stranger.assert(await options(browser)) }))
   })
 
   test('an answer made for another origin is refused', async () => {
@@ -88,22 +87,58 @@ describe('signing in with a passkey', () => {
 
     const answer = await browser.post('/login/passkey', { credential: await passkey.assert(await options(browser), 'https://evil.example') })
 
-    expect(answer.status).toBe(422)
-    expect(answer.body.errors).toHaveProperty('credential')
+    expectRefused(answer)
     expect(await signedIn(browser)).toBe(false)
   })
 
-  test('an answer to options this browser never asked for is refused', async () => {
+  test('a failed answer spends the options: a right one to the same options is refused after it', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user)
+    const browser = new Browser()
+    const issued = await options(browser)
+
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(issued, 'https://evil.example') }))
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(issued) }))
+    expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('a sign counter that didn\'t go up is refused', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user)
+    const browser = new Browser()
+
+    expect((await browser.post('/login/passkey', { credential: await passkey.assert(await options(browser)) })).status).toBe(200)
+    expect((await browser.post('/logout')).status).toBe(204)
+
+    // The server has seen a counter of 1. This answer says 1 again, as a
+    // cloned key would.
+    passkey.counter = 0
+
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(await options(browser)) }))
+    expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('an answer when this browser never asked for options is refused', async () => {
     const user = await createUser()
     const passkey = await VirtualPasskey.for(user)
     const other = new Browser()
     const browser = new Browser()
 
-    // Options issued to another browser's session.
-    const answer = await browser.post('/login/passkey', { credential: await passkey.assert(await options(other)) })
+    // Options issued to another browser's session, and none to this one.
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(await options(other)) }))
+    expect(await signedIn(browser)).toBe(false)
+  })
 
-    expect(answer.status).toBe(422)
-    expect(answer.body.errors).toHaveProperty('credential')
+  test('another browser\'s options are refused even when this browser has options of its own', async () => {
+    const user = await createUser()
+    const passkey = await VirtualPasskey.for(user)
+    const other = new Browser()
+    const browser = new Browser()
+    const theirs = await options(other)
+
+    await options(browser)
+
+    expectRefused(await browser.post('/login/passkey', { credential: await passkey.assert(theirs) }))
     expect(await signedIn(browser)).toBe(false)
   })
 })
