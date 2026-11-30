@@ -1,6 +1,6 @@
 # Keyring's HTTP Contract
 
-A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one planned for `rust/`.
+A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`, which passes part of it so far.
 
 - [Running It](#running-it)
 - [Environment Variables](#environment-variables)
@@ -22,6 +22,15 @@ contract/bin/run-php
 ```
 
 `contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1`, waits for it, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
+
+Against the Rust crate in `rust/`, the same way:
+
+```bash
+(cd contract && bun install)
+contract/bin/run-rust tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts
+```
+
+`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1` with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. The Rust crate doesn't cover every flow yet, so name the files it passes: `requests`, `password-login` and `logout` for now.
 
 Against any other server, start it yourself and point the suite at it:
 
@@ -50,6 +59,8 @@ The PHP contract app reads two of its own, which `bin/run-php` sets:
 |---|---|
 | `KEYRING_CONTRACT_DATABASE` | The SQLite file it keeps everything in. `php workbench/artisan migrate --force` creates its tables. |
 | `KEYRING_CONTRACT_URL` | Its `APP_URL`: the base of the URLs in its answers, and the WebAuthn relying party (its host) and allowed origin. |
+
+The Rust contract app reads the same two, which `bin/run-rust` sets with laravel-rust's own `APP_KEY`, `SERVER_PORT` and `APP_BASE_PATH`. `keyring-contract-app migrate --force` creates its tables. It always binds to `127.0.0.1`, whatever `SERVER_HOST` says.
 
 ## How the Suite Talks to the Server
 

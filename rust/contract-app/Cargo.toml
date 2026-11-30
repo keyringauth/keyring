@@ -1,0 +1,15 @@
+[package]
+name = "keyring-contract-app"
+version = "0.0.0"
+description = "Serves laravel-keyring over HTTP for the contract suite in contract/"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+laravel-rust = { workspace = true, features = ["database-sqlite"] }
+laravel-keyring = { path = "../laravel-keyring" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"] }

@@ -7,7 +7,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test",
-    "test:php": "bin/run-php"
+    "test:php": "bin/run-php",
+    "test:rust": "bin/run-rust"
   },
   "devDependencies": {
     "@types/bun": "^1.4.0",

@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# Run the contract suite against the Rust crate in rust/:
+#
+#   contract/bin/run-rust                   the whole suite
+#   contract/bin/run-rust tests/logout      bun test's own arguments, from contract/
+#
+# Builds the contract app in rust/contract-app, migrates a SQLite file of its
+# own in a temporary directory, starts it on a free port of 127.0.0.1, waits
+# for it, runs `bun test` against it, and stops it. Needs cargo, and
+# `bun install` in contract/ first. The server's log is printed when a test
+# fails.
+
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+root=$(pwd)
+tmp=$(mktemp -d)
+log=$tmp/server.log
+server=
+
+cleanup() {
+    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+    rm -rf "$tmp"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+(cd rust && cargo build --quiet -p keyring-contract-app) || exit 1
+app=$root/rust/target/debug/keyring-contract-app
+
+# Whichever port the system hands out now. Something else could take it
+# before the server starts, in which case the server fails to and the run
+# stops below.
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+
+export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
+export KEYRING_CONTRACT_URL=http://127.0.0.1:$port
+export SERVER_PORT=$port
+export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
+# The app's working directory, so nothing it writes lands in the checkout.
+export APP_BASE_PATH=$tmp
+
+"$app" migrate --force >"$log" 2>&1 || { cat "$log"; exit 1; }
+
+"$app" >>"$log" 2>&1 &
+server=$!
+
+for _ in $(seq 100); do
+    curl -s -f -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login" && break
+
+    if ! kill -0 "$server" 2>/dev/null; then
+        echo "The contract app didn't start:" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+
+    sleep 0.1
+done
+
+(cd contract && bun test "$@")
+status=$?
+
+if [ $status -ne 0 ]; then
+    echo
+    echo "The contract app's log:"
+    tail -n 200 "$log"
+fi
+
+exit $status
