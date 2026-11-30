@@ -5,6 +5,8 @@
 
 mod support;
 
+use std::time::Duration;
+
 use laravel::Application;
 use laravel::db;
 use laravel::testing::TestResponse;
@@ -272,6 +274,166 @@ async fn signing_out_everywhere_else_stops_remember_cookies_working(
 
     assert_signed_out(remembering.get("/user/sessions").await);
     assert!(first.signed_in().await);
+
+    Ok(())
+}
+
+/// Two sign-outs everywhere else a minute from one session, and three from
+/// all the user's.
+fn few_changes() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.session_changes = Some(2);
+        keyring.limits.session_changes_per_user = Some(3);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = few_changes)]
+async fn signing_out_everywhere_else_is_limited_per_session_and_per_user(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut first = signed_in(&app, "Browser 1").await;
+
+    for _ in 0..2 {
+        first.delete("/user/sessions").await.assert_ok();
+    }
+    // The session's own two, kept across the records it moved to.
+    let refused = first.delete("/user/sessions").await;
+    refused.assert_status(429);
+    assert!(refused.headers().contains_key("retry-after"));
+
+    // Another session has two of its own, but the user only one more.
+    let mut second = signed_in(&app, "Browser 2").await;
+    second.delete("/user/sessions").await.assert_ok();
+    second.delete("/user/sessions").await.assert_status(429);
+
+    // A minute later there's room again.
+    app.travel(Duration::from_secs(60));
+    second.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = few_changes)]
+async fn a_request_asked_to_confirm_isnt_counted_against_the_limit(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+    app.travel(Duration::from_secs(16 * 60));
+
+    for _ in 0..3 {
+        browser.delete("/user/sessions").await.assert_status(423);
+    }
+
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+    browser.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = few_changes)]
+async fn a_session_that_was_signed_out_isnt_counted_against_the_owner(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut owner = signed_in(&app, "Browser 1").await;
+    let mut other = signed_in(&app, "Browser 2").await;
+
+    owner.delete("/user/sessions").await.assert_ok();
+    // The other browser's requests are signed out before they're counted,
+    // or they'd use up the user's three.
+    assert_signed_out(other.delete("/user/sessions").await);
+    for _ in 0..3 {
+        other.delete("/user/sessions").await.assert_status(401);
+    }
+
+    owner.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+async fn remember_token() -> laravel::Result<Option<String>> {
+    db::query!("SELECT remember_token FROM users WHERE email = {EMAIL}")
+        .scalar::<String>()
+        .await
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_sign_out_everywhere_still_gives_a_new_remember_token_and_moves_on(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remembered(&mut browser).await;
+    // The application's own sign in proved nothing, so it confirms first.
+    browser.get("/confirm").await.assert_ok();
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok();
+    let record = db::query!("SELECT id FROM keyring_sessions WHERE revoked_at IS NULL")
+        .scalar::<String>()
+        .await?
+        .expect("the browser's record");
+    let mut other = signed_in(&app, "Browser 2").await;
+    let token = remember_token().await?;
+
+    // The registry fails as the others are signed out.
+    db::query!(
+        "CREATE TRIGGER fail_sign_out BEFORE UPDATE ON keyring_sessions
+        WHEN NEW.end_reason = 'signed_out_everywhere'
+        BEGIN SELECT RAISE(FAIL, 'the registry is down'); END"
+    )
+    .update()
+    .await?;
+
+    browser.delete("/user/sessions").await.assert_server_error();
+
+    // The token changed all the same, so no remember cookie brings another
+    // browser back, and this browser moved on to a new record.
+    assert_ne!(remember_token().await?, token);
+    let moved = db::query!("SELECT replaced_by FROM keyring_sessions WHERE id = {record}")
+        .scalar::<String>()
+        .await?;
+    assert!(moved.is_some());
+    // What failed to end didn't.
+    assert!(other.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_failed_move_to_a_new_record_ends_the_one_the_browser_is_on(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+
+    // The registry fails as the session moves to a new record.
+    db::query!(
+        "CREATE TRIGGER fail_move BEFORE INSERT ON keyring_sessions
+        WHEN NEW.origin IS NOT NULL
+        BEGIN SELECT RAISE(FAIL, 'the registry is down'); END"
+    )
+    .update()
+    .await?;
+
+    browser.delete("/user/sessions").await.assert_server_error();
+
+    // Rather than a copy of the session and this browser both carrying on
+    // on the old record, neither does.
+    let open = db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(open, Some(0));
+    assert!(!browser.signed_in().await);
 
     Ok(())
 }

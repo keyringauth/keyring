@@ -18,8 +18,8 @@ use crate::config::KeyringConfig;
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::challenge::{self, Answer, Answered};
 use crate::login::pending::{self, PendingLogin};
-use crate::login::{self, Factor, Purpose, Requirement, passkeys, unix_now};
-use crate::sessions;
+use crate::login::{self, Factor, Purpose, Requirement, SignInRecord, passkeys, unix_now};
+use crate::sessions::{self, Owner};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -34,6 +34,10 @@ pub(super) const PAGE: &str = "/login/challenge";
 
 /// The confirm page's URL.
 pub(super) const CONFIRM_PAGE: &str = "/confirm";
+
+/// The session key a confirm's answer takes the browser back to, as
+/// Laravel's `redirect()->setIntendedUrl()` keeps it.
+pub(super) const INTENDED: &str = "url.intended";
 
 const EXPIRED: &str = "Your sign in timed out. Please start again.";
 const TOO_MANY_CODES: &str = "Too many wrong codes. Please start again.";
@@ -365,12 +369,18 @@ where
                     .into_response())
                 }
                 Purpose::Confirm => {
-                    confirmed(session, &pending).await?;
+                    confirmed(session, request, &config, &user, &pending).await?;
 
-                    // No alerts: a confirm signs nobody in.
+                    // Back where the step-up was asked for, as Laravel's
+                    // `redirect()->intended()`. No alerts: a confirm signs
+                    // nobody in.
+                    let redirect = session
+                        .pull::<String>(INTENDED)
+                        .unwrap_or_else(|| laravel::url::to(&config.home));
+
                     Ok(Json(json!({
                         "status": "authenticated",
-                        "redirect": laravel::url::to(&config.home),
+                        "redirect": redirect,
                     }))
                     .into_response())
                 }
@@ -415,15 +425,36 @@ where
 /// `SignIn::confirm()`: the browser moves to a new session ID and a new
 /// record, so a copy of the session from before doesn't carry on beside the
 /// one that just proved more; what it proved is kept, with when; and the
-/// record notes the level it reached.
-async fn confirmed(session: &Session, pending: &PendingLogin) -> laravel::Result<()> {
+/// record notes the level the session has reached, with what it proved
+/// before and what the confirm added together.
+async fn confirmed<U>(
+    session: &Session,
+    request: &Request,
+    config: &KeyringConfig,
+    user: &U,
+    pending: &PendingLogin,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
     let now = unix_now();
+    let owner = Owner {
+        id: user.auth_id().to_i64()?.to_string(),
+        kind: config.session_user_type.clone(),
+    };
 
-    sessions::rotate(session, now).await?;
+    sessions::rotate(&owner, session, now).await?;
     crate::assurance::confirm(session, &pending.verifications, pending.added());
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
-        sessions::elevate(&id, login::assurance(&pending.verifications)).await?;
+        sessions::elevate(&id, crate::assurance::level(session).await?).await?;
+
+        // The session's new record, for `EndUnsavedSignIns` to end if the
+        // session it's in can't be saved.
+        if let Some(record) = request.extension::<SignInRecord>() {
+            record.note(&id);
+        }
     }
 
     Ok(())

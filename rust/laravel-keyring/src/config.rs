@@ -154,6 +154,15 @@ pub struct Limits {
     /// limiter. The login page asks for them on every load, so it's well
     /// above `per_ip`. `None` for no limit.
     pub login_options: Option<u32>,
+    /// Signing out everywhere else a minute from one session, kept across
+    /// the records it moves to: the PHP package's `keyring-session-changes`
+    /// limiter, six a minute. A request on a session that has ended draws
+    /// on one count of this many for all such sessions of the user's.
+    /// `None` for no limit.
+    pub session_changes: Option<u32>,
+    /// The same a minute from all the user's sessions together, thirty, so
+    /// signing in again and again doesn't buy more. `None` for no limit.
+    pub session_changes_per_user: Option<u32>,
 }
 
 /// How long a signed-in session lasts in Keyring's registry.
@@ -195,6 +204,8 @@ impl KeyringConfig {
                 longest_ip_lock: Duration::from_secs(15 * 60),
                 lock_after: None,
                 login_options: Some(60),
+                session_changes: Some(6),
+                session_changes_per_user: Some(30),
             },
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),

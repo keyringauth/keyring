@@ -172,6 +172,12 @@ pub(crate) async fn all(session: &Session) -> laravel::Result<Vec<Proof>> {
         .collect())
 }
 
+/// The level what still counts reaches, as the PHP package's
+/// `SessionAssurance::level()` without levels lapsing on their own.
+pub(crate) async fn level(session: &Session) -> laravel::Result<u8> {
+    Ok(assurance(&all(session).await?))
+}
+
 /// What the user proved at or after `since`, in seconds: what a fresh
 /// verification asks.
 pub(crate) async fn proved_since(session: &Session, since: i64) -> laravel::Result<Vec<Proof>> {

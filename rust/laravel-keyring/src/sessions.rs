@@ -5,13 +5,21 @@
 //! characters kept inside the session, which never leave the server. What a
 //! page shows and a revocation names is the record's handle, a keyed hash of
 //! the ID it started on, as the PHP package makes it.
+//!
+//! Every change to which sessions an owner has (starting one, ending one or
+//! all the others, moving one to a new record) runs under a lock on the
+//! owner, as the PHP package's `Sessions::holding()` runs them under a row
+//! lock on the user. See [`holding`].
+
+use std::time::Duration;
 
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
+use laravel::cache::{self, LockTimeout};
 use laravel::crypt::Encrypter;
 use laravel::db;
 use laravel::session::Session;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 /// The session key that holds the ID of the browser's record. The PHP
@@ -109,8 +117,56 @@ pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
     hex::encode(mac.finalize().into_bytes())
 }
 
+/// How long a change to an owner's sessions holds their lock at most, and
+/// how long another waits for it: as long as the session lock's.
+const HOLD_FOR: Duration = Duration::from_secs(10);
+const WAIT_FOR: Duration = Duration::from_secs(10);
+
+/// Run a change to which sessions the owner has while holding a lock on the
+/// owner, so it and any other wait for each other, as the PHP package's
+/// `Sessions::holding()` does with a row lock on the user. Without it, a
+/// revocation could find a record, lose the race to it moving to a new one,
+/// and end only the old one; or signing out everywhere else could miss a
+/// record inserted after its `UPDATE` began, as PostgreSQL's READ COMMITTED
+/// lets it.
+///
+/// The lock is a cache lock keyed on the owner rather than a row lock: the
+/// user's table is the application's, and Keyring has no row of its own per
+/// user that's always there to lock. It works the same on every database,
+/// and needs what the session lock needs already: a cache store with locks
+/// that every server shares. Every change commits before the lock goes.
+///
+/// The changes never nest, so one never waits on a lock it holds itself.
+async fn holding<T, F, Fut>(owner: &Owner, change: F) -> laravel::Result<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = laravel::Result<T>>,
+{
+    let key = format!(
+        "keyring:sessions:{}",
+        hex::encode(Sha256::digest(format!("{}|{}", owner.kind, owner.id)))
+    );
+    let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
+
+    match lock.block(WAIT_FOR).get(change).await {
+        // laravel-rust answers its own `LockTimeout` with a `423`, which a
+        // Keyring client reads as a step-up the request needs.
+        Err(error) if error.is::<LockTimeout>() => Err(laravel::Error::msg(format!(
+            "the lock on the user's sessions wasn't free within {} seconds",
+            WAIT_FOR.as_secs()
+        ))),
+        changed => changed,
+    }
+}
+
 /// Record a session that just signed in, and return the record's ID.
 pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
+    let owner = started.owner;
+
+    holding(owner, || insert(started)).await
+}
+
+async fn insert(started: Started<'_>) -> laravel::Result<String> {
     let id = new_id();
     let Started {
         owner,
@@ -182,9 +238,10 @@ impl EndReason {
     }
 }
 
-/// End a record, for the reason given. A record that has already ended keeps
-/// the reason it ended for.
-pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<()> {
+/// End a record, for the reason given, and return how many records ended:
+/// 0 when it had already ended, or moved to a new record, which keeps the
+/// reason it ended for.
+pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
     let reason = reason.as_str();
 
     db::query!(
@@ -192,9 +249,7 @@ pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Resul
         WHERE id = {id} AND revoked_at IS NULL"
     )
     .update()
-    .await?;
-
-    Ok(())
+    .await
 }
 
 /// Note that the session was used at `now`.
@@ -275,15 +330,42 @@ pub(crate) async fn latest(id: &str) -> laravel::Result<Option<Record>> {
     Ok(record)
 }
 
-/// End one of the user's sessions for `reason`, wherever it is by now: a
+/// End one of the owner's sessions for `reason`, wherever it is by now: a
 /// confirm or signing out everywhere else may have moved it to another
-/// record since it was listed.
-pub(crate) async fn revoke(record: &Record, reason: EndReason, now: i64) -> laravel::Result<()> {
-    if let Some(latest) = latest(&record.id).await? {
-        end(&latest.id, reason, now).await?;
-    }
+/// record since it was listed. Returns whether a record ended here.
+///
+/// Holding the owner's lock, a move can't land between finding the latest
+/// record and ending it. A record that moved anyway is followed: ending it
+/// changes nothing once it has moved, so the latest is looked for again.
+pub(crate) async fn revoke(
+    owner: &Owner,
+    record: &Record,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<bool> {
+    holding(owner, || async {
+        // A record only ever moves to a newer one, so this ends; the bound
+        // only guards against a table someone else wrote a loop into.
+        for _ in 0..64 {
+            let Some(latest) = latest(&record.id).await? else {
+                return Ok(false);
+            };
 
-    Ok(())
+            if latest.revoked_at.is_some() && latest.replaced_by.is_none() {
+                return Ok(false);
+            }
+
+            #[cfg(test)]
+            tests::pause().await;
+
+            if end(&latest.id, reason, now).await? > 0 {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    })
+    .await
 }
 
 /// End every one of the owner's sessions but `except`, for signing out
@@ -297,12 +379,44 @@ pub(crate) async fn revoke_others(
     let except = except.unwrap_or("");
     let reason = EndReason::SignedOutEverywhere.as_str();
 
-    db::query!(
-        "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-        WHERE user_type = {user_type} AND user_id = {user_id}
-            AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}"
-    )
-    .update()
+    holding(owner, || async {
+        #[cfg(test)]
+        tests::pause().await;
+
+        db::query!(
+            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+            WHERE user_type = {user_type} AND user_id = {user_id}
+                AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}"
+        )
+        .update()
+        .await
+    })
+    .await
+}
+
+/// End the owner's sessions on these devices, for `reason`: a device past
+/// `devices.limit` is signed out everywhere.
+pub(crate) async fn end_on_devices(
+    owner: &Owner,
+    devices: &[&str],
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64> {
+    if devices.is_empty() {
+        return Ok(0);
+    }
+
+    let (user_id, user_type, reason) = (&owner.id, &owner.kind, reason.as_str());
+
+    holding(owner, || async {
+        db::query!(
+            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+            WHERE user_type = {user_type} AND user_id = {user_id} AND device_id IN ({...devices})
+                AND revoked_at IS NULL AND replaced_by IS NULL"
+        )
+        .update()
+        .await
+    })
     .await
 }
 
@@ -329,18 +443,41 @@ pub(crate) async fn elevate(id: &str, assurance: u8) -> laravel::Result<()> {
 /// The session gets its new ID whatever happens to the record. When another
 /// request holding the same record moved it first, nothing says which of
 /// the two is the owner's, so wherever it went ends, and neither carries on.
-pub(crate) async fn rotate(session: &Session, now: i64) -> laravel::Result<()> {
+/// When the swap or the new ID fails, the record the session is on is
+/// revoked before the failure is returned, as the PHP package's
+/// `revokeCurrent()` does: a copy is cut off, and so is this browser,
+/// rather than both staying signed in.
+pub(crate) async fn rotate(owner: &Owner, session: &Session, now: i64) -> laravel::Result<()> {
     let swapped = match session.get::<String>(KEY) {
-        Some(id) => swap(session, &id, now).await,
+        Some(id) => swap(owner, &id, now).await.map(|moved| {
+            if let Some(new) = moved {
+                session.put(KEY, &new);
+            }
+        }),
         None => Ok(()),
     };
 
-    session.regenerate()?;
+    let regenerated = session.regenerate();
 
-    swapped
+    if (swapped.is_err() || regenerated.is_err())
+        && let Some(id) = session.get::<String>(KEY)
+    {
+        // A failure here is left to the one already being returned.
+        let _ = end(&id, EndReason::Revoked, now).await;
+    }
+
+    swapped.and(regenerated)
 }
 
-async fn swap(session: &Session, id: &str, now: i64) -> laravel::Result<()> {
+/// Move the record to a new one, and return the new record's ID. `None`
+/// when another request moved or ended it first, which ends wherever it is
+/// now.
+async fn swap(owner: &Owner, id: &str, now: i64) -> laravel::Result<Option<String>> {
+    holding(owner, || move_record(id, now)).await
+}
+
+/// [`swap`] without the owner's lock, which its caller holds.
+async fn move_record(id: &str, now: i64) -> laravel::Result<Option<String>> {
     let new = new_id();
 
     let moved = db::transaction(async |_| {
@@ -357,8 +494,8 @@ async fn swap(session: &Session, id: &str, now: i64) -> laravel::Result<()> {
                     (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
                         authenticated_at, last_activity_at, expires_at, remembered,
                         impersonator_id, impersonator_type, impersonator_session)
-                SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance, ip,
-                    user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+                SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance,
+                    ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
                     impersonator_id, impersonator_type, impersonator_session
                 FROM keyring_sessions WHERE id = {id}"
             )
@@ -371,12 +508,14 @@ async fn swap(session: &Session, id: &str, now: i64) -> laravel::Result<()> {
     .await?;
 
     if moved {
-        session.put(KEY, &new);
-    } else if let Some(latest) = latest(id).await? {
+        return Ok(Some(new));
+    }
+
+    if let Some(latest) = latest(id).await? {
         end(&latest.id, EndReason::Contested, now).await?;
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// A user agent as a name people recognise, like "Firefox on Windows", as
@@ -421,9 +560,261 @@ pub(crate) fn describe_device(user_agent: Option<&str>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    use laravel::Application;
     use laravel::crypt::Cipher;
+    use laravel::testing::MakesConsoleRequests;
+    use tokio::sync::Notify;
 
     use super::*;
+
+    /// Where a test holds a revocation running in its task, once: after it
+    /// has found the record, before it ends anything.
+    #[derive(Clone, Default)]
+    struct Pause {
+        reached: Arc<Notify>,
+        resume: Arc<Notify>,
+        used: Arc<AtomicBool>,
+    }
+
+    tokio::task_local! {
+        static PAUSE: Pause;
+    }
+
+    pub(super) async fn pause() {
+        let Ok(pause) = PAUSE.try_with(Pause::clone) else {
+            return;
+        };
+
+        if pause.used.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        pause.reached.notify_one();
+        pause.resume.notified().await;
+    }
+
+    // The migrations are the ones the provider adds, loaded again here.
+    #[allow(clippy::duplicate_mod)]
+    fn configure(url: &str) -> laravel::foundation::ApplicationBuilder {
+        Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_envs([("DB_CONNECTION", "sqlite"), ("DATABASE_URL", url)])
+            .with_migrations(db::migrations!("database/migrations"))
+    }
+
+    fn app() -> Application {
+        configure("sqlite::memory:").refresh_database().create()
+    }
+
+    /// The path of a new SQLite file for one test.
+    fn new_file() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "keyring-sessions-{}.sqlite",
+            laravel::str::ulid().to_string().to_lowercase()
+        ))
+    }
+
+    thread_local! {
+        static FILE: std::cell::RefCell<Option<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// A database in a file of its own, outside a test's transaction, so
+    /// each request's queries take a connection of their own and commit as
+    /// they would in production. The test migrates it.
+    fn two_connections() -> Application {
+        let path = new_file();
+        FILE.with(|file| *file.borrow_mut() = Some(path.clone()));
+
+        configure(&format!("sqlite://{}?mode=rwc", path.display())).create()
+    }
+
+    fn owner() -> Owner {
+        Owner {
+            id: "1".into(),
+            kind: "sqlite:users".into(),
+        }
+    }
+
+    async fn started(now: i64) -> laravel::Result<String> {
+        start(Started {
+            owner: &owner(),
+            guard: "web",
+            assurance: 1,
+            device_id: None,
+            ip: None,
+            user_agent: None,
+            now,
+            expires_at: now + 3_600,
+        })
+        .await
+    }
+
+    async fn end_reason(id: &str) -> laravel::Result<Option<String>> {
+        db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
+            .scalar::<String>()
+            .await
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_revocation_follows_a_record_that_moved_while_it_looked(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+        let record = find(&id).await?.expect("the record");
+        let (owner, pause) = (owner(), Pause::default());
+
+        let revoking = PAUSE.scope(
+            pause.clone(),
+            revoke(&owner, &record, EndReason::Revoked, now),
+        );
+        // Moved past the owner's lock, as nothing in Keyring moves one, so
+        // only following it catches it.
+        let moving = async {
+            pause.reached.notified().await;
+            let moved = move_record(&id, now).await;
+            pause.resume.notify_one();
+            moved
+        };
+
+        let (revoked, moved) = tokio::join!(revoking, moving);
+        let successor = moved?.expect("the record moved");
+
+        assert!(revoked?);
+        assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
+        assert!(active(&owner, now, 7_200).await?.is_empty());
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_move_waits_for_a_revocation_of_the_same_owner(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+        let record = find(&id).await?.expect("the record");
+        let (owner, pause) = (owner(), Pause::default());
+
+        let revoking = PAUSE.scope(
+            pause.clone(),
+            revoke(&owner, &record, EndReason::Revoked, now),
+        );
+        let moving = async {
+            pause.reached.notified().await;
+            let waited = Instant::now();
+
+            let (moved, ()) = tokio::join!(swap(&owner, &id, now), async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                pause.resume.notify_one();
+            });
+
+            (moved, waited.elapsed())
+        };
+
+        let (revoked, (moved, waited)) = tokio::join!(revoking, moving);
+
+        assert!(revoked?);
+        // It waited for the revocation, then found the record ended: there's
+        // no successor to carry on with.
+        assert!(waited >= Duration::from_millis(200));
+        assert_eq!(moved?, None);
+        assert_eq!(end_reason(&id).await?.as_deref(), Some("revoked"));
+        assert!(active(&owner, now, 7_200).await?.is_empty());
+
+        Ok(())
+    }
+
+    #[laravel::test(app = two_connections)]
+    async fn signing_out_everywhere_else_catches_a_session_moving_at_the_time(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let path = FILE
+            .with(|file| file.borrow().clone())
+            .expect("the test's file");
+        app.command("migrate --force").await.assert_successful();
+
+        let now = crate::login::unix_now();
+        let kept = started(now).await?;
+        let other = started(now).await?;
+        let (owner, pause) = (owner(), Pause::default());
+
+        let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
+        let moving = async {
+            pause.reached.notified().await;
+
+            let (moved, ()) = tokio::join!(swap(&owner, &other, now), async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                pause.resume.notify_one();
+            });
+
+            moved
+        };
+
+        let (ended, moved) = tokio::join!(signing_out, moving);
+        let left: Vec<String> = active(&owner, now, 7_200)
+            .await?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+
+        assert_eq!(ended?, 1);
+        assert_eq!(moved?, None);
+        assert_eq!(left, [kept]);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = two_connections)]
+    async fn signing_out_everywhere_else_ends_where_a_session_moved_while_it_waited(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let path = FILE.with(|file| file.borrow().clone()).expect("the test's file");
+        app.command("migrate --force").await.assert_successful();
+
+        let now = crate::login::unix_now();
+        let kept = started(now).await?;
+        let other = started(now).await?;
+        let (owner, pause) = (owner(), Pause::default());
+
+        let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
+        // Moved past the owner's lock, on a connection of its own, and
+        // committed before signing out goes on.
+        let moving = async {
+            pause.reached.notified().await;
+            let moved = move_record(&other, now).await;
+            pause.resume.notify_one();
+            moved
+        };
+
+        let (ended, moved) = tokio::join!(signing_out, moving);
+        let left: Vec<String> = active(&owner, now, 7_200)
+            .await?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        let successor = moved?.expect("the record moved");
+        let reason = end_reason(&successor).await?;
+
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+
+        assert_eq!(ended?, 1);
+        assert_eq!(reason.as_deref(), Some("signed_out_everywhere"));
+        assert_eq!(left, [kept]);
+
+        Ok(())
+    }
 
     #[test]
     fn ids_are_40_letters_and_digits() {

@@ -329,14 +329,17 @@ async fn forget_oldest(config: &KeyringConfig, owner: &Owner, new: &str) -> lara
         return Ok(());
     }
 
-    let now = crate::login::unix_now();
-    let reason = crate::sessions::EndReason::DeviceLimit.as_str();
+    let sessions = crate::sessions::Owner {
+        id: owner.id.to_string(),
+        kind: config.session_user_type.clone(),
+    };
 
-    db::query!(
-        "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-        WHERE device_id IN ({...oldest}) AND revoked_at IS NULL AND replaced_by IS NULL"
+    crate::sessions::end_on_devices(
+        &sessions,
+        &oldest,
+        crate::sessions::EndReason::DeviceLimit,
+        crate::login::unix_now(),
     )
-    .update()
     .await?;
 
     db::query!("DELETE FROM keyring_devices WHERE id IN ({...oldest})")

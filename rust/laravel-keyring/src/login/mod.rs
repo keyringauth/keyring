@@ -300,7 +300,7 @@ pub(crate) fn unix_now() -> i64 {
 pub(crate) struct SignInRecord(std::sync::Arc<std::sync::Mutex<Option<String>>>);
 
 impl SignInRecord {
-    fn note(&self, id: &str) {
+    pub(crate) fn note(&self, id: &str) {
         *self
             .0
             .lock()
@@ -422,7 +422,7 @@ pub(crate) async fn sign_out<U: Authenticatable>(
     reason: EndReason,
 ) -> laravel::Result<()> {
     let ended = match session.get::<String>(sessions::KEY) {
-        Some(id) => sessions::end(&id, reason, unix_now()).await,
+        Some(id) => sessions::end(&id, reason, unix_now()).await.map(|_| ()),
         None => Ok(()),
     };
 
