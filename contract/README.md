@@ -1,6 +1,6 @@
 # Keyring's HTTP Contract
 
-A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`, which passes part of it so far.
+A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, status codes, cookies and session behaviour that a frontend, and the `@keyringjs/keyring` package in `js/`, rely on. It sends real requests to a running server and knows nothing about how that server is built, so any implementation of Keyring can be held to it. The PHP package passes it, and so must any other implementation, such as the Rust one in `rust/`, which passes all of it.
 
 - [Running It](#running-it)
 - [Environment Variables](#environment-variables)
@@ -30,7 +30,7 @@ Against the Rust crate in `rust/`, the same way:
 contract/bin/run-rust
 ```
 
-`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). The Rust crate doesn't cover every flow yet, so unless the arguments name files, it runs only the files the crate passes, listed in the script: `requests`, `password-login`, `challenge`, `passkey-login` and `logout` for now. `contract/bin/run-rust --randomize` shuffles those, and `contract/bin/run-rust tests/sessions.test.ts` runs a file it doesn't pass yet. `bun run test:rust` runs it too. Its contract app has every [hook](#test-hooks).
+`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). Unless the arguments name files, it runs the files the crate is expected to pass, listed in the script: every file in `tests/` so far. A new file goes on the list once the crate passes it, and until then `contract/bin/run-rust tests/that-file.test.ts` runs it. `contract/bin/run-rust --randomize` shuffles them. `bun run test:rust` runs it too. Its contract app has every [hook](#test-hooks).
 
 Against any other server, start it yourself and point the suite at it:
 

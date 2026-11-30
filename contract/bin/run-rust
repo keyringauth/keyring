@@ -70,12 +70,12 @@ if [ -z "$ready" ]; then
     exit 1
 fi
 
-# The crate doesn't cover every flow yet, so unless the arguments name files
-# (anything but an option), only the files it's expected to pass run, and CI
-# and `bun run test:rust` stay green. Add a file here once the crate passes
-# all of it. Give an option its value as --option=value, or the value counts
-# as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts)
+# Unless the arguments name files (anything but an option), the files the
+# crate is expected to pass run: every file in tests/ so far. A new file the
+# crate doesn't pass yet stays off this list until it does, so CI and
+# `bun run test:rust` stay green. Give an option its value as --option=value,
+# or the value counts as a file.
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts)
 named=
 for argument in "$@"; do
     [[ $argument != -* ]] && named=1
