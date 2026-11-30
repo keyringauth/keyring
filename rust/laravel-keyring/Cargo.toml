@@ -5,6 +5,8 @@ description = "Keyring for Laravel for Rust: sign in with factors, tracked sessi
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+# Not published until the API settles and laravel-rust has moved past 0.1.
+publish = false
 repository.workspace = true
 
 [dependencies]
