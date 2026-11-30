@@ -70,10 +70,13 @@ pub struct KeyringConfig {
 /// section has them, with `Features::devices()` on.
 #[derive(Debug, Clone)]
 pub struct Devices {
-    /// The device cookie's name. `None` names it `known_device`, or
-    /// `__Host-known_device` when the app is served over HTTPS (`APP_URL`
-    /// or the session's `secure` setting says so), and `__Secure-known_device`
-    /// when the session cookie is shared with subdomains or kept to a path.
+    /// The device cookie's name. `None` names it `known_device` over plain
+    /// HTTP. Where the app is served over HTTPS (`APP_URL` or the session's
+    /// `secure` setting says so) it's `__Host-known_device`, or
+    /// `__Secure-known_device` when the session cookie is shared with
+    /// subdomains (`session.domain`) or kept to a path other than `/`
+    /// (`session.path`). Whatever its name, the cookie goes with the
+    /// session cookie's domain and path, `/` when that's empty.
     pub cookie: Option<String>,
     /// How long the browser keeps the cookie: 400 days, the most browsers
     /// allow.

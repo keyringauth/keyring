@@ -62,15 +62,17 @@ impl QueuedCookie {
 /// kept to a path, can only be `__Secure-`. Over plain HTTP it keeps its
 /// plain name.
 pub(crate) fn cookie_name(config: &KeyringConfig) -> String {
+    name_for(config, &laravel::config())
+}
+
+fn name_for(config: &KeyringConfig, app: &laravel::config::Config) -> String {
     if let Some(name) = &config.devices.cookie {
         return name.clone();
     }
 
-    let app = laravel::config();
-
-    if !secure(&app) {
+    if !secure(app) {
         COOKIE.to_owned()
-    } else if app.session.domain.is_none() && app.session.path == "/" {
+    } else if domain(app).is_none() && path(app) == "/" {
         format!("__Host-{COOKIE}")
     } else {
         format!("__Secure-{COOKIE}")
@@ -81,6 +83,24 @@ pub(crate) fn cookie_name(config: &KeyringConfig) -> String {
 /// request: the name depends on it, so it has to be the same every time.
 fn secure(app: &laravel::config::Config) -> bool {
     app.session.secure == Some(true) || app.app.url.to_lowercase().starts_with("https://")
+}
+
+/// The path the session cookie is kept to, `/` when it's left empty, as the
+/// PHP package's `Cookies::path()`.
+fn path(app: &laravel::config::Config) -> &str {
+    match app.session.path.as_str() {
+        "" => "/",
+        path => path,
+    }
+}
+
+/// The domain the session cookie is shared with, if any: an empty one is
+/// none, as the PHP package's `blank()` takes it.
+fn domain(app: &laravel::config::Config) -> Option<&str> {
+    app.session
+        .domain
+        .as_deref()
+        .filter(|domain| !domain.is_empty())
 }
 
 /// The token the browser holds, if it holds one that could be a token: 40
@@ -176,6 +196,12 @@ pub(crate) async fn sign_in(
     // A new device always gets a token of its own making, and a proved
     // second factor a fresh one.
     let token = (new || proved_second_factor).then(new_token);
+    // Found before anything is written, so a browser that couldn't be given
+    // the new token isn't moved to it.
+    let queued = match &token {
+        Some(_) => Some(queued(request)?),
+        None => None,
+    };
 
     if let Some(token) = &token {
         let fresh = hash(token);
@@ -218,8 +244,8 @@ pub(crate) async fn sign_in(
         .await?;
     }
 
-    if let Some(token) = token {
-        queue(request, config, token);
+    if let (Some(queued), Some(token)) = (queued, token) {
+        queued.queue(make(config, &laravel::config(), token));
     }
 
     if new {
@@ -234,23 +260,40 @@ fn new_token() -> String {
     laravel::str::random(40)
 }
 
-fn queue(request: &Request, config: &KeyringConfig, token: String) {
-    let Some(queued) = request.extension::<QueuedCookie>() else {
-        return;
-    };
+/// Where the cookie for a new token goes, for
+/// [`AuthenticateSession`](crate::http::AuthenticateSession) to give the
+/// browser. Without it on the request the browser would keep a token the
+/// table no longer has, so that's an error rather than a cookie dropped.
+fn queued(request: &Request) -> laravel::Result<QueuedCookie> {
+    request.extension::<QueuedCookie>().cloned().ok_or_else(|| {
+        laravel::Error::msg(
+            "the device cookie can't be given to the browser: AuthenticateSession isn't running \
+            on this route, so add it to the route's middleware",
+        )
+    })
+}
 
-    let cookie = Cookie::new(cookie_name(config), token)
+/// The device cookie, made as the PHP package's `Cookies::make()` makes it:
+/// `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain,
+/// and `Secure` wherever the app is served over HTTPS. Where the settings
+/// don't say so, `Secure` is left to the session's setting, as Laravel
+/// leaves it.
+fn make(config: &KeyringConfig, app: &laravel::config::Config, token: String) -> Cookie {
+    let cookie = Cookie::new(name_for(config, app), token)
         .max_age(config.devices.cookie_lifetime)
-        .path(laravel::config().session.path.clone())
+        .path(path(app).to_owned())
         .http_only(true)
         .same_site(SameSite::Lax);
-    let cookie = if secure(&laravel::config()) {
+    let cookie = match domain(app) {
+        Some(domain) => cookie.domain(domain.to_owned()),
+        None => cookie,
+    };
+
+    if secure(app) {
         cookie.secure(true)
     } else {
         cookie
-    };
-
-    queued.queue(cookie);
+    }
 }
 
 /// Keep an account to `devices.limit` devices: every one past it but the new
@@ -327,7 +370,124 @@ pub(crate) async fn distrust(owner: &Owner, except: Option<&str>) -> laravel::Re
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+
+    /// An app served from `url`, with the session cookie kept to `domain`
+    /// and `path`.
+    fn served(url: &str, domain: Option<&str>, path: &str) -> laravel::config::Config {
+        let mut app = laravel::config::Config::default();
+        app.app.url = url.to_owned();
+        app.session.secure = None;
+        app.session.domain = domain.map(str::to_owned);
+        app.session.path = path.to_owned();
+        app
+    }
+
+    fn made(app: &laravel::config::Config) -> cookie::Cookie<'static> {
+        make(&KeyringConfig::default(), app, "token".to_owned()).into()
+    }
+
+    #[test]
+    fn the_cookie_is_named_for_what_the_browser_will_hold_it_to() {
+        let config = KeyringConfig::default();
+        let name = |app: &laravel::config::Config| name_for(&config, app);
+
+        assert_eq!(
+            name(&served("http://example.test", None, "/")),
+            "known_device"
+        );
+        assert_eq!(
+            name(&served("https://example.test", None, "/")),
+            "__Host-known_device"
+        );
+        // An empty path is the whole site, and an empty domain none.
+        assert_eq!(
+            name(&served("https://example.test", Some(""), "")),
+            "__Host-known_device"
+        );
+        assert_eq!(
+            name(&served("https://example.test", Some("example.test"), "/")),
+            "__Secure-known_device"
+        );
+        assert_eq!(
+            name(&served("https://example.test", None, "/app")),
+            "__Secure-known_device"
+        );
+
+        let mut secure = served("http://example.test", None, "/");
+        secure.session.secure = Some(true);
+        assert_eq!(name(&secure), "__Host-known_device");
+
+        let named = KeyringConfig {
+            devices: crate::config::Devices {
+                cookie: Some("device".to_owned()),
+                ..KeyringConfig::default().devices
+            },
+            ..KeyringConfig::default()
+        };
+        assert_eq!(
+            name_for(&named, &served("https://example.test", None, "/")),
+            "device"
+        );
+    }
+
+    #[test]
+    fn over_plain_http_the_cookie_is_kept_to_the_site_and_hidden_from_scripts() {
+        let cookie = made(&served("http://example.test", None, ""));
+
+        assert_eq!(cookie.name(), "known_device");
+        assert_eq!(cookie.path(), Some("/"));
+        assert_eq!(cookie.domain(), None);
+        assert_eq!(cookie.http_only(), Some(true));
+        assert_eq!(cookie.same_site(), Some(cookie::SameSite::Lax));
+        assert_eq!(cookie.secure(), None);
+        assert_eq!(
+            cookie.max_age().map(|age| age.whole_seconds()),
+            Some(i64::try_from(Duration::from_secs(400 * 24 * 60 * 60).as_secs()).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_host_cookie_is_secure_for_the_whole_site_and_this_host_alone() {
+        let cookie = made(&served("https://example.test", None, "/"));
+
+        assert_eq!(cookie.name(), "__Host-known_device");
+        assert_eq!(cookie.secure(), Some(true));
+        assert_eq!(cookie.path(), Some("/"));
+        assert_eq!(cookie.domain(), None);
+    }
+
+    #[test]
+    fn a_secure_cookie_goes_where_the_session_cookie_goes() {
+        let shared = made(&served("https://example.test", Some("example.test"), "/"));
+
+        assert_eq!(shared.name(), "__Secure-known_device");
+        assert_eq!(shared.secure(), Some(true));
+        assert_eq!(shared.domain(), Some("example.test"));
+        assert_eq!(shared.path(), Some("/"));
+
+        let kept = made(&served("https://example.test", None, "/app"));
+
+        assert_eq!(kept.name(), "__Secure-known_device");
+        assert_eq!(kept.path(), Some("/app"));
+        assert_eq!(kept.domain(), None);
+    }
+
+    #[test]
+    fn a_new_token_with_no_way_to_the_browser_is_an_error() {
+        let bare = Request::from_http(laravel::axum::http::Request::new(
+            laravel::axum::body::Body::empty(),
+        ));
+        assert!(queued(&bare).is_err());
+
+        let mut request = Request::from_http(laravel::axum::http::Request::new(
+            laravel::axum::body::Body::empty(),
+        ));
+        request.extensions_mut().insert(QueuedCookie::default());
+        assert!(queued(&request).is_ok());
+    }
 
     #[test]
     fn tokens_are_kept_as_their_sha_256() {

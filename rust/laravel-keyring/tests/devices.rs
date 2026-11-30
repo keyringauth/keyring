@@ -191,6 +191,7 @@ async fn a_new_device_past_the_limit_takes_the_place_of_the_oldest(
     user(EMAIL).await?;
     let mut oldest = Browser::new(&app, "Browser 1");
     oldest.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let (forgotten, _) = devices().await?.remove(0);
     app.travel(std::time::Duration::from_secs(60));
     let mut middle = Browser::new(&app, "Browser 2");
     middle.sign_in(EMAIL, PASSWORD).await.assert_ok();
@@ -201,8 +202,61 @@ async fn a_new_device_past_the_limit_takes_the_place_of_the_oldest(
         .assert_ok();
 
     assert_eq!(devices().await?.len(), 2);
+
+    // The oldest device's row is gone, and its session ended for the limit.
+    let kept = db::query!("SELECT COUNT(*) FROM keyring_devices WHERE id = {forgotten}")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(kept, Some(0));
+    let reason =
+        db::query!("SELECT end_reason FROM keyring_sessions WHERE device_id = {forgotten}")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(reason.as_deref(), Some("device_limit"));
+
     assert!(!oldest.signed_in().await);
     assert!(middle.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_second_factors_new_token_leaves_another_browsers_devices_alone(
+    app: Application,
+) -> laravel::Result<()> {
+    let taylor = user(EMAIL).await?;
+    user("other@example.test").await?;
+    let mut theirs = Browser::new(&app, "Browser 2");
+    theirs
+        .sign_in("other@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    let before =
+        db::query!("SELECT token_hash FROM keyring_devices WHERE authenticatable_id != {taylor}")
+            .scalar::<String>()
+            .await?;
+
+    totp(taylor, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(1) }))
+        .await
+        .assert_ok();
+
+    let after =
+        db::query!("SELECT token_hash FROM keyring_devices WHERE authenticatable_id != {taylor}")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(before, after);
+    assert_eq!(devices().await?.len(), 2);
+    assert!(theirs.signed_in().await);
 
     Ok(())
 }

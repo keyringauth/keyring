@@ -2053,6 +2053,7 @@ name = "laravel-keyring"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cookie",
  "getrandom 0.3.4",
  "hex",
  "hkdf",

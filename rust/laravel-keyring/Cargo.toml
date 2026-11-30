@@ -38,3 +38,6 @@ laravel-keyring = { path = ".", features = ["testing"] }
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
 # The tests' software passkey signs with it.
 p256 = "0.14"
+# To read the attributes of the cookies Keyring makes, as laravel-rust
+# builds them.
+cookie = "0.18"
