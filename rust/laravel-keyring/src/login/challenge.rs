@@ -146,6 +146,7 @@ where
         kind: config.authenticatable_type.clone(),
         id: user.auth_id().to_i64()?,
     };
+    let cleared = throttle::cleared(&account.key()).await?;
     let limits = throttle::challenge_limits(
         &config.limits,
         factor,
@@ -153,6 +154,7 @@ where
         &account,
         authenticator.map(|authenticator| authenticator.id.as_str()),
         known,
+        &cleared,
     );
 
     let outcome = throttle::run(limits, &config.limits, async || {

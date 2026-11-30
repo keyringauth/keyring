@@ -5,9 +5,10 @@ mod support;
 use std::time::Duration;
 
 use laravel::Application;
+use laravel::auth::UserProvider;
 use laravel::db;
 
-use self::support::{Browser, PASSWORD, user};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, Users, user};
 
 const WRONG: &str = "not the password";
 
@@ -208,6 +209,41 @@ async fn signing_in_clears_the_accounts_failures_and_gives_back_the_address_atte
     Ok(())
 }
 
+/// What an application's own password reset or support tool calls.
+async fn clear_account(id: i64) -> laravel::Result<()> {
+    let user = Users.find(&id).await?.expect("the user");
+
+    laravel_keyring::clear_account(&user).await
+}
+
+#[laravel::test(app = app)]
+async fn clearing_the_account_starts_its_minute_over(app: Application) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for _ in 0..5 {
+        browser
+            .sign_in("taylor@example.test", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_status(429);
+
+    clear_account(id).await?;
+
+    // The name typed keeps its count, and the right password still gets
+    // past it.
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
 /// Four failures in a row on the password, of which browsers the account
 /// hasn't signed in from may make two, with the per-minute limits out of
 /// the way.
@@ -341,6 +377,70 @@ async fn signing_out_everywhere_else_forgets_the_accounts_browsers(
         .sign_in("taylor@example.test", WRONG)
         .await
         .assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = known_browsers)]
+async fn the_lock_strangers_reach_lasts_until_the_account_is_cleared(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut stranger = Browser::new(&app, "Browser 1");
+
+    for _ in 0..2 {
+        stranger
+            .sign_in("taylor@example.test", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+
+    // However long anyone waits past the longest lock, a browser the
+    // account hasn't signed in from can't sign in, the right password
+    // included.
+    app.travel(Duration::from_secs(2 * 24 * 60 * 60));
+    let mut later = Browser::new(&app, "Browser 2");
+    let refused = later.sign_in("taylor@example.test", PASSWORD).await;
+    refused.assert_status(429);
+    assert_eq!(
+        message(refused),
+        "Too many failed attempts. Reset your password to sign in again."
+    );
+
+    clear_account(id).await?;
+    assert_eq!(failures().await?, None);
+
+    Browser::new(&app, "Browser 3")
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = known_browsers)]
+async fn clearing_the_account_leaves_a_second_factors_failures(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, locked_at, created_at, updated_at)
+        VALUES ('a', {MORPH_CLASS}, {id}, 'totp', 'app', 2, 0, {now}, {now}, {now}),
+            ('b', {MORPH_CLASS}, {id}, 'password', 'password', 2, 0, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    clear_account(id).await?;
+
+    let left = db::query!("SELECT factor FROM keyring_failure_counts")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(left.as_deref(), Some("totp"));
 
     Ok(())
 }

@@ -33,6 +33,7 @@ pub(crate) use self::passkeys::check_origins;
 pub(crate) use self::pending::Purpose;
 pub use self::recovery::RecoveryCodes;
 pub(crate) use self::requirement::Requirement;
+pub use self::throttle::clear_account;
 use self::throttle::{Account, Throttled};
 pub(crate) use self::totp::check_window;
 use crate::config::KeyringConfig;
@@ -182,12 +183,20 @@ where
         None => None,
     };
     let known = known_browser(device, account.as_ref()).await?;
+    // A name nobody has is looked for too, so it costs what a real one does.
+    let cleared = throttle::cleared(
+        &account
+            .as_ref()
+            .map_or_else(|| format!("name:{}", credentials.username), Account::key),
+    )
+    .await?;
     let limits = throttle::limits_for(
         &config.limits,
         &credentials.username,
         ip,
         account.as_ref(),
         known,
+        &cleared,
     );
 
     // The authenticators are looked up within the attempt, so a lookup that

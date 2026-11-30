@@ -54,5 +54,6 @@ pub use self::config::KeyringConfig;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
+pub use self::login::clear_account;
 pub use self::provider::KeyringServiceProvider;
 pub use self::user::IntegerId;

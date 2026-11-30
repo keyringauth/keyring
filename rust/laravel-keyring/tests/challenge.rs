@@ -944,3 +944,52 @@ async fn a_window_wider_than_one_stops_the_application_booting() {
 
     assert!(error.to_string().contains("totp_window"), "{error}");
 }
+
+/// Four failures in a row on an authenticator, of which browsers the
+/// account hasn't signed in from may make two.
+fn known_browsers() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(4);
+        keyring.limits.consecutive_elsewhere = Some(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = known_browsers)]
+async fn a_stranger_guessing_codes_cant_lock_the_owners_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user_with_totp(EMAIL).await?;
+    let mut owner = Browser::new(&app, "Browser 1");
+    password_step(&mut owner, EMAIL).await;
+    answer(&mut owner, "totp", &code(0)).await.assert_ok();
+    owner.post("/logout", json!({})).await.assert_no_content();
+
+    let mut stranger = Browser::new(&app, "Browser 2");
+    password_step(&mut stranger, EMAIL).await;
+    for _ in 0..2 {
+        answer(&mut stranger, "totp", "000000")
+            .await
+            .assert_unprocessable();
+    }
+
+    // The stranger has made the failures strangers may make, the right
+    // code included.
+    answer(&mut stranger, "totp", &code(1))
+        .await
+        .assert_status(429);
+    let mut later = Browser::new(&app, "Browser 3");
+    password_step(&mut later, EMAIL).await;
+    answer(&mut later, "totp", &code(1))
+        .await
+        .assert_status(429);
+
+    // The owner's browser has the rest.
+    password_step(&mut owner, EMAIL).await;
+    answer(&mut owner, "totp", &code(1)).await.assert_ok();
+
+    Ok(())
+}

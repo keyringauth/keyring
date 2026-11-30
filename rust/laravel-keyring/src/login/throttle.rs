@@ -28,17 +28,22 @@
 //! cap up for the owner. One count for all of an account's known browsers,
 //! not one each, as the PHP package keeps it.
 //!
-//! Nothing clears an account's limits but signing in, since password resets
-//! aren't ported.
+//! Signing in clears an account's counts. Password resets aren't ported, so
+//! an application's own reset or support flow clears the rest with
+//! [`clear_account`], as the PHP package's reset calls
+//! `Throttle::clearAccount()`: until then, a password the failures in a row
+//! got refused stays refused.
 
 use std::net::IpAddr;
 use std::time::Duration;
 
+use laravel::auth::Authenticatable;
 use laravel::{cache, db};
 use sha1::{Digest, Sha1};
 
 use super::factor::Factor;
-use crate::config::Limits;
+use crate::config::{KeyringConfig, Limits};
+use crate::user::IntegerId;
 
 /// The factor a password sign in's limits are for. Every key is under its
 /// factor, as in the PHP package, so each factor counts apart.
@@ -189,13 +194,16 @@ impl Consecutive {
 /// counted against the account.
 ///
 /// `known` says whether the browser is one the account has signed in from:
-/// then its attempts count apart from everyone else's.
+/// then its attempts count apart from everyone else's. `cleared` is the
+/// mark the account's limits were last cleared under ([`cleared`]), which
+/// the account's minute counts under, so clearing it starts that over.
 pub(crate) fn limits_for(
     settings: &Limits,
     typed: &str,
     ip: IpAddr,
     account: Option<&Account>,
     known: bool,
+    cleared: &str,
 ) -> Vec<Limit> {
     // Nobody's name has no browsers.
     let known = known && account.is_some();
@@ -241,7 +249,7 @@ pub(crate) fn limits_for(
         unowned: account.is_none(),
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{FACTOR}|account|{name}{suffix}"),
+            format!("{FACTOR}|account|{name}|cleared|{cleared}{suffix}"),
             settings.per_account,
             false,
         )
@@ -329,9 +337,10 @@ pub(crate) fn identifying_limits(settings: &Limits, factor: &Factor, ip: IpAddr)
 /// then the failures in a row on the authenticator the answer is aimed at.
 /// None of them is quiet: the user is known, so there's nothing to hide.
 ///
-/// `lock_after` only holds a factor that can start a sign in. An answer
-/// aimed at no authenticator checks no proof, so it counts no failure in a
-/// row either.
+/// `lock_after` only holds a factor that can start a sign in, and only such
+/// a factor's minute counts under the mark the account's limits were last
+/// `cleared` under. An answer aimed at no authenticator checks no proof, so
+/// it counts no failure in a row either.
 pub(crate) fn challenge_limits(
     settings: &Limits,
     factor: &Factor,
@@ -339,9 +348,15 @@ pub(crate) fn challenge_limits(
     account: &Account,
     authenticator: Option<&str>,
     known: bool,
+    cleared: &str,
 ) -> Vec<Limit> {
     let key = factor.key();
     let name = account.key();
+    let since = if factor.starts_sign_in() {
+        format!("|cleared|{cleared}")
+    } else {
+        String::new()
+    };
     let suffix = if known { "|known" } else { "" };
     let hold_after = settings.lock_after.filter(|_| factor.starts_sign_in());
     let mut limits = Vec::new();
@@ -356,7 +371,7 @@ pub(crate) fn challenge_limits(
     limits.push(Limit {
         hold_after,
         ..Limit::per_minute(
-            format!("{key}|account|{name}{suffix}"),
+            format!("{key}|account|{name}{since}{suffix}"),
             settings.per_account,
             false,
         )
@@ -424,6 +439,82 @@ pub(crate) async fn forget_browsers(owner: &crate::devices::Owner) -> laravel::R
         MARKS_LAST,
     )
     .await
+}
+
+/// The mark the account's limits were last cleared under, or nothing when
+/// they never were. Read for a name nobody has too, so it costs what a real
+/// one does.
+pub(crate) async fn cleared(account: &str) -> laravel::Result<String> {
+    Ok(cache::get::<String>(&mark_key("cleared", account))
+        .await?
+        .unwrap_or_default())
+}
+
+/// Start the user's sign-in limits over, as the PHP package's
+/// `Throttle::clearAccount()` does when a password is reset: the account's
+/// minute counts, its locks and how long the next would last, for its known
+/// browsers and everyone else's, and the failures in a row on the factors
+/// that can start a sign in (the password and passkeys), with whatever
+/// they had got refused. A password refused for too many failures in a row,
+/// or held by `lock_after`, stays refused until this is called, so call it
+/// from the application's own password reset, or from a support tool once
+/// the owner has proved who they are some other way. Nothing here checks
+/// who asked.
+///
+/// What it leaves, as the PHP package does: the counts under the names
+/// typed for the account, which run out by themselves (the right password
+/// still gets past a refused name), the limits on an IP address, or a reset
+/// would be a way round them, and a second factor's, which a reset proves
+/// nothing about.
+///
+/// The minute counts and locks aren't deleted: they're counted under a
+/// mark this replaces with a new random one, so the old ones are left to
+/// run out. The mark lasts ten years, as the cache has no forever.
+///
+/// ```no_run
+/// # async fn reset<U>(user: &U) -> laravel::Result<()>
+/// # where U: laravel::auth::Authenticatable, U::Id: laravel_keyring::IntegerId {
+/// // Once the application's own reset has set the new password.
+/// laravel_keyring::clear_account(user).await?;
+/// # Ok(()) }
+/// ```
+///
+/// # Errors
+///
+/// When the cache or the database fails. The mark is replaced first, so a
+/// failure after it still starts the minute counts over.
+pub async fn clear_account<U>(user: &U) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = Account {
+        kind: config.authenticatable_type,
+        id: user.auth_id().to_i64()?,
+    };
+
+    // Never the same twice, so no lock outlasts the mark it was made under
+    // and comes back with a later one.
+    cache::put(
+        &mark_key("cleared", &account.key()),
+        laravel::str::random(16),
+        MARKS_LAST,
+    )
+    .await?;
+
+    let (kind, id) = (&account.kind, account.id);
+    // The factors that can start a sign in, whose limits are the account's.
+    let factors = [Factor::Password.key(), Factor::Passkey.key()];
+
+    db::query!(
+        "DELETE FROM keyring_failure_counts
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor IN ({...factors})"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
 }
 
 /// Run an attempt under its limits, as the PHP package's
@@ -1052,6 +1143,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             Some(&account),
             false,
+            "",
         );
 
         assert_eq!(
@@ -1060,7 +1152,7 @@ mod tests {
                 ("password|ip|127.0.0.1", false),
                 ("password|account|typed:taylor@example.com", false),
                 ("password|consecutive|typed:taylor@example.com", false),
-                ("password|account|user:App\\Models\\User:7", true),
+                ("password|account|user:App\\Models\\User:7|cleared|", true),
                 ("password|consecutive", true),
             ]
         );
@@ -1077,9 +1169,13 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             None,
             false,
+            "",
         );
 
-        assert_eq!(limits[3].key, "password|account|name:nobody@example.com");
+        assert_eq!(
+            limits[3].key,
+            "password|account|name:nobody@example.com|cleared|"
+        );
         assert!(limits[3].unowned && limits[4].unowned);
     }
 
@@ -1095,6 +1191,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             None,
             false,
+            "",
         );
 
         assert_eq!(limits.len(), 2);
@@ -1116,6 +1213,7 @@ mod tests {
             &account,
             Some("01jabc"),
             false,
+            "",
         );
 
         assert_eq!(
@@ -1149,6 +1247,7 @@ mod tests {
             &account,
             None,
             false,
+            "",
         );
 
         assert_eq!(limits.len(), 2);
@@ -1168,6 +1267,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             Some(&account),
             true,
+            "",
         );
 
         assert_eq!(
@@ -1179,7 +1279,10 @@ mod tests {
                 ),
                 ("password|account|typed:taylor@example.com|known", false),
                 ("password|consecutive|typed:taylor@example.com|known", false),
-                ("password|account|user:App\\Models\\User:7|known", true),
+                (
+                    "password|account|user:App\\Models\\User:7|cleared||known",
+                    true
+                ),
                 ("password|consecutive|known", true),
             ]
         );
@@ -1203,6 +1306,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             Some(&account),
             false,
+            "",
         );
 
         assert!(matches!(
@@ -1216,6 +1320,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             None,
             true,
+            "",
         );
         assert_eq!(limits[0].key, "password|ip|127.0.0.1");
     }
