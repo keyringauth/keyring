@@ -14,6 +14,7 @@ pub(crate) mod factor;
 pub(crate) mod passkeys;
 pub(crate) mod pending;
 pub mod recovery;
+pub(crate) mod requirement;
 pub(crate) mod throttle;
 pub(crate) mod totp;
 
@@ -25,12 +26,15 @@ use laravel::hash::Password;
 use laravel::http::{Request, header};
 use laravel::session::Session;
 
-pub(crate) use self::factor::{Factor, Proof, assurance, next_factor};
+pub(crate) use self::factor::{Category, Factor, Proof, assurance, next_factor};
 pub use self::passkeys::PasskeyRecord;
+pub(crate) use self::pending::Purpose;
 pub use self::recovery::RecoveryCodes;
+pub(crate) use self::requirement::Requirement;
 use self::throttle::{Account, Throttled};
 pub(crate) use self::totp::check_window;
 use crate::config::KeyringConfig;
+use crate::devices;
 use crate::sessions::{self, EndReason, Owner, Started};
 use crate::user::IntegerId;
 
@@ -69,8 +73,8 @@ pub(crate) fn normalise_code(code: &str) -> String {
 /// Where a sign in got to.
 #[derive(Debug)]
 pub(crate) enum Outcome<U> {
-    /// The user proved enough: sign them in.
-    Authenticated(U),
+    /// The user proved enough: sign them in, with what they proved.
+    Authenticated { user: U, proved: Vec<Proof> },
     /// The user proved their password, and the policy asks for more: the
     /// caller keeps it as a pending login for the challenge step.
     Challenge { user: U, proved: Vec<Proof> },
@@ -154,12 +158,15 @@ impl Refusal {
 ///
 /// The account's limits are its user's, so the provider finds the user by
 /// the name typed before the password is checked, as the PHP package does.
+/// `device` is the browser's device token, if it sent one: a browser the
+/// account has signed in from counts apart.
 pub(crate) async fn attempt<P>(
     auth: &Auth<P::User>,
     users: &P,
     config: &KeyringConfig,
     credentials: &Credentials,
     ip: IpAddr,
+    device: Option<&str>,
 ) -> laravel::Result<Outcome<P::User>>
 where
     P: UserProvider,
@@ -172,7 +179,14 @@ where
         }),
         None => None,
     };
-    let limits = throttle::limits_for(&config.limits, &credentials.username, ip, account.as_ref());
+    let known = known_browser(device, account.as_ref()).await?;
+    let limits = throttle::limits_for(
+        &config.limits,
+        &credentials.username,
+        ip,
+        account.as_ref(),
+        known,
+    );
 
     // The authenticators are looked up within the attempt, so a lookup that
     // fails gives back the failure in a row it counted, as one that throws
@@ -222,12 +236,34 @@ where
         }
     };
 
-    let proved = vec![Proof::new(Factor::Password)];
+    let proved = vec![Proof::new(Factor::Password).proved_now()];
 
     Ok(match next_factor(&proved, &enrolled) {
-        None => Outcome::Authenticated(user),
+        None => Outcome::Authenticated { user, proved },
         Some(_) => Outcome::Challenge { user, proved },
     })
+}
+
+/// Whether the browser is one the account has signed in from since its
+/// browsers were last forgotten, as the PHP package's `Throttle` asks. Its
+/// mark is read whether or not there's an account, so a name nobody has
+/// costs what a real one does.
+pub(crate) async fn known_browser(
+    device: Option<&str>,
+    account: Option<&Account>,
+) -> laravel::Result<bool> {
+    let name = account.map_or_else(String::new, Account::key);
+    let since = throttle::known_since(&name).await?;
+
+    let Some(account) = account else {
+        return Ok(false);
+    };
+    let owner = devices::Owner {
+        kind: account.kind.clone(),
+        id: account.id,
+    };
+
+    devices::known(device, &owner, since).await
 }
 
 /// The refusal for a user with an authenticator of a factor Keyring can't
@@ -270,8 +306,10 @@ impl SignInRecord {
 
 /// Sign the user in: the one place a browser becomes signed in, for every
 /// factor that can finish a sign in. `Auth::login` moves the browser to a
-/// new session ID, then the session is recorded in Keyring's registry at
-/// `assurance`, and a record the browser was on before ends.
+/// new session ID, what was `proved` and when is kept in the session, the
+/// browser's device is recorded, then the session is recorded in Keyring's
+/// registry at the level what was proved reaches, and a record the browser
+/// was on before ends.
 ///
 /// All of it or none: if anything after `Auth::login` fails, the record is
 /// ended and the browser signed out before the error is returned, as the
@@ -282,16 +320,31 @@ pub(crate) async fn complete<U>(
     request: &Request,
     config: &KeyringConfig,
     user: &U,
-    assurance: u8,
+    proved: &[Proof],
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
     let previous = session.get::<String>(sessions::KEY);
+    let assurance = assurance(proved);
 
     let signed_in = async {
         auth.login(user).await?;
+        crate::assurance::reset(session, proved);
+
+        // A sign in that proved a second factor gives the browser a new
+        // device token, as the PHP package's does.
+        let device = devices::sign_in(
+            request,
+            config,
+            &devices::Owner {
+                kind: config.authenticatable_type.clone(),
+                id: user.auth_id().to_i64()?,
+            },
+            assurance >= 2,
+        )
+        .await?;
 
         let now = unix_now();
         let owner = Owner {
@@ -304,6 +357,7 @@ where
             owner: &owner,
             guard: &config.guard,
             assurance,
+            device_id: Some(device),
             ip: Some(request.ip().to_string()),
             user_agent: request.header(header::USER_AGENT).map(user_agent),
             now,

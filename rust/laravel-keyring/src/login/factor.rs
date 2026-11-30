@@ -129,6 +129,11 @@ pub struct Proof {
     /// Whether the authenticator verified the user itself, as a passkey
     /// does with a PIN or biometric.
     pub user_verified: bool,
+    /// When Keyring checked it, in seconds: what a fresh verification goes
+    /// by, as the PHP package's `Verification::$at`. 0 until it's stamped
+    /// with [`Proof::proved_now`].
+    #[serde(default)]
+    pub at: i64,
 }
 
 impl Proof {
@@ -137,6 +142,15 @@ impl Proof {
             factor,
             authenticator: None,
             user_verified: false,
+            at: 0,
+        }
+    }
+
+    /// The proof, stamped as proved at this moment.
+    pub fn proved_now(self) -> Self {
+        Self {
+            at: super::unix_now(),
+            ..self
         }
     }
 
@@ -162,17 +176,28 @@ impl Proof {
 /// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
 /// `Category` has them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Category {
+pub(crate) enum Category {
     Knowledge,
     Possession,
     Inherence,
+}
+
+impl Category {
+    /// Its name, as the PHP package stores it.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Knowledge => "knowledge",
+            Self::Possession => "possession",
+            Self::Inherence => "inherence",
+        }
+    }
 }
 
 impl Proof {
     /// What kinds of factor it proved, as each of the PHP package's factors
     /// says in `categories()`: a passkey only counts as something the user
     /// is when it verified them this time.
-    fn categories(&self) -> &'static [Category] {
+    pub(crate) fn categories(&self) -> &'static [Category] {
         match self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],

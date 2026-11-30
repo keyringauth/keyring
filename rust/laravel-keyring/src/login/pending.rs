@@ -1,6 +1,7 @@
 //! A pending login: a sign in that proved its password and waits for a
 //! second factor, kept in the session as the PHP package's `Attempt` and
-//! `AttemptStore` keep it.
+//! `AttemptStore` keep it. A confirm (step-up) in progress is kept the same
+//! way, under a session key of its own, with the requirement it has to meet.
 //!
 //! It's stored as JSON encrypted with the application key, even where the
 //! session already is, so a session store that leaks doesn't give away what
@@ -18,19 +19,42 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
-use super::factor::{Factor, Proof};
+use super::authenticators::Authenticator;
+use super::factor::{Factor, Proof, next_factor};
+use super::requirement::Requirement;
 use crate::config::KeyringConfig;
 use crate::user::IntegerId;
 
-/// The session key a pending login is kept under: the PHP package's
-/// `AttemptStore::key(Purpose::Login)`.
-pub(crate) const KEY: &str = "keyring.attempt.login";
+/// What an attempt is for, as the PHP package's `Purpose`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Purpose {
+    /// A sign in waiting for its second factor.
+    #[default]
+    Login,
+    /// A signed-in user proving who they are again.
+    Confirm,
+}
+
+impl Purpose {
+    /// The session key its attempt is kept under: the PHP package's
+    /// `AttemptStore::key()`. Each purpose has its own, so what one keeps,
+    /// such as a passkey's options, can never answer the other.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Login => "keyring.attempt.login",
+            Self::Confirm => "keyring.attempt.confirm",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PendingLogin {
     /// 40 random characters, which every copy of the session that holds it
     /// shares: where a factor keeps what it sent for this sign in.
     pub id: String,
+    #[serde(default)]
+    pub purpose: Purpose,
     pub guard: String,
     pub user_id: i64,
     /// When it ends, in seconds since the epoch.
@@ -51,6 +75,14 @@ pub(crate) struct PendingLogin {
     /// again. No factor ported yet sends codes.
     #[serde(default)]
     pub exhausted: bool,
+    /// What a confirm has to meet. `None` for a sign in, which the default
+    /// policy decides.
+    #[serde(default)]
+    pub requirement: Option<Requirement>,
+    /// How many of the verifications it started with: what a confirm built
+    /// on. The rest were proved during the attempt.
+    #[serde(default)]
+    pub carried: usize,
     /// Stands in for the user's password hash, so a password changed since
     /// ends the sign in. Taken from the user the password check returned,
     /// after any rehash.
@@ -72,6 +104,7 @@ impl PendingLogin {
 
         Ok(Self {
             id: laravel::str::random(40),
+            purpose: Purpose::Login,
             guard: config.guard.clone(),
             user_id: user.auth_id().to_i64()?,
             expires_at: now.saturating_add(keep_for),
@@ -80,8 +113,64 @@ impl PendingLogin {
             state: Map::new(),
             presented: BTreeMap::new(),
             exhausted: false,
+            requirement: None,
+            carried: 0,
             credentials: credentials(user),
         })
+    }
+
+    /// A confirm for the signed-in user, which has to meet `requirement`,
+    /// asked afresh.
+    pub fn confirm<U>(
+        user: &U,
+        requirement: Requirement,
+        config: &KeyringConfig,
+        now: i64,
+    ) -> laravel::Result<Self>
+    where
+        U: Authenticatable,
+        U::Id: IntegerId,
+    {
+        Ok(Self {
+            purpose: Purpose::Confirm,
+            requirement: Some(requirement),
+            ..Self::start(user, Vec::new(), config, now)?
+        })
+    }
+
+    /// The authenticators that would bring it closer to done, in the order
+    /// they're offered: for a sign in, the default policy's, and for a
+    /// confirm, its requirement's.
+    pub fn options<'a>(
+        &self,
+        authenticators: &'a [Authenticator],
+        config: &KeyringConfig,
+    ) -> Vec<&'a Authenticator> {
+        match &self.requirement {
+            Some(requirement) => requirement.options(&self.verifications, authenticators, config),
+            None => super::challenge::options(&self.verifications, authenticators),
+        }
+    }
+
+    /// Whether what it has proved is enough.
+    pub fn complete(&self, authenticators: &[Authenticator]) -> bool {
+        match &self.requirement {
+            Some(requirement) => requirement.is_met_by(&self.verifications),
+            None => {
+                let enrolled: Vec<Factor> = authenticators
+                    .iter()
+                    .filter(|authenticator| authenticator.usable())
+                    .map(|authenticator| authenticator.factor.clone())
+                    .collect();
+
+                next_factor(&self.verifications, &enrolled).is_none()
+            }
+        }
+    }
+
+    /// What it proved itself, without what it started with.
+    pub fn added(&self) -> &[Proof] {
+        self.verifications.get(self.carried..).unwrap_or_default()
     }
 
     pub fn expired(&self, now: i64) -> bool {
@@ -93,7 +182,7 @@ impl PendingLogin {
     pub fn record(&mut self, proof: Proof) {
         self.state.remove(proof.factor.key());
         self.presented.remove(proof.factor.key());
-        self.verifications.push(proof);
+        self.verifications.push(proof.proved_now());
     }
 
     /// Remember which authenticator the challenge page showed for a factor.
@@ -116,24 +205,33 @@ fn credentials<U: Authenticatable>(user: &U) -> String {
     hex::encode(Sha256::digest(format!("{hash}|").as_bytes()))
 }
 
-/// Keep the pending login in the session, replacing any there was.
+/// Keep the attempt in the session under its purpose's key, replacing any
+/// there was.
 pub(crate) fn save(session: &Session, pending: &PendingLogin) -> laravel::Result<()> {
-    session.put(KEY, laravel::crypt::encrypt(pending)?);
+    session.put(pending.purpose.key(), laravel::crypt::encrypt(pending)?);
 
     Ok(())
 }
 
+/// Forget the pending login.
 pub(crate) fn forget(session: &Session) {
-    session.forget(KEY);
+    forget_for(session, Purpose::Login);
 }
 
-/// The pending login in the session and its user, unless it can't be read
-/// back (the key changed, or it isn't Keyring's), it expired, it started
-/// under another guard, its user is gone, their password changed since, or
-/// an authenticator it proved is no longer on the account. One that doesn't
-/// stand is forgotten.
-pub(crate) async fn current<P>(
+pub(crate) fn forget_for(session: &Session, purpose: Purpose) {
+    session.forget(purpose.key());
+}
+
+/// The attempt for `purpose` in the session and its user, unless it can't
+/// be read back (the key changed, or it isn't Keyring's), it expired, it
+/// started under another guard, its user is gone, their password changed
+/// since, or an authenticator it proved is no longer on the account. A
+/// confirm also has to be the signed-in user's (`signed_in`, their ID). One
+/// that doesn't stand is forgotten.
+pub(crate) async fn current_for<P>(
     session: &Session,
+    purpose: Purpose,
+    signed_in: Option<i64>,
     users: &P,
     config: &KeyringConfig,
     now: i64,
@@ -142,20 +240,25 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let Some(payload) = session.get::<String>(KEY) else {
-        // Something else under the key isn't a pending login.
-        forget(session);
+    let Some(payload) = session.get::<String>(purpose.key()) else {
+        // Something else under the key isn't an attempt.
+        forget_for(session, purpose);
 
         return Ok(None);
     };
 
     let found = match laravel::crypt::decrypt::<PendingLogin>(&payload) {
-        Ok(pending) => still_stands(pending, users, config, now).await?,
-        Err(_) => None,
+        Ok(pending)
+            if pending.purpose == purpose
+                && (purpose == Purpose::Login || signed_in == Some(pending.user_id)) =>
+        {
+            still_stands(pending, users, config, now).await?
+        }
+        _ => None,
     };
 
     if found.is_none() {
-        forget(session);
+        forget_for(session, purpose);
     }
 
     Ok(found)

@@ -351,6 +351,10 @@ pub struct Browser<'a> {
     app: &'a Application,
     user_agent: String,
     last: Option<TestResponse>,
+    /// Every cookie the browser holds, by name, as the application gave it
+    /// (decrypted): a cookie stays until an answer replaces or removes it,
+    /// not only for the request after the answer that set it.
+    jar: Vec<(String, String)>,
 }
 
 impl<'a> Browser<'a> {
@@ -359,6 +363,42 @@ impl<'a> Browser<'a> {
             app,
             user_agent: user_agent.to_owned(),
             last: None,
+            jar: Vec::new(),
+        }
+    }
+
+    /// The cookie the browser holds under this name.
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.jar
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Keep the cookies an answer set, and drop the ones it removed.
+    fn keep(&mut self, response: &TestResponse) {
+        for header in response.headers().get_all("set-cookie") {
+            let Ok(header) = header.to_str() else {
+                continue;
+            };
+            let mut parts = header.split(';').map(str::trim);
+            let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else {
+                continue;
+            };
+            let removed = value.is_empty()
+                || parts.any(|attribute| {
+                    let attribute = attribute.to_ascii_lowercase();
+                    attribute
+                        .strip_prefix("max-age=")
+                        .is_some_and(|age| age.parse::<i64>().is_ok_and(|age| age <= 0))
+                        || attribute.starts_with("expires=") && attribute.contains("1970")
+                });
+
+            self.jar.retain(|(held, _)| held != name);
+
+            if !removed && let Some(value) = response.cookie(name) {
+                self.jar.push((name.to_owned(), value));
+            }
         }
     }
 
@@ -372,6 +412,24 @@ impl<'a> Browser<'a> {
         self.send(request).await
     }
 
+    pub async fn delete(&mut self, uri: &str) -> &TestResponse {
+        let request = self.app.delete(uri);
+        self.send(request).await
+    }
+
+    /// The last answer the browser got.
+    pub fn last(&self) -> &TestResponse {
+        self.last.as_ref().expect("the browser has sent a request")
+    }
+
+    /// The session cookie the last answer set, as the browser holds it: a
+    /// copy of it is a stolen session.
+    pub fn session_cookie(&self) -> String {
+        self.last()
+            .cookie(&laravel::config().session.cookie)
+            .expect("the last answer set the session cookie")
+    }
+
     pub async fn sign_in(&mut self, email: &str, password: &str) -> &TestResponse {
         self.post("/login", json!({ "email": email, "password": password }))
             .await
@@ -382,11 +440,14 @@ impl<'a> Browser<'a> {
             .header("accept", "application/json")
             .header("user-agent", &self.user_agent);
 
-        if let Some(last) = &self.last {
-            request = request.with_cookies_from(last);
+        for (name, value) in &self.jar {
+            request = request.cookie(name, value);
         }
 
-        self.last.insert(request.await)
+        let response = request.await;
+        self.keep(&response);
+
+        self.last.insert(response)
     }
 
     /// Whether the browser is signed in, asked as a frontend would.

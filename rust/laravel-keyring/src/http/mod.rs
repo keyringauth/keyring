@@ -2,10 +2,12 @@
 //! `contract/` describes, and the middleware they run under.
 
 mod challenge;
+mod fresh;
 mod headers;
 mod lock;
 mod passkey;
 mod session;
+mod sessions;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
@@ -15,19 +17,23 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
+pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Factor, Outcome, Proof, Refusal, pending, unix_now};
-use crate::sessions::{self, EndReason, Owner};
+use crate::login::{self, Credentials, Outcome, Refusal, pending};
+use crate::sessions::EndReason;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
 /// The routes that take the session lock, as the PHP package's routes call
 /// `->block()` on them: they read and then write Keyring's session state, so
-/// two requests with one session ID run one after the other. The confirm
-/// routes join this list as they're ported.
+/// two requests with one session ID run one after the other. So does
+/// signing out everywhere else, which keeps this session while it signs the
+/// others out and gives it a new ID: of two sent with one session ID, a
+/// stolen copy's and the owner's say, the second finds the session the
+/// first replaced already gone.
 pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/login"),
     (Method::GET, "/login/passkey/options"),
@@ -35,6 +41,10 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::GET, "/login/challenge/{factor?}"),
     (Method::POST, "/login/challenge/{factor}"),
     (Method::POST, "/login/challenge/{factor}/send"),
+    (Method::GET, "/confirm/{factor?}"),
+    (Method::POST, "/confirm/{factor}"),
+    (Method::POST, "/confirm/{factor}/send"),
+    (Method::DELETE, "/user/sessions"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
@@ -54,8 +64,22 @@ where
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route.post("/login/challenge/{factor}", challenge::verify::<P>);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
+        // The same challenge machinery, for a signed-in user confirming it's
+        // them. The PHP package's `keyring.not-impersonating` on these is
+        // left off: impersonation isn't ported.
+        route.get("/confirm/{factor?}", challenge::confirm_show::<P>);
+        route.post("/confirm/{factor}", challenge::confirm_verify::<P>);
+        route.post("/confirm/{factor}/send", challenge::confirm_send::<P>);
         route.post("/logout", destroy::<P::User>);
-        route.get("/user/sessions", sessions_index::<P::User>);
+        route.get("/user/sessions", sessions::index::<P::User>);
+
+        // Changing how someone is signed in needs a recent verification.
+        route
+            .middleware(RequireFreshVerification::<P>::new())
+            .group(|route| {
+                route.delete("/user/sessions", sessions::destroy_others::<P>);
+                route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
+            });
     });
 }
 
@@ -116,13 +140,22 @@ where
     let (username, password) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
     let credentials = Credentials::new(&username, password);
+    let device = crate::devices::token(&request, &config);
 
-    match login::attempt(&auth, &*users, &config, &credentials, request.ip()).await? {
-        Outcome::Authenticated(user) => {
+    match login::attempt(
+        &auth,
+        &*users,
+        &config,
+        &credentials,
+        request.ip(),
+        device.as_deref(),
+    )
+    .await?
+    {
+        Outcome::Authenticated { user, proved } => {
             // A sign in that was half done in this browser is over.
             pending::forget(&session);
-            let assurance = login::assurance(&[Proof::new(Factor::Password)]);
-            login::complete(&auth, &session, &request, &config, &user, assurance).await?;
+            login::complete(&auth, &session, &request, &config, &user, &proved).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",
@@ -136,7 +169,7 @@ where
         Outcome::Challenge { user, proved } => {
             challenge::begin(&session, &config, &user, proved)?;
 
-            Ok(challenge::challenged())
+            Ok(challenge::challenged(login::Purpose::Login))
         }
         Outcome::Refused(refusal) => {
             timebox.wait().await;
@@ -198,61 +231,14 @@ async fn destroy<U: Authenticatable>(
 ) -> laravel::Result<Response> {
     login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
 
-    // As on any sign out: nothing the session cached stays in the browser.
-    Ok(Response::new(StatusCode::NO_CONTENT)
-        .with_header("clear-site-data", "\"cache\", \"storage\""))
+    Ok(signed_out_of_this_browser())
 }
 
-/// `GET /user/sessions`: where the user is signed in, as the PHP package's
-/// `Sessions::list()` answers it.
-async fn sessions_index<U>(
-    user: Authenticated<U>,
-    session: Session,
-    request: Request,
-) -> laravel::Result<Json<Value>>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let config = config();
-    let owner = Owner {
-        id: user.auth_id().to_i64()?.to_string(),
-        kind: config.session_user_type.clone(),
-    };
-    let current = session.get::<String>(sessions::KEY);
-    let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
-    let records = sessions::active(&owner, unix_now(), idle).await?;
-    let encrypter = request.encrypter()?;
-
-    let sessions = records
-        .into_iter()
-        .map(|record| {
-            // Someone else signed in as the user: what the record holds is
-            // theirs, not the user's. Impersonation isn't ported, so no
-            // record has one yet.
-            let impersonated = record.impersonator_id.is_some();
-            let handle = sessions::handles(encrypter, record.origin())
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-
-            json!({
-                "id": handle,
-                "name": if impersonated { None } else { sessions::describe_device(record.user_agent.as_deref()) },
-                "ip": if impersonated { None } else { record.ip.clone() },
-                "device": if impersonated { None } else { record.device_id.clone() },
-                "remembered": record.remembered,
-                "signedInAt": iso8601(record.authenticated_at),
-                "lastActiveAt": iso8601(record.last_activity_at),
-                "expiresAt": iso8601(record.expires_at),
-                "current": current.as_deref() == Some(record.id.as_str()),
-                "impersonated": impersonated,
-                "impersonator": null,
-            })
-        })
-        .collect::<Vec<_>>();
-
-    Ok(Json(json!({ "sessions": sessions })))
+/// The answer to signing this browser out, as the PHP package's
+/// `LogoutResponse` gives a JSON client: a `204`, and as on any sign out,
+/// nothing the session cached stays in the browser.
+fn signed_out_of_this_browser() -> Response {
+    Response::new(StatusCode::NO_CONTENT).with_header("clear-site-data", "\"cache\", \"storage\"")
 }
 
 /// A time from the table as ISO 8601, as the PHP package answers them.
@@ -317,8 +303,14 @@ mod tests {
                 "/login/challenge/{factor?}",
                 "/login/challenge/{factor}",
                 "/login/challenge/{factor}/send",
+                "/confirm/{factor?}",
+                "/confirm/{factor}",
+                "/confirm/{factor}/send",
+                "/user/sessions",
             ]
         );
         assert!(!uris.contains(&"/logout"));
+        // Ending one session doesn't, as in the PHP package.
+        assert!(!uris.contains(&"/user/sessions/{session}"));
     }
 }

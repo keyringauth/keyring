@@ -207,3 +207,140 @@ async fn signing_in_clears_the_accounts_failures_and_gives_back_the_address_atte
 
     Ok(())
 }
+
+/// Four failures in a row on the password, of which browsers the account
+/// hasn't signed in from may make two, with the per-minute limits out of
+/// the way.
+fn known_browsers() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_ip = None;
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(4);
+        keyring.limits.consecutive_elsewhere = Some(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+async fn counts() -> laravel::Result<(i64, i64)> {
+    let row = db::query!("SELECT failures, known_failures FROM keyring_failure_counts")
+        .select_one()
+        .await?
+        .expect("a failure count");
+
+    Ok((row.try_get("failures")?, row.try_get("known_failures")?))
+}
+
+/// A browser that has signed in to the account, and signed out again: it
+/// keeps its device cookie.
+async fn known_browser(app: &Application) -> Browser<'_> {
+    let mut browser = Browser::new(app, "Browser 1");
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    browser
+        .post("/logout", serde_json::json!({}))
+        .await
+        .assert_no_content();
+    browser
+}
+
+#[laravel::test(app = known_browsers)]
+async fn a_stranger_guessing_cant_lock_the_owners_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = known_browser(&app).await;
+    let mut stranger = Browser::new(&app, "Browser 2");
+
+    for _ in 0..2 {
+        stranger
+            .sign_in("taylor@example.test", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+
+    // The stranger has made the failures strangers may make, the right
+    // password included.
+    stranger
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_status(429);
+    assert_eq!(counts().await?, (2, 0));
+
+    // The owner's browser has the rest.
+    owner
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    // Signing in clears only what its own kind of browser failed, or it
+    // would hand the stranger their guesses back.
+    assert_eq!(counts().await?, (2, 0));
+    stranger
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = known_browsers)]
+async fn a_known_browsers_failures_count_apart_and_its_success_clears_them(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = known_browser(&app).await;
+
+    for _ in 0..3 {
+        owner
+            .sign_in("taylor@example.test", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+    assert_eq!(counts().await?, (0, 3));
+
+    owner
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    assert_eq!(failures().await?, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = known_browsers)]
+async fn signing_out_everywhere_else_forgets_the_accounts_browsers(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = Browser::new(&app, "Browser 1");
+    owner
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    owner.delete("/user/sessions").await.assert_ok();
+    owner
+        .post("/logout", serde_json::json!({}))
+        .await
+        .assert_no_content();
+
+    // Whoever held the account may hold its device cookies too: until it
+    // signs in again, the browser is a stranger's.
+    app.travel(Duration::from_secs(1));
+    for _ in 0..2 {
+        owner
+            .sign_in("taylor@example.test", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+    assert_eq!(counts().await?, (2, 0));
+    owner
+        .sign_in("taylor@example.test", WRONG)
+        .await
+        .assert_status(429);
+
+    Ok(())
+}

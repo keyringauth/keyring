@@ -1,6 +1,7 @@
 //! The challenge step: what a pending login can be asked for next, and
 //! checking an answer to it, as the PHP package's `ChallengeController`
 //! and verification pipeline do for a sign in that already knows its user.
+//! A confirm (step-up) is answered the same way, against its requirement.
 
 use std::net::IpAddr;
 
@@ -99,6 +100,9 @@ pub(crate) struct Answer<'a, U> {
     pub input: &'a Map<String, Value>,
     pub ip: IpAddr,
     pub encrypter: &'a Encrypter,
+    /// Whether the browser is one the account has signed in from, which
+    /// counts apart under the rate limits.
+    pub known: bool,
 }
 
 /// Check an answer for the pending login, under the factor's rate limits,
@@ -121,11 +125,12 @@ where
         input,
         ip,
         encrypter,
+        known,
     } = answer;
 
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
-    let options = options(&pending.verifications, authenticators);
+    let options = pending.options(authenticators, config);
     let authenticator = if pending.exhausted {
         None
     } else {
@@ -147,6 +152,7 @@ where
         ip,
         &account,
         authenticator.map(|authenticator| authenticator.id.as_str()),
+        known,
     );
 
     let outcome = throttle::run(limits, &config.limits, async || {
@@ -200,12 +206,11 @@ where
         ..proof
     });
 
-    Ok(
-        match next_factor(&pending.verifications, &enrolled(authenticators)) {
-            None => Answered::Complete,
-            Some(_) => Answered::Challenge,
-        },
-    )
+    Ok(if pending.complete(authenticators) {
+        Answered::Complete
+    } else {
+        Answered::Challenge
+    })
 }
 
 /// Check a passkey's answer, as the PHP package's `WebAuthn::verify()` does

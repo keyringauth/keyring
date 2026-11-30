@@ -20,11 +20,16 @@
 //! on an account's password live in the `keyring_failure_counts` table,
 //! where clearing the cache can't reach them.
 //!
-//! Not ported yet: browsers the account has signed in from don't get limits
-//! of their own (the PHP package's `known_device` cookie), so every attempt
-//! counts as a stranger's, as in the PHP package with the devices feature
-//! off. Nothing clears an account's limits but signing in, since password
-//! resets aren't ported either.
+//! Browsers the account has signed in from (its devices, known by the
+//! `known_device` cookie) count apart: per address they count for that
+//! account alone, they have a minute's attempts of their own, and of the
+//! failures in a row on an authenticator everyone else may only make
+//! `consecutive_elsewhere`, so someone guessing elsewhere can't use the whole
+//! cap up for the owner. One count for all of an account's known browsers,
+//! not one each, as the PHP package keeps it.
+//!
+//! Nothing clears an account's limits but signing in, since password resets
+//! aren't ported.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -123,9 +128,12 @@ struct Consecutive {
     authenticator: String,
     /// Failures in a row allowed from anywhere. `None` for no cap.
     cap: Option<u32>,
-    /// How many of them a stranger's browser may make. The whole cap until
-    /// known browsers are ported.
+    /// How many of them the attempt's kind of browser may make.
     share: Option<u32>,
+    /// Whether the attempt comes from a browser the account has signed in
+    /// from, which counts in `known_failures` and is refused by
+    /// `known_locked_at`.
+    known: bool,
     /// The row as it stood when the attempt was checked.
     count: Option<Count>,
     /// Whether the attempt was counted before its proof was looked at.
@@ -136,12 +144,28 @@ struct Consecutive {
 struct Count {
     failures: i64,
     known_failures: i64,
+    /// Whether the attempt's kind of browser is refused: `locked_at` for
+    /// strangers, `known_locked_at` for known browsers.
     locked: i64,
 }
 
 impl Consecutive {
+    /// The failures in a row the attempt's kind of browser had made when it
+    /// was checked.
     fn failures(&self) -> i64 {
-        self.count.as_ref().map_or(0, |count| count.failures)
+        self.count.as_ref().map_or(0, |count| {
+            if self.known {
+                count.known_failures
+            } else {
+                count.failures
+            }
+        })
+    }
+
+    /// The `known` flag as the queries take it, 1 or 0, so it binds the same
+    /// on every database.
+    fn known(&self) -> i64 {
+        i64::from(self.known)
     }
 
     fn cap(&self) -> i64 {
@@ -163,31 +187,38 @@ impl Consecutive {
 /// The limits a password sign in runs under, in the order the PHP package
 /// checks them: the address first, so an attempt it refuses is never
 /// counted against the account.
+///
+/// `known` says whether the browser is one the account has signed in from:
+/// then its attempts count apart from everyone else's.
 pub(crate) fn limits_for(
     settings: &Limits,
     typed: &str,
     ip: IpAddr,
     account: Option<&Account>,
+    known: bool,
 ) -> Vec<Limit> {
-    let consecutive = consecutive(settings, account);
+    // Nobody's name has no browsers.
+    let known = known && account.is_some();
+    let consecutive = consecutive(settings, account, known);
     let name = match account {
-        Some(account) => format!("user:{}:{}", account.kind, account.id),
+        Some(account) => account.key(),
         None => format!("name:{typed}"),
     };
+    let suffix = if known { "|known" } else { "" };
 
     let mut limits = Vec::new();
 
     if let Some(per_ip) = settings.per_ip {
         limits.push(Limit {
             kind: Kind::Shared,
-            ..Limit::per_minute(format!("{FACTOR}|ip|{ip}"), per_ip, false)
+            ..Limit::per_minute(ip_key(FACTOR, ip, known.then_some(&name)), per_ip, false)
         });
     }
 
     limits.push(Limit {
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{FACTOR}|account|typed:{typed}"),
+            format!("{FACTOR}|account|typed:{typed}{suffix}"),
             settings.per_account,
             true,
         )
@@ -195,7 +226,7 @@ pub(crate) fn limits_for(
 
     if let Some(consecutive) = &consecutive {
         limits.push(Limit {
-            key: format!("{FACTOR}|consecutive|typed:{typed}"),
+            key: format!("{FACTOR}|consecutive|typed:{typed}{suffix}"),
             max: consecutive.share.map_or(u64::MAX, u64::from),
             decay: settings.remember_names_for,
             kind: Kind::Name,
@@ -210,7 +241,7 @@ pub(crate) fn limits_for(
         unowned: account.is_none(),
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{FACTOR}|account|{name}"),
+            format!("{FACTOR}|account|{name}{suffix}"),
             settings.per_account,
             false,
         )
@@ -218,7 +249,7 @@ pub(crate) fn limits_for(
 
     if let Some(consecutive) = consecutive {
         limits.push(Limit {
-            key: format!("{FACTOR}|consecutive"),
+            key: format!("{FACTOR}|consecutive{suffix}"),
             max: u64::MAX,
             decay: Duration::ZERO,
             kind: Kind::Consecutive(consecutive),
@@ -231,9 +262,10 @@ pub(crate) fn limits_for(
     limits
 }
 
-/// The failures in a row the password allows. `None` when nothing counts
-/// them: no cap, and no `lock_after` to hold one either.
-fn consecutive(settings: &Limits, account: Option<&Account>) -> Option<Consecutive> {
+/// The failures in a row the password allows, and how many of them the
+/// attempt's kind of browser may make. `None` when nothing counts them: no
+/// cap, and no `lock_after` to hold one either.
+fn consecutive(settings: &Limits, account: Option<&Account>, known: bool) -> Option<Consecutive> {
     if settings.consecutive.is_none() && settings.lock_after.is_none() {
         return None;
     }
@@ -243,10 +275,37 @@ fn consecutive(settings: &Limits, account: Option<&Account>) -> Option<Consecuti
         factor: FACTOR.to_owned(),
         authenticator: FACTOR.to_owned(),
         cap: settings.consecutive,
-        share: settings.consecutive,
+        share: share(settings, known),
+        known,
         count: None,
         reserved: false,
     })
+}
+
+/// How many of the failures in a row the attempt's kind of browser may
+/// make: all of them from a known browser, `consecutive_elsewhere` from
+/// anywhere else, never more than the cap.
+fn share(settings: &Limits, known: bool) -> Option<u32> {
+    let cap = settings.consecutive?;
+    let elsewhere = settings.consecutive_elsewhere.filter(|_| !known);
+
+    Some(elsewhere.map_or(cap, |elsewhere| elsewhere.min(cap)))
+}
+
+/// The per-address limit's key: for one account alone from a browser it
+/// knows, so others on a shared address can't hold it up.
+fn ip_key(factor: &str, ip: IpAddr, known_to: Option<&String>) -> String {
+    match known_to {
+        Some(account) => format!("{factor}|ip|{ip}|account|{account}"),
+        None => format!("{factor}|ip|{ip}"),
+    }
+}
+
+impl Account {
+    /// The account as its limits name it, the PHP package's `accountOf()`.
+    pub(crate) fn key(&self) -> String {
+        format!("user:{}:{}", self.kind, self.id)
+    }
 }
 
 /// The limits a sign in that names no account runs under, such as one with
@@ -279,22 +338,25 @@ pub(crate) fn challenge_limits(
     ip: IpAddr,
     account: &Account,
     authenticator: Option<&str>,
+    known: bool,
 ) -> Vec<Limit> {
     let key = factor.key();
+    let name = account.key();
+    let suffix = if known { "|known" } else { "" };
     let hold_after = settings.lock_after.filter(|_| factor.starts_sign_in());
     let mut limits = Vec::new();
 
     if let Some(per_ip) = settings.per_ip {
         limits.push(Limit {
             kind: Kind::Shared,
-            ..Limit::per_minute(format!("{key}|ip|{ip}"), per_ip, false)
+            ..Limit::per_minute(ip_key(key, ip, known.then_some(&name)), per_ip, false)
         });
     }
 
     limits.push(Limit {
         hold_after,
         ..Limit::per_minute(
-            format!("{key}|account|user:{}:{}", account.kind, account.id),
+            format!("{key}|account|{name}{suffix}"),
             settings.per_account,
             false,
         )
@@ -304,7 +366,7 @@ pub(crate) fn challenge_limits(
 
     if let Some(authenticator) = authenticator.filter(|_| counted) {
         limits.push(Limit {
-            key: format!("{key}|consecutive"),
+            key: format!("{key}|consecutive{suffix}"),
             max: u64::MAX,
             decay: Duration::ZERO,
             kind: Kind::Consecutive(Consecutive {
@@ -312,7 +374,8 @@ pub(crate) fn challenge_limits(
                 factor: key.to_owned(),
                 authenticator: authenticator.to_owned(),
                 cap: settings.consecutive,
-                share: settings.consecutive,
+                share: share(settings, known),
+                known,
                 count: None,
                 reserved: false,
             }),
@@ -323,6 +386,44 @@ pub(crate) fn challenge_limits(
     }
 
     limits
+}
+
+/// How long a mark lasts. The PHP package keeps its marks forever; the
+/// cache here has no forever, so they last ten years, longer than any device
+/// lasts unseen.
+const MARKS_LAST: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
+
+fn mark_key(kind: &str, account: &str) -> String {
+    format!(
+        "keyring:{kind}:{}",
+        hex::encode(Sha1::digest(account.as_bytes()))
+    )
+}
+
+/// When the account's browsers were last forgotten, in seconds, or 0 when
+/// they never were: a device has to have signed in since to count as
+/// known. Read for a name nobody has too, so it costs what a real one does.
+pub(crate) async fn known_since(account: &str) -> laravel::Result<i64> {
+    Ok(cache::get::<i64>(&mark_key("known-since", account))
+        .await?
+        .unwrap_or(0))
+}
+
+/// Stop the browsers the account has signed in from counting as known,
+/// until each signs in again, as the PHP package's
+/// `Throttle::forgetBrowsers()` does when it signs out everywhere else.
+pub(crate) async fn forget_browsers(owner: &crate::devices::Owner) -> laravel::Result<()> {
+    let account = Account {
+        kind: owner.kind.clone(),
+        id: owner.id,
+    };
+
+    cache::put(
+        &mark_key("known-since", &account.key()),
+        super::unix_now(),
+        MARKS_LAST,
+    )
+    .await
 }
 
 /// Run an attempt under its limits, as the PHP package's
@@ -679,9 +780,10 @@ mod rate {
 /// checks as it writes, so two requests can't both take the last failure
 /// the cap allows, and nothing holds a lock while a password is checked.
 ///
-/// Only the columns for strangers' browsers (`failures`, `locked_at`) are
-/// written until known browsers are ported. The others are read, so a row
-/// the PHP package wrote is counted whole.
+/// A known browser counts in `known_failures` and is refused by
+/// `known_locked_at`, everyone else in `failures` and `locked_at`. The
+/// queries pick the columns with `known` as a value rather than building the
+/// SQL, so each kind of browser runs the same statements.
 mod counts {
     use laravel::db;
 
@@ -693,9 +795,13 @@ mod counts {
         let (kind, id) = limit.owner();
         let authenticator = &limit.authenticator;
 
+        let known = limit.known();
+
         limit.count = db::query!(
             "SELECT failures, known_failures,
-                CASE WHEN locked_at IS NULL THEN 0 ELSE 1 END AS locked
+                CASE WHEN {known} = 1 AND known_locked_at IS NOT NULL THEN 1
+                    WHEN {known} = 0 AND locked_at IS NOT NULL THEN 1
+                    ELSE 0 END AS locked
             FROM keyring_failure_counts
             WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
                 AND authenticator = {authenticator}"
@@ -703,11 +809,13 @@ mod counts {
         .select_one_as::<Count>()
         .await?;
 
+        let failures = limit.failures();
+
         Ok(limit.count.as_ref().is_some_and(|count| {
             count.locked == 1
                 || limit.cap.is_some()
                     && (count.failures + count.known_failures >= limit.cap()
-                        || count.failures >= limit.share())
+                        || failures >= limit.share())
         }))
     }
 
@@ -743,18 +851,24 @@ mod counts {
         }
 
         let (kind, id) = limit.owner();
-        let (authenticator, cap, share, now) = (
+        let (authenticator, cap, share, known, now) = (
             &limit.authenticator,
             limit.cap(),
             limit.share(),
+            limit.known(),
             laravel::now(),
         );
 
         db::query!(
-            "UPDATE keyring_failure_counts SET locked_at = {now}, updated_at = {now}
+            "UPDATE keyring_failure_counts
+            SET locked_at = CASE WHEN {known} = 0 THEN {now} ELSE locked_at END,
+                known_locked_at = CASE WHEN {known} = 1 THEN {now} ELSE known_locked_at END,
+                updated_at = {now}
             WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                AND authenticator = {authenticator} AND locked_at IS NULL
-                AND ({hold} OR failures + known_failures >= {cap} OR failures >= {share})"
+                AND authenticator = {authenticator}
+                AND CASE WHEN {known} = 1 THEN known_locked_at ELSE locked_at END IS NULL
+                AND ({hold} OR failures + known_failures >= {cap}
+                    OR CASE WHEN {known} = 1 THEN known_failures ELSE failures END >= {share})"
         )
         .update()
         .await?;
@@ -762,21 +876,23 @@ mod counts {
         Ok(())
     }
 
-    /// The attempt succeeded, which clears what strangers' browsers had
-    /// failed. The whole row goes when nothing else is on it, so the table
-    /// only holds passwords someone is failing at.
+    /// The attempt succeeded, which clears what its own kind of browser had
+    /// failed: the owner signing in mustn't hand whoever is guessing
+    /// elsewhere their guesses back. The whole row goes when nothing else is
+    /// on it, so the table only holds authenticators someone is failing at.
     pub(super) async fn succeeded(limit: &Consecutive) -> laravel::Result<()> {
         if limit.failures() == 0 {
             return Ok(());
         }
 
         let (kind, id) = limit.owner();
-        let authenticator = &limit.authenticator;
+        let (authenticator, known) = (&limit.authenticator, limit.known());
 
         let deleted = db::query!(
             "DELETE FROM keyring_failure_counts
             WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                AND authenticator = {authenticator} AND known_failures = 0
+                AND authenticator = {authenticator}
+                AND CASE WHEN {known} = 1 THEN failures ELSE known_failures END = 0
                 AND locked_at IS NULL AND known_locked_at IS NULL"
         )
         .delete()
@@ -786,7 +902,10 @@ mod counts {
             let now = laravel::now();
 
             db::query!(
-                "UPDATE keyring_failure_counts SET failures = 0, updated_at = {now}
+                "UPDATE keyring_failure_counts
+                SET failures = CASE WHEN {known} = 1 THEN failures ELSE 0 END,
+                    known_failures = CASE WHEN {known} = 1 THEN 0 ELSE known_failures END,
+                    updated_at = {now}
                 WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
                     AND authenticator = {authenticator}"
             )
@@ -805,12 +924,15 @@ mod counts {
         }
 
         let (kind, id) = limit.owner();
-        let authenticator = &limit.authenticator;
+        let (authenticator, known) = (&limit.authenticator, limit.known());
 
         db::query!(
-            "UPDATE keyring_failure_counts SET failures = failures - 1
+            "UPDATE keyring_failure_counts
+            SET failures = failures - CASE WHEN {known} = 1 THEN 0 ELSE 1 END,
+                known_failures = known_failures - CASE WHEN {known} = 1 THEN 1 ELSE 0 END
             WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                AND authenticator = {authenticator} AND failures > 0"
+                AND authenticator = {authenticator}
+                AND CASE WHEN {known} = 1 THEN known_failures ELSE failures END > 0"
         )
         .update()
         .await?;
@@ -838,12 +960,14 @@ mod counts {
             &limit.authenticator,
             laravel::now(),
         );
+        let (failures, known_failures) = if limit.known { (0, 1) } else { (1, 0) };
 
         let inserted = db::query!(
             "INSERT INTO keyring_failure_counts
                 (id, authenticatable_type, authenticatable_id, factor, authenticator,
                     failures, known_failures, created_at, updated_at)
-            VALUES ({row}, {kind}, {id}, {factor}, {authenticator}, 1, 0, {now}, {now})"
+            VALUES ({row}, {kind}, {id}, {factor}, {authenticator}, {failures}, {known_failures},
+                {now}, {now})"
         )
         .insert()
         .await;
@@ -862,18 +986,24 @@ mod counts {
     /// Add a failure, if there's one left to make.
     async fn increment(limit: &Consecutive) -> laravel::Result<bool> {
         let (kind, id) = limit.owner();
-        let (authenticator, cap, share, now) = (
+        let (authenticator, cap, share, known, now) = (
             &limit.authenticator,
             limit.cap(),
             limit.share(),
+            limit.known(),
             laravel::now(),
         );
 
         let updated = db::query!(
-            "UPDATE keyring_failure_counts SET failures = failures + 1, updated_at = {now}
+            "UPDATE keyring_failure_counts
+            SET failures = failures + CASE WHEN {known} = 1 THEN 0 ELSE 1 END,
+                known_failures = known_failures + CASE WHEN {known} = 1 THEN 1 ELSE 0 END,
+                updated_at = {now}
             WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                AND authenticator = {authenticator} AND locked_at IS NULL
-                AND failures + known_failures < {cap} AND failures < {share}"
+                AND authenticator = {authenticator}
+                AND CASE WHEN {known} = 1 THEN known_locked_at ELSE locked_at END IS NULL
+                AND failures + known_failures < {cap}
+                AND CASE WHEN {known} = 1 THEN known_failures ELSE failures END < {share}"
         )
         .update()
         .await?;
@@ -921,6 +1051,7 @@ mod tests {
             "taylor@example.com",
             "127.0.0.1".parse().unwrap(),
             Some(&account),
+            false,
         );
 
         assert_eq!(
@@ -945,6 +1076,7 @@ mod tests {
             "nobody@example.com",
             "127.0.0.1".parse().unwrap(),
             None,
+            false,
         );
 
         assert_eq!(limits[3].key, "password|account|name:nobody@example.com");
@@ -957,7 +1089,13 @@ mod tests {
         settings.consecutive = None;
         settings.per_ip = None;
 
-        let limits = limits_for(&settings, "a@b.test", "127.0.0.1".parse().unwrap(), None);
+        let limits = limits_for(
+            &settings,
+            "a@b.test",
+            "127.0.0.1".parse().unwrap(),
+            None,
+            false,
+        );
 
         assert_eq!(limits.len(), 2);
     }
@@ -977,6 +1115,7 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             &account,
             Some("01jabc"),
+            false,
         );
 
         assert_eq!(
@@ -1009,9 +1148,76 @@ mod tests {
             "127.0.0.1".parse().unwrap(),
             &account,
             None,
+            false,
         );
 
         assert_eq!(limits.len(), 2);
+    }
+
+    #[test]
+    fn a_known_browser_counts_apart_from_everyone_else() {
+        let settings = KeyringConfig::default().limits;
+        let account = Account {
+            kind: "App\\Models\\User".into(),
+            id: 7,
+        };
+
+        let limits = limits_for(
+            &settings,
+            "taylor@example.com",
+            "127.0.0.1".parse().unwrap(),
+            Some(&account),
+            true,
+        );
+
+        assert_eq!(
+            keys(&limits),
+            [
+                (
+                    "password|ip|127.0.0.1|account|user:App\\Models\\User:7",
+                    false
+                ),
+                ("password|account|typed:taylor@example.com|known", false),
+                ("password|consecutive|typed:taylor@example.com|known", false),
+                ("password|account|user:App\\Models\\User:7|known", true),
+                ("password|consecutive|known", true),
+            ]
+        );
+        assert!(matches!(
+            &limits[4].kind,
+            Kind::Consecutive(consecutive) if consecutive.known && consecutive.share == Some(100)
+        ));
+    }
+
+    #[test]
+    fn a_stranger_may_only_make_part_of_the_failures_in_a_row() {
+        let settings = KeyringConfig::default().limits;
+        let account = Account {
+            kind: "App\\Models\\User".into(),
+            id: 7,
+        };
+
+        let limits = limits_for(
+            &settings,
+            "taylor@example.com",
+            "127.0.0.1".parse().unwrap(),
+            Some(&account),
+            false,
+        );
+
+        assert!(matches!(
+            &limits[4].kind,
+            Kind::Consecutive(consecutive) if !consecutive.known && consecutive.share == Some(80)
+        ));
+        // A name nobody has has no browsers to know.
+        let limits = limits_for(
+            &settings,
+            "nobody@example.com",
+            "127.0.0.1".parse().unwrap(),
+            None,
+            true,
+        );
+        assert_eq!(limits[0].key, "password|ip|127.0.0.1");
     }
 
     #[test]

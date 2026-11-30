@@ -206,7 +206,14 @@ async fn the_sessions_list_names_each_session_by_its_handle(
         );
         // The handle never gives the record's ID away.
         assert!(ids.iter().all(|id| id.len() == 40 && id != handle));
-        assert_eq!(session["device"], serde_json::Value::Null);
+        // The device it signed in from, by its ULID.
+        let device = session["device"].as_str().unwrap_or_default();
+        assert_eq!(device.len(), 26);
+        assert!(
+            device
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+        );
         assert_eq!(session["ip"], "127.0.0.1");
         assert_eq!(session["impersonated"], false);
     }

@@ -56,6 +56,32 @@ pub struct KeyringConfig {
     /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
     pub totp_window: u8,
     pub webauthn: WebAuthn,
+    pub devices: Devices,
+    /// How recently the user must have proved who they are to change how
+    /// they're signed in, such as signing out their other sessions: the PHP
+    /// package's `changes_middleware`, `keyring.fresh:15m`. Older than this,
+    /// those routes answer `423` naming the confirm page. `None` lets them
+    /// through on any signed-in session, as an empty `changes_middleware`
+    /// does.
+    pub changes_fresh_for: Option<Duration>,
+}
+
+/// The browsers each account signs in from, as the PHP package's `devices`
+/// section has them, with `Features::devices()` on.
+#[derive(Debug, Clone)]
+pub struct Devices {
+    /// The device cookie's name. `None` names it `known_device`, or
+    /// `__Host-known_device` when the app is served over HTTPS (`APP_URL`
+    /// or the session's `secure` setting says so), and `__Secure-known_device`
+    /// when the session cookie is shared with subdomains or kept to a path.
+    pub cookie: Option<String>,
+    /// How long the browser keeps the cookie: 400 days, the most browsers
+    /// allow.
+    pub cookie_lifetime: Duration,
+    /// How many devices an account keeps. A new one past this takes the
+    /// place of the one seen longest ago, which is signed out everywhere
+    /// and forgotten. `None` for no limit.
+    pub limit: Option<u32>,
 }
 
 /// How passkeys are checked, as the PHP package's `webauthn` section and
@@ -88,11 +114,10 @@ pub struct WebAuthn {
 /// The rate limits on signing in, as the PHP package's `limits` section has
 /// them.
 ///
-/// Not ported yet: browsers the account has signed in from don't get a
-/// bucket of their own (`consecutive_elsewhere` in PHP), since that needs
-/// the `known_device` cookie. Every browser is a stranger, as in the PHP
-/// package with the devices feature off, so they share the whole cap of
-/// failures in a row, and someone guessing can use it up for the owner too.
+/// Browsers the account has signed in from, known by the device cookie,
+/// count apart from everyone else's: a minute's attempts of their own, and
+/// of the failures in a row the rest may only make `consecutive_elsewhere`,
+/// so someone guessing elsewhere can't use the whole cap up for the owner.
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Sign-in attempts a minute for one account, and for one username as
@@ -105,6 +130,10 @@ pub struct Limits {
     /// `keyring_failure_counts` table, and at the cap the password is
     /// refused until the count is cleared. `None` for no cap.
     pub consecutive: Option<u32>,
+    /// How many of those failures in a row browsers the account hasn't
+    /// signed in from may make, which keeps the rest for the owner's own.
+    /// `None` lets them make all of them.
+    pub consecutive_elsewhere: Option<u32>,
     /// How long a username's own failures in a row are remembered after the
     /// first, in the cache: a name nobody has has no row to count them in.
     pub remember_names_for: Duration,
@@ -156,6 +185,7 @@ impl KeyringConfig {
                 per_account: 5,
                 per_ip: Some(20),
                 consecutive: Some(100),
+                consecutive_elsewhere: Some(80),
                 remember_names_for: Duration::from_secs(30 * 24 * 60 * 60),
                 longest_lock: Duration::from_secs(24 * 60 * 60),
                 longest_ip_lock: Duration::from_secs(15 * 60),
@@ -175,6 +205,12 @@ impl KeyringConfig {
                 login_options_for: Duration::from_secs(5 * 60),
                 require_user_verification: true,
             },
+            devices: Devices {
+                cookie: None,
+                cookie_lifetime: Duration::from_secs(400 * 24 * 60 * 60),
+                limit: Some(50),
+            },
+            changes_fresh_for: Some(Duration::from_secs(15 * 60)),
         }
     }
 }

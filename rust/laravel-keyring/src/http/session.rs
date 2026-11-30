@@ -9,6 +9,7 @@ use laravel::session::Session;
 
 use super::{config, signed_out};
 use crate::config::KeyringConfig;
+use crate::devices::{self, QueuedCookie};
 use crate::login::{self, unix_now};
 use crate::sessions::{self, EndReason, Owner, Record};
 use crate::user::IntegerId;
@@ -31,6 +32,14 @@ use crate::user::IntegerId;
 ///   isn't ported, so there never is one here, and the browser is signed
 ///   out: a copy of the cookie kept after a session ended can't start a new
 ///   one.
+///
+/// laravel-rust can't destroy another browser's session by its ID, so this
+/// check is what ends a session someone revoked from elsewhere (one session,
+/// or everywhere else): the browser is signed out on its very next request,
+/// whether its session cookie or a remember cookie brought it back.
+///
+/// It also gives the browser the device cookie a sign in during the request
+/// made for it.
 ///
 /// [`KeyringServiceProvider`](crate::KeyringServiceProvider) adds it to the
 /// end of the `web` group.
@@ -70,7 +79,22 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        let queued = QueuedCookie::default();
+        request.extensions_mut().insert(queued.clone());
+
+        let response = self.check(request, next).await?;
+
+        Ok(queued.attach_to(response))
+    }
+}
+
+impl<U> AuthenticateSession<U>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    async fn check(&self, request: Request, next: Next) -> laravel::Result<Response> {
         let Some(session) = request.extension::<Session>().cloned() else {
             return Ok(next.run(request).await);
         };
@@ -150,9 +174,10 @@ fn ended(record: &Record, owner: &Owner, now: i64, idle: i64) -> Option<EndReaso
         Some(_) => Some(EndReason::Revoked),
         None if record.expires_at <= now => Some(EndReason::Expired),
         None if !record.belongs_to(owner) => Some(EndReason::OtherUser),
-        // One "remember me" carried on from. Nothing here moves a record yet,
-        // so only a record the PHP package moved has one, and the browser
-        // still on it isn't the one that carried on.
+        // One "remember me" carried on from, which the PHP package moves
+        // without ending: the browser still on it isn't the one that carried
+        // on. A record a confirm or signing out everywhere else moved on from
+        // has ended as well, and is caught above.
         None if record.replaced_by.is_some() => Some(EndReason::Revoked),
         None if record.idled_out(now, idle) => Some(EndReason::Idle),
         None => None,
@@ -176,6 +201,7 @@ async fn sign_out<U: Authenticatable>(
 struct Visit {
     ip: String,
     user_agent: Option<String>,
+    device: Option<String>,
 }
 
 impl Visit {
@@ -185,6 +211,7 @@ impl Visit {
             user_agent: request
                 .header(header::USER_AGENT)
                 .map(|agent| agent.chars().take(500).collect()),
+            device: devices::token(request, &config()),
         }
     }
 }
@@ -207,11 +234,22 @@ where
         kind: config.session_user_type.clone(),
     };
     let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
+    // The browser's device, if the account has signed in from it: nothing
+    // was proved, so it gets no new one.
+    let device = devices::find(
+        visit.device.as_deref(),
+        &devices::Owner {
+            kind: config.authenticatable_type.clone(),
+            id: user.auth_id().to_i64()?,
+        },
+    )
+    .await?;
 
     let id = sessions::start(sessions::Started {
         owner: &owner,
         guard: &config.guard,
         assurance: 0,
+        device_id: device,
         ip: Some(visit.ip.clone()),
         user_agent: visit.user_agent.clone(),
         now,
@@ -226,7 +264,9 @@ where
 
 /// The request's `Auth`, shared with the handler's: the request caches one
 /// per request, so a sign in the handler does is seen here after it.
-async fn auth_of<U: Authenticatable>(request: Request) -> laravel::Result<(Request, Auth<U>)> {
+pub(super) async fn auth_of<U: Authenticatable>(
+    request: Request,
+) -> laravel::Result<(Request, Auth<U>)> {
     let (parts, body) = request.into_http().into_parts();
     let auth = Auth::<U>::of(&parts).await;
     let request = Request::from_http(laravel::axum::http::Request::from_parts(parts, body));

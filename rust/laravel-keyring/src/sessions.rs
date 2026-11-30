@@ -10,7 +10,9 @@ use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::crypt::Encrypter;
 use laravel::db;
+use laravel::session::Session;
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 
 /// The session key that holds the ID of the browser's record. The PHP
 /// package's `Sessions::KEY`.
@@ -30,6 +32,8 @@ pub(crate) struct Started<'a> {
     pub owner: &'a Owner,
     pub guard: &'a str,
     pub assurance: u8,
+    /// The device the browser signed in from.
+    pub device_id: Option<String>,
     pub ip: Option<String>,
     pub user_agent: Option<String>,
     pub now: i64,
@@ -112,6 +116,7 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
         owner,
         guard,
         assurance,
+        device_id,
         ip,
         user_agent,
         now,
@@ -121,8 +126,10 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
 
     db::query!(
         "INSERT INTO keyring_sessions
-            (id, user_id, user_type, guard, assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at)
-        VALUES ({id}, {user_id}, {user_type}, {guard}, {assurance}, {ip}, {user_agent}, {now}, {now}, {expires_at})"
+            (id, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
+                last_activity_at, expires_at)
+        VALUES ({id}, {user_id}, {user_type}, {guard}, {device_id}, {assurance}, {ip}, {user_agent},
+            {now}, {now}, {expires_at})"
     )
     .insert()
     .await?;
@@ -148,10 +155,15 @@ pub(crate) enum EndReason {
     /// one it finds unusable, or a sign in whose session couldn't be saved.
     Revoked,
     LoggedOut,
+    SignedOutEverywhere,
     SignedInAgain,
+    DeviceLimit,
     Idle,
     Expired,
     OtherUser,
+    /// Two requests holding one record each tried to move it, and nothing
+    /// says which is the owner's: neither carries on.
+    Contested,
 }
 
 impl EndReason {
@@ -159,10 +171,13 @@ impl EndReason {
         match self {
             Self::Revoked => "revoked",
             Self::LoggedOut => "logged_out",
+            Self::SignedOutEverywhere => "signed_out_everywhere",
             Self::SignedInAgain => "signed_in_again",
+            Self::DeviceLimit => "device_limit",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
+            Self::Contested => "contested",
         }
     }
 }
@@ -212,6 +227,156 @@ pub(crate) async fn active(owner: &Owner, now: i64, idle: i64) -> laravel::Resul
         .into_iter()
         .filter(|record| !record.idled_out(now, idle))
         .collect())
+}
+
+/// The owner's session with this handle, if it's one that can still be
+/// carried on, as the PHP package's `Sessions::find()`: only ever looked for
+/// among the owner's own. A handle given under a previous application key
+/// still counts. Every handle is compared, whichever matches, so how long it
+/// takes doesn't say which.
+pub(crate) async fn find_by_handle(
+    owner: &Owner,
+    handle: &str,
+    encrypter: &Encrypter,
+    now: i64,
+    idle: i64,
+) -> laravel::Result<Option<Record>> {
+    Ok(active(owner, now, idle).await?.into_iter().find(|record| {
+        // Counted rather than found, so every handle is compared.
+        handles(encrypter, record.origin())
+            .iter()
+            .filter(|candidate| bool::from(candidate.as_bytes().ct_eq(handle.as_bytes())))
+            .count()
+            > 0
+    }))
+}
+
+/// The record this one has become by now, following each move to a new
+/// record. `None` when there's no record with the ID.
+pub(crate) async fn latest(id: &str) -> laravel::Result<Option<Record>> {
+    let mut record = find(id).await?;
+
+    // A record is only ever replaced by a newer one, so this ends; the
+    // bound only guards against a table someone else wrote a loop into.
+    for _ in 0..64 {
+        let Some(next) = record
+            .as_ref()
+            .and_then(|record| record.replaced_by.clone())
+        else {
+            break;
+        };
+
+        match find(&next).await? {
+            Some(moved) => record = Some(moved),
+            None => break,
+        }
+    }
+
+    Ok(record)
+}
+
+/// End one of the user's sessions for `reason`, wherever it is by now: a
+/// confirm or signing out everywhere else may have moved it to another
+/// record since it was listed.
+pub(crate) async fn revoke(record: &Record, reason: EndReason, now: i64) -> laravel::Result<()> {
+    if let Some(latest) = latest(&record.id).await? {
+        end(&latest.id, reason, now).await?;
+    }
+
+    Ok(())
+}
+
+/// End every one of the owner's sessions but `except`, for signing out
+/// everywhere else. Returns how many ended.
+pub(crate) async fn revoke_others(
+    owner: &Owner,
+    except: Option<&str>,
+    now: i64,
+) -> laravel::Result<u64> {
+    let (user_id, user_type) = (&owner.id, &owner.kind);
+    let except = except.unwrap_or("");
+    let reason = EndReason::SignedOutEverywhere.as_str();
+
+    db::query!(
+        "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+        WHERE user_type = {user_type} AND user_id = {user_id}
+            AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}"
+    )
+    .update()
+    .await
+}
+
+/// Record the level a confirm reached, for the sessions list. A level only
+/// goes up.
+pub(crate) async fn elevate(id: &str, assurance: u8) -> laravel::Result<()> {
+    db::query!(
+        "UPDATE keyring_sessions SET assurance = {assurance} WHERE id = {id} AND assurance < {assurance}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+/// Give the session a new ID and move its record to a new one, so a copy of
+/// the session made before now stops working, as the PHP package's
+/// `Sessions::rotate()` does after a confirm or signing out everywhere else.
+/// Regenerating destroys the old session on the server, but a copy can
+/// outlive that: a cookie session lives in the browser. So the record is
+/// swapped for a new one, which keeps the session's handle, and the old one
+/// ends: whoever holds the copy is signed out on their next request.
+///
+/// The session gets its new ID whatever happens to the record. When another
+/// request holding the same record moved it first, nothing says which of
+/// the two is the owner's, so wherever it went ends, and neither carries on.
+pub(crate) async fn rotate(session: &Session, now: i64) -> laravel::Result<()> {
+    let swapped = match session.get::<String>(KEY) {
+        Some(id) => swap(session, &id, now).await,
+        None => Ok(()),
+    };
+
+    session.regenerate()?;
+
+    swapped
+}
+
+async fn swap(session: &Session, id: &str, now: i64) -> laravel::Result<()> {
+    let new = new_id();
+
+    let moved = db::transaction(async |_| {
+        let replaced = db::query!(
+            "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}, revoked_at = {now}
+            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
+        )
+        .update()
+        .await?;
+
+        if replaced == 1 {
+            db::query!(
+                "INSERT INTO keyring_sessions
+                    (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                        authenticated_at, last_activity_at, expires_at, remembered,
+                        impersonator_id, impersonator_type, impersonator_session)
+                SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance, ip,
+                    user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+                    impersonator_id, impersonator_type, impersonator_session
+                FROM keyring_sessions WHERE id = {id}"
+            )
+            .insert()
+            .await?;
+        }
+
+        Ok(replaced == 1)
+    })
+    .await?;
+
+    if moved {
+        session.put(KEY, &new);
+    } else if let Some(latest) = latest(id).await? {
+        end(&latest.id, EndReason::Contested, now).await?;
+    }
+
+    Ok(())
 }
 
 /// A user agent as a name people recognise, like "Firefox on Windows", as

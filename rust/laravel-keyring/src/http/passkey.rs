@@ -13,7 +13,7 @@ use super::{challenge, config, home, refused};
 use crate::login::authenticators;
 use crate::login::passkeys;
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Proof, Refusal, assurance, next_factor, pending, unix_now};
+use crate::login::{self, Factor, Proof, Refusal, next_factor, pending, unix_now};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -124,7 +124,8 @@ where
         let proof = Proof {
             user_verified: asserted.user_verified,
             ..Proof::by(Factor::Passkey, passkey.id.clone())
-        };
+        }
+        .proved_now();
 
         Ok(Some((user, proof, enrolled)))
     })
@@ -157,18 +158,10 @@ where
     if next_factor(&proved, &enrolled).is_some() {
         challenge::begin(&session, &config, &user, proved)?;
 
-        return Ok(challenge::challenged());
+        return Ok(challenge::challenged(login::Purpose::Login));
     }
 
-    login::complete(
-        &auth,
-        &session,
-        &request,
-        &config,
-        &user,
-        assurance(&proved),
-    )
-    .await?;
+    login::complete(&auth, &session, &request, &config, &user, &proved).await?;
 
     Ok(Json(json!({
         "status": "authenticated",
