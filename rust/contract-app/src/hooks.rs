@@ -2,19 +2,22 @@
 //! They're outside the web group: no session, cookies or CSRF token, so a
 //! hook changes nothing about the browser a test simulates.
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::routing::Router;
 use laravel::validation::InvalidInput;
-use laravel_keyring::{KeyringConfig, RecoveryCodes};
+use laravel_keyring::{KeyringConfig, PasskeyRecord, RecoveryCodes};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 pub fn routes(route: &mut Router) {
     route.prefix("/_keyring-test").group(|route| {
         route.post("/users", create_user);
         route.post("/totp", add_totp);
         route.post("/recovery-codes", add_recovery_codes);
+        route.post("/passkeys", add_passkey);
     });
 }
 
@@ -157,6 +160,118 @@ async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
     .await?;
 
     Ok(Response::new(Json(json!({ "codes": set.codes }))).with_status(StatusCode::CREATED))
+}
+
+/// `POST /_keyring-test/passkeys`: a passkey whose private key the test
+/// holds, registered without an enrollment: its credential ID and its P-256
+/// public key as a JWK. Stored as the PHP package stores one added with
+/// `none` attestation: user-verified, not backed up, a count of zero. The
+/// answer is the user handle the key sends back when it signs.
+async fn add_passkey(request: Request) -> laravel::Result<Response> {
+    let input: Map<String, Value> = request.parse()?;
+    let (credential_id, x, y) = passkey_input(&input)?;
+
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+
+    let user_handle = PasskeyRecord::user_handle(request.encrypter()?, id).await?;
+    let record = PasskeyRecord {
+        credential_id: URL_SAFE_NO_PAD
+            .decode(&credential_id)
+            .map_err(|error| laravel::Error::msg(error.to_string()))?,
+        public_key: PasskeyRecord::es256_key(&x, &y),
+        user_handle: user_handle.clone(),
+        transports: vec!["internal".to_owned()],
+        counter: 0,
+        user_verified: true,
+        backup_eligible: false,
+        backed_up: false,
+    };
+
+    let public_key = record.to_json();
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let meta = r#"{"user_verified":true,"backup_eligible":false,"backed_up":false}"#;
+    let (transports, aaguid) = (r#"["internal"]"#, "00000000-0000-0000-0000-000000000000");
+    let (is_default, now) = (false, laravel::now());
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,
+                sign_count, aaguid, transports, meta, is_default, confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'passkey', 'Passkey', {credential_id}, {public_key}, 0,
+            {aaguid}, {transports}, {meta}, {is_default}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({
+        "userHandle": URL_SAFE_NO_PAD.encode(user_handle),
+    })))
+    .with_status(StatusCode::CREATED))
+}
+
+/// The passkey hook's fields, as the PHP contract app's rules take them, or
+/// a 422 naming each one that's wrong.
+fn passkey_input(input: &Map<String, Value>) -> laravel::Result<(String, [u8; 32], [u8; 32])> {
+    let base64url = |value: &str, lengths: std::ops::RangeInclusive<usize>| {
+        lengths.contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    };
+    let mut errors = InvalidInput::new();
+
+    let credential_id = input
+        .get("credentialId")
+        .and_then(Value::as_str)
+        .filter(|id| base64url(id, 16..=512));
+    if credential_id.is_none() {
+        errors.add(
+            "credentialId",
+            "The credential id field must be base64url, 16 to 512 characters.",
+        );
+    }
+
+    let key = input.get("publicKey").and_then(Value::as_object);
+    let field = |name: &str| key.and_then(|key| key.get(name)).and_then(Value::as_str);
+
+    if field("kty") != Some("EC") {
+        errors.add("publicKey.kty", "The public key must be an EC key.");
+    }
+    if field("crv") != Some("P-256") {
+        errors.add("publicKey.crv", "The public key must be on P-256.");
+    }
+
+    let coordinate = |name: &str| -> Option<[u8; 32]> {
+        let value = field(name).filter(|value| base64url(value, 43..=43))?;
+
+        URL_SAFE_NO_PAD.decode(value).ok()?.try_into().ok()
+    };
+    let (x, y) = (coordinate("x"), coordinate("y"));
+
+    if x.is_none() {
+        errors.add(
+            "publicKey.x",
+            "The x coordinate must be 43 base64url characters.",
+        );
+    }
+    if y.is_none() {
+        errors.add(
+            "publicKey.y",
+            "The y coordinate must be 43 base64url characters.",
+        );
+    }
+
+    match (credential_id, x, y) {
+        (Some(id), Some(x), Some(y)) if errors.is_empty() => Ok((id.to_owned(), x, y)),
+        _ => Err(errors.into()),
+    }
 }
 
 /// The ID of the user the request's `email` names, or the answer when it
