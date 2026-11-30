@@ -39,9 +39,11 @@ describe('listing sessions', () => {
     for (const session of answer.body.sessions) {
       expect(session).toEqual({
         id: expect.stringMatching(/^[0-9a-f]{64}$/),
+        // A user agent naming no browser or platform it knows has no name.
         name: null,
-        ip: expect.any(String),
-        device: expect.any(String),
+        ip: '127.0.0.1',
+        // The device the session signed in from, by its ULID.
+        device: expect.stringMatching(/^[0-9a-z]{26}$/),
         remembered: false,
         signedInAt: expect.stringMatching(RFC_3339),
         lastActiveAt: expect.stringMatching(RFC_3339),
@@ -50,6 +52,26 @@ describe('listing sessions', () => {
         impersonated: false,
         impersonator: null,
       })
+    }
+  })
+
+  test('names a session by the browser and platform its user agent says', async () => {
+    const user = await createUser()
+    const browser = new Browser(undefined, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0')
+    await signInWithPassword(browser, user)
+
+    const [session] = (await browser.get('/user/sessions')).body.sessions
+
+    expect(session.name).toBe('Firefox on Windows')
+  })
+
+  test('gives each session a handle that is none of its cookies', async () => {
+    const { browsers: [first] } = await signedInFrom(1)
+
+    const [session] = (await first.get('/user/sessions')).body.sessions
+
+    for (const cookie of first.cookies.values()) {
+      expect(decodeURIComponent(cookie.value)).not.toContain(session.id)
     }
   })
 

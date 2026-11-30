@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { signedIn, signInWithPassword } from '../src/flows'
-import { createUser } from '../src/hooks'
+import { addTotp, createUser } from '../src/hooks'
 
 describe('signing in with a password', () => {
   test('a right password for a user without a second factor signs in at once', async () => {
@@ -85,6 +85,20 @@ describe('signing in with a password', () => {
 
     expect(answer.status).toBe(429)
     expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
+    expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('a password alone doesn\'t sign in a user with an authenticator app', async () => {
+    const user = await createUser()
+    await addTotp(user)
+    const browser = new Browser()
+
+    const answer = await browser.post('/login', { email: user.email, password: user.password })
+
+    // A second factor is still to come: whatever the answer says about it,
+    // it isn't a sign in.
+    expect(answer.status).not.toBe(200)
+    expect(answer.body?.status).not.toBe('authenticated')
     expect(await signedIn(browser)).toBe(false)
   })
 })
