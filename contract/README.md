@@ -27,10 +27,10 @@ Against the Rust crate in `rust/`, the same way:
 
 ```bash
 (cd contract && bun install)
-contract/bin/run-rust tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts
+contract/bin/run-rust
 ```
 
-`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. The Rust crate doesn't cover every flow yet, so name the files it passes: `requests`, `password-login` and `logout` for now.
+`contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). The Rust crate doesn't cover every flow yet, so unless the arguments name files, it runs only the files the crate passes, listed in the script: `requests`, `password-login` and `logout` for now. `contract/bin/run-rust --randomize` shuffles those, and `contract/bin/run-rust tests/sessions.test.ts` runs a file it doesn't pass yet. `bun run test:rust` runs it too. Its contract app has the `users` and `totp` [hooks](#test-hooks) so far.
 
 Against any other server, start it yourself and point the suite at it:
 
@@ -87,7 +87,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
 - The default rate limits for an account: five sign-in attempts a minute. Every request comes from `127.0.0.1`, so the limit for one IP address is raised out of the way (the PHP app sets it to 10,000 a minute).
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
-- Database sessions, a database cache, JSON session serialization, and mail kept in memory. Nothing is ever emailed.
+- Database sessions, a database cache, and JSON session serialization. Nothing is ever emailed, and no mail leaves the app: the PHP app keeps it in memory (`MAIL_MAILER=array`), and the Rust app writes it to its log (`MAIL_MAILER=log`), since laravel-rust has no mailer that keeps mail in memory.
 
 ## Test Hooks
 
@@ -183,6 +183,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - A wrong password, or an address nobody has: the same `422` `{ "message", "errors": { "email": [...] } }`.
 - Missing fields: `422` with `errors.email` and `errors.password`.
 - The sixth attempt in a minute for one account, even with the right password: `429` `{ "message", "errors": { "email": [...] } }`.
+- A password alone for a user with an authenticator app is never a sign in, whatever the answer (`challenge.test.ts` checks PHP's `202`): the browser isn't signed in after it.
 
 ### A password, then a second factor (`challenge.test.ts`)
 
@@ -200,7 +201,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 ### Sessions (`sessions.test.ts`)
 
-- `GET /user/sessions`: `200` `{ "sessions": [...] }`, one per browser signed in, only the user's own, each `{ "id", "name": null, "ip", "device", "remembered": false, "signedInAt", "lastActiveAt", "expiresAt", "current", "impersonated": false, "impersonator": null }`. `id` is 64 lowercase hex characters, and only the asking browser's is `current`.
+- `GET /user/sessions`: `200` `{ "sessions": [...] }`, one per browser signed in, only the user's own, each `{ "id", "name", "ip", "device", "remembered": false, "signedInAt", "lastActiveAt", "expiresAt", "current", "impersonated": false, "impersonator": null }`. `id` is the session's handle, 64 lowercase hex characters that are none of its cookies, and only the asking browser's is `current`. `name` is the browser and platform the user agent names, such as `Firefox on Windows`, or `null` for one it names neither of. `device` is the ID of the device the session signed in from, a 26-character ULID. `ip` is `127.0.0.1`.
 - `DELETE /user/sessions/{id}` for another session: `200` `{ "status": "session-revoked", "message" }`. That browser's next request is a `401` `{ "status": "signed-out", "message", "page": "login", "redirect" }`, and the others stay signed in. Someone else's session, one that has ended, or one that never existed: `404`. The current session: `204`, signed out.
 - `DELETE /user/sessions`: `200` `{ "status": "sessions-revoked", "message" }`. Every other browser gets the `signed-out` `401`, and this one is the only session left.
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
@@ -218,9 +219,10 @@ What the PHP package does that's easy to get wrong:
 - **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
 - **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
-- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, and `DELETE /user/sessions`. The suite sends one request at a time, so it doesn't check this yet.
+- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, and `DELETE /user/sessions`. `POST /logout` doesn't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
-- **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such. `device` in the sessions list is a string.
+- **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such.
+- **Session handles.** A session's `id` in the list is the PHP package's handle: HMAC-SHA256, in hex, of the ID of the record the session started on, keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:session-handles`. The record's own ID, 40 random characters, never leaves the server.
 - **Not found.** A session handle that isn't the user's is a `404` `{ "message": "" }`.
