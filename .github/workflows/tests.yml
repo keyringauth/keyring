@@ -150,3 +150,32 @@ jobs:
       - run: bun audit
       - run: bun run typecheck
       - run: bun test --randomize --coverage
+
+  # The HTTP contract in contract/: the package served over HTTP by the
+  # contract app in workbench/, and checked from outside, as a frontend
+  # sees it. Any other implementation of Keyring has to pass the same suite.
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
+          coverage: none
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: composer install --no-interaction --prefer-dist
+      - run: bun install --frozen-lockfile
+        working-directory: contract
+      - run: bun audit
+        working-directory: contract
+      - run: bun run typecheck
+        working-directory: contract
+      # Starts the contract app on a free port, runs the suite, stops it.
+      - run: contract/bin/run-php --randomize
