@@ -6,7 +6,9 @@
 //! the account the name found (a minute's attempts, and the failures in a
 //! row on its password). A second factor's answer, at the challenge step,
 //! counts against three of its own: the address, the account, and the
-//! failures in a row on the authenticator it's aimed at. The address's and the name's limits say so when they refuse.
+//! failures in a row on the authenticator it's aimed at. A sign in with a
+//! passkey alone counts against the address only: the passkey is what names
+//! the account. The address's and the name's limits say so when they refuse.
 //! The account's refuse quietly: the attempt is answered like a wrong
 //! password without the password being looked at, so locking an account
 //! under one name doesn't show which other names are the same account's.
@@ -245,6 +247,21 @@ fn consecutive(settings: &Limits, account: Option<&Account>) -> Option<Consecuti
         count: None,
         reserved: false,
     })
+}
+
+/// The limits a sign in that names no account runs under, such as one with
+/// a passkey alone: only the address's, as the PHP package's
+/// `Throttle::limitsFor()` gives a factor whose proof is what finds the
+/// user. There's nobody to count against until the proof is checked.
+pub(crate) fn identifying_limits(settings: &Limits, factor: &Factor, ip: IpAddr) -> Vec<Limit> {
+    settings
+        .per_ip
+        .map(|per_ip| Limit {
+            kind: Kind::Shared,
+            ..Limit::per_minute(format!("{}|ip|{ip}", factor.key()), per_ip, false)
+        })
+        .into_iter()
+        .collect()
 }
 
 /// The limits an answer at the challenge step runs under, as the PHP

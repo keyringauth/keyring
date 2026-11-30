@@ -20,7 +20,13 @@ hmac.workspace = true
 hkdf.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+webauthn-rs-core.workspace = true
+serde_cbor_2.workspace = true
+base64.workspace = true
+url.workspace = true
 
 [dev-dependencies]
 # A driver for the crate's own tests, for the reason above.
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
+# The tests' software passkey signs with it.
+p256 = "0.14"

@@ -122,15 +122,18 @@ pub(crate) async fn verify(
         return Ok(false);
     }
 
-    authenticators::consume(authenticator, |secret, mut meta| {
-        let mut hashes: Vec<String> = serde_json::from_str(secret.as_deref()?).ok()?;
+    authenticators::consume(authenticator, |mut stored| {
+        let mut hashes: Vec<String> = serde_json::from_str(stored.secret.as_deref()?).ok()?;
         let index = hashes.iter().position(matches)?;
         hashes.remove(index);
 
         // Kept on the set until a new one takes its place.
-        meta.insert(USED_AT.to_owned(), json!(super::unix_now()));
+        stored
+            .meta
+            .insert(USED_AT.to_owned(), json!(super::unix_now()));
+        stored.secret = Some(Value::from(hashes).to_string());
 
-        Some((Some(Value::from(hashes).to_string()), meta))
+        Some(stored)
     })
     .await
 }

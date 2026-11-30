@@ -21,6 +21,12 @@ pub(crate) struct Authenticator {
     /// decrypted with the application's keys: then nothing matches it.
     pub secret: Option<String>,
     pub meta: Map<String, Value>,
+    /// A passkey's credential ID, base64url without padding, as the PHP
+    /// package stores it.
+    pub credential_id: Option<String>,
+    /// How a passkey said the browser can reach it, such as `internal`: a
+    /// hint passed on to the browser as it was stored.
+    pub transports: Vec<String>,
 }
 
 impl Authenticator {
@@ -33,6 +39,8 @@ impl Authenticator {
             is_default: false,
             secret: None,
             meta: Map::new(),
+            credential_id: None,
+            transports: Vec::new(),
         }
     }
 
@@ -96,8 +104,8 @@ pub(crate) async fn load(
     let kind = &config.authenticatable_type;
 
     let rows = db::query!(
-        "SELECT id, authenticatable_type, factor, name, secret, meta, is_default,
-            CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
+        "SELECT id, authenticatable_type, factor, name, secret, meta, is_default, credential_id,
+            transports, CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
         FROM keyring_authenticators
         WHERE authenticatable_id = {id}
         ORDER BY created_at ASC, id ASC"
@@ -127,23 +135,7 @@ pub(crate) async fn load(
             continue;
         }
 
-        let meta = match row.try_get::<Option<Value>>("meta")? {
-            Some(Value::Object(meta)) => meta,
-            _ => Map::new(),
-        };
-
-        authenticators.push(Authenticator {
-            id: row.try_get("id")?,
-            factor: Factor::from_key(&row.try_get::<String>("factor")?),
-            name: row.try_get("name")?,
-            is_default: row.try_get("is_default")?,
-            // Stored with the application key, as Laravel's `encrypted`
-            // cast stores it.
-            secret: row
-                .try_get::<Option<String>>("secret")?
-                .and_then(|secret| laravel::crypt::decrypt_string(&secret).ok()),
-            meta,
-        });
+        authenticators.push(Authenticator::from_row(row)?);
     }
 
     // A stable sort, so the oldest stays first among equals.
@@ -154,6 +146,40 @@ pub(crate) async fn load(
     });
 
     Ok(authenticators)
+}
+
+impl Authenticator {
+    /// A row of `keyring_authenticators`, with at least the columns [`load`]
+    /// selects.
+    pub(crate) fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+        let meta = match row.try_get::<Option<Value>>("meta")? {
+            Some(Value::Object(meta)) => meta,
+            _ => Map::new(),
+        };
+        // A JSON list of strings, as Laravel's `array` cast writes it.
+        let transports = match row.try_get::<Option<Value>>("transports")? {
+            Some(Value::Array(transports)) => transports
+                .into_iter()
+                .filter_map(|transport| transport.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        Ok(Self {
+            id: row.try_get("id")?,
+            factor: Factor::from_key(&row.try_get::<String>("factor")?),
+            name: row.try_get("name")?,
+            is_default: row.try_get("is_default")?,
+            // Stored with the application key, as Laravel's `encrypted`
+            // cast stores it.
+            secret: row
+                .try_get::<Option<String>>("secret")?
+                .and_then(|secret| laravel::crypt::decrypt_string(&secret).ok()),
+            meta,
+            credential_id: row.try_get("credential_id")?,
+            transports,
+        })
+    }
 }
 
 /// Note that the authenticator was just used.
@@ -173,11 +199,23 @@ pub(crate) async fn mark_used(authenticator: &Authenticator) -> laravel::Result<
     Ok(())
 }
 
+/// What [`consume`] hands its callback and writes back: the parts of a row
+/// that something single-use is kept in.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stored {
+    /// The secret, decrypted, as [`Authenticator::secret`] has it.
+    pub secret: Option<String>,
+    pub meta: Map<String, Value>,
+    /// A passkey's credential record, as the PHP package stores it.
+    pub public_key: Option<String>,
+    pub sign_count: i64,
+}
+
 /// Use up something single-use on an authenticator, as the PHP package's
-/// `Factor::consume()` does with a row lock: `spend` gets the row's secret
-/// and meta as they stand now, and returns the meta and secret to store, or
-/// `None` when there's nothing to spend. Two requests with the same code
-/// can't both pass.
+/// `Factor::consume()` does with a row lock: `spend` gets the row as it
+/// stands now, and returns it as it's to be stored, or `None` when there's
+/// nothing to spend. Two requests with the same code, or the same passkey
+/// count, can't both pass.
 ///
 /// The first statement writes the row, so it holds the row's lock (the
 /// database's write lock on SQLite) until the transaction ends, and the
@@ -186,10 +224,7 @@ pub(crate) async fn mark_used(authenticator: &Authenticator) -> laravel::Result<
 /// need SQL of its own for each.
 pub(crate) async fn consume(
     authenticator: &Authenticator,
-    spend: impl FnOnce(
-        Option<String>,
-        Map<String, Value>,
-    ) -> Option<(Option<String>, Map<String, Value>)>,
+    spend: impl FnOnce(Stored) -> Option<Stored>,
 ) -> laravel::Result<bool> {
     let id = authenticator.id.clone();
 
@@ -206,48 +241,65 @@ pub(crate) async fn consume(
             return Ok(false);
         }
 
-        let Some(row) = db::query!(tx, "SELECT secret, meta FROM keyring_authenticators WHERE id = {id}")
-            .select_one()
-            .await?
+        let Some(row) = db::query!(
+            tx,
+            "SELECT secret, meta, public_key, sign_count FROM keyring_authenticators WHERE id = {id}"
+        )
+        .select_one()
+        .await?
         else {
             return Ok(false);
         };
 
-        let secret = row
-            .try_get::<Option<String>>("secret")?
-            .and_then(|secret| laravel::crypt::decrypt_string(&secret).ok());
-        let meta = match row.try_get::<Option<Value>>("meta")? {
-            Some(Value::Object(meta)) => meta,
-            _ => Map::new(),
+        let before = Stored {
+            secret: row
+                .try_get::<Option<String>>("secret")?
+                .and_then(|secret| laravel::crypt::decrypt_string(&secret).ok()),
+            meta: match row.try_get::<Option<Value>>("meta")? {
+                Some(Value::Object(meta)) => meta,
+                _ => Map::new(),
+            },
+            public_key: row.try_get("public_key")?,
+            sign_count: row.try_get("sign_count")?,
         };
-        let before = secret.clone();
 
-        let Some((secret, meta)) = spend(secret, meta) else {
+        let Some(after) = spend(before.clone()) else {
             return Ok(false);
         };
 
+        let now = laravel::now();
+        let meta = Value::Object(after.meta);
+
+        db::query!(
+            tx,
+            "UPDATE keyring_authenticators SET meta = {meta}, last_used_at = {now}, updated_at = {now}
+            WHERE id = {id}"
+        )
+        .update()
+        .await?;
+
         // Encrypted again only when it changed, so a secret is never
         // rewritten for nothing.
-        let now = laravel::now();
-        let meta = Value::Object(meta);
-
-        if secret == before {
-            db::query!(
-                tx,
-                "UPDATE keyring_authenticators SET meta = {meta}, last_used_at = {now}, updated_at = {now}
-                WHERE id = {id}"
-            )
-            .update()
-            .await?;
-        } else {
-            let secret = secret
+        if after.secret != before.secret {
+            let secret = after
+                .secret
                 .map(|secret| laravel::crypt::encrypt_string(&secret))
                 .transpose()?;
 
             db::query!(
                 tx,
-                "UPDATE keyring_authenticators
-                SET secret = {secret}, meta = {meta}, last_used_at = {now}, updated_at = {now}
+                "UPDATE keyring_authenticators SET secret = {secret} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        }
+
+        if after.public_key != before.public_key || after.sign_count != before.sign_count {
+            let (public_key, sign_count) = (after.public_key, after.sign_count);
+
+            db::query!(
+                tx,
+                "UPDATE keyring_authenticators SET public_key = {public_key}, sign_count = {sign_count}
                 WHERE id = {id}"
             )
             .update()

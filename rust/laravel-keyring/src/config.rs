@@ -55,6 +55,34 @@ pub struct KeyringConfig {
     /// clock that's a little off, and 0 only the current step's, as OWASP
     /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
     pub totp_window: u8,
+    pub webauthn: WebAuthn,
+}
+
+/// How passkeys are checked, as the PHP package's `webauthn` section and
+/// its `WebAuthn::passkeys()` factor have them.
+#[derive(Debug, Clone)]
+pub struct WebAuthn {
+    /// The relying party ID passkeys are made for: a host, such as
+    /// `example.com`. `None` takes `APP_URL`'s host, and `localhost` when
+    /// there's none. `KEYRING_WEBAUTHN_RP_ID` sets it without code.
+    pub relying_party_id: Option<String>,
+    /// The origins a passkey's answer may come from, as full URLs. Empty
+    /// takes `APP_URL`'s origin. When none of them is a full URL, every
+    /// answer is refused.
+    pub origins: Vec<String>,
+    /// How long the browser waits for the user, sent as the options'
+    /// `timeout`.
+    pub timeout: Duration,
+    /// How long the options of a sign in with a passkey alone can be
+    /// answered for: never shorter than `timeout`, so a prompt that's still
+    /// open isn't answered too late.
+    pub login_options_for: Duration,
+    /// Whether a passkey has to verify the user, with a PIN or biometric,
+    /// as `WebAuthn::passkeys()` asks by default. With it off, as
+    /// `requireUserVerification(false)` turns it off, a passkey that only
+    /// checked the user was there counts as one factor, and the policy asks
+    /// for another.
+    pub require_user_verification: bool,
 }
 
 /// The rate limits on signing in, as the PHP package's `limits` section has
@@ -88,6 +116,11 @@ pub struct Limits {
     /// With this many lockouts in a day, an account is refused as it would
     /// be at the cap of failures in a row. `None` never holds one.
     pub lock_after: Option<u32>,
+    /// Requests a minute from one IP address for the options of a sign in
+    /// with a passkey alone, the PHP package's `keyring-login-options`
+    /// limiter. The login page asks for them on every load, so it's well
+    /// above `per_ip`. `None` for no limit.
+    pub login_options: Option<u32>,
 }
 
 /// How long a signed-in session lasts in Keyring's registry.
@@ -127,6 +160,7 @@ impl KeyringConfig {
                 longest_lock: Duration::from_secs(24 * 60 * 60),
                 longest_ip_lock: Duration::from_secs(15 * 60),
                 lock_after: None,
+                login_options: Some(60),
             },
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),
@@ -134,6 +168,13 @@ impl KeyringConfig {
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
+            webauthn: WebAuthn {
+                relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
+                origins: Vec::new(),
+                timeout: Duration::from_secs(60),
+                login_options_for: Duration::from_secs(5 * 60),
+                require_user_verification: true,
+            },
         }
     }
 }

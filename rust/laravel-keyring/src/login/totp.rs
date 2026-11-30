@@ -188,11 +188,11 @@ pub(crate) async fn verify(
         return Ok(false);
     }
 
-    authenticators::consume(authenticator, |secret, mut meta| {
-        let step = found(secret.as_deref(), &meta)?;
-        meta.insert(LAST_TIMESTEP.to_owned(), json!(step));
+    authenticators::consume(authenticator, |mut stored| {
+        let step = found(stored.secret.as_deref(), &stored.meta)?;
+        stored.meta.insert(LAST_TIMESTEP.to_owned(), json!(step));
 
-        Some((secret, meta))
+        Some(stored)
     })
     .await
 }

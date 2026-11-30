@@ -15,8 +15,7 @@ use crate::config::KeyringConfig;
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::challenge::{self, Answer, Answered};
 use crate::login::pending::{self, PendingLogin};
-use crate::login::{self, Factor, unix_now};
-use crate::sessions::AAL2;
+use crate::login::{self, Factor, passkeys, unix_now};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -101,6 +100,7 @@ where
     };
 
     pending.present(&chosen.factor, &chosen.id);
+    let challenge = challenge_for(chosen, &mut pending, &authenticators, &config)?;
     pending::save(&session, &pending)?;
 
     let alternatives: Vec<Value> = options
@@ -115,9 +115,8 @@ where
             "purpose": "login",
             "factor": chosen.factor.key(),
             "authenticator": chosen.present(),
-            // What the factor sends the page to answer with. The ported
-            // factors have nothing, which PHP writes as an empty array.
-            "challenge": challenge_for(chosen),
+            // What the factor sends the page to answer with.
+            "challenge": challenge,
             "alternatives": alternatives,
             // Trusting a device isn't ported, so it can't be earned here.
             "canTrustDevice": false,
@@ -126,14 +125,38 @@ where
     ))
 }
 
-/// What a factor's page needs to answer it, such as a passkey's options or
-/// whether a code was sent: nothing yet for any factor that's ported.
-fn challenge_for(_authenticator: &Authenticator) -> Value {
-    json!([])
+/// What a factor's page needs to answer it. A passkey gets new options for
+/// any of the user's passkeys to sign, kept in the pending login to check
+/// the answer against, as the PHP package's `WebAuthn::challenge()`. The
+/// other ported factors have nothing, which PHP writes as an empty array.
+fn challenge_for(
+    chosen: &Authenticator,
+    pending: &mut PendingLogin,
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+) -> laravel::Result<Value> {
+    if chosen.factor != Factor::Passkey {
+        return Ok(json!([]));
+    }
+
+    let passkeys: Vec<&Authenticator> = authenticators
+        .iter()
+        .filter(|authenticator| authenticator.factor == Factor::Passkey)
+        .collect();
+    let issued =
+        passkeys::request_options(config, &passkeys, config.webauthn.require_user_verification)?;
+
+    pending.state.insert(
+        Factor::Passkey.key().to_owned(),
+        json!({ "options": issued.kept }),
+    );
+
+    Ok(json!({ "options": issued.browser }))
 }
 
 /// `POST /login/challenge/{factor}`: an answer for the pending login. A
-/// right one signs the user in when it's enough, at AAL2, or asks for the
+/// right one signs the user in when it's enough, at the level what it
+/// proved reaches, or asks for the
 /// next factor. Every refusal takes the timebox.
 pub(super) async fn verify<P>(
     auth: Auth<P::User>,
@@ -190,7 +213,8 @@ where
     match answered {
         Ok(Answered::Complete) => {
             pending::forget(&session);
-            login::complete(&auth, &session, &request, &config, &user, AAL2).await?;
+            let assurance = login::assurance(&pending.verifications);
+            login::complete(&auth, &session, &request, &config, &user, assurance).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",

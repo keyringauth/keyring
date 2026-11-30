@@ -4,6 +4,7 @@
 mod challenge;
 mod headers;
 mod lock;
+mod passkey;
 mod session;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
@@ -18,17 +19,19 @@ pub use self::headers::SecurityHeaders;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Outcome, Refusal, pending, unix_now};
-use crate::sessions::{self, AAL1, EndReason, Owner};
+use crate::login::{self, Credentials, Factor, Outcome, Proof, Refusal, pending, unix_now};
+use crate::sessions::{self, EndReason, Owner};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
 /// The routes that take the session lock, as the PHP package's routes call
 /// `->block()` on them: they read and then write Keyring's session state, so
-/// two requests with one session ID run one after the other. The passkey
-/// and confirm routes join this list as they're ported.
+/// two requests with one session ID run one after the other. The confirm
+/// routes join this list as they're ported.
 pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/login"),
+    (Method::GET, "/login/passkey/options"),
+    (Method::POST, "/login/passkey"),
     (Method::GET, "/login/challenge/{factor?}"),
     (Method::POST, "/login/challenge/{factor}"),
     (Method::POST, "/login/challenge/{factor}/send"),
@@ -44,6 +47,10 @@ where
     route.middleware(SecurityHeaders).group(|route| {
         route.get("/login", create::<P::User>);
         route.post("/login", store::<P>);
+        // The PHP package's `/login/{factor}` routes, which take any primary
+        // factor but `challenge`. Passkeys are the only other one ported.
+        route.get("/login/passkey/options", passkey::options::<P::User>);
+        route.post("/login/passkey", passkey::store::<P>);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route.post("/login/challenge/{factor}", challenge::verify::<P>);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
@@ -114,7 +121,8 @@ where
         Outcome::Authenticated(user) => {
             // A sign in that was half done in this browser is over.
             pending::forget(&session);
-            login::complete(&auth, &session, &request, &config, &user, AAL1).await?;
+            let assurance = login::assurance(&[Proof::new(Factor::Password)]);
+            login::complete(&auth, &session, &request, &config, &user, assurance).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",
@@ -304,6 +312,8 @@ mod tests {
             uris,
             [
                 "/login",
+                "/login/passkey/options",
+                "/login/passkey",
                 "/login/challenge/{factor?}",
                 "/login/challenge/{factor}",
                 "/login/challenge/{factor}/send",

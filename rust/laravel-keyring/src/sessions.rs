@@ -16,13 +16,6 @@ use sha2::Sha256;
 /// package's `Sessions::KEY`.
 pub(crate) const KEY: &str = "keyring.session";
 
-/// The assurance level of a session that proved one factor, as the PHP
-/// package's `Assurance::AAL1` stores it.
-pub(crate) const AAL1: u8 = 1;
-
-/// The assurance level of a session that proved two factors.
-pub(crate) const AAL2: u8 = 2;
-
 /// Who a record belongs to, as the table keeps it: the user's ID as text and
 /// the `session_user_type` setting.
 #[derive(Debug, Clone, PartialEq, Eq)]

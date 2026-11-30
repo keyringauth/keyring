@@ -47,11 +47,11 @@ impl Factor {
         matches!(self, Self::Password | Self::Passkey)
     }
 
-    /// Whether the challenge step can check this factor's proof. Passkeys
-    /// come with the next slice, and a factor this crate doesn't know never
-    /// can, so neither is offered on the challenge page.
+    /// Whether the challenge step can check this factor's proof. A factor
+    /// this crate doesn't know never can, so it's never offered on the
+    /// challenge page.
     pub fn answers_challenges(&self) -> bool {
-        matches!(self, Self::Password | Self::Totp | Self::Recovery)
+        !matches!(self, Self::Other(_))
     }
 
     /// Whether this factor sends a code before it's asked for one, as an
@@ -154,6 +154,59 @@ impl Proof {
         } else {
             1
         }
+    }
+}
+
+/// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
+/// `Category` has them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Category {
+    Knowledge,
+    Possession,
+    Inherence,
+}
+
+impl Proof {
+    /// What kinds of factor it proved, as each of the PHP package's factors
+    /// says in `categories()`: a passkey only counts as something the user
+    /// is when it verified them this time.
+    fn categories(&self) -> &'static [Category] {
+        match self.factor {
+            Factor::Password => &[Category::Knowledge],
+            Factor::Totp | Factor::Recovery => &[Category::Possession],
+            Factor::Passkey if self.user_verified => &[Category::Possession, Category::Inherence],
+            Factor::Passkey => &[Category::Possession],
+            Factor::Other(_) => &[],
+        }
+    }
+}
+
+/// The assurance level a sign in that proved these reaches, as the PHP
+/// package's `Assurance::of()` works it out: AAL2 for two kinds of factor,
+/// one of them something the user has (a passkey that verified the user is
+/// both at once), and AAL1 for anything less that proved something.
+///
+/// Never AAL3: that takes a key whose attestation was checked when it was
+/// added, and enrollment isn't ported, so no key here was.
+pub fn assurance(proved: &[Proof]) -> u8 {
+    let proves = |category: Category| {
+        proved
+            .iter()
+            .any(|proof| proof.categories().contains(&category))
+    };
+    let kinds = [
+        Category::Knowledge,
+        Category::Possession,
+        Category::Inherence,
+    ]
+    .into_iter()
+    .filter(|category| proves(*category))
+    .count();
+
+    match kinds {
+        0 => 0,
+        _ if kinds >= 2 && proves(Category::Possession) => 2,
+        _ => 1,
     }
 }
 
@@ -263,6 +316,55 @@ mod tests {
             next_factor(&password(), &enrolled),
             Some(Factor::Other("sms".into()))
         );
+    }
+
+    fn passkey(user_verified: bool) -> Proof {
+        Proof {
+            user_verified,
+            ..Proof::by(Factor::Passkey, "key")
+        }
+    }
+
+    #[test]
+    fn a_password_alone_is_aal1() {
+        assert_eq!(assurance(&password()), 1);
+    }
+
+    #[test]
+    fn a_password_and_something_the_user_has_is_aal2() {
+        let mut proved = password();
+        proved.push(Proof::by(Factor::Totp, "app"));
+        assert_eq!(assurance(&proved), 2);
+
+        let mut proved = password();
+        proved.push(passkey(false));
+        assert_eq!(assurance(&proved), 2);
+    }
+
+    #[test]
+    fn a_passkey_that_verified_the_user_is_aal2_on_its_own() {
+        assert_eq!(assurance(&[passkey(true)]), 2);
+    }
+
+    #[test]
+    fn a_passkey_that_didnt_verify_the_user_is_aal1_on_its_own() {
+        assert_eq!(assurance(&[passkey(false)]), 1);
+    }
+
+    #[test]
+    fn two_things_the_user_has_are_still_aal1() {
+        let proved = [
+            Proof::by(Factor::Totp, "app"),
+            Proof::by(Factor::Recovery, "codes"),
+        ];
+
+        assert_eq!(assurance(&proved), 1);
+    }
+
+    #[test]
+    fn nothing_proved_is_no_level() {
+        assert_eq!(assurance(&[]), 0);
+        assert_eq!(assurance(&[Proof::new(Factor::from_key("sms"))]), 0);
     }
 
     #[test]

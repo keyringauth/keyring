@@ -11,6 +11,7 @@
 pub(crate) mod authenticators;
 pub(crate) mod challenge;
 pub(crate) mod factor;
+pub(crate) mod passkeys;
 pub(crate) mod pending;
 pub mod recovery;
 pub(crate) mod throttle;
@@ -24,7 +25,8 @@ use laravel::hash::Password;
 use laravel::http::{Request, header};
 use laravel::session::Session;
 
-pub(crate) use self::factor::{Factor, Proof, next_factor};
+pub(crate) use self::factor::{Factor, Proof, assurance, next_factor};
+pub use self::passkeys::PasskeyRecord;
 pub use self::recovery::RecoveryCodes;
 use self::throttle::{Account, Throttled};
 use crate::config::KeyringConfig;

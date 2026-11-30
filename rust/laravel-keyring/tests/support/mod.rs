@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod passkey;
+
 use laravel::Application;
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::container::Inject;

@@ -13,7 +13,7 @@ use super::authenticators::{self, Authenticator};
 use super::factor::{Factor, Proof, next_factor};
 use super::pending::PendingLogin;
 use super::throttle::{self, Account, Throttled};
-use super::{Refusal, recovery, totp};
+use super::{Refusal, passkeys, recovery, totp};
 use crate::config::KeyringConfig;
 use crate::user::IntegerId;
 
@@ -150,6 +150,10 @@ where
     );
 
     let outcome = throttle::run(limits, &config.limits, async || {
+        if *factor == Factor::Passkey {
+            return passkey(pending, authenticator, authenticators, input, config).await;
+        }
+
         // Inside the limits, as the PHP package validates in the pipeline: an
         // answer that doesn't validate is counted, but not as a failure in a
         // row.
@@ -166,16 +170,16 @@ where
                 Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
                 None => false,
             },
-            // Never offered, so never picked: see `answers_challenges()`.
+            // Checked above, or never offered: see `answers_challenges()`.
             Factor::Passkey | Factor::Other(_) => false,
         };
 
-        Ok(right.then_some(authenticator))
+        Ok(right.then_some((authenticator, false)))
     })
     .await?;
 
-    let authenticator = match outcome {
-        Throttled::Verified(authenticator) => authenticator,
+    let (authenticator, user_verified) = match outcome {
+        Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Answered::Failed),
         Throttled::LockedOut(retry_after) => {
             return Ok(Answered::Refused(Refusal::locked_out_of(
@@ -188,10 +192,14 @@ where
 
     authenticators::mark_used(authenticator).await?;
 
-    pending.record(if authenticator.is_virtual() {
+    let proof = if authenticator.is_virtual() {
         Proof::new(authenticator.factor.clone())
     } else {
         Proof::by(authenticator.factor.clone(), authenticator.id.clone())
+    };
+    pending.record(Proof {
+        user_verified,
+        ..proof
     });
 
     Ok(
@@ -200,6 +208,76 @@ where
             Some(_) => Answered::Challenge,
         },
     )
+}
+
+/// Check a passkey's answer, as the PHP package's `WebAuthn::verify()` does
+/// at the challenge step: against the options the challenge page kept in
+/// the pending login, which are taken out of it and used up on the server
+/// before the answer is looked at, so a failure can't be tried again.
+/// Options from a sign in with a passkey alone never count here.
+///
+/// The browser may answer with any of the user's passkeys, not just the one
+/// the page showed. Returns the one that answered, and whether it verified
+/// the user.
+async fn passkey<'a>(
+    pending: &mut PendingLogin,
+    shown: Option<&'a Authenticator>,
+    authenticators: &'a [Authenticator],
+    input: &Map<String, Value>,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<(&'a Authenticator, bool)>> {
+    let credential = credential(input)?;
+
+    let Some(shown) = shown else {
+        return Ok(None);
+    };
+
+    let kept = pending
+        .state
+        .remove(Factor::Passkey.key())
+        .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
+    let options = match kept {
+        Some(kept) => passkeys::once(&kept, pending.expires_at, super::unix_now()).await?,
+        None => None,
+    };
+
+    let id = passkeys::credential_id(credential);
+    let answered = if id.is_some() && shown.credential_id == id {
+        Some(shown)
+    } else {
+        authenticators.iter().find(|authenticator| {
+            authenticator.factor == Factor::Passkey
+                && id.is_some()
+                && authenticator.credential_id == id
+        })
+    };
+
+    let (Some(options), Some(answered)) = (options, answered) else {
+        return Ok(None);
+    };
+
+    Ok(passkeys::verify(config, answered, credential, &options)
+        .await?
+        .map(|asserted| (answered, asserted.user_verified)))
+}
+
+/// A passkey's answer, as its rule takes it: required, as the JSON a
+/// browser gives or that JSON as a string.
+pub(crate) fn credential(input: &Map<String, Value>) -> laravel::Result<&Value> {
+    let field = Factor::Passkey.error_key();
+    let required = || -> laravel::Error {
+        InvalidInput::new()
+            .with(field, format!("The {field} field is required."))
+            .into()
+    };
+
+    match input.get(field) {
+        None | Some(Value::Null) => Err(required()),
+        Some(Value::String(value)) if value.trim().is_empty() => Err(required()),
+        Some(Value::Array(value)) if value.is_empty() => Err(required()),
+        Some(Value::Object(value)) if value.is_empty() => Err(required()),
+        Some(value) => Ok(value),
+    }
 }
 
 /// The factor's field, as its rules take it: required text, no longer
@@ -239,6 +317,8 @@ mod tests {
             is_default: false,
             secret: secret.map(str::to_owned),
             meta: Map::new(),
+            credential_id: None,
+            transports: Vec::new(),
         }
     }
 
@@ -273,15 +353,27 @@ mod tests {
     }
 
     #[test]
-    fn used_up_recovery_codes_and_passkeys_arent_offered_yet() {
+    fn used_up_recovery_codes_and_unknown_factors_arent_offered() {
         let mut keyring = keyring();
         keyring[2].secret = Some("[]".into());
         keyring.push(authenticator("key", Factor::Passkey, None));
+        keyring.push(authenticator("phone", Factor::from_key("sms"), None));
 
         assert_eq!(
             ids(&options(&[Proof::new(Factor::Password)], &keyring)),
-            ["app"]
+            ["app", "key"]
         );
+    }
+
+    #[test]
+    fn a_passkeys_answer_is_required() {
+        let input = |value: Value| json!({ "credential": value }).as_object().cloned().unwrap();
+
+        assert!(credential(&input(json!({ "id": "x" }))).is_ok());
+        assert!(credential(&input(json!("{\"id\":\"x\"}"))).is_ok());
+        assert!(credential(&input(json!({}))).is_err());
+        assert!(credential(&input(json!(""))).is_err());
+        assert!(credential(&Map::new()).is_err());
     }
 
     #[test]
