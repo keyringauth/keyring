@@ -29,6 +29,13 @@ The single sign-on tests use a fake identity provider. The Integration suite sig
 
 The HTTP contract suite in `contract/` checks Keyring from outside, as a frontend sees it: routes, JSON, status codes, cookies and sessions. `composer contract` (or `contract/bin/run-php`) serves the package with the contract app in `workbench/` on a free port of 127.0.0.1 and runs the suite against it. Run `bun install` in `contract/` first. `contract/bin/run-rust` does the same for the Rust crate in `rust/`, built with cargo. It's the spec a second implementation of Keyring is held to, so a change to what Keyring's routes answer needs the suite, and its README, changed with it. See [contract/README.md](contract/README.md).
 
+The Rust crate's tests (`cargo test` in `rust/`) run on SQLite in memory. Set `KEYRING_TEST_DATABASE_URL` to run them on PostgreSQL or MySQL instead, which is where the race tests mean something: there, requests race on connections of their own, and SQLite runs one writer at a time, so the locks Keyring takes for those races never show on it. The database in the URL has to exist. Each test borrows a numbered copy of it (`keyring_rust_test_unit_1` and so on), which the tests create and migrate themselves, and the race tests run on the database itself. CI runs the tests on both servers, and `bin/ci rust-databases` does the same here.
+
+```bash
+createdb keyring_rust_test
+cd rust && KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test
+```
+
 ## Writing Docs
 
 The guides in `docs/` are for someone building an app with Keyring. Write them to be scanned and followed:
