@@ -1,5 +1,5 @@
-//! The ways a user proves who they are, and the policy that says when
-//! they've proved enough.
+//! The ways a user proves who they are, and what each proof counts as. What
+//! they have to prove is the [`Requirement`](super::requirement::Requirement).
 
 use std::fmt;
 
@@ -90,14 +90,6 @@ impl Factor {
             Self::Password => None,
             _ => Some(64),
         }
-    }
-
-    /// Whether having this factor means the user must prove a second one to
-    /// sign in. Recovery codes don't: they stand in for a lost second
-    /// factor, they aren't one the policy asks for. A factor this crate
-    /// doesn't know does, so an unknown authenticator fails closed.
-    fn asks_for_a_second(&self) -> bool {
-        !matches!(self, Self::Password | Self::Recovery)
     }
 }
 
@@ -240,147 +232,12 @@ pub(crate) fn categories_in(proved: &[Proof]) -> Vec<Category> {
     categories
 }
 
-/// The default policy, as the PHP package's `Requirement::aal2()` with
-/// `ifEnrolled()`: a second factor once the user has one. Two kinds of
-/// factor, one of them something the user has, so a passkey that verified
-/// the user is enough alone, and two proofs of one kind (a passkey that
-/// didn't verify the user and an authenticator app) aren't.
-///
-/// `enrolled` is the user's confirmed factors in the order to offer them,
-/// their default first. Returns the factor to ask for next, or `None` once
-/// the user has proved enough to sign in.
-pub fn next_factor(proved: &[Proof], enrolled: &[Factor]) -> Option<Factor> {
-    let verified = categories_in(proved);
-
-    if verified.len() >= 2 && verified.contains(&Category::Possession) {
-        return None;
-    }
-
-    if !enrolled.iter().any(Factor::asks_for_a_second) {
-        return None;
-    }
-
-    let unproved = |factor: &&Factor| !proved.iter().any(|proof| &proof.factor == *factor);
-    // One that would bring a kind not proved yet. A factor this crate
-    // doesn't know proves none, and is asked for all the same.
-    let progresses = |factor: &&Factor| {
-        let would = Proof::new((*factor).clone());
-        would.categories().is_empty()
-            || would
-                .categories()
-                .iter()
-                .any(|category| !verified.contains(category))
-    };
-
-    // With every second factor that would help proved, as after a passkey
-    // that didn't verify the user, the password is what's left.
-    enrolled
-        .iter()
-        .filter(|factor| factor.asks_for_a_second())
-        .filter(unproved)
-        .find(progresses)
-        .or_else(|| Some(&Factor::Password).filter(unproved))
-        .cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn password() -> Vec<Proof> {
         vec![Proof::new(Factor::Password)]
-    }
-
-    #[test]
-    fn a_password_is_enough_for_a_user_without_a_second_factor() {
-        assert_eq!(next_factor(&password(), &[]), None);
-    }
-
-    #[test]
-    fn recovery_codes_alone_ask_for_nothing_more() {
-        assert_eq!(next_factor(&password(), &[Factor::Recovery]), None);
-    }
-
-    #[test]
-    fn a_user_with_an_authenticator_app_is_asked_for_a_code_after_their_password() {
-        assert_eq!(
-            next_factor(&password(), &[Factor::Recovery, Factor::Totp]),
-            Some(Factor::Totp)
-        );
-    }
-
-    #[test]
-    fn the_users_default_comes_first() {
-        assert_eq!(
-            next_factor(&password(), &[Factor::Passkey, Factor::Totp]),
-            Some(Factor::Passkey)
-        );
-    }
-
-    #[test]
-    fn two_proofs_are_enough() {
-        let proved = [Proof::new(Factor::Password), Proof::new(Factor::Totp)];
-
-        assert_eq!(next_factor(&proved, &[Factor::Totp, Factor::Passkey]), None);
-    }
-
-    #[test]
-    fn a_passkey_that_verified_the_user_counts_as_two() {
-        let proved = [Proof {
-            user_verified: true,
-            ..Proof::new(Factor::Passkey)
-        }];
-
-        assert_eq!(next_factor(&proved, &[Factor::Passkey, Factor::Totp]), None);
-    }
-
-    #[test]
-    fn a_passkey_that_didnt_verify_the_user_counts_as_one_kind_of_factor() {
-        let proved = [Proof::new(Factor::Passkey)];
-
-        // An authenticator app is something the user has too, so it doesn't
-        // help: the password does.
-        assert_eq!(
-            next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
-            Some(Factor::Password)
-        );
-    }
-
-    #[test]
-    fn two_proofs_of_one_kind_arent_enough() {
-        let proved = [Proof::new(Factor::Passkey), Proof::new(Factor::Totp)];
-
-        assert_eq!(
-            next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
-            Some(Factor::Password)
-        );
-        assert_eq!(
-            next_factor(
-                &[proved[0].clone(), Proof::new(Factor::Password)],
-                &[Factor::Passkey, Factor::Totp]
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn a_passkey_alone_that_didnt_verify_the_user_still_needs_the_password() {
-        let proved = [Proof::new(Factor::Passkey)];
-
-        assert_eq!(
-            next_factor(&proved, &[Factor::Passkey]),
-            Some(Factor::Password)
-        );
-    }
-
-    #[test]
-    fn a_factor_this_crate_doesnt_know_still_asks_for_a_second() {
-        let enrolled = [Factor::from_key("sms")];
-
-        assert_eq!(
-            next_factor(&password(), &enrolled),
-            Some(Factor::Other("sms".into()))
-        );
     }
 
     fn passkey(user_verified: bool) -> Proof {

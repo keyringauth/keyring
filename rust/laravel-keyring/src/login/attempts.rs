@@ -1,7 +1,7 @@
-//! A pending login: a sign in that proved its password and waits for a
-//! second factor, kept in the session as the PHP package's `Attempt` and
-//! `AttemptStore` keep it. A confirm (step-up) in progress is kept the same
-//! way, under a session key of its own, with the requirement it has to meet.
+//! Attempts, as the PHP package's `Attempt` and `AttemptStore` keep them in
+//! the session: a sign in that proved its password and waits for a second
+//! factor (a pending login), or a confirm (step-up) in progress, each under
+//! a session key of its own, with the [`Requirement`] it has to meet.
 //!
 //! It's stored as JSON encrypted with the application key, even where the
 //! session already is, so a session store that leaks doesn't give away what
@@ -14,13 +14,13 @@ use std::collections::BTreeMap;
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
 use laravel::session::Session;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use super::authenticators::Authenticator;
-use super::factor::{Factor, Proof, next_factor};
+use super::factor::{Factor, Proof};
 use super::requirement::Requirement;
 use crate::config::KeyringConfig;
 use crate::user::IntegerId;
@@ -49,7 +49,7 @@ impl Purpose {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PendingLogin {
+pub(crate) struct Attempt {
     /// 40 random characters, which every copy of the session that holds it
     /// shares: where a factor keeps what it sent for this sign in.
     pub id: String,
@@ -75,10 +75,11 @@ pub(crate) struct PendingLogin {
     /// again. No factor ported yet sends codes.
     #[serde(default)]
     pub exhausted: bool,
-    /// What a confirm has to meet. `None` for a sign in, which the default
-    /// policy decides.
-    #[serde(default)]
-    pub requirement: Option<Requirement>,
+    /// What it has to meet. A sign in's is the policy's, asked again with
+    /// each answer ([`Attempt::determine_requirement`]); a confirm's is what
+    /// the step-up asked for, and stays.
+    #[serde(default = "Requirement::aal2", deserialize_with = "requirement")]
+    pub requirement: Requirement,
     /// How many of the verifications it started with: what a confirm built
     /// on. The rest were proved during the attempt.
     #[serde(default)]
@@ -89,9 +90,14 @@ pub(crate) struct PendingLogin {
     credentials: String,
 }
 
-impl PendingLogin {
+impl Attempt {
+    /// An attempt for `purpose` by `user`, which has to meet `requirement`,
+    /// with what's been `proved` so far: the password for a sign in, nothing
+    /// for a confirm, which asks afresh.
     pub fn start<U>(
+        purpose: Purpose,
         user: &U,
+        requirement: Requirement,
         proved: Vec<Proof>,
         config: &KeyringConfig,
         now: i64,
@@ -104,7 +110,7 @@ impl PendingLogin {
 
         Ok(Self {
             id: laravel::str::random(40),
-            purpose: Purpose::Login,
+            purpose,
             guard: config.guard.clone(),
             user_id: user.auth_id().to_i64()?,
             expires_at: now.saturating_add(keep_for),
@@ -113,59 +119,41 @@ impl PendingLogin {
             state: Map::new(),
             presented: BTreeMap::new(),
             exhausted: false,
-            requirement: None,
+            requirement,
             carried: 0,
             credentials: credentials(user),
         })
     }
 
-    /// A confirm for the signed-in user, which has to meet `requirement`,
-    /// asked afresh.
-    pub fn confirm<U>(
-        user: &U,
-        requirement: Requirement,
+    /// Ask the policy again what a sign in needs, with the account's
+    /// authenticators as they are now, as the PHP package's
+    /// `DetermineRequirement` does before every answer: one added or taken
+    /// off since the password counts from here on. A confirm keeps the
+    /// requirement it was started with.
+    pub fn determine_requirement(
+        &mut self,
+        authenticators: &[Authenticator],
         config: &KeyringConfig,
-        now: i64,
-    ) -> laravel::Result<Self>
-    where
-        U: Authenticatable,
-        U::Id: IntegerId,
-    {
-        Ok(Self {
-            purpose: Purpose::Confirm,
-            requirement: Some(requirement),
-            ..Self::start(user, Vec::new(), config, now)?
-        })
+    ) {
+        if self.purpose == Purpose::Login {
+            self.requirement = Requirement::sign_in(authenticators, config);
+        }
     }
 
-    /// The authenticators that would bring it closer to done, in the order
-    /// they're offered: for a sign in, the default policy's, and for a
-    /// confirm, its requirement's.
+    /// The authenticators that would bring it closer to its requirement, in
+    /// the order they're offered.
     pub fn options<'a>(
         &self,
         authenticators: &'a [Authenticator],
         config: &KeyringConfig,
     ) -> Vec<&'a Authenticator> {
-        match &self.requirement {
-            Some(requirement) => requirement.options(&self.verifications, authenticators, config),
-            None => super::challenge::options(&self.verifications, authenticators),
-        }
+        self.requirement
+            .options(&self.verifications, authenticators, config)
     }
 
-    /// Whether what it has proved is enough.
-    pub fn complete(&self, authenticators: &[Authenticator]) -> bool {
-        match &self.requirement {
-            Some(requirement) => requirement.is_met_by(&self.verifications),
-            None => {
-                let enrolled: Vec<Factor> = authenticators
-                    .iter()
-                    .filter(|authenticator| authenticator.usable())
-                    .map(|authenticator| authenticator.factor.clone())
-                    .collect();
-
-                next_factor(&self.verifications, &enrolled).is_none()
-            }
-        }
+    /// Whether what it has proved meets its requirement.
+    pub fn complete(&self) -> bool {
+        self.requirement.is_met_by(&self.verifications)
     }
 
     /// What it proved itself, without what it started with.
@@ -196,6 +184,13 @@ impl PendingLogin {
     }
 }
 
+/// A sign in kept before attempts kept their requirement has none (`null`).
+/// Its requirement is determined again before it's used, so the policy's
+/// strictest stands in until then, and such a sign in carries on.
+fn requirement<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Requirement, D::Error> {
+    Ok(Option::<Requirement>::deserialize(deserializer)?.unwrap_or_else(Requirement::aal2))
+}
+
 /// What stands in for the user's credentials: a SHA-256 of their password
 /// hash. The PHP package adds the email address, which laravel-rust's
 /// `Authenticatable` doesn't give, and email changes aren't ported.
@@ -207,8 +202,8 @@ fn credentials<U: Authenticatable>(user: &U) -> String {
 
 /// Keep the attempt in the session under its purpose's key, replacing any
 /// there was.
-pub(crate) fn save(session: &Session, pending: &PendingLogin) -> laravel::Result<()> {
-    session.put(pending.purpose.key(), laravel::crypt::encrypt(pending)?);
+pub(crate) fn save(session: &Session, attempt: &Attempt) -> laravel::Result<()> {
+    session.put(attempt.purpose.key(), laravel::crypt::encrypt(attempt)?);
 
     Ok(())
 }
@@ -235,7 +230,7 @@ pub(crate) async fn current_for<P>(
     users: &P,
     config: &KeyringConfig,
     now: i64,
-) -> laravel::Result<Option<(PendingLogin, P::User)>>
+) -> laravel::Result<Option<(Attempt, P::User)>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
@@ -247,12 +242,12 @@ where
         return Ok(None);
     };
 
-    let found = match laravel::crypt::decrypt::<PendingLogin>(&payload) {
-        Ok(pending)
-            if pending.purpose == purpose
-                && (purpose == Purpose::Login || signed_in == Some(pending.user_id)) =>
+    let found = match laravel::crypt::decrypt::<Attempt>(&payload) {
+        Ok(attempt)
+            if attempt.purpose == purpose
+                && (purpose == Purpose::Login || signed_in == Some(attempt.user_id)) =>
         {
-            still_stands(pending, users, config, now).await?
+            still_stands(attempt, users, config, now).await?
         }
         _ => None,
     };
@@ -265,45 +260,45 @@ where
 }
 
 async fn still_stands<P>(
-    pending: PendingLogin,
+    attempt: Attempt,
     users: &P,
     config: &KeyringConfig,
     now: i64,
-) -> laravel::Result<Option<(PendingLogin, P::User)>>
+) -> laravel::Result<Option<(Attempt, P::User)>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    if pending.expired(now) || pending.guard != config.guard {
+    if attempt.expired(now) || attempt.guard != config.guard {
         return Ok(None);
     }
 
-    let Some(user) = users.find(&IntegerId::from_i64(pending.user_id)?).await? else {
+    let Some(user) = users.find(&IntegerId::from_i64(attempt.user_id)?).await? else {
         return Ok(None);
     };
 
     // Compared in constant time: it's a hash, but of the password's hash.
     let same = bool::from(
-        pending
+        attempt
             .credentials
             .as_bytes()
             .ct_eq(credentials(&user).as_bytes()),
     );
 
-    if !same || !keeps_its_authenticators(&pending, config).await? {
+    if !same || !keeps_its_authenticators(&attempt, config).await? {
         return Ok(None);
     }
 
-    Ok(Some((pending, user)))
+    Ok(Some((attempt, user)))
 }
 
-/// Whether every authenticator the pending login has proved is still on
+/// Whether every authenticator the attempt has proved is still on
 /// the account: one taken off since counts for nothing.
 async fn keeps_its_authenticators(
-    pending: &PendingLogin,
+    attempt: &Attempt,
     config: &KeyringConfig,
 ) -> laravel::Result<bool> {
-    let ids: Vec<&str> = pending
+    let ids: Vec<&str> = attempt
         .verifications
         .iter()
         .filter_map(|proof| proof.authenticator.as_deref())
@@ -313,7 +308,7 @@ async fn keeps_its_authenticators(
         return Ok(true);
     }
 
-    let (kind, user) = (&config.authenticatable_type, pending.user_id);
+    let (kind, user) = (&config.authenticatable_type, attempt.user_id);
     let found = db::query!(
         "SELECT COUNT(DISTINCT id) FROM keyring_authenticators
         WHERE authenticatable_type = {kind} AND authenticatable_id = {user}
@@ -326,4 +321,34 @@ async fn keeps_its_authenticators(
     let distinct = ids.iter().collect::<std::collections::BTreeSet<_>>().len();
 
     Ok(usize::try_from(found).is_ok_and(|found| found == distinct))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_sign_in_kept_without_its_requirement_still_reads_back() {
+        let kept = json!({
+            "id": "x",
+            "purpose": "login",
+            "guard": "web",
+            "user_id": 1,
+            "expires_at": 0,
+            "remember": false,
+            "verifications": [],
+            "requirement": null,
+            "credentials": "",
+        });
+
+        let attempt: Attempt = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(attempt.requirement, Requirement::aal2());
+
+        let mut older = kept;
+        older.as_object_mut().unwrap().remove("requirement");
+        let attempt: Attempt = serde_json::from_value(older).unwrap();
+        assert_eq!(attempt.requirement, Requirement::aal2());
+    }
 }

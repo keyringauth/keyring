@@ -5,14 +5,15 @@
 //! before it, so Keyring decides everything first: the rate limits, the
 //! password, and whether the policy wants another factor. Only an
 //! [`Outcome::Authenticated`] reaches [`complete`], the one place a browser
-//! becomes signed in. An [`Outcome::Challenge`] becomes a pending login in
-//! the session, which the challenge step ([`challenge`]) carries on.
+//! becomes signed in. An [`Outcome::Challenge`] becomes an attempt in the
+//! session, a pending login, which the challenge step ([`challenge`])
+//! carries on.
 
+pub(crate) mod attempts;
 pub(crate) mod authenticators;
 pub(crate) mod challenge;
 pub(crate) mod factor;
 pub(crate) mod passkeys;
-pub(crate) mod pending;
 pub mod recovery;
 pub(crate) mod requirement;
 pub(crate) mod throttle;
@@ -26,11 +27,11 @@ use laravel::hash::Password;
 use laravel::http::{Request, header};
 use laravel::session::Session;
 
-pub(crate) use self::factor::{Category, Factor, Proof, assurance, next_factor};
+pub(crate) use self::attempts::Purpose;
+pub(crate) use self::factor::{Category, Factor, Proof, assurance};
 #[cfg(feature = "testing")]
 pub use self::passkeys::PasskeyRecord;
 pub(crate) use self::passkeys::check_origins;
-pub(crate) use self::pending::Purpose;
 pub use self::recovery::RecoveryCodes;
 pub(crate) use self::requirement::Requirement;
 pub use self::throttle::clear_account;
@@ -79,8 +80,13 @@ pub(crate) enum Outcome<U> {
     /// The user proved enough: sign them in, with what they proved.
     Authenticated { user: U, proved: Vec<Proof> },
     /// The user proved their password, and the policy asks for more: the
-    /// caller keeps it as a pending login for the challenge step.
-    Challenge { user: U, proved: Vec<Proof> },
+    /// caller keeps it as an attempt for the challenge step, with the
+    /// requirement it has to meet.
+    Challenge {
+        user: U,
+        proved: Vec<Proof>,
+        requirement: Requirement,
+    },
     /// Nobody is signed in.
     Refused(Refusal),
 }
@@ -229,17 +235,13 @@ where
             return Err(unavailable(&config.username));
         }
 
-        let enrolled = authenticators
-            .iter()
-            .filter(|authenticator| authenticator.usable())
-            .map(|authenticator| authenticator.factor.clone())
-            .collect::<Vec<_>>();
+        let requirement = Requirement::sign_in(&authenticators, config);
 
-        Ok(Some((user, enrolled)))
+        Ok(Some((user, requirement)))
     })
     .await?;
 
-    let (user, enrolled) = match verified {
+    let (user, requirement) = match verified {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Outcome::Refused(Refusal::Credentials)),
         Throttled::LockedOut(retry_after) => {
@@ -249,9 +251,14 @@ where
 
     let proved = vec![Proof::new(Factor::Password).proved_now()];
 
-    Ok(match next_factor(&proved, &enrolled) {
-        None => Outcome::Authenticated { user, proved },
-        Some(_) => Outcome::Challenge { user, proved },
+    Ok(if requirement.is_met_by(&proved) {
+        Outcome::Authenticated { user, proved }
+    } else {
+        Outcome::Challenge {
+            user,
+            proved,
+            requirement,
+        }
     })
 }
 

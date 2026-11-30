@@ -1,11 +1,15 @@
-//! What a confirm (step-up) asks for, as the PHP package's `Requirement`
-//! has it, for the factors ported so far: how many kinds of factor, and
-//! whether one of them has to be something the user has. A passkey that
-//! verified the user is two kinds at once.
+//! What an attempt has to prove before it's complete, as the PHP package's
+//! `Requirement` has it, for the factors ported so far: how many kinds of
+//! factor, and whether one of them has to be something the user has. A
+//! passkey that verified the user is two kinds at once.
+//!
+//! One requirement serves both attempts: a sign in, which the default policy
+//! decides ([`Requirement::sign_in`]), and a confirm (step-up), which asks
+//! for the strongest the account can give ([`Requirement::fresh`]).
 //!
 //! Not ported: phishing resistance, keys that can't leave their device,
-//! attested keys (AAL3), `noDowngrade()` and steps that aren't factors.
-//! Nothing ported asks for them yet.
+//! attested keys (AAL3), `noDowngrade()`, steps that aren't factors, and a
+//! policy of the application's own. Nothing ported asks for them yet.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +30,17 @@ pub(crate) struct Requirement {
 }
 
 impl Requirement {
+    /// Two kinds of factor, one of them something the user has, as the PHP
+    /// package's `Requirement::aal2()`. A passkey that verified the user is
+    /// both at once.
+    pub fn aal2() -> Self {
+        Self {
+            factors: 2,
+            possession: true,
+            accepts_recovery_codes: true,
+        }
+    }
+
     /// One factor, of any kind, and no recovery code: what visiting the
     /// confirm page without being sent there asks, as the PHP package's
     /// `ChallengeController::confirming()`.
@@ -37,26 +52,83 @@ impl Requirement {
         }
     }
 
+    /// The same, refusing recovery codes, as the PHP package's
+    /// `withoutRecoveryCodes()`.
+    #[must_use]
+    pub fn without_recovery_codes(self) -> Self {
+        Self {
+            accepts_recovery_codes: false,
+            ..self
+        }
+    }
+
+    /// What signing in asks of the user under the default policy, the PHP
+    /// package's `Requirement::aal2()->ifEnrolled()` as
+    /// `KeyringManager::requirementFor()` applies it: AAL2 as far as their
+    /// authenticators can give it, so a user with nothing beyond a password
+    /// signs in with that. A recovery code counts in place of something the
+    /// user has.
+    ///
+    /// The PHP package asks it again on every answer
+    /// (`DetermineRequirement`), so a factor added or taken off during a
+    /// sign in counts from the next answer on: see
+    /// [`Attempt::determine_requirement`](super::attempts::Attempt::determine_requirement).
+    pub fn sign_in(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+        // A factor Keyring can't check proves nothing it can count, so it
+        // would limit the requirement to the password. Whatever it is, the
+        // user enrolled it to be asked for, so it fails closed instead. Sign
+        // in refuses such an account before it gets here anyway, as the PHP
+        // package's `DetermineRequirement` does.
+        if authenticators
+            .iter()
+            .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+        {
+            return Self::aal2();
+        }
+
+        Self::aal2().reachable(authenticators, config)
+    }
+
     /// What a fresh verification asks of the user, as the PHP package's
     /// `StepUp::freshRequirement()` works it out under the default policy:
     /// the strongest the account can give, AAL2 when it has a second factor,
     /// always with something they have when they have one. A recovery code
     /// only counts beside another factor.
     pub fn fresh(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+        let requirement = Self::aal2().reachable(authenticators, config);
+
+        if requirement.factors < 2 {
+            requirement.without_recovery_codes()
+        } else {
+            requirement
+        }
+    }
+
+    /// The requirement as far as the authenticators can meet it: all of it
+    /// when they can, otherwise as many kinds of factor as they prove, and
+    /// something the user has only when they have it, as the PHP package's
+    /// `UserKeyring::reachable()` and `Requirement::limitedTo()`.
+    fn reachable(self, authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
         // Recovery codes stand in for a lost factor, they're never counted
-        // on to say what the account can prove.
+        // on to say what the account can prove, or a user with nothing else
+        // beyond one factor would spend a code every time.
         let provable: Vec<Proof> = authenticators
             .iter()
             .filter(|authenticator| authenticator.factor != Factor::Recovery)
             .map(|authenticator| would_prove(authenticator, config))
             .collect();
-        let categories = categories_in(&provable);
-        let factors = u8::try_from(categories.len().clamp(1, 2)).unwrap_or(2);
+
+        if self.is_met_by(&provable) {
+            return self;
+        }
+
+        let categories = categories_in(&self.counted(&provable));
+        let most = usize::from(self.factors.max(2));
 
         Self {
-            factors,
-            possession: categories.contains(&Category::Possession),
-            accepts_recovery_codes: factors >= 2,
+            factors: u8::try_from(categories.len().clamp(1, most)).unwrap_or(2),
+            possession: self.possession && categories.contains(&Category::Possession),
+            ..self
         }
     }
 
@@ -233,6 +305,141 @@ mod tests {
 
     fn ids(options: &[&Authenticator]) -> Vec<String> {
         options.iter().map(|option| option.id.clone()).collect()
+    }
+
+    /// What a sign in that proved `proved` asks for next, for a user with a
+    /// password and an authenticator of each of `enrolled`, each named after
+    /// its factor: `None` once it's proved enough. Recovery codes are offered
+    /// beside a factor, never asked for in its place.
+    fn next_factor(proved: &[Proof], enrolled: &[Factor]) -> Option<Factor> {
+        let config = KeyringConfig::default();
+        let mut keyring: Vec<Authenticator> = enrolled
+            .iter()
+            .map(|factor| authenticator(factor.key(), factor.clone()))
+            .collect();
+        keyring.push(password());
+        let requirement = Requirement::sign_in(&keyring, &config);
+
+        if requirement.is_met_by(proved) {
+            return None;
+        }
+
+        requirement
+            .options(proved, &keyring, &config)
+            .into_iter()
+            .find(|option| option.factor != Factor::Recovery)
+            .map(|option| option.factor.clone())
+    }
+
+    fn proved_password() -> Vec<Proof> {
+        vec![Proof::new(Factor::Password)]
+    }
+
+    #[test]
+    fn a_password_is_enough_for_a_user_without_a_second_factor() {
+        assert_eq!(next_factor(&proved_password(), &[]), None);
+    }
+
+    #[test]
+    fn recovery_codes_alone_ask_for_nothing_more() {
+        assert_eq!(next_factor(&proved_password(), &[Factor::Recovery]), None);
+    }
+
+    #[test]
+    fn a_user_with_an_authenticator_app_is_asked_for_a_code_after_their_password() {
+        assert_eq!(
+            next_factor(&proved_password(), &[Factor::Recovery, Factor::Totp]),
+            Some(Factor::Totp)
+        );
+    }
+
+    #[test]
+    fn the_users_default_comes_first() {
+        assert_eq!(
+            next_factor(&proved_password(), &[Factor::Passkey, Factor::Totp]),
+            Some(Factor::Passkey)
+        );
+    }
+
+    #[test]
+    fn two_proofs_are_enough() {
+        let proved = [Proof::new(Factor::Password), Proof::new(Factor::Totp)];
+
+        assert_eq!(next_factor(&proved, &[Factor::Totp, Factor::Passkey]), None);
+    }
+
+    #[test]
+    fn a_passkey_that_verified_the_user_counts_as_two() {
+        let proved = [Proof {
+            user_verified: true,
+            ..Proof::new(Factor::Passkey)
+        }];
+
+        assert_eq!(next_factor(&proved, &[Factor::Passkey, Factor::Totp]), None);
+    }
+
+    #[test]
+    fn a_passkey_that_didnt_verify_the_user_counts_as_one_kind_of_factor() {
+        let proved = [Proof::new(Factor::Passkey)];
+
+        // An authenticator app is something the user has too, so it doesn't
+        // help: the password does.
+        assert_eq!(
+            next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
+            Some(Factor::Password)
+        );
+    }
+
+    #[test]
+    fn two_proofs_of_one_kind_arent_enough() {
+        let proved = [Proof::new(Factor::Passkey), Proof::new(Factor::Totp)];
+
+        assert_eq!(
+            next_factor(&proved, &[Factor::Passkey, Factor::Totp]),
+            Some(Factor::Password)
+        );
+        assert_eq!(
+            next_factor(
+                &[proved[0].clone(), Proof::new(Factor::Password)],
+                &[Factor::Passkey, Factor::Totp]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_passkey_alone_that_didnt_verify_the_user_still_needs_the_password() {
+        let proved = [Proof::new(Factor::Passkey)];
+
+        assert_eq!(
+            next_factor(&proved, &[Factor::Passkey]),
+            Some(Factor::Password)
+        );
+    }
+
+    #[test]
+    fn a_factor_this_crate_doesnt_know_still_asks_for_a_second() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("phone", Factor::from_key("sms")), password()];
+        let requirement = Requirement::sign_in(&keyring, &config);
+
+        // Nothing can be offered for it, so the sign in can't finish.
+        assert_eq!(requirement, Requirement::aal2());
+        assert!(!requirement.is_met_by(&proved_password()));
+        assert!(
+            requirement
+                .options(&proved_password(), &keyring, &config)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_sign_in_and_a_confirm_ask_the_same_of_an_account_with_two_factors() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("app", Factor::Totp), password()];
+
+        assert_eq!(Requirement::sign_in(&keyring, &config), Requirement::aal2());
+        assert_eq!(Requirement::fresh(&keyring, &config), Requirement::aal2());
     }
 
     #[test]

@@ -13,7 +13,7 @@ use super::{config, home, refused};
 use crate::login::authenticators;
 use crate::login::passkeys;
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Proof, Refusal, pending, unix_now};
+use crate::login::{self, Factor, Proof, Refusal, attempts, unix_now};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -74,7 +74,7 @@ where
 
     // A sign in that was half done in this browser is over, as the PHP
     // package's `attempt()` forgets it before it starts another.
-    pending::forget(&session);
+    attempts::forget(&session);
 
     let input: Map<String, Value> = request.parse()?;
     let timebox = Timebox::start(config.timebox);

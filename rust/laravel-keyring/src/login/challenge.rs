@@ -1,7 +1,7 @@
-//! The challenge step: what a pending login can be asked for next, and
-//! checking an answer to it, as the PHP package's `ChallengeController`
-//! and verification pipeline do for a sign in that already knows its user.
-//! A confirm (step-up) is answered the same way, against its requirement.
+//! The challenge step: checking an answer for an attempt, as the PHP
+//! package's `ChallengeController` and verification pipeline do for a sign
+//! in that already knows its user, and for a confirm (step-up). What either
+//! can be asked for next is its requirement's to say.
 
 use std::net::IpAddr;
 
@@ -10,49 +10,13 @@ use laravel::crypt::Encrypter;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value};
 
+use super::attempts::Attempt;
 use super::authenticators::Authenticator;
-use super::factor::{Factor, Proof, next_factor};
-use super::pending::PendingLogin;
+use super::factor::{Factor, Proof};
 use super::throttle::{self, Account, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
 use crate::config::KeyringConfig;
 use crate::user::IntegerId;
-
-/// The authenticators that would bring the pending login closer to done,
-/// in the order they're offered: none once it has proved enough, and none
-/// it has already proved. A set of recovery codes with none left proves
-/// nothing, and a factor the challenge step can't check isn't offered.
-pub(crate) fn options<'a>(
-    proved: &[Proof],
-    authenticators: &'a [Authenticator],
-) -> Vec<&'a Authenticator> {
-    let enrolled = enrolled(authenticators);
-
-    if next_factor(proved, &enrolled).is_none() {
-        return Vec::new();
-    }
-
-    let used = |authenticator: &Authenticator| {
-        proved.iter().any(|proof| {
-            proof.authenticator.as_deref().unwrap_or(proof.factor.key()) == authenticator.id
-        })
-    };
-
-    authenticators
-        .iter()
-        .filter(|authenticator| !used(authenticator))
-        .filter(|authenticator| authenticator.factor.answers_challenges() && authenticator.usable())
-        .collect()
-}
-
-/// The factors the user has that prove anything.
-fn enrolled(authenticators: &[Authenticator]) -> Vec<Factor> {
-    authenticators
-        .iter()
-        .filter(|authenticator| authenticator.usable())
-        .map(|authenticator| authenticator.factor.clone())
-        .collect()
-}
 
 /// The option of `factor` with the ID given, or the one the page last
 /// showed. Without a match, showing a page falls back to the first of the
@@ -105,11 +69,11 @@ pub(crate) struct Answer<'a, U> {
     pub known: bool,
 }
 
-/// Check an answer for the pending login, under the factor's rate limits,
-/// and note it on the pending login if it's right. The caller saves the
-/// pending login or completes the sign in, by what's returned.
+/// Check an answer for the attempt, under the factor's rate limits, and
+/// note it on the attempt if it's right. The caller saves the attempt or
+/// completes it, by what's returned.
 pub(crate) async fn answer<U>(
-    pending: &mut PendingLogin,
+    attempt: &mut Attempt,
     authenticators: &[Authenticator],
     answer: Answer<'_, U>,
     config: &KeyringConfig,
@@ -128,16 +92,18 @@ where
         known,
     } = answer;
 
+    attempt.determine_requirement(authenticators, config);
+
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
-    let options = pending.options(authenticators, config);
-    let authenticator = if pending.exhausted {
+    let options = attempt.options(authenticators, config);
+    let authenticator = if attempt.exhausted {
         None
     } else {
         pick(
             &options,
             factor,
-            aimed.or_else(|| pending.presented(factor)),
+            aimed.or_else(|| attempt.presented(factor)),
             true,
         )
     };
@@ -159,7 +125,7 @@ where
 
     let outcome = throttle::run(limits, &config.limits, async || {
         if *factor == Factor::Passkey {
-            return passkey(pending, authenticator, authenticators, input, config).await;
+            return passkey(attempt, authenticator, authenticators, input, config).await;
         }
 
         // Inside the limits, as the PHP package validates in the pipeline: an
@@ -203,12 +169,12 @@ where
     } else {
         Proof::by(authenticator.factor.clone(), authenticator.id.clone())
     };
-    pending.record(Proof {
+    attempt.record(Proof {
         user_verified,
         ..proof
     });
 
-    Ok(if pending.complete(authenticators) {
+    Ok(if attempt.complete() {
         Answered::Complete
     } else {
         Answered::Challenge
@@ -217,7 +183,7 @@ where
 
 /// Check a passkey's answer, as the PHP package's `WebAuthn::verify()` does
 /// at the challenge step: against the options the challenge page kept in
-/// the pending login, which are taken out of it and used up on the server
+/// the attempt, which are taken out of it and used up on the server
 /// before the answer is looked at, so a failure can't be tried again.
 /// Options from a sign in with a passkey alone never count here.
 ///
@@ -225,7 +191,7 @@ where
 /// the page showed. Returns the one that answered, and whether it verified
 /// the user.
 async fn passkey<'a>(
-    pending: &mut PendingLogin,
+    attempt: &mut Attempt,
     shown: Option<&'a Authenticator>,
     authenticators: &'a [Authenticator],
     input: &Map<String, Value>,
@@ -237,12 +203,12 @@ async fn passkey<'a>(
         return Ok(None);
     };
 
-    let kept = pending
+    let kept = attempt
         .state
         .remove(Factor::Passkey.key())
         .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
     let options = match kept {
-        Some(kept) => passkeys::once(&kept, pending.expires_at, super::unix_now()).await?,
+        Some(kept) => passkeys::once(&kept, attempt.expires_at, super::unix_now()).await?,
         None => None,
     };
 
@@ -318,6 +284,14 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::login::Requirement;
+
+    /// What a sign in that proved `proved` is offered next.
+    fn options<'a>(proved: &[Proof], keyring: &'a [Authenticator]) -> Vec<&'a Authenticator> {
+        let config = KeyringConfig::default();
+
+        Requirement::sign_in(keyring, &config).options(proved, keyring, &config)
+    }
 
     fn authenticator(id: &str, factor: Factor, secret: Option<&str>) -> Authenticator {
         Authenticator {

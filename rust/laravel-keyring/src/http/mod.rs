@@ -22,7 +22,7 @@ pub use self::headers::SecurityHeaders;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Outcome, Refusal, pending};
+use crate::login::{self, Credentials, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
@@ -162,7 +162,7 @@ where
     {
         Outcome::Authenticated { user, proved } => {
             // A sign in that was half done in this browser is over.
-            pending::forget(&session);
+            attempts::forget(&session);
             login::complete(&auth, &session, &request, &config, &user, &proved).await?;
 
             Ok(Json(json!({
@@ -174,8 +174,12 @@ where
         }
         // The policy asks for more: a pending login, which the challenge
         // page carries on. It replaces one already in this browser.
-        Outcome::Challenge { user, proved } => {
-            challenge::begin(&session, &config, &user, proved)?;
+        Outcome::Challenge {
+            user,
+            proved,
+            requirement,
+        } => {
+            challenge::begin(&session, &config, &user, requirement, proved)?;
 
             Ok(challenge::challenged(login::Purpose::Login))
         }

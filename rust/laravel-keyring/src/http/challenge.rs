@@ -15,9 +15,9 @@ use serde_json::{Map, Value, json};
 
 use super::{config, home, iso8601, page, refused};
 use crate::config::KeyringConfig;
+use crate::login::attempts::{self, Attempt};
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::challenge::{self, Answer, Answered};
-use crate::login::pending::{self, PendingLogin};
 use crate::login::{self, Factor, Purpose, Requirement, SignInRecord, passkeys, unix_now};
 use crate::sessions::{self, Owner};
 use crate::timebox::Timebox;
@@ -128,9 +128,9 @@ where
     let config = config();
     let purpose = who.purpose();
     let current =
-        pending::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?;
+        attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?;
 
-    let (mut pending, user) = match (current, &who) {
+    let (mut attempt, user) = match (current, &who) {
         (Some(found), _) => found,
         (None, Who::User(user)) => (
             confirming(
@@ -144,20 +144,21 @@ where
         (None, Who::Guest) => return expired(session, &config, &who, EXPIRED).await,
     };
 
-    if pending.exhausted {
-        pending::forget_for(session, purpose);
+    if attempt.exhausted {
+        attempts::forget_for(session, purpose);
 
         return expired(session, &config, &who, TOO_MANY_CODES).await;
     }
 
     let authenticators =
-        authenticators::load(&config, pending.user_id, user.auth_password().is_some()).await?;
-    let options = pending.options(&authenticators, &config);
+        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    attempt.determine_requirement(&authenticators, &config);
+    let options = attempt.options(&authenticators, &config);
 
     // Nothing the user has can finish it, and coming back here would only
     // loop.
     if options.is_empty() {
-        pending::forget_for(session, purpose);
+        attempts::forget_for(session, purpose);
 
         return Ok(match purpose {
             Purpose::Login => start_again(Purpose::Login, &config.username, UNAVAILABLE),
@@ -172,7 +173,7 @@ where
     let chosen = match request.route("factor").map(Factor::from_key) {
         None => default_of(&options),
         Some(factor) => {
-            let aimed = aimed.or_else(|| pending.presented(&factor));
+            let aimed = aimed.or_else(|| attempt.presented(&factor));
 
             challenge::pick(&options, &factor, aimed, false)
         }
@@ -183,9 +184,9 @@ where
         return Ok(Redirect::to(laravel::url::to(page_url(purpose))).into_response());
     };
 
-    pending.present(&chosen.factor, &chosen.id);
-    let challenge = challenge_for(chosen, &mut pending, &authenticators, &config)?;
-    pending::save(session, &pending)?;
+    attempt.present(&chosen.factor, &chosen.id);
+    let challenge = challenge_for(chosen, &mut attempt, &authenticators, &config)?;
+    attempts::save(session, &attempt)?;
 
     let alternatives: Vec<Value> = options
         .iter()
@@ -209,7 +210,7 @@ where
             "alternatives": alternatives,
             // Trusting a device isn't ported, so it can't be earned here.
             "canTrustDevice": false,
-            "expiresAt": iso8601(pending.expires_at),
+            "expiresAt": iso8601(attempt.expires_at),
         }),
     ))
 }
@@ -229,7 +230,7 @@ fn default_of<'a>(options: &[&'a Authenticator]) -> Option<&'a Authenticator> {
 /// ported factors have nothing, which PHP writes as an empty array.
 fn challenge_for(
     chosen: &Authenticator,
-    pending: &mut PendingLogin,
+    attempt: &mut Attempt,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
 ) -> laravel::Result<Value> {
@@ -244,7 +245,7 @@ fn challenge_for(
     let issued =
         passkeys::request_options(config, &passkeys, config.webauthn.require_user_verification)?;
 
-    pending.state.insert(
+    attempt.state.insert(
         Factor::Passkey.key().to_owned(),
         json!({ "options": issued.kept }),
     );
@@ -302,15 +303,15 @@ where
     let config = config();
     let purpose = who.purpose();
 
-    let Some((mut pending, user)) =
-        pending::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
+    let Some((mut attempt, user)) =
+        attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
         return expired(session, &config, &who, EXPIRED).await;
     };
 
     let factor = registered(request)?;
     let authenticators =
-        authenticators::load(&config, pending.user_id, user.auth_password().is_some()).await?;
+        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
 
     // One Keyring can't check would be skipped: refused, as at the password.
     if authenticators
@@ -324,13 +325,13 @@ where
     let timebox = Timebox::start(config.timebox);
     let account = login::throttle::Account {
         kind: config.authenticatable_type.clone(),
-        id: pending.user_id,
+        id: attempt.user_id,
     };
     let device = crate::devices::token(request, &config);
     let known = login::known_browser(device.as_deref(), Some(&account)).await?;
 
     let answered = challenge::answer(
-        &mut pending,
+        &mut attempt,
         &authenticators,
         Answer {
             user: &user,
@@ -347,7 +348,7 @@ where
 
     match answered {
         Ok(Answered::Complete) => {
-            pending::forget_for(session, purpose);
+            attempts::forget_for(session, purpose);
 
             match purpose {
                 Purpose::Login => {
@@ -357,7 +358,7 @@ where
                         request,
                         &config,
                         &user,
-                        &pending.verifications,
+                        &attempt.verifications,
                     )
                     .await?;
 
@@ -369,7 +370,7 @@ where
                     .into_response())
                 }
                 Purpose::Confirm => {
-                    confirmed(session, request, &config, &user, &pending).await?;
+                    confirmed(session, request, &config, &user, &attempt).await?;
 
                     // Back where the step-up was asked for, as Laravel's
                     // `redirect()->intended()`. No alerts: a confirm signs
@@ -387,7 +388,7 @@ where
             }
         }
         Ok(Answered::Challenge) => {
-            pending::save(session, &pending)?;
+            attempts::save(session, &attempt)?;
             // A factor was just proved, so whoever planted or copied the old
             // session ID mustn't share the progress.
             session.regenerate()?;
@@ -397,10 +398,10 @@ where
         Ok(Answered::Failed) => {
             // Keep what the failure changed, like a code running out of
             // guesses.
-            pending::save(session, &pending)?;
+            attempts::save(session, &attempt)?;
             timebox.wait().await;
 
-            let message = if pending.exhausted {
+            let message = if attempt.exhausted {
                 TOO_MANY_CODES
             } else {
                 INVALID
@@ -432,7 +433,7 @@ async fn confirmed<U>(
     request: &Request,
     config: &KeyringConfig,
     user: &U,
-    pending: &PendingLogin,
+    attempt: &Attempt,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -445,7 +446,7 @@ where
     };
 
     sessions::rotate(&owner, session, now).await?;
-    crate::assurance::confirm(session, &pending.verifications, pending.added());
+    crate::assurance::confirm(session, &attempt.verifications, attempt.added());
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
         sessions::elevate(&id, crate::assurance::level(session).await?).await?;
@@ -508,14 +509,14 @@ where
     let config = config();
     let purpose = who.purpose();
 
-    let Some((pending, _user)) =
-        pending::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
+    let Some((attempt, _user)) =
+        attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
         return expired(session, &config, &who, EXPIRED).await;
     };
 
-    if pending.exhausted {
-        pending::forget_for(session, purpose);
+    if attempt.exhausted {
+        attempts::forget_for(session, purpose);
 
         return expired(session, &config, &who, TOO_MANY_CODES).await;
     }
@@ -527,7 +528,7 @@ where
     }
 
     // A factor that sends codes keeps them by the attempt's ID, as the PHP
-    // package's `CodeFactor` does: see `PendingLogin::id`.
+    // package's `CodeFactor` does: see `Attempt::id`.
     Err(laravel::abort_with(
         501,
         format!("Sending codes for {factor} isn't supported yet."),
@@ -577,15 +578,15 @@ where
         return Ok(start_again(Purpose::Login, &config.username, message));
     };
 
-    let pending = confirming(
+    let attempt = confirming(
         session,
         config,
         user,
         Requirement::aal1_without_recovery_codes(),
     )?;
     let authenticators =
-        authenticators::load(config, pending.user_id, user.auth_password().is_some()).await?;
-    let options = pending.options(&authenticators, config);
+        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
+    let options = attempt.options(&authenticators, config);
     let field =
         default_of(&options).map_or(config.username.as_str(), |next| next.factor.error_key());
 
@@ -632,15 +633,22 @@ fn confirming<U>(
     config: &KeyringConfig,
     user: &U,
     requirement: Requirement,
-) -> laravel::Result<PendingLogin>
+) -> laravel::Result<Attempt>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let pending = PendingLogin::confirm(user, requirement, config, unix_now())?;
-    pending::save(session, &pending)?;
+    let attempt = Attempt::start(
+        Purpose::Confirm,
+        user,
+        requirement,
+        Vec::new(),
+        config,
+        unix_now(),
+    )?;
+    attempts::save(session, &attempt)?;
 
-    Ok(pending)
+    Ok(attempt)
 }
 
 /// Begin a confirm for `requirement`, keeping the one in progress when it's
@@ -657,7 +665,7 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let id = user.auth_id().to_i64()?;
-    let current = pending::current_for(
+    let current = attempts::current_for(
         session,
         Purpose::Confirm,
         Some(id),
@@ -667,27 +675,36 @@ where
     )
     .await?;
 
-    if current.is_some_and(|(pending, _)| pending.requirement.as_ref() == Some(&requirement)) {
+    if current.is_some_and(|(attempt, _)| attempt.requirement == requirement) {
         return Ok(());
     }
 
     confirming(session, config, user, requirement).map(|_| ())
 }
 
-/// Starts a pending login for a user whose password was right, and keeps
-/// it in the session, moved to a new session ID.
+/// Starts a pending login for a user whose password was right, which has to
+/// meet `requirement`, and keeps it in the session, moved to a new session
+/// ID.
 pub(super) fn begin<U>(
     session: &Session,
     config: &KeyringConfig,
     user: &U,
+    requirement: Requirement,
     proved: Vec<login::Proof>,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let pending = PendingLogin::start(user, proved, config, unix_now())?;
-    pending::save(session, &pending)?;
+    let attempt = Attempt::start(
+        Purpose::Login,
+        user,
+        requirement,
+        proved,
+        config,
+        unix_now(),
+    )?;
+    attempts::save(session, &attempt)?;
 
     // The password was just proved, so whoever planted or copied the old
     // session ID mustn't share the progress, as the PHP package's
