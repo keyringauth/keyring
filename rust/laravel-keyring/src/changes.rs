@@ -206,9 +206,7 @@ where
 fn counted_on(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     keyring::is_established(authenticator, config)
         && authenticator.usable()
-        && !Proof::new(authenticator.factor.clone())
-            .categories()
-            .is_empty()
+        && Proof::new(authenticator.factor.clone()).authenticates()
 }
 
 /// When the account last lost something it counted on, from
@@ -322,10 +320,11 @@ async fn record_change(account: &Account) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Whether the factor is one of its own, rather than recovery codes: what
-/// adding one takes the password for.
+/// Whether the factor is one of its own, rather than recovery codes or a
+/// step like an emailed code: what adding one takes the password for, and
+/// what comes with recovery codes.
 fn is_factor(factor: &Factor) -> bool {
-    *factor != Factor::Recovery && !Proof::new(factor.clone()).categories().is_empty()
+    *factor != Factor::Recovery && Proof::new(factor.clone()).authenticates()
 }
 
 /// Whether adding the factor takes the user's password, typed for it, as

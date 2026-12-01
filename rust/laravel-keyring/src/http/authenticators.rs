@@ -237,6 +237,12 @@ where
         return refused(Refused::Frozen(freeze), &user, &session, &config).await;
     }
 
+    // Enrolling a code factor sends a code, wherever the user asks for it
+    // to go, so it counts toward the account's codes.
+    if factor.sends_codes() {
+        crate::codes::sending(&factor, &Account::of(&user, &config)?, &config).await?;
+    }
+
     let begun =
         enrollment::begin(&factor, &user, &input, &all, &config, request.encrypter()?).await?;
 
@@ -299,8 +305,16 @@ where
     enrollment::validate(&factor, &input)?;
 
     let all = changes::load(&user, &config).await?;
-    let confirmed =
-        enrollment::confirm(&factor, &enrollment, &input, &all, &session, &config).await;
+    let confirmed = enrollment::confirm(
+        &factor,
+        &enrollment,
+        &input,
+        &all,
+        &session,
+        &config,
+        request.encrypter()?,
+    )
+    .await;
 
     // A proof the factor turns down goes on record, whether the factor says
     // no or refuses it with a message of its own.
@@ -380,7 +394,9 @@ where
     )
     .await?;
 
-    let mut data = json!({ "authenticator": added.authenticator.present_managed() });
+    let address = user.mail_address();
+    let email = address.as_ref().map(laravel::mail::Address::email);
+    let mut data = json!({ "authenticator": added.authenticator.present_managed(email) });
     if let Some(codes) = added.recovery_codes {
         data["recoveryCodes"] = json!(codes);
     }
@@ -497,6 +513,7 @@ pub(super) async fn update<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
@@ -557,7 +574,9 @@ where
         Ok(updated) => Ok(status(
             "authenticator-updated",
             "Sign-in method updated.",
-            json!({ "authenticator": updated.present_managed() }),
+            json!({ "authenticator": updated.present_managed(
+                user.mail_address().as_ref().map(laravel::mail::Address::email)
+            ) }),
         )),
         Err(refusal) => refused(refusal, &user, &session, &config).await,
     }

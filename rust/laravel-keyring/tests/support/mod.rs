@@ -200,17 +200,26 @@ pub fn app() -> Application {
 
 /// The application with Keyring's config changed.
 pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> ApplicationBuilder {
+    configure_with(keyring, |provider| provider)
+}
+
+/// The application with Keyring's config changed, and the provider given
+/// more, such as a code factor.
+pub fn configure_with(
+    keyring: impl FnOnce(&mut KeyringConfig) + 'static,
+    provider: impl FnOnce(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>,
+) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
             // The account actions, for a test that turns their features on.
-            providers.add(
+            providers.add(provider(
                 KeyringServiceProvider::<Users>::new()
                     .create_users_using(Accounts)
                     .reset_user_passwords_using(Accounts)
                     .update_user_passwords_using(Accounts),
-            );
+            ));
         })
         .with_config(move |config, _| {
             let config = config.section_mut::<KeyringConfig>();

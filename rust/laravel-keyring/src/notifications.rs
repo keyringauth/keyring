@@ -284,6 +284,99 @@ impl<U: ReceivesMail> ToMail<U> for SecurityNotice {
     }
 }
 
+/// The code for signing in with an emailed code, or for adding one as a
+/// sign-in method (`enrolling`), as the PHP package's `VerificationCode`
+/// notification has it. Sent at once rather than queued, so it arrives while
+/// the user waits, and to their address whether or not it's verified, as the
+/// PHP package sends it: a code for a sign in only goes to an account that
+/// may sign in, and enrolling one takes a verified address already.
+#[derive(Clone)]
+pub struct VerificationCode {
+    /// The code, which nothing should log.
+    pub code: String,
+    /// How long it's good for, in whole minutes.
+    pub minutes: u64,
+    /// Whether it's for adding the address as a sign-in method.
+    pub enrolling: bool,
+    /// `support_contact`: a URL or an address.
+    pub contact: Option<String>,
+}
+
+// By hand, so the code never reaches a log through `{:?}`.
+impl std::fmt::Debug for VerificationCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerificationCode")
+            .field("code", &"[redacted]")
+            .field("minutes", &self.minutes)
+            .field("enrolling", &self.enrolling)
+            .field("contact", &self.contact)
+            .finish()
+    }
+}
+
+impl VerificationCode {
+    /// The code as the email shows it: in groups of four digits, as the
+    /// PHP package's `chunk_split()` spaces it.
+    pub fn grouped(&self) -> String {
+        let characters: Vec<char> = self.code.chars().collect();
+
+        characters
+            .chunks(4)
+            .map(|chunk| chunk.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// What to do if it wasn't the user who asked for it.
+    pub fn if_not_you(&self) -> &'static str {
+        if self.enrolling {
+            "If you didn't ask to add this email as a sign-in method, someone may be signed in to \
+             your account. Please change your password."
+        } else {
+            "If you didn't try to sign in, someone may know your password. Please change it."
+        }
+    }
+
+    /// Keyring's own email for the code, with the PHP package's wording: a
+    /// plain-text body, and an HTML one.
+    pub fn message(&self) -> Message {
+        let grouped = self.grouped();
+        let expires = format!("It expires in {} minutes.", self.minutes);
+        let mut text = vec![
+            "Your verification code is:".to_owned(),
+            format!("**{grouped}**"),
+            expires.clone(),
+            self.if_not_you().to_owned(),
+        ];
+        let mut html = vec![
+            paragraph("Your verification code is:"),
+            format!("<p><strong>{}</strong></p>", escape(&grouped)),
+            paragraph(&expires),
+            paragraph(self.if_not_you()),
+        ];
+
+        if let Some(contact) = &self.contact {
+            let line = "If this wasn't you and you need help, contact us:";
+            text.push(format!("{line} {contact}"));
+            html.push(match contact_href(contact) {
+                Some(href) => format!(
+                    "<p>{} <a href=\"{}\">{}</a></p>",
+                    escape(line),
+                    escape(&href),
+                    escape(contact)
+                ),
+                None => paragraph(&format!("{line} {contact}")),
+            });
+        }
+
+        Message::new()
+            .subject("Your verification code")
+            .text(text.join("\n\n"))
+            .html(html.join("\n"))
+    }
+}
+
 fn paragraph(text: &str) -> String {
     format!("<p>{}</p>", escape(text))
 }
@@ -810,6 +903,27 @@ mod tests {
     fn what_a_browser_sent_is_one_line_of_at_most_500_characters() {
         assert_eq!(clean("  Firefox \n on\tWindows "), "Firefox on Windows");
         assert_eq!(clean(&"a".repeat(600)).chars().count(), 503);
+    }
+
+    #[test]
+    fn a_code_is_shown_in_groups_of_four_and_never_debugged() {
+        let code = VerificationCode {
+            code: "12345678".into(),
+            minutes: 10,
+            enrolling: false,
+            contact: None,
+        };
+
+        assert_eq!(code.grouped(), "1234 5678");
+        assert_eq!(
+            VerificationCode {
+                code: "123456".into(),
+                ..code.clone()
+            }
+            .grouped(),
+            "1234 56"
+        );
+        assert!(!format!("{code:?}").contains("1234"));
     }
 
     #[test]

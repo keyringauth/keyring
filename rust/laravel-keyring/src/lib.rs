@@ -47,6 +47,7 @@ mod account;
 pub mod actions;
 mod assurance;
 mod changes;
+pub mod codes;
 pub mod config;
 mod devices;
 mod emails;

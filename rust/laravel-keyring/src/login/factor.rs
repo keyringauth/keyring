@@ -17,6 +17,15 @@ pub enum Factor {
     /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
     /// second factor only, registered when `webauthn.security_keys` is set.
     SecurityKey,
+    /// A code emailed to the user's address, the PHP package's
+    /// `EmailCode`: a step at sign in, never a factor, registered when
+    /// `email_codes` is set.
+    EmailCode,
+    /// A code factor of the application's own, such as a text message,
+    /// given to the provider with
+    /// [`code_factor`](crate::KeyringServiceProvider::code_factor): the PHP
+    /// package's `CodeFactor` subclasses.
+    Code(String),
     /// A factor this crate doesn't know yet, kept by its key so a row
     /// written by another implementation isn't lost.
     Other(String),
@@ -30,10 +39,13 @@ impl Factor {
             Self::Recovery => "recovery",
             Self::Passkey => "passkey",
             Self::SecurityKey => "security-key",
-            Self::Other(key) => key,
+            Self::EmailCode => "email-code",
+            Self::Code(key) | Self::Other(key) => key,
         }
     }
 
+    /// The factor with this key: one of the crate's, a code factor an
+    /// application registered, or one this crate doesn't know.
     pub fn from_key(key: &str) -> Self {
         match key {
             "password" => Self::Password,
@@ -41,8 +53,16 @@ impl Factor {
             "recovery" => Self::Recovery,
             "passkey" => Self::Passkey,
             "security-key" => Self::SecurityKey,
+            "email-code" => Self::EmailCode,
+            other if crate::codes::registered(other).is_some() => Self::Code(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
+    }
+
+    /// Whether it sends a code, an emailed code or one of the
+    /// application's own, as the PHP package's `CodeFactor` does.
+    pub fn is_code(&self) -> bool {
+        matches!(self, Self::EmailCode | Self::Code(_))
     }
 
     /// Whether this factor can start a sign in on its own, rather than only
@@ -67,16 +87,21 @@ impl Factor {
     }
 
     /// Whether a user may have more than one, as the PHP package's
-    /// `multiple()`: confirming a new set of recovery codes replaces the
-    /// old.
+    /// `multiple()`: confirming a new set of recovery codes, or a new
+    /// emailed code, replaces the old, since every copy would go to the
+    /// same address.
     pub fn multiple(&self) -> bool {
-        !matches!(self, Self::Recovery)
+        match self {
+            Self::Recovery | Self::EmailCode => false,
+            Self::Code(key) => crate::codes::registered(key).is_none_or(|traits| traits.multiple),
+            _ => true,
+        }
     }
 
-    /// Whether this factor sends a code before it's asked for one, as an
-    /// emailed code does. None that's ported yet.
+    /// Whether this factor sends a code when the user asks for one, as the
+    /// PHP package's `SendsCodes`.
     pub fn sends_codes(&self) -> bool {
-        false
+        self.is_code()
     }
 
     /// The order factors are offered in, highest first, after the user's
@@ -87,6 +112,7 @@ impl Factor {
             Self::SecurityKey => 90,
             Self::Totp => 60,
             Self::Password => 40,
+            Self::EmailCode | Self::Code(_) => 30,
             Self::Recovery => 0,
             Self::Other(_) => 50,
         }
@@ -107,6 +133,7 @@ impl Factor {
     pub fn max_input(&self) -> Option<usize> {
         match self {
             Self::Totp => Some(16),
+            Self::EmailCode | Self::Code(_) => Some(32),
             Self::Password => None,
             _ => Some(64),
         }
@@ -192,12 +219,18 @@ impl Proof {
 }
 
 /// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
-/// `Category` has them.
+/// `Category` has them, and the one kind of step that isn't a factor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Category {
     Knowledge,
     Possession,
     Inherence,
+    /// Something sent to an address of theirs, like a code by email. Whoever
+    /// can read the address answers it, which a password to the mailbox is
+    /// enough for, so NIST doesn't take it as an authenticator (Sec.
+    /// 3.1.3.1): an application can ask for it as a step, and it never
+    /// counts toward a level.
+    Address,
 }
 
 impl Category {
@@ -207,7 +240,15 @@ impl Category {
             Self::Knowledge => "knowledge",
             Self::Possession => "possession",
             Self::Inherence => "inherence",
+            Self::Address => "address",
         }
+    }
+
+    /// Whether it's an authentication factor, which counts toward an
+    /// assurance level, rather than a step an application chose to ask for,
+    /// as the PHP package's `Category::authenticates()`.
+    pub(crate) fn authenticates(self) -> bool {
+        self != Self::Address
     }
 }
 
@@ -216,15 +257,33 @@ impl Proof {
     /// says in `categories()`: a passkey only counts as something the user
     /// is when it verified them this time.
     pub(crate) fn categories(&self) -> &'static [Category] {
-        match self.factor {
+        match &self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],
             Factor::Passkey | Factor::SecurityKey if self.user_verified => {
                 &[Category::Possession, Category::Inherence]
             }
             Factor::Passkey | Factor::SecurityKey => &[Category::Possession],
+            // Proof that the inbox can be read, not of something the user
+            // has.
+            Factor::EmailCode => &[Category::Address],
+            // Something the user has, as the PHP package's `CodeFactor`
+            // says, unless the factor said its codes go to an address.
+            Factor::Code(key) => match crate::codes::registered(key) {
+                Some(traits) if traits.address => &[Category::Address],
+                Some(_) => &[Category::Possession],
+                None => &[],
+            },
             Factor::Other(_) => &[],
         }
+    }
+
+    /// Whether it proved an authentication factor, rather than only a step
+    /// like an emailed code, or nothing at all.
+    pub(crate) fn authenticates(&self) -> bool {
+        self.categories()
+            .iter()
+            .any(|category| category.authenticates())
     }
 }
 
@@ -242,7 +301,8 @@ pub fn assurance(proved: &[Proof]) -> u8 {
         .unwrap_or(0)
 }
 
-/// The kinds of factor these proofs cover, each once.
+/// The kinds of factor these proofs cover, each once, steps that aren't
+/// factors among them.
 pub(crate) fn categories_in(proved: &[Proof]) -> Vec<Category> {
     let mut categories = Vec::new();
 
@@ -313,6 +373,20 @@ mod tests {
     }
 
     #[test]
+    fn an_emailed_code_is_a_step_and_never_a_factor() {
+        let mut proved = password();
+        proved.push(Proof::by(Factor::EmailCode, "inbox"));
+
+        assert_eq!(assurance(&proved), 1);
+        assert_eq!(assurance(&[Proof::by(Factor::EmailCode, "inbox")]), 0);
+        assert!(!Proof::by(Factor::EmailCode, "inbox").authenticates());
+        assert_eq!(Factor::EmailCode.priority(), 30);
+        assert!(!Factor::EmailCode.multiple());
+        assert!(Factor::EmailCode.sends_codes());
+        assert_eq!(Factor::EmailCode.max_input(), Some(32));
+    }
+
+    #[test]
     fn keys_round_trip() {
         for key in [
             "password",
@@ -320,6 +394,7 @@ mod tests {
             "recovery",
             "passkey",
             "security-key",
+            "email-code",
             "sms",
         ] {
             assert_eq!(Factor::from_key(key).key(), key);

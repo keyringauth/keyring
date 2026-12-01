@@ -9,9 +9,13 @@
 //! (step-up), which asks for the strongest the account can give
 //! ([`Requirement::fresh`]).
 //!
-//! Not ported: steps that aren't factors (an emailed code), categories of
-//! the application's own, and freshness that a factor can't vouch for (an
-//! identity provider's sign ins). Nothing ported needs them.
+//! "Factors" counts kinds of authentication factor; "steps" counts every
+//! kind, so an emailed code, which isn't a factor, can still be asked for
+//! without being taken for one.
+//!
+//! Not ported: categories of the application's own, and freshness that a
+//! factor can't vouch for (an identity provider's sign ins). Nothing ported
+//! needs them.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +43,11 @@ use crate::config::KeyringConfig;
 pub struct Requirement {
     /// How many kinds of factor: 1, 2 or 3.
     pub(crate) factors: u8,
+    /// How many kinds of anything, steps that aren't factors among them,
+    /// one of them a factor: what asks a user with a password and an
+    /// emailed code for both. 0 asks for nothing beyond `factors`.
+    #[serde(default)]
+    pub(crate) steps: u8,
     /// Whether one of them has to be something the user has.
     pub(crate) possession: bool,
     /// Whether a recovery code counts, standing in for something the user
@@ -80,6 +89,7 @@ impl Requirement {
     fn of(factors: u8, possession: bool) -> Self {
         Self {
             factors,
+            steps: 0,
             possession,
             accepts_recovery_codes: true,
             phishing_resistant: false,
@@ -109,6 +119,19 @@ impl Requirement {
     /// `Requirement::aal3()`. Of what the user holds, only that key counts.
     pub fn aal3() -> Self {
         Self::aal2().attested_key()
+    }
+
+    /// That many kinds of anything, one of them an authentication factor,
+    /// as the PHP package's `Requirement::steps()`. A step that isn't one,
+    /// like an emailed code, counts here and nowhere else, so the session it
+    /// starts can still be AAL1: `Requirement::steps(2)` asks a user with a
+    /// password and an emailed code for both, where `aal2()` would turn them
+    /// away.
+    pub fn steps(count: u8) -> Self {
+        Self {
+            steps: count.max(1),
+            ..Self::aal1()
+        }
     }
 
     /// The requirement of an assurance level, 1 to 3.
@@ -335,8 +358,10 @@ impl Requirement {
     /// What's left of it for a user who can't meet all of it, as the PHP
     /// package's `limitedTo()`: the kinds of factor, phishing resistance and
     /// keys they can give, and as many factors as they can, never one while
-    /// they have a second. An attested key is only asked for when they can
-    /// also give the factor that counts beside it.
+    /// they have a second. Short of two factors, a step that isn't one (an
+    /// emailed code) is asked for beside the one they have: the application
+    /// chose to offer it, and it's all there is. An attested key is only
+    /// asked for when they can also give the factor that counts beside it.
     pub(crate) fn limited_to(&self, provable: &[Proof]) -> Self {
         let limited = Self {
             phishing_resistant: self.phishing_resistant
@@ -351,9 +376,16 @@ impl Requirement {
 
         let categories = categories_in(&limited.counted(provable));
         let most = usize::from(self.factors.max(2));
+        let factors = authenticating(&categories).clamp(1, most);
+        let steps = usize::from(self.steps.max(self.factors).max(2)).min(categories.len());
 
         Self {
-            factors: u8::try_from(categories.len().clamp(1, most)).unwrap_or(2),
+            factors: u8::try_from(factors).unwrap_or(2),
+            steps: if steps > factors {
+                u8::try_from(steps).unwrap_or(u8::MAX)
+            } else {
+                0
+            },
             possession: self.possession && categories.contains(&Category::Possession),
             ..limited
         }
@@ -364,7 +396,8 @@ impl Requirement {
         let counted = self.counted(proved);
         let categories = categories_in(&counted);
 
-        categories.len() >= usize::from(self.factors)
+        authenticating(&categories) >= usize::from(self.factors)
+            && categories.len() >= usize::from(self.steps)
             && (!self.possession || categories.contains(&Category::Possession))
             && (!self.phishing_resistant || self.has_phishing_resistant(&counted))
             && (!self.device_bound || self.has_device_bound_key(&counted))
@@ -372,8 +405,9 @@ impl Requirement {
 
     /// Whether proving `next` would bring what's been proved closer to
     /// meeting it, as the PHP package's `Requirement::wouldProgress()`: the
-    /// key it still asks for, or a kind of factor not proved yet, which the
-    /// requirement still has room for.
+    /// key it still asks for, a kind of factor not proved yet, which the
+    /// requirement still has room for, or a step of any kind once the
+    /// factors still to come won't cover the steps it asks.
     pub(crate) fn would_progress(&self, proved: &[Proof], next: &Proof) -> bool {
         let next = std::slice::from_ref(next);
 
@@ -410,7 +444,8 @@ impl Requirement {
         }
 
         // Only a factor that leaves room for whatever kind is still missing.
-        let after = verified.len() + new.len();
+        let proved = authenticating(&verified);
+        let after = proved + authenticating(&new);
         let missing = usize::from(
             self.possession
                 && !verified.contains(&Category::Possession)
@@ -418,7 +453,13 @@ impl Requirement {
         );
         let factors = usize::from(self.factors);
 
-        verified.len() < factors && missing <= factors.saturating_sub(after)
+        if after > proved && proved < factors && missing <= factors.saturating_sub(after) {
+            return true;
+        }
+
+        // A step of any kind helps once the factors still to come won't
+        // cover the steps asked for.
+        verified.len() + factors.saturating_sub(proved) < usize::from(self.steps)
     }
 
     /// The stricter of two requirements, as the PHP package's `atLeast()`.
@@ -434,6 +475,7 @@ impl Requirement {
 
         Self {
             factors: self.factors.max(other.factors),
+            steps: self.steps.max(other.steps),
             possession: self.possession || other.possession,
             phishing_resistant: self.phishing_resistant || other.phishing_resistant,
             device_bound: self.device_bound || other.device_bound,
@@ -561,6 +603,15 @@ impl Requirement {
     ) -> bool {
         self.is_met_by(&askable(authenticators, config))
     }
+}
+
+/// How many of the kinds are authentication factors, which are the ones
+/// `factors` counts.
+fn authenticating(categories: &[Category]) -> usize {
+    categories
+        .iter()
+        .filter(|category| category.authenticates())
+        .count()
 }
 
 /// A key that can't leave its device, whose maker vouched for it.
@@ -847,6 +898,82 @@ mod tests {
         assert!(
             requirement.can_confirm(&[password(), authenticator("app", Factor::Totp)], &config)
         );
+    }
+
+    // Emailed codes: a step, never a factor.
+
+    #[test]
+    fn a_password_and_an_emailed_code_are_both_asked_for() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("inbox", Factor::EmailCode), password()];
+        let requirement = Requirement::sign_in(&keyring, &config);
+
+        assert_eq!((requirement.factors, requirement.steps), (1, 2));
+        assert_eq!(
+            next_factor(&proved_password(), &[Factor::EmailCode]),
+            Some(Factor::EmailCode)
+        );
+
+        let both = [
+            Proof::new(Factor::Password),
+            Proof::by(Factor::EmailCode, "inbox"),
+        ];
+        assert!(requirement.is_met_by(&both));
+        // And the session is still AAL1.
+        assert_eq!(assurance(&both), 1);
+    }
+
+    #[test]
+    fn an_emailed_code_isnt_asked_for_beside_a_second_factor() {
+        assert_eq!(
+            next_factor(&proved_password(), &[Factor::Totp, Factor::EmailCode]),
+            Some(Factor::Totp)
+        );
+
+        let config = KeyringConfig::default();
+        let keyring = [
+            authenticator("app", Factor::Totp),
+            authenticator("inbox", Factor::EmailCode),
+            password(),
+        ];
+        let requirement = Requirement::sign_in(&keyring, &config);
+
+        assert_eq!(
+            ids(&requirement.options(&proved_password(), &keyring, &config)),
+            ["app"]
+        );
+        // Nor does it stand in for one.
+        assert!(!requirement.is_met_by(&[
+            Proof::new(Factor::Password),
+            Proof::by(Factor::EmailCode, "inbox")
+        ]));
+    }
+
+    #[test]
+    fn aal2_turns_away_a_password_and_an_emailed_code_and_two_steps_dont() {
+        let both = [
+            Proof::new(Factor::Password),
+            Proof::by(Factor::EmailCode, "inbox"),
+        ];
+
+        assert!(!Requirement::aal2().is_met_by(&both));
+        assert!(Requirement::steps(2).is_met_by(&both));
+        // Two steps still need a factor among them.
+        assert!(!Requirement::steps(1).is_met_by(&[Proof::by(Factor::EmailCode, "inbox")]));
+        assert!(!Requirement::steps(2).is_met_by(&[Proof::new(Factor::Password)]));
+    }
+
+    #[test]
+    fn a_step_up_asks_a_password_and_an_emailed_code_for_both() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("inbox", Factor::EmailCode), password()];
+        let requirement = Requirement::fresh(&keyring, &config);
+
+        assert!(!requirement.is_met_by(&proved_password()));
+        assert!(requirement.is_met_by(&[
+            Proof::new(Factor::Password),
+            Proof::by(Factor::EmailCode, "inbox")
+        ]));
     }
 
     // Keys, and what a step-up asks of an account that has them.
