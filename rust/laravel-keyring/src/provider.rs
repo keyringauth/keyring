@@ -313,6 +313,7 @@ where
             .add(laravel::db::migrations!("database/migrations"));
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
+        app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
         // Known by their keys from here on, wherever a factor is read. One
         // that's refused stops the application booting, with the reason.
         for factor in &self.codes {

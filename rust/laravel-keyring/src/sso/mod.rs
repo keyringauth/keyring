@@ -314,8 +314,10 @@ pub struct StartOptions {
 /// can't be read fails with [`SsoFailed`], leaving nothing in the session.
 ///
 /// ```no_run
+/// use laravel::auth::Auth;
 /// use laravel::http::{IntoResponse, Redirect, Request, Response};
 /// use laravel::session::Session;
+/// use laravel_keyring::sign_in::{self, SignInWith, Verified};
 /// use laravel_keyring::sso::{self, StartOptions};
 /// # #[derive(Clone)] struct User;
 /// # impl laravel::auth::Authenticatable for User {
@@ -339,18 +341,25 @@ pub struct StartOptions {
 ///     Ok(Redirect::to(url).into_response())
 /// }
 ///
-/// async fn sign_up_callback(session: Session, request: Request) -> laravel::Result<Response> {
+/// async fn sign_up_callback(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Response> {
 ///     let identity = sso::complete(&session, &request, "google").await?;
 ///
 ///     if identity.request.purpose != "sign-up" {
 ///         return Err(laravel::abort(404));
 ///     }
 ///
+///     // Someone who signed up already: an ordinary sign in.
+///     if sso::linked(&identity).await?.is_some() {
+///         return sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember: false }).await;
+///     }
+///
 ///     // Only once the address is one the provider vouches for, and nobody
 ///     // has it: see the sign-up docs.
 ///     let user = create_user(&identity).await?;
-///     sso::link_new_account(&user, &identity).await?;
-///     # todo!()
+///     let link = sso::link_new_account(&user, &identity).await?;
+///     sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await?;
+///
+///     Ok(Redirect::to("/settings/security").into_response())
 /// }
 /// ```
 pub async fn start(
@@ -419,6 +428,19 @@ pub async fn complete(
 /// Register it with the provider exactly as it comes back.
 pub fn redirect_uri(path: &str) -> String {
     crate::emails::link(&format!("/{}", path.trim_start_matches('/')))
+}
+
+/// The ID of the sign-in method the account at the provider an
+/// [`Identity`] names is linked as, whoever it belongs to, or `None` when
+/// nobody has linked it, as the PHP package's `SingleSignOn::linked()`:
+/// for a sign-up route of the application's own, which signs someone who
+/// signed up already in with
+/// [`sign_in::attempt()`](crate::sign_in::attempt) and creates an account
+/// for anyone else.
+pub async fn linked(identity: &Identity) -> laravel::Result<Option<String>> {
+    Ok(flow::linked(identity)
+        .await?
+        .map(|link| link.authenticator.id))
 }
 
 /// Link the account at the provider an [`Identity`] names to a user the

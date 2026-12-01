@@ -71,6 +71,7 @@ mod remember;
 pub mod risk;
 pub mod security_log;
 mod sessions;
+pub mod sign_in;
 mod signed;
 pub mod sso;
 mod step_up;
