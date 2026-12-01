@@ -6,7 +6,9 @@
 //! drivers the PHP package ships: any OpenID Connect provider found through
 //! discovery ([`Driver::Oidc`]), Google, Microsoft, and GitHub's OAuth 2.0
 //! API, or a driver of the application's own, an [`IdentityProvider`]
-//! registered with [`SsoConfig::extend`]. Turn the factor on with
+//! registered with [`SsoConfig::extend`], usually built on the pieces
+//! Keyring's own are: [`OAuth2`], or [`Oidc`] and [`OpenIdConnect`]. Turn
+//! the factor on with
 //! `features.sso`:
 //!
 //! ```no_run
@@ -41,6 +43,8 @@ mod config;
 mod driver;
 pub(crate) mod flow;
 mod metadata;
+mod oauth2;
+pub mod oidc;
 mod providers;
 mod request;
 mod token;
@@ -53,6 +57,10 @@ use serde_json::{Map, Value};
 pub use self::config::{Driver, SsoConfig, SsoProvider};
 pub use self::driver::IdentityProvider;
 pub(crate) use self::driver::Provider;
+pub use self::metadata::{http, is_inward, is_local, is_secure, same_host};
+pub use self::oauth2::{AUTH_METHODS, OAuth2, RESERVED, Tokens, printable};
+pub use self::oidc::{Oidc, OpenIdConnect};
+pub use self::providers::{GitHub, Google, Microsoft};
 pub use self::request::AuthorizationRequest;
 pub(crate) use self::request::pending;
 use crate::config::KeyringConfig;

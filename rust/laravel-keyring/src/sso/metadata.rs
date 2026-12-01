@@ -19,13 +19,21 @@ use crate::config::KeyringConfig;
 
 pub(crate) const REFETCH_EVERY: Duration = Duration::from_secs(60);
 
-pub(crate) struct Metadata<'a> {
-    config: &'a KeyringConfig,
+pub(crate) struct Metadata {
+    store: Option<String>,
+    cache_for: Duration,
 }
 
-impl<'a> Metadata<'a> {
-    pub(crate) fn new(config: &'a KeyringConfig) -> Self {
-        Self { config }
+impl Metadata {
+    /// Kept where the application's `sso` config says.
+    pub(crate) fn current() -> Self {
+        let config = laravel::config();
+        let sso = &config.section::<KeyringConfig>().sso;
+
+        Self {
+            store: sso.store.clone(),
+            cache_for: sso.cache_for,
+        }
     }
 
     /// Everything the provider says about itself at this URL. `check` is
@@ -71,7 +79,7 @@ impl<'a> Metadata<'a> {
     ) -> laravel::Result<Option<Vec<Map<String, Value>>>> {
         let refetched = format!("keyring:sso:refetched:{}", digest(url));
 
-        let added = match &self.config.sso.store {
+        let added = match &self.store {
             Some(store) => {
                 laravel::cache::store(store)?
                     .add(&refetched, true, REFETCH_EVERY)
@@ -94,7 +102,7 @@ impl<'a> Metadata<'a> {
     /// side wrote in its own serialisation to a shared store, is fetched
     /// again rather than failing the sign in.
     async fn cached<T: serde::de::DeserializeOwned>(&self, key: &str) -> Option<T> {
-        let found = match &self.config.sso.store {
+        let found = match &self.store {
             Some(store) => match laravel::cache::store(store) {
                 Ok(store) => store.get::<T>(key).await,
                 Err(error) => Err(error),
@@ -106,9 +114,9 @@ impl<'a> Metadata<'a> {
     }
 
     async fn put(&self, key: &str, value: &impl serde::Serialize) -> laravel::Result<()> {
-        let lasts = self.config.sso.cache_for;
+        let lasts = self.cache_for;
 
-        match &self.config.sso.store {
+        match &self.store {
             Some(store) => laravel::cache::store(store)?.put(key, value, lasts).await,
             None => laravel::cache::put(key, value, lasts).await,
         }
@@ -123,10 +131,12 @@ fn digest(url: &str) -> String {
     hex::encode(Sha256::digest(url.as_bytes()))
 }
 
-/// How Keyring calls a provider: briefly, and only the URL it was given. A
-/// redirect isn't followed, so a provider's endpoint can't hand the request,
-/// and what's in it, to somewhere else.
-pub(crate) fn http() -> Client {
+/// How Keyring calls a provider, as the PHP package's `Metadata::http()`:
+/// briefly (5 seconds to connect, 10 in all), and only the URL it was
+/// given. A redirect isn't followed, so a provider's endpoint can't hand the
+/// request, and what's in it, to somewhere else. A driver of the
+/// application's own makes its requests to the provider with it.
+pub fn http() -> Client {
     Client::new()
         .connect_timeout(5.seconds())
         .timeout(10.seconds())
@@ -201,7 +211,7 @@ async fn fetch_keys(url: &str) -> laravel::Result<Vec<Map<String, Value>>> {
 /// HTTPS, or with `local`, plain HTTP to this machine, for a provider run
 /// locally while developing. Anything else could be read or changed on its
 /// way.
-pub(crate) fn is_secure(url: &str, local: bool) -> bool {
+pub fn is_secure(url: &str, local: bool) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
@@ -219,13 +229,13 @@ pub(crate) fn is_secure(url: &str, local: bool) -> bool {
 
 /// Whether the URL is on this machine: localhost, 127.0.0.1 or [::1], with
 /// or without a trailing dot.
-pub(crate) fn is_local(url: &str) -> bool {
+pub fn is_local(url: &str) -> bool {
     matches!(host(url).as_str(), "localhost" | "127.0.0.1" | "::1")
 }
 
 /// Whether both URLs are on the same host and port, the scheme's own port
 /// when they name none.
-pub(crate) fn same_host(url: &str, other: &str) -> bool {
+pub fn same_host(url: &str, other: &str) -> bool {
     let port = |url: &str| {
         url::Url::parse(url)
             .ok()
@@ -260,7 +270,7 @@ fn host(url: &str) -> String {
 /// converts a Unicode one to punycode, so the host checked is the one the
 /// client would reach. This can't stop DNS rebinding: the client resolves
 /// the name again for itself.
-pub(crate) async fn is_inward(url: &str) -> bool {
+pub async fn is_inward(url: &str) -> bool {
     is_inward_with(url, async |host| {
         match tokio::net::lookup_host((host, 443)).await {
             Ok(found) => found.map(|address| address.ip()).collect(),
