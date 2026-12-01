@@ -61,6 +61,7 @@ Compared with the PHP package:
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
+| Password rules | Yes | `PasswordRules`, the PHP package's `PasswordRules::for()`, for your actions to check a new password with: lengths, the breach check, common passwords, the user's and the app's words and bcrypt's limit, with the same messages. |
 | Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
 | Risk signals | Yes | Every built-in signal, with the PHP package's scores and findings, and your own through `risk::Signal`. Keyring's own response, or yours in `risk.respond`, at sign in and on signed-in requests, with risk locks and `unlock()`. See [Risk Signals](#risk-signals). |
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
@@ -130,37 +131,25 @@ Registration, password resets, changing the password and email verification star
 ```rust
 use laravel::auth::UserProvider;
 use laravel::db;
-use laravel::validation::InvalidInput;
 use laravel_keyring::{
-    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, PasswordRules,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 
 struct Accounts;
 
-impl Accounts {
-    /// The new password, once it passes your rules.
-    fn password(input: &Input) -> laravel::Result<String> {
-        let password = input["password"].as_str().unwrap_or_default();
-
-        if password.chars().count() < 15 || input["password_confirmation"].as_str() != Some(password) {
-            return Err(InvalidInput::new().with("password", "Choose a longer password, and type it twice.").into());
-        }
-
-        Ok(password.to_owned())
-    }
-}
-
 impl CreatesNewUsers<User> for Accounts {
     async fn validate(&self, input: Input) -> laravel::Result<Input> {
-        Self::password(&input)?;
+        // There's no user yet, so the address given counts as their own.
+        let email = input["email"].as_str().unwrap_or_default().to_owned();
+        PasswordRules::new().context([email]).check(&input).await?;
 
         Ok(input)
     }
 
     async fn create(&self, input: Input) -> laravel::Result<User> {
         let email = input["email"].as_str().unwrap_or_default();
-        let hash = laravel::hash::make(Self::password(&input)?).await?;
+        let hash = laravel::hash::make(input["password"].as_str().unwrap_or_default()).await?;
         let hash = hash.as_str();
 
         db::query!("INSERT INTO users (email, password) VALUES ({email}, {hash})").insert().await?;
@@ -171,13 +160,17 @@ impl CreatesNewUsers<User> for Accounts {
 
 impl ResetsUserPasswords<User> for Accounts {
     async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
-        Users.update_password(user, &laravel::hash::make(Self::password(&input)?).await?).await
+        let password = PasswordRules::for_user(user).await?.check(&input).await?;
+
+        Users.update_password(user, &laravel::hash::make(password).await?).await
     }
 }
 
 impl UpdatesUserPasswords<User> for Accounts {
     async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
-        Users.update_password(user, &laravel::hash::make(Self::password(&input)?).await?).await
+        let password = PasswordRules::for_user(user).await?.check(&input).await?;
+
+        Users.update_password(user, &laravel::hash::make(password).await?).await
     }
 }
 
@@ -209,7 +202,9 @@ laravel::Application::configure()
 
 `User` and `Users` are your user and provider, as above, with `User` deriving `MustVerifyEmail` and `Users` implementing `mark_email_as_verified()`.
 
-`ResetsUserPasswords::reset()` and `UpdatesUserPasswords::update()` validate the new password and save its hash with your provider's `update_password()`. Keyring checks the current password itself, refuses one bcrypt would cut short, and does everything around the save, as the PHP package does. The PHP package's `PasswordRules` aren't ported, so your actions bring their own rules.
+`ResetsUserPasswords::reset()` and `UpdatesUserPasswords::update()` validate the new password and save its hash with your provider's `update_password()`. Keyring checks the current password itself, refuses one bcrypt would cut short, and does everything around the save, as the PHP package does.
+
+`laravel_keyring::PasswordRules` is the PHP package's `PasswordRules::for()`, with the same rules, order and messages, all on `password`, as [Password Rules](protected-changes.md#password-rules) describes them: confirmed, `passwords.min_with_mfa` or `min_without_mfa` characters (8 once the user has a second factor, 15 otherwise and at registration) up to `passwords.max`, not breached when `passwords.uncompromised` asks (in production by default, failing closed with `passwords.refuse_unchecked`), not one of the most common passwords, not made up of `app.name`, `passwords.context` or the user's own words, and within bcrypt's 72 bytes. `PasswordRules::for_user(&user)` reads the user's second factor, and the name and address of their `mail_address()`, which stand in for the PHP package's `name`, username and email attributes. `PasswordRules::new()` is for registration, with `.context([...])` for the name and address given. `check(&input)` returns the password or an `InvalidInput`, and `validate(&input, &mut errors)` adds to errors of your own. `.min(20)` asks for more, as adjusting the PHP package's `Password` rule does.
 
 `verify_emails()` is for a user type that derives laravel-rust's `MustVerifyEmail`, with a provider that implements `mark_email_as_verified()`. laravel-rust asks such an application to mark its verification page, which a service provider can't do, so `verification_page()` marks Keyring's in `with_auth`. A feature that's on without what it needs stops the application booting, and so does registration that hides who has an account (the default) without email verification.
 
@@ -606,8 +601,11 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `authenticator_changes.established_after` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. `0` turns the freeze off. |
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
-| `passwords.min_without_mfa` | 15 | The shortest password that can stand alone once the last second factor is removed. |
-| `passwords.min_with_mfa` | 8 | Unused. The PHP package reads it only in `PasswordRules`, which isn't ported. |
+| `passwords.min_without_mfa` | 15 | The shortest new password `PasswordRules` takes at registration and from a user without a second factor, and the shortest that can stand alone once the last second factor is removed. Under eight stops the application starting. |
+| `passwords.min_with_mfa` | 8 | The shortest new password `PasswordRules` takes from a user with a second factor. Under eight stops the application starting. |
+| `passwords.max` | 128 | The longest new password `PasswordRules` takes. |
+| `passwords.uncompromised`, `refuse_unchecked` | `None`, `false` | Whether `PasswordRules` asks Have I Been Pwned about a new password (`None` asks in production), and whether one it couldn't ask about is refused. |
+| `passwords.context` | Empty | Words of your app's own, besides `app.name`, that a new password mustn't be made of. |
 | `pending_logins` | 10 minutes | How long a password can wait for its second factor. |
 | `totp_window` | 1 | `0` or `1` only. A larger value stops the application booting. |
 | `email_codes` | `None` | Email codes, off until set: `EmailCodes::as_extra_step()`, with `length` (8, at least 6), `expire_after` (ten minutes at most), `max_guesses` (5) and `mail_using`. |
@@ -777,6 +775,7 @@ laravel::Application::configure()
 
   It also starts the account's minute counts and locks over. It leaves the limits on addresses, on the names typed and on second factors.
 - **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says, and their records end as `password_changed`. The browser that changed it carries on.
+- **Password rules.** `PasswordRules` is a builder, not a list of Laravel rules: `.min()` and `.max()` stand in for adjusting the `Password` rule, and rules of your own go beside it in your action. A password that isn't a string gets `must be a string` (and the confirmation, if it differs) alone, where Laravel's validator also measures it. The user's words are their `mail_address()`'s name and address. Its messages are English, as the rest of the crate's.
 - **Taken addresses.** Registration counts an address as taken when your `CreatesNewUsers::taken()` says so, or by default when your provider's `find_for_login()` finds an account with it, when it's held for its previous owner during an email change, and when the insert breaks a unique index. The PHP package also counts a soft-deleted account: answer that in `taken()`, and in `ChangesEmails::taken()` for email changes.
 - **Protected attributes.** laravel-rust has no model events, so nothing checks every save of a user as the PHP package's `HasKeyring` does: call `protection::guard()` where you save users. A reserved address is checked where you call `address_reserved()`, by registration and by email changes, rather than on every save.
 - **Reserved lookalikes.** A reserved address is found in any spelling a database collation would take for it, as the PHP package folds it, for Latin, Greek and Cyrillic letters (with their extended and phonetic blocks), general punctuation and every format character. A character of another script is kept as it is, where the PHP package transliterates it, so such an address only matches itself. That includes Chinese, Japanese (kana and kanji) and Korean: when the two sides share a database, a reservation one side made for such an address isn't found by the other, so someone could register it there while the owner can still undo their change. If your users have such addresses and both sides take registrations, check reservations on one side only.

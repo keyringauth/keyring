@@ -93,6 +93,7 @@ pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
 pub use self::login::Requirement;
 pub use self::login::clear_account;
+pub use self::passwords::rules::PasswordRules;
 pub use self::passwords::{
     cancel_password_change, password_change_reason, require_password_change,
     requires_password_change,

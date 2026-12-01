@@ -2142,6 +2142,7 @@ dependencies = [
  "laravel-rust",
  "p256",
  "qrcode",
+ "regex",
  "rsa",
  "serde",
  "serde_cbor_2",

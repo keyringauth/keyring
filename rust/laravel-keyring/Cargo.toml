@@ -38,6 +38,7 @@ rsa.workspace = true
 p256.workspace = true
 ed25519-dalek.workspace = true
 unicode-normalization.workspace = true
+regex.workspace = true
 
 [features]
 # `PasskeyRecord`, which adds passkeys without an enrollment, for tests and
