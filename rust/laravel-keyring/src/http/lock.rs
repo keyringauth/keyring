@@ -22,7 +22,8 @@ const WAIT_FOR: Duration = Duration::from_secs(10);
 /// `StartSession` does.
 const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 
-/// The PHP package's `->block()`: the routes Keyring lists take a lock on
+/// The PHP package's `->block()`: the routes Keyring lists, and the
+/// application's own in `sessions.block`, take a lock on
 /// the session, keyed on the session cookie, so two requests with one
 /// session ID run one after the other. Without it, two requests could each
 /// spend the same state, or one write back a stale copy over the other's.
@@ -56,15 +57,21 @@ impl Middleware for BlockSession {
             &Method::HEAD => &Method::GET,
             method => method,
         };
+        // A browser with no session yet gets one with a new random ID, which
+        // nothing else can be using.
+        let config = laravel::config();
+        let own = &config
+            .section::<crate::config::KeyringConfig>()
+            .sessions
+            .block;
         let blocks = request.current_route().is_some_and(|route| {
             BLOCKING
                 .iter()
                 .any(|(blocking, uri)| method == blocking && route.uri() == *uri)
+                || own
+                    .iter()
+                    .any(|(blocking, uri)| method == blocking && route.uri() == uri)
         });
-
-        // A browser with no session yet gets one with a new random ID, which
-        // nothing else can be using.
-        let config = laravel::config();
         let Some(id) = request
             .cookie(&config.session.cookie)
             .and_then(|cookie| session_id(&config.session.driver, cookie))

@@ -1,13 +1,17 @@
 //! Single sign-on's settings, the PHP package's `keyring.sso` section.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::{Map, Value};
+
 use super::SsoFreshness;
+use super::driver::{IdentityProvider, Resolve};
 
 /// The identity providers users can sign in with, and how long what's
 /// read from them is kept.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SsoConfig {
     /// In the order the login page offers them. Each one's `name` is in its
     /// routes' URLs: `/auth/{name}/redirect` and `/auth/{name}/callback`,
@@ -21,6 +25,73 @@ pub struct SsoConfig {
     pub cache_for: Duration,
     /// The cache store they're kept in, `None` for the default one.
     pub store: Option<String>,
+    /// The drivers the application registered with [`extend`](Self::extend),
+    /// by name.
+    pub(crate) drivers: Vec<(String, Resolve)>,
+}
+
+impl SsoConfig {
+    /// Register a driver of the application's own, or replace one of
+    /// Keyring's (`oidc`, `google`, `microsoft` or `github`), as the PHP
+    /// package's `Keyring::sso()->extend()`: a provider whose
+    /// [`driver`](SsoProvider::driver) has this [`key`](Driver::key) is
+    /// built by `resolve`, given its entry in `providers`. A later one for
+    /// the same driver replaces it.
+    ///
+    /// The provider it builds has to say it's named as it's configured,
+    /// and its config's `freshness` wins over its own, as for Keyring's
+    /// drivers: one that can't be asked for a new sign in can't be
+    /// `reauthenticate`. A provider that can't be built, `resolve` failing
+    /// among the ways, fails its routes with a server error and is left off
+    /// the login page, as Keyring's own are. See
+    /// [`IdentityProvider`] for writing one.
+    ///
+    /// ```no_run
+    /// # use laravel_keyring::sso::{AuthorizationRequest, Identity, IdentityProvider};
+    /// # struct Discord { name: String }
+    /// # impl IdentityProvider for Discord {
+    /// #     fn name(&self) -> &str { &self.name }
+    /// #     fn label(&self) -> String { "Discord".into() }
+    /// #     async fn authorization_url(&self, _: &AuthorizationRequest) -> laravel::Result<String> { todo!() }
+    /// #     async fn identify(&self, _: &AuthorizationRequest, _: &serde_json::Map<String, serde_json::Value>) -> laravel::Result<Identity> { todo!() }
+    /// # }
+    /// use laravel_keyring::sso::{Driver, SsoProvider};
+    ///
+    /// # fn configure() -> laravel::foundation::ApplicationBuilder {
+    /// laravel::Application::configure().with_config(|config, env| {
+    ///     let sso = &mut config.section_mut::<laravel_keyring::KeyringConfig>().sso;
+    ///
+    ///     sso.extend("discord", |provider| Ok(Discord { name: provider.name.clone() }));
+    ///     sso.providers.push(SsoProvider::custom(
+    ///         "discord",
+    ///         "discord",
+    ///         env.get::<String>("DISCORD_CLIENT_ID").unwrap_or_default(),
+    ///         env.get::<String>("DISCORD_CLIENT_SECRET"),
+    ///     ));
+    /// })
+    /// # }
+    /// ```
+    pub fn extend<P: IdentityProvider>(
+        &mut self,
+        driver: impl Into<String>,
+        resolve: impl Fn(&SsoProvider) -> laravel::Result<P> + Send + Sync + 'static,
+    ) -> &mut Self {
+        let driver = driver.into();
+        let resolve: Resolve =
+            Arc::new(move |provider: &SsoProvider| resolve(provider).map(super::driver::erase));
+
+        self.drivers.retain(|(registered, _)| *registered != driver);
+        self.drivers.push((driver, resolve));
+        self
+    }
+
+    /// The application's driver registered under this key, if any.
+    pub(crate) fn driver(&self, key: &str) -> Option<&Resolve> {
+        self.drivers
+            .iter()
+            .find(|(registered, _)| registered == key)
+            .map(|(_, resolve)| resolve)
+    }
 }
 
 impl Default for SsoConfig {
@@ -30,11 +101,33 @@ impl Default for SsoConfig {
             request_for: Duration::from_secs(10 * 60),
             cache_for: Duration::from_secs(60 * 60),
             store: None,
+            drivers: Vec::new(),
         }
     }
 }
 
-/// Which of the PHP package's drivers a provider signs in with.
+impl fmt::Debug for SsoConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SsoConfig")
+            .field("providers", &self.providers)
+            .field("request_for", &self.request_for)
+            .field("cache_for", &self.cache_for)
+            .field("store", &self.store)
+            .field(
+                "drivers",
+                &self
+                    .drivers
+                    .iter()
+                    .map(|(driver, _)| driver.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// Which driver a provider signs in with: one of the PHP package's, or one
+/// the application registered with [`SsoConfig::extend`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Driver {
     /// Any OpenID Connect provider, found from its `issuer` through
@@ -46,6 +139,24 @@ pub enum Driver {
     Microsoft,
     /// GitHub's OAuth 2.0 API: `github`.
     GitHub,
+    /// A driver of the application's own, by the name it was registered
+    /// under with [`SsoConfig::extend`]. One that isn't registered can't be
+    /// built.
+    Custom(String),
+}
+
+impl Driver {
+    /// Its name, as the PHP package's `driver` option names it, and as
+    /// [`SsoConfig::extend`] registers one.
+    pub fn key(&self) -> &str {
+        match self {
+            Self::Oidc => "oidc",
+            Self::Google => "google",
+            Self::Microsoft => "microsoft",
+            Self::GitHub => "github",
+            Self::Custom(driver) => driver,
+        }
+    }
 }
 
 /// One identity provider, as an entry of the PHP package's
@@ -82,6 +193,10 @@ pub struct SsoProvider {
     /// Whether its token endpoint and keys may be on a private address
     /// other than the issuer's own host.
     pub private_endpoints: bool,
+    /// Anything else a driver of the application's own reads, as the rest
+    /// of a PHP provider's config array: a Workspace `domain`, say.
+    /// Keyring's drivers read none of it.
+    pub options: Map<String, Value>,
 }
 
 impl SsoProvider {
@@ -99,6 +214,7 @@ impl SsoProvider {
             token_endpoint_auth_method: None,
             freshness: None,
             private_endpoints: false,
+            options: Map::new(),
         }
     }
 
@@ -150,6 +266,23 @@ impl SsoProvider {
             ..Self::new(name, Driver::GitHub, client_id)
         }
     }
+
+    /// A provider whose driver is the application's own, registered under
+    /// `driver` with [`SsoConfig::extend`]. Naming one of Keyring's drivers
+    /// (`oidc`, `google`, `microsoft`, `github`) here doesn't make it that
+    /// driver: without `extend()` for that name, it can't be built. Use
+    /// [`oidc`](Self::oidc) and the others for Keyring's own.
+    pub fn custom(
+        name: impl Into<String>,
+        driver: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: Option<String>,
+    ) -> Self {
+        Self {
+            client_secret,
+            ..Self::new(name, Driver::Custom(driver.into()), client_id)
+        }
+    }
 }
 
 // By hand, so the client secret never reaches a log.
@@ -175,6 +308,7 @@ impl fmt::Debug for SsoProvider {
             )
             .field("freshness", &self.freshness)
             .field("private_endpoints", &self.private_endpoints)
+            .field("options", &self.options.keys().collect::<Vec<_>>())
             .finish()
     }
 }

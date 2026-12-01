@@ -303,6 +303,28 @@ pub(crate) async fn start_impersonation(
     Ok((id, expires_at))
 }
 
+/// End every impersonation that hasn't ended and parked this record, as
+/// `revoked`, and say how many there were: a start from the record finds
+/// one already running from it, which a session that hasn't seen it yet (a
+/// copy from before it started, or one a request sent alongside wrote back)
+/// can't tell from its own data. Whoever holds it goes back on their next
+/// request, as when the user ends it from their list.
+pub(crate) async fn end_parked_by(parked: &str, now: i64) -> laravel::Result<usize> {
+    let running = db::query!(
+        "SELECT id FROM keyring_sessions
+        WHERE impersonator_session = {parked} AND revoked_at IS NULL AND replaced_by IS NULL
+            AND expires_at > {now}"
+    )
+    .select_as::<(String,)>()
+    .await?;
+
+    for (id,) in &running {
+        end(id, EndReason::Revoked, now).await?;
+    }
+
+    Ok(running.len())
+}
+
 /// Take back a record nobody used, as the PHP package's `withdraw()`: an
 /// impersonation whose start couldn't be logged or handed over.
 pub(crate) async fn withdraw(id: &str) -> laravel::Result<()> {
@@ -1089,11 +1111,53 @@ pub(crate) async fn move_to_device(id: &str, device: Option<&str>) -> laravel::R
     Ok(())
 }
 
-/// A user agent as a name people recognise, like "Firefox on Windows", as
-/// the PHP package's `UserAgent::describe()` names it. `None` when neither
-/// the browser nor the platform is one it knows.
+/// A user agent as a name people recognise, as the PHP package's
+/// `Keyring::describeDevice()` names it: by the application's describer
+/// ([`Devices::describe_using`](crate::config::Devices::describe_using))
+/// when it gave one, else Keyring's own reading. `None` for no user agent.
 pub(crate) fn describe_device(user_agent: Option<&str>) -> Option<String> {
     let agent = user_agent.filter(|agent| !agent.is_empty())?;
+
+    let config = laravel::context::Context::current()
+        .is_some()
+        .then(laravel::config);
+    let describer = config
+        .as_ref()
+        .and_then(|config| config.get::<crate::config::KeyringConfig>())
+        .and_then(|keyring| keyring.devices.describer());
+
+    match describer {
+        Some(describer) => describe_with(describer, agent),
+        None => describe_user_agent(agent),
+    }
+}
+
+/// The application's name for a user agent. Its code runs in the middle of
+/// a sign in, so one that panics is reported and gives no name, and a name
+/// longer than a device's column holds is cut to fit.
+fn describe_with(describer: &crate::config::DescribeDevices, agent: &str) -> Option<String> {
+    let named = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| describer(agent)));
+
+    match named {
+        Ok(name) => name.map(|name| name.chars().take(255).collect()),
+        Err(_) => {
+            laravel::report(laravel::Error::msg(
+                "Keyring: the describer given to devices.describe_using() panicked, so the \
+                 device has no name.",
+            ));
+            None
+        }
+    }
+}
+
+/// A user agent as a name people recognise, like "Firefox on Windows", as
+/// the PHP package's `UserAgent::describe()` names it: just enough parsing
+/// for common browsers and platforms. `None` when neither the browser nor
+/// the platform is one it knows. It's what names a device unless the
+/// application gave [`Devices::describe_using`](crate::config::Devices::describe_using)
+/// a describer of its own, which can fall back on it.
+pub fn describe_user_agent(user_agent: &str) -> Option<String> {
+    let agent = Some(user_agent).filter(|agent| !agent.is_empty())?;
     let has = |needle: &str| agent.contains(needle);
 
     // In the PHP package's order: the first that matches names it.

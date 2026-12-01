@@ -1029,10 +1029,15 @@ where
                 };
 
             let (left, cascade) = left_after(&all, &authenticator);
-            let policy = &config.policy;
+            // As the PHP package asks it, about a sign in Keyring knows
+            // nothing of: no device and no risk.
+            let policy = crate::policy::ask(
+                user,
+                &crate::policy::Attempt::unknown(crate::events::Purpose::Login),
+            );
 
             if !keyring::can_sign_in(&left)
-                || (!policy.if_enrolled && !keyring::can_meet(&left, policy, config))
+                || (!policy.if_enrolled && !keyring::can_meet(&left, &policy, config))
             {
                 return Ok(Removal::LastFactor(authenticator));
             }

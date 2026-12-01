@@ -8,8 +8,8 @@ use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::actions::{
-    Actions, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    Actions, AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
@@ -79,14 +79,20 @@ use crate::user::IntegerId;
 pub struct KeyringServiceProvider<P: UserProvider> {
     actions: Actions<P::User>,
     codes: Vec<CodeFactor<P::User>>,
+    policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
+    steps: crate::pipeline::Steps,
     provider: PhantomData<fn() -> P>,
 }
+
+type PolicyClosure<U> = dyn Fn(&U, &crate::policy::Attempt) -> crate::Requirement + Send + Sync;
 
 impl<P: UserProvider> KeyringServiceProvider<P> {
     pub fn new() -> Self {
         Self {
             actions: Actions::default(),
             codes: Vec::new(),
+            policy: None,
+            steps: crate::pipeline::Steps::defaults(),
             provider: PhantomData,
         }
     }
@@ -152,6 +158,51 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// What signing in asks of each user and attempt, as the PHP package's
+    /// `Keyring::require()` with a closure: given the user and the
+    /// [`policy::Attempt`](crate::policy::Attempt), it returns the
+    /// [`Requirement`](crate::Requirement). It takes the place of
+    /// `KeyringConfig::policy`, which is one requirement for everybody. See
+    /// [`policy`](crate::policy) for when it's asked.
+    #[must_use]
+    pub fn policy(
+        mut self,
+        policy: impl Fn(&P::User, &crate::policy::Attempt) -> crate::Requirement + Send + Sync + 'static,
+    ) -> Self {
+        self.policy = Some(std::sync::Arc::new(policy));
+        self
+    }
+
+    /// Change the steps a verification runs through, as the PHP package's
+    /// `Keyring::pipeline()`: add steps of the application's own, or
+    /// replace or remove the ones that aren't mandatory. See
+    /// [`pipeline`](crate::pipeline). A change Keyring refuses stops the
+    /// application booting, with the reason.
+    #[must_use]
+    pub fn pipeline(
+        mut self,
+        change: impl FnOnce(crate::pipeline::Steps) -> crate::pipeline::Steps,
+    ) -> Self {
+        self.steps = change(self.steps);
+        self
+    }
+
+    /// Who may add a sign-in method, as the PHP package's
+    /// `Keyring::allowEnrollmentWhen()`: a closure given the user, or an
+    /// [`AuthorizesEnrollment`]. It replaces Keyring's own rule, that a user
+    /// type deriving `MustVerifyEmail` has verified its address, and that
+    /// with `features.registration` on, addresses are verified at all
+    /// (without it, enrolling is an error that says what to change). Only
+    /// give one that checks the account is really its owner's.
+    #[must_use]
+    pub fn allow_enrollment_when(mut self, gate: impl AuthorizesEnrollment<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_enrollment(gate);
+        self
+    }
+
     /// The users verify their email addresses, for
     /// `features.email_verification`: their type derives laravel-rust's
     /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
@@ -188,6 +239,14 @@ where
         // How the user's address is read where nothing can wait for the
         // container, such as a pending login's check that it hasn't changed.
         config.set(crate::actions::AddressOf::of(self.actions.clone()));
+        // The policy closure, read wherever the policy is asked.
+        if let Some(policy) = &self.policy {
+            config.set(crate::policy::Policy(std::sync::Arc::clone(policy)));
+        }
+        // The steps a verification runs through, as the application changed
+        // them, and how their risk step carries out what it decides.
+        config.set(crate::pipeline::Pipeline(self.steps.clone()));
+        config.set(crate::risk::Enforcer::<P::User>::of::<P>());
     }
 
     // A setting that can't work stops the application at startup, as the PHP
@@ -195,8 +254,28 @@ where
     async fn boot(&self, _app: &Container) -> laravel::Result<()> {
         let config = laravel::config().section::<KeyringConfig>().clone();
 
+        // As the PHP package's `Steps` throws as `Keyring::pipeline()` runs
+        // the change: a mistake shows at boot, not at the first sign in.
+        if let Some(refused) = self.steps.refused().first() {
+            return Err(laravel::Error::msg(format!("Keyring: {refused}")));
+        }
+
         crate::login::check_window(config.totp_window)?;
         crate::login::registration::check_settings(&config)?;
+        crate::passwords::rules::check_settings(&config)?;
+
+        // A path is matched as a request's path, which always starts with a
+        // slash: one written as a route name, or without its slash, never
+        // matches, and an empty one leaves the whole list out.
+        for entry in &config.sessions.continue_as_guest {
+            if !entry.starts_with('/') {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring's sessions.continue_as_guest lists {entry:?}, which isn't a path starting with /. It never matches{}.",
+                    if entry.is_empty() { ", and leaves the whole list out" } else { "" }
+                );
+            }
+        }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
 

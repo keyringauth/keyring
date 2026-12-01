@@ -38,6 +38,10 @@ port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0));
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
 export KEYRING_CONTRACT_URL=http://localhost:$port
+# The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
+# a hash's cost, and the default 12 makes the password tests slow enough on
+# CI's runners to time out, in a debug build especially.
+export BCRYPT_ROUNDS=4
 # The fake identity provider the suite serves (contract/src/idp.ts), which
 # the app is configured to sign in with.
 idp_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -79,14 +83,14 @@ fi
 # crate doesn't pass yet stays off this list until it does, so CI and
 # `bun run test:rust` stay green. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts tests/security-log.test.ts tests/registration.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/email-verification.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/devices.test.ts tests/remember.test.ts tests/sso.test.ts tests/impersonation.test.ts tests/email-changes.test.ts tests/risk.test.ts tests/pages.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts tests/security-log.test.ts tests/registration.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/email-verification.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/devices.test.ts tests/remember.test.ts tests/sso.test.ts tests/impersonation.test.ts tests/email-changes.test.ts tests/risk.test.ts tests/pages.test.ts tests/policies.test.ts tests/guest-pages.test.ts tests/password-rules.test.ts tests/enrollment.test.ts)
 named=
 for argument in "$@"; do
     [[ $argument != -* ]] && named=1
 done
 [ -z "$named" ] && set -- "$@" "${passing[@]}"
 
-(cd contract && bun test "$@")
+(cd contract && bun test --timeout=30000 "$@")
 status=$?
 
 if [ $status -ne 0 ]; then

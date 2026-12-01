@@ -133,7 +133,8 @@ where
 
 /// The factor to enroll. Until the email address is proven, the account
 /// may belong to someone who registered it first, so a user type that
-/// derives `MustVerifyEmail` has to have verified it.
+/// derives `MustVerifyEmail` has to have verified it, unless the
+/// application said who may with `allow_enrollment_when()`.
 async fn enrollable<U>(
     user: &U,
     request: &Request,
@@ -145,7 +146,7 @@ where
 {
     let key = request.route("factor").unwrap_or_default().to_owned();
 
-    if !crate::notifications::address_proven(user) {
+    if !enrollment::allowed(user, config).await? {
         changes::refuse_enrollment(user, &Factor::from_key(&key), "not_allowed").await?;
 
         return Err(laravel::abort_with(
@@ -423,6 +424,25 @@ where
     let mut data = json!({ "authenticator": added.authenticator.present_managed(email) });
     if let Some(codes) = added.recovery_codes {
         data["recoveryCodes"] = json!(codes);
+    }
+
+    // Where they were going when sent here, as data rather than a redirect:
+    // a page with new recovery codes on it has to stay up until they're
+    // saved. It only comes back once the account can meet what sent them
+    // here, so an emailed code, which isn't a second factor, leaves it saved
+    // for one that is. New recovery codes meet no requirement, so they'd
+    // only be sent back here.
+    if factor != Factor::Recovery
+        && let Some(url) = super::detours::pull(
+            &session,
+            &request,
+            &user,
+            &config,
+            super::detours::ENROLLMENT,
+        )
+        .await?
+    {
+        data["continue"] = json!(url);
     }
 
     status(&request, "authenticator-added", data)

@@ -16,6 +16,8 @@ mod actions;
 mod clock;
 mod hooks;
 mod mail;
+mod pages;
+mod policies;
 mod risk;
 mod texts;
 mod users;
@@ -23,8 +25,9 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::sso::SsoProvider;
-use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::clock::{APP, MoveClock};
@@ -36,6 +39,16 @@ use laravel::config::mail::MailerConfig;
 struct HandleInertiaRequests;
 
 impl laravel::inertia::Middleware for HandleInertiaRequests {}
+
+/// `GET /enrolled`, a page of the app's own that needs a second factor.
+async fn enrolled() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "enrolled" }))
+}
+
+/// `GET /enrolled/keys`, one that needs a phishing-resistant one.
+async fn keys() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "keys" }))
+}
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -84,6 +97,15 @@ fn main() -> ExitCode {
                     // may sign in as anyone whose name doesn't.
                     .allow_impersonation_when(|impersonator: &User, user: &User| {
                         impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
+                    })
+                    // As the PHP app: a policy closure and a pipeline step
+                    // only users with certain names notice.
+                    .policy(policies::policy)
+                    .pipeline(|steps| {
+                        steps.after(
+                            laravel_keyring::pipeline::RESOLVE_DEVICE,
+                            policies::RefuseBlocked,
+                        )
                     }),
             );
         })
@@ -111,6 +133,12 @@ fn main() -> ExitCode {
             keyring.limits.guest_forms = Some(10_000);
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
+            // A page that also serves guests, as the PHP app lists its
+            // `contract.welcome` and `contract.docs.*` routes.
+            keyring.sessions.continue_as_guest = vec!["/welcome".to_owned(), "/docs/*".to_owned()];
+            // Where `RequireEnrollment` sends a user who still has to add a
+            // second factor, as in the PHP app.
+            keyring.enrollment_url = Some("/settings/security".to_owned());
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
@@ -119,6 +147,15 @@ fn main() -> ExitCode {
             keyring.devices.locator = Some(std::sync::Arc::new(
                 laravel_keyring::location::HeaderLocator::cloudflare(),
             ));
+            // The app's own name for its own user agent, KeyringContractApp,
+            // and Keyring's reading of every other, as the PHP app has it.
+            keyring.devices.describe_using(|agent| {
+                if agent.contains("KeyringContractApp/") {
+                    Some("Contract App".to_owned())
+                } else {
+                    laravel_keyring::describe_user_agent(agent)
+                }
+            });
             // Each risk signal only for a request that names it in
             // X-Keyring-Test-Signals, as in the PHP app.
             keyring.risk.signals = risk::signals();
@@ -172,6 +209,27 @@ fn main() -> ExitCode {
         })
         .with_routing(|routing, _| {
             routing.routes(hooks::routes);
+            // The app's own routes behind the assurance middleware, as the
+            // PHP app has them.
+            routing.web(policies::routes);
+            routing.web(pages::routes);
+            // Pages of the app's own behind `RequireEnrollment`, as the PHP
+            // app has them behind keyring.enrolled: one that needs a second
+            // factor, and one that needs a phishing-resistant one.
+            routing.web(|route| {
+                route
+                    .middleware(RequireEnrollment::<Users>::new())
+                    .group(|route| {
+                        route.get("/enrolled", enrolled);
+                    });
+                route
+                    .middleware(RequireEnrollment::<Users>::requiring(
+                        Requirement::aal2().phishing_resistant(),
+                    ))
+                    .group(|route| {
+                        route.get("/enrolled/keys", keys);
+                    });
+            });
         })
         .create();
 

@@ -1315,6 +1315,185 @@ async fn an_older_key_that_attests_as_fido_u2f_is_added(app: Application) -> lar
     Ok(())
 }
 
+/// Roots trusted model by model, as a `TrustsAuthenticators` of the
+/// application's own: the made-up maker's root for its model, as the bare
+/// base64 a metadata statement lists, and someone else's for keys with no
+/// AAGUID, which that maker's U2F keys are.
+#[derive(Debug)]
+struct ModelRoots;
+
+/// The AAGUIDs `ModelRoots` was asked about.
+static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl laravel_keyring::config::TrustsAuthenticators for ModelRoots {
+    fn roots(&self, aaguid: &str) -> Vec<String> {
+        ASKED.lock().unwrap().push(aaguid.to_owned());
+
+        match aaguid {
+            support::attestation::AAGUID => vec![
+                support::attestation::ROOT
+                    .lines()
+                    .filter(|line| !line.starts_with("-----"))
+                    .collect(),
+            ],
+            "00000000-0000-0000-0000-000000000000" => {
+                vec![support::attestation::OTHER_ROOT.to_owned()]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn trusting_each_model() -> Application {
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile {
+            require_attestation: true,
+            ..laravel_keyring::config::KeyProfile::security_keys()
+        });
+        // Every model's roots, which the application's own replace.
+        keyring.webauthn.attestation_roots = vec![support::attestation::ROOT.to_owned()];
+        keyring.webauthn.trusts = Some(std::sync::Arc::new(ModelRoots));
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = trusting_each_model)]
+async fn each_models_attestation_chains_to_the_roots_trusted_for_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // Its model's root vouches for it.
+    let options = security_key_options(&mut browser).await;
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .assert_ok();
+    assert!(
+        ASKED
+            .lock()
+            .unwrap()
+            .contains(&support::attestation::AAGUID.to_owned())
+    );
+
+    // The same maker's U2F key has no AAGUID, and the roots trusted for
+    // that are someone else's, so the maker's root in attestation_roots
+    // doesn't vouch for it.
+    let options = security_key_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.user_verified = false;
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": key.attest_packed(&options, &Maker::u2f()) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+    assert!(
+        ASKED
+            .lock()
+            .unwrap()
+            .contains(&"00000000-0000-0000-0000-000000000000".to_owned())
+    );
+
+    Ok(())
+}
+
+/// The same roots for every model, whatever it is: what a test's
+/// `TrustsAuthenticators` gives.
+#[derive(Debug)]
+struct SameRoots(Vec<String>);
+
+impl laravel_keyring::config::TrustsAuthenticators for SameRoots {
+    fn roots(&self, _aaguid: &str) -> Vec<String> {
+        self.0.clone()
+    }
+}
+
+fn trusting(roots: Vec<String>) -> Application {
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile {
+            require_attestation: true,
+            ..laravel_keyring::config::KeyProfile::security_keys()
+        });
+        // Every model's roots, which the application's own replace.
+        keyring.webauthn.attestation_roots = vec![support::attestation::ROOT.to_owned()];
+        keyring.webauthn.trusts = Some(std::sync::Arc::new(SameRoots(roots)));
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The maker's root as a PEM certificate, with someone else's beside it.
+fn trusting_pem_roots() -> Application {
+    trusting(vec![format!(
+        "{}\n{}",
+        support::attestation::OTHER_ROOT,
+        support::attestation::ROOT
+    )])
+}
+
+/// No roots at all: no model is trusted.
+fn trusting_nothing() -> Application {
+    trusting(Vec::new())
+}
+
+/// Base64 that isn't a certificate.
+fn trusting_a_root_that_isnt_one() -> Application {
+    trusting(vec!["AQID".to_owned()])
+}
+
+async fn add_attested_key(app: &Application) -> u16 {
+    let mut browser = signed_in(app).await;
+    let options = security_key_options(&mut browser).await;
+
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .status()
+        .as_u16()
+}
+
+#[laravel::test(app = trusting_pem_roots)]
+async fn a_pem_root_trusted_for_the_model_vouches_for_it(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 200);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_nothing)]
+async fn a_model_with_no_roots_isnt_trusted_whatever_attestation_roots_says(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 422);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_a_root_that_isnt_one)]
+async fn a_root_that_isnt_a_certificate_refuses_the_key(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 422);
+
+    Ok(())
+}
+
 // A fido-u2f statement signs the credential, not the flags or the AAGUID
 // beside it. A U2F key sets none of them, so a registration that has one
 // says more than its maker vouched for, and would be trusted for it.

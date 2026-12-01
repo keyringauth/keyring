@@ -10,7 +10,7 @@ use laravel::db;
 use laravel::notification;
 use laravel::testing::prelude::*;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
-use laravel_keyring::{KeyringConfig, Requirement};
+use laravel_keyring::{KeyringConfig, Requirement, policy};
 use serde_json::Value;
 use sha2::Digest;
 
@@ -305,9 +305,18 @@ async fn without_trust_for_the_challenge_offers_no_trust(app: Application) -> la
 
 /// A policy that asks a trusted device for the password alone.
 fn trusting() -> Application {
-    let app = support::configure(|keyring: &mut KeyringConfig| {
-        keyring.devices.trusted_policy = Some(Requirement::aal1());
-    })
+    let app = support::configure_with(
+        |_: &mut KeyringConfig| {},
+        |provider| {
+            provider.policy(|_, attempt: &policy::Attempt| {
+                if attempt.device().is_some_and(policy::Device::is_trusted) {
+                    Requirement::aal1()
+                } else {
+                    Requirement::aal2().if_enrolled()
+                }
+            })
+        },
+    )
     .create();
     app.freeze_second();
     app
@@ -657,6 +666,115 @@ async fn a_request_that_fails_after_a_new_device_token_still_gives_it_to_the_bro
         .scalar::<String>()
         .await?;
     assert_eq!(stored, Some(hash));
+
+    Ok(())
+}
+
+/// Devices named by the application, as `Keyring::describeDevicesUsing()`:
+/// its own name for its own app, a panic for one user agent, a name too
+/// long for the column for another, and Keyring's own reading for the rest.
+fn describing() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.devices.describe_using(|agent| {
+            if agent.contains("Panics") {
+                panic!("the parser is down");
+            }
+            if agent.contains("Long") {
+                return Some("x".repeat(300));
+            }
+            if agent.contains("MyApp/") {
+                return Some("MyApp for iOS".to_owned());
+            }
+            laravel_keyring::describe_user_agent(agent)
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = describing)]
+async fn the_application_can_name_devices_its_own_way(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut mine = Browser::new(&app, "MyApp/3.1 (iPhone; iOS 18.0)");
+    mine.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    Browser::new(
+        &app,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    )
+    .sign_in(EMAIL, PASSWORD)
+    .await
+    .assert_ok();
+
+    let listed = mine.get("/user/devices").await.json();
+    let devices = listed["devices"].as_array().unwrap();
+    let name = |current: bool| {
+        devices
+            .iter()
+            .find(|device| device["current"] == current)
+            .map(|device| device["name"].clone())
+    };
+    assert_eq!(name(true), Some(json!("MyApp for iOS")));
+    assert_eq!(name(false), Some(json!("Firefox on Windows")));
+
+    // The sessions list names it the same way.
+    let sessions = mine.get("/user/sessions").await.json();
+    let current = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["current"] == true)
+        .cloned()
+        .unwrap();
+    assert_eq!(current["name"], "MyApp for iOS");
+
+    // And the security log's new device entry.
+    let logged: Vec<(String, Value)> =
+        db::query!("SELECT type, meta FROM keyring_events WHERE type = 'new_device'")
+            .select()
+            .await?
+            .iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<String>("type")?,
+                    serde_json::from_str(&row.try_get::<String>("meta")?)?,
+                ))
+            })
+            .collect::<laravel::Result<_>>()?;
+    assert!(
+        logged
+            .iter()
+            .any(|(kind, meta)| kind == "new_device" && meta["device"] == "MyApp for iOS"),
+        "{logged:?}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = describing)]
+async fn a_describer_that_panics_or_runs_long_never_fails_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Panics/1.0")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    Browser::new(&app, "Long/1.0")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+
+    let names: Vec<Option<String>> = db::query!("SELECT name FROM keyring_devices")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get("name"))
+        .collect::<laravel::Result<_>>()?;
+
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&None));
+    assert!(names.contains(&Some("x".repeat(255))));
 
     Ok(())
 }

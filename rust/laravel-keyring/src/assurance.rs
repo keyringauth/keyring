@@ -433,6 +433,23 @@ pub(crate) async fn level(
         .unwrap_or(0))
 }
 
+/// What the session proved that still counts toward `level`, on that
+/// level's own clock, as the PHP package's
+/// `SessionAssurance::countingToward()`.
+pub(crate) async fn counting_toward(
+    session: &(impl Store + Sync),
+    config: &KeyringConfig,
+    level: u8,
+) -> laravel::Result<Vec<Proof>> {
+    let from = counts_from(session, config, level);
+
+    Ok(all(session)
+        .await?
+        .into_iter()
+        .filter(|proof| proof.at >= from)
+        .collect())
+}
+
 /// What the user proved at or after `since`, in seconds: what a fresh
 /// verification asks. It goes by when they really proved each one
 /// ([`Proof::proved_at`]), so a sign in at a provider nobody typed anything

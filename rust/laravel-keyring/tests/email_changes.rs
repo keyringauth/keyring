@@ -1011,3 +1011,65 @@ async fn an_address_reserved_under_a_previous_key_is_still_held(
 
     Ok(())
 }
+
+/// The `email_changed` email of the application's own.
+fn own_email_changed() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+        keyring.notifications.mail(
+            laravel_keyring::notifications::NoticeKind::EmailChanged,
+            |_| {
+                laravel::mail::Message::new()
+                    .subject("Your address moved")
+                    .text("It moved.")
+            },
+        );
+    })
+    .create()
+}
+
+#[laravel::test(app = own_email_changed)]
+async fn one_kinds_own_email_goes_to_the_user_and_the_address_it_replaced(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+
+    let id = user(OLD).await?;
+    let change = PhpChange {
+        owner: id,
+        from: OLD,
+        to: NEW,
+        n: 9,
+        needs_current: false,
+        applied_ago: None,
+        created_ago: 60,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await?;
+    let notifications = laravel::notification::fake();
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            &format!("/email-changes/{change}/confirm"),
+            json!({ "token": "confirm-9" }),
+        )
+        .await
+        .assert_ok();
+
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().kind == NoticeKind::EmailChanged
+            && sent
+                .mail()
+                .is_some_and(|email| email.subject() == "Your address moved")
+    });
+    // The address the change replaced gets the same email, sent to it.
+    assert!(
+        mail.queued::<laravel::mail::Message>()
+            .iter()
+            .any(|email| email.has_to(OLD) && email.subject() == "Your address moved")
+    );
+
+    Ok(())
+}

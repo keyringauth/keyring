@@ -33,6 +33,10 @@ port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrc
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
 export KEYRING_CONTRACT_URL=http://localhost:$port
+# The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
+# a hash's cost, and the default 12 makes the password tests slow enough on
+# CI's runners to time out, in a debug build especially.
+export BCRYPT_ROUNDS=4
 # The fake identity provider the suite serves (contract/src/idp.ts), which
 # the app is configured to sign in with.
 idp_port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrchr(stream_socket_get_name($s, false), ":"), 1);')
@@ -66,7 +70,7 @@ if [ -z "$ready" ]; then
     exit 1
 fi
 
-(cd contract && bun test "$@")
+(cd contract && bun test --timeout=30000 "$@")
 status=$?
 
 if [ $status -ne 0 ]; then

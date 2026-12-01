@@ -236,6 +236,67 @@ impl<U: Sync + 'static, T: AuthorizesImpersonation<U>> ErasedImpersonation<U> fo
     }
 }
 
+/// Who may add a sign-in method, as the PHP package's
+/// `Keyring::allowEnrollmentWhen()`, in place of Keyring's rule that an
+/// application with registration on has its users verify their email
+/// first. That rule is there because anyone can register someone else's
+/// address, and a sign-in method they add outlives the owner's password
+/// reset: only replace it with a check that the account is really its
+/// owner's, such as an admin having approved it.
+///
+/// A closure `Fn(&U) -> bool` is one:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User { approved: bool }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// use laravel_keyring::KeyringServiceProvider;
+///
+/// KeyringServiceProvider::<Users>::new()
+///     .allow_enrollment_when(|user: &User| user.approved);
+/// ```
+///
+/// Implement the trait for one that has to look something up.
+pub trait AuthorizesEnrollment<U>: Send + Sync + 'static {
+    /// Whether `user` may add a sign-in method. Only `Ok(true)` lets them.
+    fn allows(&self, user: &U) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+impl<U, F> AuthorizesEnrollment<U> for F
+where
+    U: Sync,
+    F: Fn(&U) -> bool + Send + Sync + 'static,
+{
+    fn allows(&self, user: &U) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self(user)))
+    }
+}
+
+trait ErasedEnrollment<U>: Send + Sync {
+    fn allows<'a>(&'a self, user: &'a U) -> Boxed<'a, bool>;
+}
+
+impl<U: Sync + 'static, T: AuthorizesEnrollment<U>> ErasedEnrollment<U> for T {
+    fn allows<'a>(&'a self, user: &'a U) -> Boxed<'a, bool> {
+        Box::pin(AuthorizesEnrollment::allows(self, user))
+    }
+}
+
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
@@ -364,6 +425,7 @@ pub(crate) struct Actions<U> {
     emails: Option<Emails<U>>,
     email_changes: Option<Arc<dyn ErasedEmailChanges<U>>>,
     impersonation: Option<Arc<dyn ErasedImpersonation<U>>>,
+    enrollment: Option<Arc<dyn ErasedEnrollment<U>>>,
 }
 
 impl<U> Clone for Actions<U> {
@@ -375,6 +437,7 @@ impl<U> Clone for Actions<U> {
             emails: self.emails.clone(),
             email_changes: self.email_changes.clone(),
             impersonation: self.impersonation.clone(),
+            enrollment: self.enrollment.clone(),
         }
     }
 }
@@ -388,6 +451,7 @@ impl<U> Default for Actions<U> {
             emails: None,
             email_changes: None,
             impersonation: None,
+            enrollment: None,
         }
     }
 }
@@ -432,6 +496,46 @@ impl<U: Authenticatable> Actions<U> {
             Some(gate) => Some(gate.allows(impersonator, user).await),
             None => None,
         }
+    }
+
+    pub(crate) fn set_enrollment(&mut self, gate: impl AuthorizesEnrollment<U>)
+    where
+        U: Sync,
+    {
+        self.enrollment = Some(Arc::new(gate));
+    }
+
+    /// Whether the user may add a sign-in method, as the PHP package's
+    /// `Keyring::allowsEnrollment()`: the application's answer, when it gave
+    /// one, or else whether the address is proven. With registration on,
+    /// anyone can type any address, so without a way to prove it (a user
+    /// type that verifies its email, with `features.email_verification`)
+    /// it's an error that says what to change, as the PHP package's
+    /// `EmailVerificationRequired::forEnrollment()`.
+    pub(crate) async fn allows_enrollment(
+        &self,
+        user: &U,
+        config: &crate::KeyringConfig,
+    ) -> laravel::Result<bool>
+    where
+        U: 'static,
+    {
+        if let Some(gate) = &self.enrollment {
+            return gate.allows(user).await;
+        }
+
+        // `verify_emails()` is only there for a user type that derives
+        // `MustVerifyEmail`.
+        let verifies = self.emails.is_some() && config.features.email_verification;
+
+        if config.features.registration && !verifies {
+            return Err(laravel::Error::msg(format!(
+                "Keyring: registration is on, so anyone could sign up with someone else's address and add a sign-in method that outlives the owner's password reset. Users must verify their address first: derive MustVerifyEmail on [{}], call verify_emails() on KeyringServiceProvider and turn on features.email_verification. If you prove addresses another way, say who may add one with allow_enrollment_when().",
+                std::any::type_name::<U>()
+            )));
+        }
+
+        Ok(crate::notifications::address_proven(user))
     }
 
     pub(crate) fn emails(&self) -> Option<&Emails<U>> {

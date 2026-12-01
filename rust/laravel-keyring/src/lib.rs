@@ -63,6 +63,8 @@ pub mod location;
 mod login;
 pub mod notifications;
 mod passwords;
+pub mod pipeline;
+pub mod policy;
 pub mod protection;
 mod provider;
 mod remember;
@@ -80,8 +82,8 @@ mod user;
 mod verification;
 
 pub use self::actions::{
-    AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::config::KeyringConfig;
@@ -94,10 +96,12 @@ pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
 pub use self::login::Requirement;
 pub use self::login::clear_account;
+pub use self::passwords::rules::PasswordRules;
 pub use self::passwords::{
     cancel_password_change, password_change_reason, require_password_change,
     requires_password_change,
 };
 pub use self::provider::KeyringServiceProvider;
 pub use self::risk::unlock;
+pub use self::sessions::describe_user_agent;
 pub use self::user::IntegerId;

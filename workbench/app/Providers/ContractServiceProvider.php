@@ -14,6 +14,7 @@ use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Routing\Router;
@@ -25,6 +26,7 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Keyring\Contracts\Signal;
 use Keyring\Devices\HeaderLocator;
+use Keyring\Devices\UserAgent;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
@@ -33,6 +35,10 @@ use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\Login\Attempt;
+use Keyring\Login\Requirement;
+use Keyring\Pipeline\Steps;
+use Keyring\Pipeline\Steps\ResolveDevice;
 use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
@@ -42,6 +48,7 @@ use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
+use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
 
 use function Orchestra\Testbench\default_migration_path;
@@ -98,6 +105,11 @@ class ContractServiceProvider extends ServiceProvider
             // Where a held user changes their password: a frontend's own
             // page, which the 403 names as it's set.
             'keyring.password_change_url' => '/settings/password',
+            // Pages that also serve guests (the welcome and docs pages below).
+            'keyring.sessions.continue_as_guest' => ['contract.welcome', 'contract.docs.*'],
+            // Where keyring.enrolled sends a user who still has to add a
+            // second factor: a frontend's own page, as the installer sets it.
+            'keyring.enrollment_url' => '/settings/security',
             // Locations from Cloudflare's headers, which only the risk tests
             // send.
             'keyring.devices.locator' => HeaderLocator::class,
@@ -157,6 +169,21 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // A policy only users with certain names notice: "Trusting" signs in
+        // with the password alone on a device they trust, and "Wary" with
+        // the password alone unless the new_device signal found something.
+        // Everyone else has the default.
+        Keyring::require(fn (User $user, Attempt $attempt) => match (true) {
+            str_starts_with($user->name, 'Trusting') && $attempt->device()?->isTrusted() === true => Requirement::aal1(),
+            str_starts_with($user->name, 'Wary') => $attempt->risk?->has('new_device') === true ? Requirement::aal2()->ifEnrolled() : Requirement::aal1(),
+            default => Requirement::aal2()->ifEnrolled(),
+        });
+        // A step of the app's own: anyone whose name starts with "Blocked"
+        // is refused as a wrong password is.
+        Keyring::pipeline(fn (Steps $steps) => $steps->after(ResolveDevice::class, RefuseBlocked::class));
+        // The app's own name for its own user agent, KeyringContractApp, and
+        // Keyring's reading of every other, as the Rust app has it.
+        Keyring::describeDevicesUsing(fn (string $userAgent) => str_contains($userAgent, 'KeyringContractApp/') ? 'Contract App' : UserAgent::describe($userAgent));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.
@@ -166,6 +193,20 @@ class ContractServiceProvider extends ServiceProvider
 
         // Inertia, so an Inertia visit gets Keyring's pages as page objects.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
+
+        // Pages that also serve guests: who is signed in, if anyone, and the
+        // status flashed to the page. The docs pages are listed by a pattern.
+        $page = fn () => response()->json([
+            'user' => Auth::guard(config('keyring.guard'))->id(),
+            'status' => session('status'),
+        ]);
+
+        Route::middleware('web')->get('/welcome', $page)->name('contract.welcome');
+        Route::middleware('web')->get('/docs/{page}', $page)->name('contract.docs.page');
+        // Pages of the app's own behind keyring.enrolled: one that needs a
+        // second factor, and one that needs a phishing-resistant one.
+        Route::middleware(['web', 'keyring.enrolled'])->get('/enrolled', fn () => new JsonResponse(['page' => 'enrolled']));
+        Route::middleware(['web', 'keyring.enrolled:aal2,phishing-resistant'])->get('/enrolled/keys', fn () => new JsonResponse(['page' => 'keys']));
 
         // Outside the web group: no session, cookies or CSRF token, so a hook
         // changes nothing about the browser a test is simulating.
@@ -179,6 +220,13 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+        });
+
+        // Routes of the app's own behind the assurance middleware, for the
+        // policy tests.
+        Route::middleware('web')->group(function () {
+            Route::get('/contract/aal2', fn () => ['reached' => true])->middleware('keyring:aal2');
+            Route::get('/contract/aal2-device-bound', fn () => ['reached' => true])->middleware('keyring:aal2,device-bound');
         });
 
         // Every email the array mailer is given, kept in a file next to the

@@ -20,7 +20,7 @@ use laravel::http::{Request, StatusCode};
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::InvalidInput;
-use laravel_keyring::http::RequireFreshVerification;
+use laravel_keyring::http::{RequireAssurance, RequireFreshVerification};
 use laravel_keyring::{
     ChangesEmails, CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider,
     ResetsUserPasswords, UpdatesUserPasswords,
@@ -345,6 +345,35 @@ pub fn configure_with(
                         route.get("/danger", danger);
                         route.delete("/danger", danger);
                     });
+                // Routes of the application's own that need an assurance
+                // level, as `keyring:aal1`, `keyring:aal2`, `keyring:aal3`,
+                // `keyring:aal2,device-bound` and
+                // `keyring:aal2,phishing-resistant`.
+                route
+                    .middleware(RequireAssurance::<Users>::aal1())
+                    .group(|route| {
+                        route.get("/aal1", danger);
+                    });
+                route
+                    .middleware(RequireAssurance::<Users>::aal2())
+                    .group(|route| {
+                        route.get("/aal2", danger);
+                    });
+                route
+                    .middleware(RequireAssurance::<Users>::aal3())
+                    .group(|route| {
+                        route.get("/aal3", danger);
+                    });
+                route
+                    .middleware(RequireAssurance::<Users>::aal2().device_bound())
+                    .group(|route| {
+                        route.get("/aal2-device-bound", danger);
+                    });
+                route
+                    .middleware(RequireAssurance::<Users>::aal2().phishing_resistant())
+                    .group(|route| {
+                        route.get("/aal2-phishing-resistant", danger);
+                    });
             });
             // The same outside the `web` group, where there's no session.
             routing.api(|route| {
@@ -352,6 +381,11 @@ pub fn configure_with(
                     .middleware(RequireFreshVerification::<Users>::new())
                     .group(|route| {
                         route.get("/sessionless", danger);
+                    });
+                route
+                    .middleware(RequireAssurance::<Users>::aal2())
+                    .group(|route| {
+                        route.get("/aal2-sessionless", danger);
                     });
             });
         })

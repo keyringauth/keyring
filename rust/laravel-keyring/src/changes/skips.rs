@@ -33,6 +33,12 @@ use crate::user::IntegerId;
 /// `FreezeSkips::OPTIONS`.
 const OPTIONS: &str = "keyring.freeze_skip";
 
+/// Forget every proof's options, as a new sign in does: they were asked for
+/// by whoever was signed in before.
+pub(crate) fn forget_all(session: &laravel::session::Session) {
+    session.forget(OPTIONS);
+}
+
 /// The changes a proof can be for.
 pub(crate) const ACTIONS: [&str; 3] = ["remove", "replace", "rename"];
 

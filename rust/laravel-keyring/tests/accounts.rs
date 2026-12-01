@@ -293,9 +293,13 @@ async fn a_new_password_bcrypt_would_cut_short_is_refused(app: Application) -> l
         .post("/reset-password", reset_form("with a \0 in it"))
         .await
         .assert_unprocessable()
+        // With every rule it breaks, as the action's rules would answer it.
         .assert_json_path(
-            "errors.password.0",
-            "The password can't contain a null character.",
+            "errors.password",
+            json!([
+                "The password field must be at least 15 characters.",
+                "The password can't contain a null character.",
+            ]),
         );
 
     Ok(())

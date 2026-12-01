@@ -57,26 +57,24 @@ const GITHUB_API: &str = "https://api.github.com";
 /// A provider from the config, checked as the PHP driver's constructor
 /// checks it. Its discovery document is read once for each one built, which
 /// is once per request.
-pub(crate) struct Provider {
+pub(crate) struct Builtin {
     config: SsoProvider,
     scopes: Option<Vec<String>>,
     tenant: String,
     discovery: OnceLock<Map<String, Value>>,
 }
 
-impl Provider {
+impl Builtin {
     pub(crate) fn build(config: &SsoProvider) -> laravel::Result<Self> {
         let name = &config.name;
         let invalid = |message: String| Err(laravel::Error::msg(message));
 
-        // The name goes in the routes' URLs, which take no other.
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
+        super::driver::check_name(name)?;
+
+        // A driver of the application's own that it didn't register.
+        if let Driver::Custom(_) = config.driver {
             return invalid(format!(
-                "Identity provider [{name}] has a name with more than letters, digits, - and _."
+                "Identity provider [{name}] has no driver Keyring knows."
             ));
         }
 
@@ -116,7 +114,7 @@ impl Provider {
         let mut tenant = String::new();
 
         let issuer = match config.driver {
-            Driver::Oidc => config.issuer.clone().unwrap_or_default(),
+            Driver::Oidc | Driver::Custom(_) => config.issuer.clone().unwrap_or_default(),
             Driver::Google => GOOGLE_ISSUER.to_owned(),
             Driver::Microsoft => {
                 let configured = config.tenant.clone().unwrap_or_else(|| "common".to_owned());
@@ -178,7 +176,7 @@ impl Provider {
             Driver::Google => "Google".to_owned(),
             Driver::Microsoft => "Microsoft".to_owned(),
             Driver::GitHub => "GitHub".to_owned(),
-            Driver::Oidc => headline(&self.config.name),
+            Driver::Oidc | Driver::Custom(_) => headline(&self.config.name),
         }
     }
 
@@ -197,7 +195,7 @@ impl Provider {
     pub(crate) fn freshness(&self) -> SsoFreshness {
         self.config.freshness.unwrap_or(match self.config.driver {
             Driver::Oidc | Driver::Microsoft => SsoFreshness::Reauthenticate,
-            Driver::Google | Driver::GitHub => SsoFreshness::Never,
+            Driver::Google | Driver::GitHub | Driver::Custom(_) => SsoFreshness::Never,
         })
     }
 

@@ -96,10 +96,13 @@ pub struct KeyringConfig {
     /// as `Request::ip()` gives it. The rate limits always go by the real
     /// address.
     pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
-    /// What signing in asks of a user, the PHP package's `Keyring::policy()`:
-    /// AAL2 as far as their authenticators can give it
+    /// What signing in asks of a user, the PHP package's `Keyring::require()`
+    /// given a requirement: AAL2 as far as their authenticators can give it
     /// (`Requirement::aal2().if_enrolled()`) unless it's changed. A
-    /// fresh verification asks at least as much.
+    /// fresh verification asks at least as much. To decide for each user
+    /// and attempt, give the provider a closure instead
+    /// ([`KeyringServiceProvider::policy`](crate::KeyringServiceProvider::policy)),
+    /// which takes its place.
     pub policy: crate::Requirement,
     pub authenticator_changes: AuthenticatorChanges,
     /// How long an enrollment begun at `POST /user/authenticators/{factor}`
@@ -130,7 +133,15 @@ pub struct KeyringConfig {
     /// path or a full URL. It's the `redirect` of the `403` `enroll-first`
     /// answer, and a browser that doesn't ask for JSON is sent there with
     /// the status. `None` answers that browser with a `403`.
+    /// [`RequireEnrollment`](crate::http::RequireEnrollment) always lets
+    /// the page through.
     pub enrollment_url: Option<String>,
+    /// Paths of the application's own a user who still has to enroll may
+    /// reach meanwhile, past
+    /// [`RequireEnrollment`](crate::http::RequireEnrollment), as the PHP
+    /// package's `enrollment_except` (which names routes): anything the
+    /// enrollment page calls. A `*` matches anything, as in `/api/settings/*`.
+    pub enrollment_except: Vec<String>,
     /// How Keyring's pages render for a browser that doesn't ask for JSON,
     /// as the PHP package's `pages` setting and `Keyring::page()`.
     pub pages: Pages,
@@ -485,14 +496,32 @@ pub struct Passwords {
     /// How soon after a link is sent another can be, as
     /// `auth.passwords.users.throttle`: a minute.
     pub throttle: Duration,
-    /// The fewest characters a password needs beside a second factor, as
-    /// the PHP package's `passwords.min_with_mfa`. Nothing reads it: the PHP
-    /// package uses it only in `PasswordRules`, which isn't ported.
+    /// The fewest characters a new password needs beside a second factor,
+    /// as the PHP package's `passwords.min_with_mfa`: eight.
+    /// [`PasswordRules`](crate::PasswordRules) asks for it once the user
+    /// has one. Under eight stops the application booting.
     pub min_with_mfa: usize,
     /// The fewest characters a password needs on its own, as
-    /// `passwords.min_without_mfa`: removing the last second factor asks for
-    /// the password, and refuses one shorter than this.
+    /// `passwords.min_without_mfa`: 15. [`PasswordRules`](crate::PasswordRules)
+    /// asks for it at registration and while the user has no second factor,
+    /// and removing the last second factor refuses a password shorter than
+    /// this. Under eight stops the application booting.
     pub min_without_mfa: usize,
+    /// The most characters a new password may have, as `passwords.max`:
+    /// 128. Under bcrypt, 72 bytes come first.
+    pub max: usize,
+    /// Whether [`PasswordRules`](crate::PasswordRules) asks Have I Been
+    /// Pwned whether a new password is in a breach, as
+    /// `passwords.uncompromised`. `None`, as it starts, asks in production
+    /// (`APP_ENV=production`).
+    pub uncompromised: Option<bool>,
+    /// Whether a new password Have I Been Pwned couldn't be asked about is
+    /// refused, as `passwords.refuse_unchecked`, rather than let through, as
+    /// Laravel's check lets it. Only with the breach check on.
+    pub refuse_unchecked: bool,
+    /// Words to do with the application that a new password mustn't be made
+    /// of, besides its `app.name`, as `passwords.context`.
+    pub context: Vec<String>,
 }
 
 impl KeyringConfig {
@@ -581,7 +610,33 @@ pub struct SecurityLog {
 /// `null`. A suspected clone is the one that starts off.
 ///
 /// Every one is sent by a ported feature.
-#[derive(Debug, Clone)]
+///
+/// One kind's email can be the application's own, as the PHP package's
+/// `Keyring::notifications()` takes a class of its own for a type:
+///
+/// ```no_run
+/// use laravel::mail::Message;
+/// use laravel_keyring::notifications::NoticeKind;
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config
+///         .section_mut::<laravel_keyring::KeyringConfig>()
+///         .notifications
+///         // Yours instead of Keyring's.
+///         .mail(NoticeKind::NewDevice, |notice| {
+///             Message::new()
+///                 .subject("Was this you?")
+///                 .text(format!("A new sign in, {}.", notice.when))
+///         })
+///         // Not sent.
+///         .turn_off(NoticeKind::RecoveryCodeUsed)
+///         // The one notice that starts off.
+///         .turn_on(NoticeKind::CloneSuspected);
+/// })
+/// # }
+/// ```
+#[derive(Clone)]
 pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
@@ -598,9 +653,19 @@ pub struct Notifications {
     /// The application's own email for every notice, in place of Keyring's,
     /// as the PHP package's `SecurityNotice::toMailUsing()`: given the
     /// notice, it returns the message. The recipient's address is added to
-    /// it.
+    /// it. A kind given its own email with [`mail`](Self::mail) goes by
+    /// that instead.
     pub mail_using: Option<fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message>,
+    /// The application's own email for each kind it gave one, with
+    /// [`mail`](Self::mail).
+    pub(crate) mail_for: Vec<(crate::notifications::NoticeKind, MailNotice)>,
 }
+
+/// The application's own email for one kind of notice, for
+/// [`Notifications::mail`].
+pub type MailNotice = std::sync::Arc<
+    dyn Fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message + Send + Sync,
+>;
 
 impl Notifications {
     /// Whether the email of this type is on.
@@ -622,11 +687,113 @@ impl Notifications {
             NoticeKind::EmailChangeReverted => self.email_change_reverted,
         }
     }
+
+    fn switch(&mut self, kind: crate::notifications::NoticeKind) -> &mut bool {
+        use crate::notifications::NoticeKind;
+
+        match kind {
+            NoticeKind::NewDevice => &mut self.new_device,
+            NoticeKind::PasswordChanged => &mut self.password_changed,
+            NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
+            NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
+            NoticeKind::SecondFactorFailed => &mut self.second_factor_failed,
+            NoticeKind::RecoveryCodeUsed => &mut self.recovery_code_used,
+            NoticeKind::RecoveryCodesGenerated => &mut self.recovery_codes_generated,
+            NoticeKind::SuspiciousActivity => &mut self.suspicious_activity,
+            NoticeKind::CloneSuspected => &mut self.clone_suspected,
+            NoticeKind::AccountLocked => &mut self.account_locked,
+            NoticeKind::EmailChanged => &mut self.email_changed,
+            NoticeKind::EmailChangeReverted => &mut self.email_change_reverted,
+        }
+    }
+
+    /// Send this kind of notice, as listing it in the PHP package's
+    /// `Keyring::notifications()` does: the way to turn on
+    /// `clone_suspected`, the one that starts off.
+    pub fn turn_on(&mut self, kind: crate::notifications::NoticeKind) -> &mut Self {
+        *self.switch(kind) = true;
+        self
+    }
+
+    /// Send none of this kind, as `null` for its type in the PHP package's
+    /// `Keyring::notifications()`. The security log still has every event.
+    pub fn turn_off(&mut self, kind: crate::notifications::NoticeKind) -> &mut Self {
+        *self.switch(kind) = false;
+        self
+    }
+
+    /// The application's own email for one kind of notice, in place of
+    /// Keyring's, as the PHP package's `Keyring::notifications()` takes a
+    /// class of the application's own for a type: given the notice, with
+    /// everything Keyring's own email says, it returns the message, and the
+    /// recipient's address is added to it. Giving one turns the kind on, as
+    /// a class does, and a later one for the same kind replaces it. The
+    /// others keep Keyring's email, or `mail_using`'s.
+    ///
+    /// The notice holds what users and browsers sent (a key's name, a user
+    /// agent), so escape it in HTML, as [`SecurityNotice`](crate::notifications::SecurityNotice)
+    /// says.
+    pub fn mail(
+        &mut self,
+        kind: crate::notifications::NoticeKind,
+        mail: impl Fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message
+        + Send
+        + Sync
+        + 'static,
+    ) -> &mut Self {
+        self.mail_for.retain(|(replaced, _)| *replaced != kind);
+        self.mail_for.push((kind, std::sync::Arc::new(mail)));
+        self.turn_on(kind)
+    }
+
+    /// The email for a notice: the application's own for its kind, else
+    /// `mail_using`'s, else Keyring's.
+    pub(crate) fn message(
+        &self,
+        notice: &crate::notifications::SecurityNotice,
+    ) -> laravel::mail::Message {
+        if let Some((_, mail)) = self.mail_for.iter().find(|(kind, _)| *kind == notice.kind) {
+            return mail(notice);
+        }
+
+        match self.mail_using {
+            Some(build) => build(notice),
+            None => notice.message(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Notifications {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notifications")
+            .field("new_device", &self.new_device)
+            .field("password_changed", &self.password_changed)
+            .field("authenticator_added", &self.authenticator_added)
+            .field("authenticator_removed", &self.authenticator_removed)
+            .field("second_factor_failed", &self.second_factor_failed)
+            .field("recovery_code_used", &self.recovery_code_used)
+            .field("recovery_codes_generated", &self.recovery_codes_generated)
+            .field("suspicious_activity", &self.suspicious_activity)
+            .field("clone_suspected", &self.clone_suspected)
+            .field("account_locked", &self.account_locked)
+            .field("email_changed", &self.email_changed)
+            .field("email_change_reverted", &self.email_change_reverted)
+            .field("mail_using", &self.mail_using.is_some())
+            .field(
+                "mail_for",
+                &self
+                    .mail_for
+                    .iter()
+                    .map(|(kind, _)| kind.key())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 /// The browsers each account signs in from, as the PHP package's `devices`
 /// section has them, with `Features::devices()` on.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Devices {
     /// The device cookie's name. `None` names it `known_device` over plain
     /// HTTP. Where the app is served over HTTPS (`APP_URL` or the session's
@@ -644,14 +811,10 @@ pub struct Devices {
     /// and forgotten. `None` for no limit.
     pub limit: Option<u32>,
     /// How long "don't ask again on this device" trusts a device for,
-    /// counted from when it's given: 30 days. `None` never offers it.
+    /// counted from when it's given: 30 days. `None` never offers it. Trust
+    /// does nothing on its own: a [policy closure](crate::policy) reads it,
+    /// from `attempt.device()`.
     pub trust_for: Option<Duration>,
-    /// What signing in asks of a user on a device they trust, in place of
-    /// `policy`, as a PHP policy closure gives `$attempt->device()?->isTrusted()`
-    /// its own requirement. `None`, the default, leaves trust doing
-    /// nothing, as the PHP package's does until its policy reads it. A
-    /// fresh verification never takes it.
-    pub trusted_policy: Option<crate::Requirement>,
     /// How long a "this wasn't me" link works: 7 days.
     pub report_link_for: Duration,
     /// How long a signed-out device is kept before pruning forgets it: 30
@@ -667,6 +830,75 @@ pub struct Devices {
     /// [`HeaderLocator`](crate::location::HeaderLocator) reads a proxy's
     /// headers.
     pub locator: Option<std::sync::Arc<dyn crate::location::LocatesIps>>,
+    /// What names a browser from its user agent, in place of Keyring's own
+    /// "Firefox on Windows": see [`describe_using`](Self::describe_using).
+    pub(crate) describer: Option<DescribeDevices>,
+}
+
+/// Names a browser from its user agent, for [`Devices::describe_using`].
+pub type DescribeDevices = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+impl Devices {
+    /// Name devices your own way, with a real user agent parser say, in
+    /// place of Keyring's "Firefox on Windows", as the PHP package's
+    /// `Keyring::describeDevicesUsing()`. It's given the user agent, never
+    /// an empty one, and returns the name, or `None` for one it can't name.
+    /// [`describe_user_agent`](crate::describe_user_agent) is Keyring's own
+    /// reading, to fall back on.
+    ///
+    /// The name is what a device, the sessions list, the security log and
+    /// the security emails show, and the session's browser changing is a
+    /// weak [risk signal](crate::risk::signals::SessionFingerprintChanged).
+    /// It runs in the middle of a sign in, so one that panics is reported
+    /// and gives no name, and a name longer than 255 characters is cut to
+    /// fit, so neither fails the sign in. A panic is only caught where it
+    /// unwinds: built with `panic = "abort"`, it stops the process, so
+    /// return `None` rather than panic.
+    ///
+    /// ```no_run
+    /// # fn configure() -> laravel::foundation::ApplicationBuilder {
+    /// laravel::Application::configure().with_config(|config, _| {
+    ///     config
+    ///         .section_mut::<laravel_keyring::KeyringConfig>()
+    ///         .devices
+    ///         .describe_using(|agent| {
+    ///             if agent.contains("MyApp/") {
+    ///                 Some("MyApp".to_owned())
+    ///             } else {
+    ///                 laravel_keyring::describe_user_agent(agent)
+    ///             }
+    ///         });
+    /// })
+    /// # }
+    /// ```
+    pub fn describe_using(
+        &mut self,
+        describer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.describer = Some(std::sync::Arc::new(describer));
+        self
+    }
+
+    /// The describer the application gave, if any.
+    pub(crate) fn describer(&self) -> Option<&DescribeDevices> {
+        self.describer.as_ref()
+    }
+}
+
+impl std::fmt::Debug for Devices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Devices")
+            .field("cookie", &self.cookie)
+            .field("cookie_lifetime", &self.cookie_lifetime)
+            .field("limit", &self.limit)
+            .field("trust_for", &self.trust_for)
+            .field("report_link_for", &self.report_link_for)
+            .field("keep_revoked_for", &self.keep_revoked_for)
+            .field("keep_unseen_for", &self.keep_unseen_for)
+            .field("locator", &self.locator)
+            .field("describer", &self.describer.is_some())
+            .finish()
+    }
 }
 
 /// Risk signals, as the PHP package's `risk` section and
@@ -746,8 +978,15 @@ pub struct WebAuthn {
     /// factor. `None`, as it starts, leaves the factor out.
     pub security_keys: Option<KeyProfile>,
     /// The root certificates a key's attestation has to chain to, for a
-    /// factor that asks for attestation: PEM certificates.
+    /// factor that asks for attestation: PEM certificates, trusted for
+    /// every model, as the PHP package's `ConfiguredRoots`. Unused once
+    /// `trusts` is set.
     pub attestation_roots: Vec<String>,
+    /// Whose attestation to believe, model by model, in place of
+    /// `attestation_roots`, as binding the PHP package's
+    /// `TrustsAuthenticators`: from a FIDO Metadata Service blob kept up to
+    /// date, say. `None` trusts `attestation_roots` for every model.
+    pub trusts: Option<std::sync::Arc<dyn TrustsAuthenticators>>,
     /// The signatures keys may use, in order of preference: `ES256` and
     /// `RS256`. The PHP package's default also lists `EdDSA`, which this
     /// crate can't check, so it's left out of what browsers are offered
@@ -756,6 +995,48 @@ pub struct WebAuthn {
     pub algorithms: Vec<String>,
     /// The shortest RSA key RS256 takes, in bits: never under 2048.
     pub minimum_rsa_bits: usize,
+}
+
+/// Says whose attestation to believe, as the PHP package's
+/// `TrustsAuthenticators`: the roots each model's attestation may chain
+/// to, so trusting several makers doesn't let one certify another's
+/// AAGUID. Give one to `webauthn.trusts`.
+///
+/// ```no_run
+/// use std::sync::Arc;
+/// use laravel_keyring::config::TrustsAuthenticators;
+///
+/// #[derive(Debug)]
+/// struct ModelRoots;
+///
+/// impl TrustsAuthenticators for ModelRoots {
+///     fn roots(&self, aaguid: &str) -> Vec<String> {
+///         match aaguid {
+///             "2fc0579f-8113-47ea-b116-bb5a8db9202a" => {
+///                 std::fs::read_to_string("storage/attestation/yubico-fido-root-ca.pem")
+///                     .into_iter()
+///                     .collect()
+///             }
+///             _ => Vec::new(),
+///         }
+///     }
+/// }
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config.section_mut::<laravel_keyring::KeyringConfig>().webauthn.trusts =
+///         Some(Arc::new(ModelRoots));
+/// })
+/// # }
+/// ```
+pub trait TrustsAuthenticators: std::fmt::Debug + Send + Sync + 'static {
+    /// The root certificates a model's attestation may chain to, by its
+    /// AAGUID in lowercase with dashes: each a PEM certificate (or several),
+    /// or the bare base64 a metadata statement lists in
+    /// `attestationRootCertificates`. None when the model isn't trusted, or
+    /// no longer is, which refuses it. Keys that only speak U2F have no
+    /// AAGUID and ask with all zeros.
+    fn roots(&self, aaguid: &str) -> Vec<String>;
 }
 
 /// How a WebAuthn factor other than passkeys asks for keys: the PHP
@@ -972,6 +1253,26 @@ pub struct Sessions {
     /// other requests, sent with the one that used its cookie, join the same
     /// session: 10 seconds.
     pub remember_grace: Duration,
+    /// Pages that also serve guests, as the PHP package's
+    /// `sessions.continue_as_guest`: a `GET` page visit (not a JSON request)
+    /// to one of these paths whose session ended is redirected back to the
+    /// URL it asked for, with the `signed-out` status flashed, so it's asked
+    /// for again as a guest, rather than sent to log in. Paths, where the PHP
+    /// package's option names routes: a trailing `*` matches any path that
+    /// starts with what comes before it, as `password_change_except` does.
+    /// An empty entry leaves the whole list out, as the PHP package ignores
+    /// a list with anything but non-empty names in it. Empty, as it starts,
+    /// for none.
+    pub continue_as_guest: Vec<String>,
+    /// Routes of the application's own that take the session lock, as
+    /// Laravel's `->block()` on a route: a method and the route's URI as it
+    /// was registered, such as `(Method::POST, "/admin/users/{user}/impersonate")`.
+    /// [`BlockSession`](crate::http::BlockSession) takes the lock ahead of
+    /// `StartSession` for these as for Keyring's own, so two requests with
+    /// one session ID run one after the other. Put a route that calls
+    /// [`impersonation::impersonate()`](crate::impersonation::impersonate)
+    /// here. Empty, as it starts.
+    pub block: Vec<(laravel::http::Method, String)>,
     /// How often `keyring:sweep` runs, as the PHP package's
     /// `sessions.sweep_every`: it ends sessions that timed out with no
     /// request to end them, and announces again any ended session whose
@@ -1090,6 +1391,8 @@ impl KeyringConfig {
                 remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
                 remember_cookie: None,
                 remember_grace: Duration::from_secs(10),
+                continue_as_guest: Vec::new(),
+                block: Vec::new(),
                 sweep_every: None,
                 sweep_limit: 1000,
             },
@@ -1107,6 +1410,7 @@ impl KeyringConfig {
                 aaguids: None,
                 security_keys: None,
                 attestation_roots: Vec::new(),
+                trusts: None,
                 algorithms: vec!["ES256".to_owned()],
                 minimum_rsa_bits: 2048,
             },
@@ -1115,11 +1419,11 @@ impl KeyringConfig {
                 cookie_lifetime: Duration::from_secs(400 * 24 * 60 * 60),
                 limit: Some(50),
                 trust_for: Some(Duration::from_secs(30 * 24 * 60 * 60)),
-                trusted_policy: None,
                 report_link_for: Duration::from_secs(7 * 24 * 60 * 60),
                 keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
                 keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),
                 locator: None,
+                describer: None,
             },
             risk: RiskSettings {
                 levels: RiskLevels::default(),
@@ -1160,6 +1464,7 @@ impl KeyringConfig {
                 email_changed: true,
                 email_change_reverted: true,
                 mail_using: None,
+                mail_for: Vec::new(),
             },
             support_contact: None,
             authenticators_url: None,
@@ -1178,11 +1483,16 @@ impl KeyringConfig {
                 throttle: Duration::from_secs(60),
                 min_with_mfa: 8,
                 min_without_mfa: 15,
+                max: 128,
+                uncompromised: None,
+                refuse_unchecked: false,
+                context: Vec::new(),
             },
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,
             password_change_except: Vec::new(),
             enrollment_url: None,
+            enrollment_except: Vec::new(),
             pages: Pages::default(),
             responses: Responses::default(),
             email_changes: EmailChanges {

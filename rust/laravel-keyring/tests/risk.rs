@@ -24,7 +24,7 @@ use laravel_keyring::risk::signals::{
 };
 use laravel_keyring::risk::{Action, Assessing, Assessment, Checkpoint, Finding, Level, Signal};
 use laravel_keyring::security_log::{self, Entry};
-use laravel_keyring::{KeyringConfig, Requirement};
+use laravel_keyring::{KeyringConfig, Requirement, policy};
 use serde_json::Value;
 use sha1::Digest;
 
@@ -214,10 +214,33 @@ async fn a_step_up_asks_for_a_second_factor_a_trusted_device_would_skip(
     Ok(())
 }
 
+/// A policy that asks a trusted device for the password alone.
+fn trusting(attempt: &policy::Attempt) -> Requirement {
+    if attempt.device().is_some_and(policy::Device::is_trusted) {
+        Requirement::aal1()
+    } else {
+        Requirement::aal2().if_enrolled()
+    }
+}
+
+fn with_policy(
+    signals: Vec<Arc<dyn Signal>>,
+    policy: impl Fn(&User, &policy::Attempt) -> Requirement + Send + Sync + 'static,
+) -> Application {
+    let app = support::configure_with(
+        move |keyring| {
+            keyring.risk.signals = signals;
+            keyring.devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
+        },
+        |provider| provider.policy(policy),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
 fn trusted_policy() -> Application {
-    with_config(vec![Arc::new(Always(30))], |keyring| {
-        keyring.devices.trusted_policy = Some(Requirement::aal1());
-    })
+    with_policy(vec![Arc::new(Always(30))], |_, attempt| trusting(attempt))
 }
 
 #[laravel::test(app = trusted_policy)]

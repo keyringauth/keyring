@@ -1,16 +1,13 @@
 //! The contract app's account actions, as the PHP contract app's published
-//! stubs (`stubs/app/Actions/Keyring`) are: validate the form and save.
-//! Their password rules are the ones the suite reaches: required, a
-//! confirmation that matches, and the PHP package's 15 characters for an
-//! account without a second factor, up to 128. The PHP stubs' lists of
-//! common passwords and words from the account aren't ported; the suite's
-//! passwords pass them.
+//! stubs (`stubs/app/Actions/Keyring`) are: validate the form and save, with
+//! Keyring's `PasswordRules` for the new password, as the stubs'
+//! `PasswordValidationRules` has it.
 
 use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::validation::InvalidInput;
 use laravel_keyring::{
-    ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
+    ChangesEmails, CreatesNewUsers, Input, PasswordRules, ResetsUserPasswords, UpdatesUserPasswords,
 };
 use serde_json::Value;
 
@@ -38,7 +35,12 @@ impl CreatesNewUsers<User> for CreateNewUser {
             errors.add("email", "The email field must be a valid email address.");
         }
 
-        let password = password(&input, &mut errors);
+        // The name and address given, as there's no user yet.
+        let context = [name.clone(), email.clone()].into_iter().flatten();
+        let password = PasswordRules::new()
+            .context(context)
+            .validate(&input, &mut errors)
+            .await;
 
         if !errors.is_empty() {
             return Err(errors.into());
@@ -141,13 +143,7 @@ impl ChangesEmails<User> for ChangeEmail {
 }
 
 async fn save(user: &User, input: &Input) -> laravel::Result<()> {
-    let mut errors = InvalidInput::new();
-    let password = password(input, &mut errors);
-
-    let Some(password) = password.filter(|_| errors.is_empty()) else {
-        return Err(errors.into());
-    };
-
+    let password = PasswordRules::for_user(user).await?.check(input).await?;
     let hash = laravel::hash::make(&password).await?;
 
     Users.update_password(user, &hash).await
@@ -173,25 +169,4 @@ fn text(input: &Input, field: &str, errors: &mut InvalidInput, max: usize) -> Op
             None
         }
     }
-}
-
-/// The new password's rules.
-fn password(input: &Input, errors: &mut InvalidInput) -> Option<String> {
-    let password = text(input, "password", errors, 128)?;
-
-    if password.chars().count() < 15 {
-        errors.add(
-            "password",
-            "The password field must be at least 15 characters.",
-        );
-    }
-
-    if input.get("password_confirmation").and_then(Value::as_str) != Some(password.as_str()) {
-        errors.add(
-            "password",
-            "The password field confirmation does not match.",
-        );
-    }
-
-    Some(password)
 }

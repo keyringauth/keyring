@@ -38,8 +38,10 @@ Against any other server, start it yourself and point the suite at it:
 
 ```bash
 cd contract
-KEYRING_CONTRACT_URL=http://localhost:8765 bun test
+KEYRING_CONTRACT_URL=http://localhost:8765 bun test --timeout=30000
 ```
+
+Give every test 30 seconds with `--timeout=30000`, as `bin/run-php`, `bin/run-rust` and `bun run test` do: a test that takes bun's default five seconds or more under load would otherwise time out and carry on into the next test, its requests still running, and with the [clock header](#the-clock-header) moving the Rust app's one clock, a request of the next test can run at the earlier one's time. `setDefaultTimeout()` in the preload only reaches the first file bun runs.
 
 `bun run typecheck` checks the suite's TypeScript.
 
@@ -88,7 +90,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props, and an Inertia visit its page object.
 - Inertia's middleware in the `web` group, sharing nothing but the errors a form flashed (laravel-rust also shares the page's `head`, which the suite leaves out). The PHP app registers Inertia's service provider and a `HandleInertiaRequests` of its own; the Rust app turns on the crate's `inertia` feature. Neither has a root view, so a page visit that isn't Inertia's isn't covered.
-- Every feature on, registration and email changes among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones (the Rust app's email change action lowercases the address and checks its shape, as the PHP stub's `ValidateEmailChange` does). Their password rules differ between the two apps (the PHP app's are `PasswordRules::for()`, the Rust app's only ask for 15 to 128 characters, confirmed), so the suite's new passwords are long passphrases both take, and its refused one is five characters.
+- Every feature on, registration and email changes among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones (the Rust app's email change action lowercases the address and checks its shape, as the PHP stub's `ValidateEmailChange` does). Both take their password rules from Keyring: the PHP app's `PasswordRules::for()`, the Rust app's `PasswordRules`, with the name and address given as the words of a user registering, and neither checks the breach list (the apps aren't in production).
 - The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery`, `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses), `sso` (single sign-on) and `text`, the app's own code factor: a step at sign in (`address`) sent to an address of its own, as a text message to a number given when it's added would be. `POST /user/authenticators/text` takes the "number" as `phone`, an email address, and each code goes to it as the verification code email (subject `Your verification code`, the code in bold), so the [mail hook](#post-_keyring-testmail) reads it. Eight digits, ten minutes, five wrong guesses, any number per user. Only a user who adds one ever sees it. The PHP app's is `Workbench\App\Factors\TextMessage`, the Rust app's `CodeFactor::new("text", "Text message", ..).sent_to_an_address()`.
 - One identity provider, named `contract` and labelled `Contract`: an OpenID Connect provider (the `oidc` driver) at the issuer in `KEYRING_CONTRACT_IDP`, with the client ID `keyring-contract` and the secret `contract-secret`, and its default freshness (`reauthenticate`). Its issuer is on `127.0.0.1`, which both implementations let use plain HTTP and fetch from.
 - The default policy: a second factor once the user has one, where a passkey that verified the user counts as two.
@@ -99,9 +101,14 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
+- Pages that also serve guests, `GET /welcome` and `GET /docs/{page}` in the `web` group, each answering `200` `{ "user", "status" }`: the signed-in user's ID (or `null`) and the status flashed to it (or `null`). They're listed in `sessions.continue_as_guest`, the docs pages by a pattern: the PHP app names its routes, `contract.welcome` and `contract.docs.*`, and the Rust app lists paths, `/welcome` and `/docs/*`.
+- `enrollment_url` is `/settings/security`, a frontend's own page too, which the `403` `enroll-first` names as it's set. Two pages of the app's own, in the `web` group, answer `200` `{ "page" }` past the enrollment middleware (the PHP package's `keyring.enrolled`, the Rust crate's `RequireEnrollment`): `GET /enrolled` behind it as it comes (AAL2), and `GET /enrolled/keys` at `aal2,phishing-resistant`.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
+- A policy closure that only users with certain names notice: someone whose name starts with `Trusting` signs in with the password alone on a device they trust, and someone whose name starts with `Wary` with the password alone unless the `new_device` signal found something. Everyone else has the default, `Requirement::aal2()->ifEnrolled()`.
+- A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused.
+- Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`.
 
 ## Test Hooks
 
@@ -117,7 +124,7 @@ A new user with a verified address, who can sign in with a password.
 |---|---|
 | `email` | Optional. Lowercased. A random `user-...@example.test` when left out. |
 | `password` | Optional. `correct horse battery staple` when left out. |
-| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't. |
+| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy and pipeline step pick out names starting with `Trusting`, `Wary` and `Blocked` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
 
 ```json
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
@@ -313,9 +320,10 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 ### Devices (`devices.test.ts`)
 
-The contract apps turn `Features::devices()` on.
+The contract apps turn `Features::devices()` on, and name devices their own way (`Keyring::describeDevicesUsing()`, `devices.describe_using()` in the Rust app): `Contract App` for a user agent with `KeyringContractApp/` in it, and Keyring's own reading for any other.
 
 - `GET /user/devices`: `200` `{ "devices": [...] }`, the user's devices that haven't been signed out, each `{ "id", "name", "description", "ip", "location": null, "lastActiveAt", "trusted", "current", "sessions" }`. `id` is a 26-character ULID, the one the sessions list names as `device`. `name` is `null` and `description` `Unknown device` for the suite's user agents, `ip` is `127.0.0.1`, `lastActiveAt` is RFC 3339, only the asking browser's device is `current`, and `sessions` counts its sessions. A guest: `401`.
+- Device names: a browser whose user agent is `KeyringContractApp/2.0 (Browser)` is listed with the `name` and `description` `Contract App`, in the devices list and the sessions list, and one sent as Firefox on Windows as `Firefox on Windows`.
 - `DELETE /user/devices/{id}` for another device: `200` `{ "status": "device-revoked", "message" }`. Its browser gets the `signed-out` `401`, it's gone from the list, and the log has `device_revoked`. This browser's own device: `200` `{ "status": "device-revoked", "message", "page": "login", "redirect" }`, and this browser is signed out. Someone else's device, or one that doesn't exist: `404`, logged as `access_refused`.
 - `DELETE /user/devices`: `200` `{ "status": "sessions-revoked", "message" }`, as `DELETE /user/sessions`.
 - Trust: for a user with an authenticator app, the challenge page's `canTrustDevice` is `true`. The code posted with `"trust": true`, or a password posted with it and then the code, marks the device `trusted`. Without it, or with a password alone, the device isn't. Signing out everywhere else stops trusting the other devices.
@@ -402,6 +410,15 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - `POST /reset-password` `{ "token", "email", "password", "password_confirmation" }` with the link's token: `200` `{ "status": "password-reset", "message", "page": "login", "redirect" }`. Every session is signed out (the `signed-out` `401`), nobody is signed in, the old password is refused and the new one works, and the link works once. The log has `password_reset` (`notice`, `meta` `{ "sign_in_locks_cleared": true }`), and the owner is mailed "Your password was changed".
 - Another token, or an address nobody has: `422` on `email`, and the link still works. A new password the action refuses: `422` on `password`. Fields missing: `422` on `token`, `email` and `password`.
 
+### Requiring a second factor (`enrollment.test.ts`)
+
+- A user signed in with a password alone gets `403` `{ "status": "enroll-first", "message", "redirect": "/settings/security" }` from `GET /enrolled`, the app's `enrollment_url` as it's set, and a page visit is redirected there. Recovery codes and an emailed code don't count. A guest, and a user signed in with an authenticator app, get the page. The app isn't enough for `/enrolled/keys`, which asks for a phishing-resistant key.
+- The routes for adding a sign-in method, the sessions list and signing out are let through.
+- A page the browser navigated to (a page visit with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, or an Inertia visit) and was sent away from comes back as `continue` in the `authenticator-added` answer of the authenticator app added next, as a full URL with its query. A `fetch()`, a prefetch (`Sec-Purpose: prefetch;prerender`) and a visit without `Sec-Fetch-*` aren't remembered, and the answer has no `continue`.
+- An emailed code added first answers no `continue`, as it isn't a second factor, and the app added after it does. An app answers none for `/enrolled/keys`.
+- A page saved for one account isn't handed to the next to sign in on the browser.
+- A browser impersonating a user without a second factor (an admin with an app, as the impersonation tests start one) gets `/enrolled`.
+
 ### Changing the password (`password-change.test.ts`)
 
 - `PUT /user/password` `{ "current_password", "password", "password_confirmation" }`: `200` `{ "status": "password-updated", "message" }`. This browser stays signed in on a new session, a copy of its cookies is signed out, and every other browser gets the `signed-out` `401`. The old password is refused and the new one works. The log has `password_changed` (`notice`, no `meta`), and the owner is mailed "Your password was changed".
@@ -410,6 +427,8 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - A wrong or missing `current_password`: `422` on it. A new password the action refuses: `422` on `password`.
 - More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
+
+After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, which the hold sends to `/settings/password`) comes back as the `redirect` of `200` `{ "status": "password-updated", "message", "redirect" }`, as a full URL with its query, and a page visit's change is redirected there. It's kept through a wrong current password. With nothing saved, or only a `fetch()` or a page of Keyring's own, the answer has no `redirect`.
 
 ### Email verification (`email-verification.test.ts`)
 
@@ -473,6 +492,29 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 - A page visit whose session ended (another browser signed it out): a `302` to `/login`, and the next JSON sign in's `redirect` is that page. A JSON request whose session ended with no `Referer` and no page visited: the next sign in's `redirect` is the site's root. One with a `Referer` on another site: `home`.
 - The pages emailed links open (a reset link, a verification link, an email change's two links and "this wasn't me") are sent with `Referrer-Policy: no-referrer`, and Keyring's other pages with `same-origin`.
 - An Inertia form on a reset link's page: refused, a `302` back to the link; done, a `409` with `X-Inertia-Location` naming `/login`, so the next page loads in full.
+
+### What the app decides (`policies.test.ts`)
+
+The contract app's [policy closure, pipeline step and routes](#what-a-contract-app-must-be):
+
+- A `Trusting` user with an authenticator app, who trusted a browser: the password alone signs in on that browser (`200`), and another browser still gets the `202` challenge. Anyone else is still asked for their second factor on a browser they trusted.
+- A `Wary` user with an authenticator app: the password alone signs in (`200`), and with the `new_device` signal, whose score Keyring's own response lets through, the policy closure reads the risk and asks for the second factor (`202`).
+- A `Blocked` user's right password: `422` with the wrong-password message on `email`, signed out. Anyone else signs in.
+- `GET /contract/aal2`: a guest `401`; a session that proved a password and a code `200` `{ "reached": true }`; a user with only a password `403` `{ "status": "enroll-first" }`; a `Trusting` user signed in with the password alone on their trusted browser `423` `{ "page": "confirm" }`.
+- `GET /contract/aal2-device-bound`: a session that proved a password and a code, with no key, `403` `enroll-first`.
+
+### The rules for a new password (`password-rules.test.ts`)
+
+- `POST /register` with a five-character password and a different confirmation: `422` with `errors.password` `["The password field confirmation does not match.", "The password field must be at least 15 characters."]`, in that order, and the `message` the first with `(and 1 more error)`.
+- One of the most common passwords, in capitals (`1QAZ2WSX3EDC4RFV`): only `That password is too common. Choose another.` One made up of the name and address given (`jordan-rivers-2026` for Jordan Rivers): only the message that it can't be made up of the user's name, address or the site's name. A passphrase with the name in it passes.
+- `PUT /user/password` with a password made of the user's own name: the same message. One of 130 characters: both the `must not be greater than 128 characters` message and bcrypt's 72-byte one. A user with no second factor is refused a ten-character password for 15 characters; one with an authenticator app may have it.
+
+### Pages that also serve guests (`guest-pages.test.ts`)
+
+- A page visit to `GET /welcome?from=email` whose session ended (another browser signed it out): a `302` to the same URL, query string kept, with `Clear-Site-Data: "cache", "storage"`. The page then answers `{ "user": null, "status": "signed-out" }`, and without the status the time after. No intended URL is saved: the next sign in's `redirect` is `home`.
+- An Inertia visit: a `409` with `X-Inertia-Location` naming the page. A JSON request: the `signed-out` `401`. A page visit to a page not listed (`/user/sessions`): a `302` to `/login`.
+- A page listed by a pattern (`/docs/install`) does the same. So does a session signed out by a new password chosen in another browser.
+- An impersonation whose admin's own session ended meanwhile signs out the same way at `/welcome`: a `302` back to it, then a guest.
 
 ### Logout (`logout.test.ts`)
 

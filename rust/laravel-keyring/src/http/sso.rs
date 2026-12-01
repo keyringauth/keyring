@@ -30,7 +30,7 @@ use crate::events;
 use crate::login::attempts;
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Purpose, Refusal, Requirement, SignInRecord, unix_now};
+use crate::login::{self, Factor, Purpose, Refusal, SignInRecord, unix_now};
 use crate::sso::flow;
 use crate::sso::{self, CONFIRM, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending};
 use crate::step_up::CONFIRM_PAGE;
@@ -138,13 +138,12 @@ where
     )
     .await?;
 
-    let Some((mut attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
+    let Some((attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
         return failed(&request, CONFIRM_PAGE, &config.username, EXPIRED);
     };
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    attempt.determine_requirement(&authenticators, &config);
 
     let options: Vec<&Authenticator> = attempt
         .options(&authenticators, &config)
@@ -447,6 +446,9 @@ where
 
     let timebox = Timebox::start(config.timebox);
     let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
+    // "Remember me", as the redirect was asked for it, which the PHP
+    // package merges into the callback's request.
+    let remember = identity.request.data.get("remember") == Some(&Value::Bool(true));
 
     let outcome = async {
         events::dispatch(events::Attempting {
@@ -505,15 +507,20 @@ where
                 })
                 .await?;
 
-                // A risk lock, or risk denying it, refuses it now, as after a
-                // password or a passkey.
-                let device = crate::devices::token(request, config);
-                let Some(assessed) = login::assess_risk::<P>(
+                let authenticators =
+                    authenticators::load(config, link.owner_id, user.auth_password().is_some())
+                        .await?;
+
+                // A risk lock, risk denying it, or a step of the
+                // application's own refuses it now, as after a password or a
+                // passkey.
+                let Some(passed) = login::after_first_factor::<P>(
                     request,
                     config,
                     &user,
                     &proof,
-                    device.as_deref(),
+                    remember,
+                    &authenticators,
                     session,
                 )
                 .await?
@@ -522,10 +529,6 @@ where
 
                     return Ok(None);
                 };
-
-                let authenticators =
-                    authenticators::load(config, link.owner_id, user.auth_password().is_some())
-                        .await?;
 
                 // One Keyring can't check would be skipped, so the sign in
                 // is refused instead, as after a password.
@@ -536,22 +539,7 @@ where
                     return Err(login::unavailable(&config.username));
                 }
 
-                // A browser whose device the user trusts may be asked less,
-                // as after a password.
-                let trusted = crate::devices::trusted(
-                    device.as_deref(),
-                    &crate::account::Account::of(&user, config)?,
-                )
-                .await?;
-                let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
-                // Risk asked for more.
-                let requirement = if assessed.step_up() {
-                    requirement.stepped_up(&authenticators, config)
-                } else {
-                    requirement
-                };
-
-                Ok(Some((user, proof, requirement, assessed)))
+                Ok(Some((user, proof, passed)))
             },
             async || {
                 if refused.load(std::sync::atomic::Ordering::Relaxed) {
@@ -575,7 +563,7 @@ where
     }
     .await;
 
-    let (user, proof, requirement, risk) = match outcome {
+    let (user, proof, passed) = match outcome {
         Ok(Throttled::Verified(verified)) => verified,
         Ok(Throttled::Failed) => {
             timebox.wait().await;
@@ -601,17 +589,16 @@ where
 
     let proved = vec![proof];
 
-    // "Remember me", as the redirect was asked for it, which the PHP
-    // package merges into the callback's request. Trusting the device is
-    // only ever ticked on the challenge page: the callback has nothing to
-    // tick, and a provider alone never proves two factors to earn it.
+    // Trusting the device is only ever ticked on the challenge page: the
+    // callback has nothing to tick, and a provider alone never proves two
+    // factors to earn it.
     let ticked = login::Ticked {
-        remember: identity.request.data.get("remember") == Some(&Value::Bool(true)),
+        remember,
         trust: false,
     };
 
-    if !requirement.is_met_by(&proved) {
-        challenge::begin(session, config, &user, requirement, proved, ticked, risk)?;
+    if !passed.requirement().is_met_by(&proved) {
+        challenge::begin(session, config, &user, proved, ticked, &passed)?;
 
         return challenge::challenged(request, Purpose::Login);
     }
@@ -658,11 +645,10 @@ where
     // The link a confirm was started with, while the attempt it was started
     // for is the one in progress and still offers it.
     let confirming = match current {
-        Some((mut attempt, _)) if Some(attempt.id.as_str()) == pending.data_str("attempt") => {
+        Some((attempt, _)) if Some(attempt.id.as_str()) == pending.data_str("attempt") => {
             let authenticators =
                 authenticators::load(config, attempt.user_id, user.auth_password().is_some())
                     .await?;
-            attempt.determine_requirement(&authenticators, config);
 
             let link = attempt
                 .options(&authenticators, config)
@@ -724,7 +710,7 @@ where
     // account's counts counting, as the confirm page's own answer does.
     let aimed = (!attempt.exhausted).then_some(link.id.as_str());
 
-    challenge::check_answer(
+    challenge::check_answer::<P>(
         &mut attempt,
         user,
         &Factor::Sso,
@@ -766,7 +752,7 @@ where
     let back = return_to(Some(&pending.data), config);
     let factor = Factor::Sso;
 
-    if !crate::notifications::address_proven(user) {
+    if !crate::enrollment::allowed(user, config).await? {
         changes::refuse_enrollment(user, &factor, "not_allowed").await?;
 
         return Err(laravel::abort_with(403, VERIFY_EMAIL_FIRST));
@@ -948,6 +934,14 @@ where
     let mut data = Map::new();
     data.insert("authenticator".to_owned(), added.present_managed(None));
 
+    // Where they were going when sent to enroll, once the link meets what
+    // sent them: as the authenticator routes hand it back.
+    if let Some(url) =
+        super::detours::pull(session, request, user, config, super::detours::ENROLLMENT).await?
+    {
+        data.insert("continue".to_owned(), Value::String(url));
+    }
+
     super::answer_status(
         request,
         "authenticator-added",
@@ -1087,14 +1081,8 @@ fn provider_name(request: &Request) -> String {
         .to_owned()
 }
 
-/// The query string, as the provider sent it: the last of a name given
-/// twice, as PHP reads it.
 fn query_of(request: &Request) -> Map<String, Value> {
-    let query = request.uri().query().unwrap_or_default();
-
-    url::form_urlencoded::parse(query.as_bytes())
-        .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
-        .collect()
+    sso::query_of(request)
 }
 
 /// Off to the provider: the URL as JSON for a frontend that goes there
