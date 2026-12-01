@@ -455,6 +455,10 @@ pub(crate) enum EndReason {
     /// It went unused longest when a sign in took the account past
     /// `sessions.max`.
     SessionLimit,
+    /// The user was deleted, soft deleted or for good
+    /// ([`user_deleted`](crate::user_deleted),
+    /// [`user_soft_deleted`](crate::user_soft_deleted)).
+    AccountDeleted,
     Idle,
     Expired,
     OtherUser,
@@ -493,6 +497,7 @@ impl EndReason {
             Self::DeviceReported => "device_reported",
             Self::DeviceLimit => "device_limit",
             Self::SessionLimit => "session_limit",
+            Self::AccountDeleted => "account_deleted",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
