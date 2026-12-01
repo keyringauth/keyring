@@ -1040,14 +1040,13 @@ where
             enrolling,
             contact: config.support_contact.clone(),
         };
-        let message = match config
-            .email_codes
-            .as_ref()
-            .and_then(|email| email.mail_using)
-        {
-            Some(build) => build(&code),
-            None => code.message(),
-        };
+        let message = config.notifications.verification_code_message(
+            &code,
+            config
+                .email_codes
+                .as_ref()
+                .and_then(|email| email.mail_using),
+        );
 
         laravel::mail::to(address).send(message).await?;
 

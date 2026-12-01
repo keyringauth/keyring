@@ -78,11 +78,16 @@ where
         return Ok(());
     }
 
-    let url = url(user, emails, config)?;
+    let email = crate::notifications::VerificationLink {
+        url: url(user, emails, config)?,
+        address: emails.address(user),
+        minutes: config.verification_expire.as_secs() / 60,
+        user: std::sync::Arc::new(user.clone()),
+    };
 
     crate::emails::send(
-        &emails.address(user),
-        crate::emails::verification_link(&url),
+        &email.address,
+        config.notifications.verification_link_message(&email),
     )
     .await
 }

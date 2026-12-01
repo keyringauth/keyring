@@ -104,7 +104,19 @@ where
             .finish()
     )));
 
-    crate::emails::send(&address, crate::emails::reset_link(&url, config)).await
+    let email = crate::notifications::ResetLink {
+        url,
+        token,
+        address,
+        minutes: config.passwords.expire.as_secs() / 60,
+        user: std::sync::Arc::new(user),
+    };
+
+    crate::emails::send(
+        &email.address,
+        config.notifications.reset_link_message(&email),
+    )
+    .await
 }
 
 /// `GET /reset-password/{token}`: the page the emailed link opens, with
