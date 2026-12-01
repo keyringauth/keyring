@@ -35,6 +35,7 @@ pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
 pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
+pub(crate) use self::impersonation::step_up_to_start;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::respond::{
     KeyringResponse, MissingPage, pull_intended, result, status_message, wants_json,

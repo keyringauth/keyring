@@ -1001,6 +1001,15 @@ pub struct Sessions {
     /// a list with anything but non-empty names in it. Empty, as it starts,
     /// for none.
     pub continue_as_guest: Vec<String>,
+    /// Routes of the application's own that take the session lock, as
+    /// Laravel's `->block()` on a route: a method and the route's URI as it
+    /// was registered, such as `(Method::POST, "/admin/users/{user}/impersonate")`.
+    /// [`BlockSession`](crate::http::BlockSession) takes the lock ahead of
+    /// `StartSession` for these as for Keyring's own, so two requests with
+    /// one session ID run one after the other. Put a route that calls
+    /// [`impersonation::impersonate()`](crate::impersonation::impersonate)
+    /// here. Empty, as it starts.
+    pub block: Vec<(laravel::http::Method, String)>,
     /// How often `keyring:sweep` runs, as the PHP package's
     /// `sessions.sweep_every`: it ends sessions that timed out with no
     /// request to end them, and announces again any ended session whose
@@ -1120,6 +1129,7 @@ impl KeyringConfig {
                 remember_cookie: None,
                 remember_grace: Duration::from_secs(10),
                 continue_as_guest: Vec::new(),
+                block: Vec::new(),
                 sweep_every: None,
                 sweep_limit: 1000,
             },

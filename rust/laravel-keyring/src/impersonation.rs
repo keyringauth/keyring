@@ -165,6 +165,28 @@ pub(crate) struct Accounts<U> {
     find: Arc<dyn Fn(i64) -> Boxed<'static, Option<U>> + Send + Sync>,
     name: fn(&U) -> Option<String>,
     cycle: Arc<dyn Fn(U) -> Boxed<'static, ()> + Send + Sync>,
+    step_up: StepUp<U>,
+}
+
+/// What starting asks of the impersonator's session, through the user
+/// provider that confirms them: [`crate::http::step_up_to_start`].
+type StepUp<U> =
+    for<'a> fn(&'a Request, &'a Session, &'a U) -> Boxed<'a, Option<laravel::http::Response>>;
+
+fn step_up_of<'a, P>(
+    request: &'a Request,
+    session: &'a Session,
+    user: &'a P::User,
+) -> Boxed<'a, Option<laravel::http::Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    Box::pin(async move {
+        let config = crate::http::config();
+
+        crate::http::step_up_to_start::<P>(request, session, &config, user).await
+    })
 }
 
 impl<U> Clone for Accounts<U> {
@@ -173,6 +195,7 @@ impl<U> Clone for Accounts<U> {
             find: Arc::clone(&self.find),
             name: self.name,
             cycle: Arc::clone(&self.cycle),
+            step_up: self.step_up,
         }
     }
 }
@@ -211,6 +234,7 @@ where
                         .await
                 })
             }),
+            step_up: step_up_of::<P>,
         }
     }
 }
@@ -416,37 +440,58 @@ where
     }
 
     let impersonator_account = Account::of(impersonator, &config)?;
-    let own = match session.get::<String>(sessions::KEY) {
-        Some(id) => sessions::find(&id).await?,
-        None => None,
-    };
-
-    // Coming back takes a record to come back to.
-    let Some(own) = own.filter(|own| own.is_active(now) && own.belongs_to(&impersonator_account))
-    else {
-        return Err(refuse(
-            impersonator,
-            &user_id,
-            ImpersonationRefusal::Unregistered,
-            None,
-        )
-        .await);
-    };
-
+    let own_id = session.get::<String>(sessions::KEY);
     let encrypter = request.encrypter()?;
     let lifetime = seconds(config.impersonation.lifetime);
     let absolute = seconds(config.sessions.absolute);
     let user_account = Account::of(user, &config)?;
-    let (record, expires_at) = sessions::start_impersonation(
-        &user_account,
-        &impersonator_account,
-        &own.id,
-        &config.guard,
-        now,
-        now.saturating_add(lifetime),
-        absolute,
-    )
+
+    // Under the impersonator's lock, so of two starts from one session that
+    // both got this far, the second sees the first's record.
+    let checked = sessions::holding(&impersonator_account, || async {
+        // A start from a record an impersonation that hasn't ended already
+        // parked: a copy of the session from before that start, or the
+        // session a request sent alongside it wrote back. Only one runs at
+        // a time, so this one is refused, and the other ends: whoever holds
+        // it goes back, and a later start from here isn't refused for an
+        // impersonation nobody can reach any more.
+        if let Some(id) = &own_id
+            && sessions::end_parked_by(id, now).await? > 0
+        {
+            return Ok(Err(ImpersonationRefusal::Impersonating));
+        }
+
+        let own = match &own_id {
+            Some(id) => sessions::find(id).await?,
+            None => None,
+        };
+
+        // Coming back takes a record to come back to.
+        let Some(own) =
+            own.filter(|own| own.is_active(now) && own.belongs_to(&impersonator_account))
+        else {
+            return Ok(Err(ImpersonationRefusal::Unregistered));
+        };
+
+        let (record, expires_at) = sessions::start_impersonation(
+            &user_account,
+            &impersonator_account,
+            &own.id,
+            &config.guard,
+            now,
+            now.saturating_add(lifetime),
+            absolute,
+        )
+        .await?;
+
+        laravel::Result::Ok(Ok((own, record, expires_at)))
+    })
     .await?;
+
+    let (own, record, expires_at) = match checked {
+        Ok(started) => started,
+        Err(reason) => return Err(refuse(impersonator, &user_id, reason, None).await),
+    };
     let handle = handle(encrypter, &record);
 
     let parked = Parked {
@@ -514,24 +559,47 @@ where
     .await
 }
 
+/// What [`impersonate()`] did.
+#[must_use]
+pub enum ImpersonationStart {
+    /// The browser is signed in as the user now.
+    Started,
+    /// Not yet: the impersonator's session has to prove more first, as
+    /// `impersonation.requires_aal2` and `impersonation.fresh_for` ask.
+    /// Answer the request with this: a `423` naming the confirm page (or a
+    /// redirect to it for a page visit), with the confirm begun, or the
+    /// `403` `enroll-first` for an impersonator who has nothing more to
+    /// prove it with.
+    StepUp(laravel::http::Response),
+}
+
+impl std::fmt::Debug for ImpersonationStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Started => formatter.write_str("Started"),
+            Self::StepUp(response) => formatter
+                .debug_tuple("StepUp")
+                .field(&response.status())
+                .finish(),
+        }
+    }
+}
+
 /// Sign the browser in as `user`, on behalf of whoever is signed in on it,
 /// for a route of the application's own, as the PHP package's
 /// `Keyring::impersonate()`: Keyring's `POST /impersonate/{user}` does the
 /// same. Nothing the impersonator proved carries over, and the session
 /// can't prove anything as the user.
 ///
-/// It checks who may, not how the request arrived: put it on a `POST` in
-/// the `web` group, behind what `impersonation.requires_aal2` and
-/// `fresh_for` would ask (a [`RequireFreshVerification`](crate::http::RequireFreshVerification),
-/// say) and [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating).
-/// Keyring's session lock only covers its own routes, so this takes a
-/// lock of its own on the impersonator's session record, and refuses as
-/// `Impersonating` a start from a record an impersonation that hasn't
-/// ended already parked: two starts sent together, or a copy of the
-/// session from before one, can't both go through. It needs a cache store
-/// that supports locks. Send `Clear-Site-Data: "cache", "storage"`
-/// yourself, and answer an Inertia visit with a full page load, as
-/// Keyring's routes do.
+/// It asks what Keyring's route asks first, `impersonation.requires_aal2`
+/// and `impersonation.fresh_for`, and answers [`ImpersonationStart::StepUp`]
+/// when the session falls short, starting nothing. Put it on a `POST` in
+/// the `web` group, and list that route in `sessions.block`, as the PHP
+/// package's `->block()`, so two starts sent at once take turns. Put
+/// [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating) on
+/// it too, for the answer Keyring's route gives a second start. Send
+/// `Clear-Site-Data: "cache", "storage"` yourself, and answer an Inertia
+/// visit with a full page load, as Keyring's routes do.
 ///
 /// # Errors
 ///
@@ -543,7 +611,7 @@ pub async fn impersonate<U>(
     session: &Session,
     request: &Request,
     user: &U,
-) -> laravel::Result<()>
+) -> laravel::Result<ImpersonationStart>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -552,47 +620,19 @@ where
         return Err(laravel::abort_with(401, "Unauthenticated."));
     };
 
-    // With no record of its own, starting refuses it as `Unregistered`.
-    let Some(own) = session.get::<String>(sessions::KEY) else {
-        return start(auth, session, request, &impersonator, user).await;
-    };
+    // A second start while impersonating goes on to be refused, and logged,
+    // as `impersonating`: a step-up would refuse it unlogged.
+    let accounts = accounts::<U>().await?;
 
-    let key = format!(
-        "keyring:impersonation-start:{}",
-        handle(request.encrypter()?, &own)
-    );
-    let lock = laravel::cache::lock(&key, Duration::from_secs(10))?
-        .between_attempts(Duration::from_millis(50));
-
-    let started = lock
-        .block(Duration::from_secs(10))
-        .get(|| async {
-            if parked(session).is_none()
-                && sessions::parked_by_impersonation(&own, unix_now()).await?
-            {
-                let user_id = user.auth_id().to_i64()?.to_string();
-
-                return Err(refuse(
-                    &impersonator,
-                    &user_id,
-                    ImpersonationRefusal::Impersonating,
-                    None,
-                )
-                .await);
-            }
-
-            start(auth, session, request, &impersonator, user).await
-        })
-        .await;
-
-    match started {
-        // laravel-rust answers its own `LockTimeout` with a `423`, which a
-        // Keyring client reads as a step-up the request needs.
-        Err(error) if error.is::<laravel::cache::LockTimeout>() => Err(laravel::Error::msg(
-            "the lock on starting an impersonation wasn't free within 10 seconds",
-        )),
-        started => started,
+    if !active(session)
+        && let Some(answer) = (accounts.step_up)(request, session, &impersonator).await?
+    {
+        return Ok(ImpersonationStart::StepUp(answer));
     }
+
+    start(auth, session, request, &impersonator, user).await?;
+
+    Ok(ImpersonationStart::Started)
 }
 
 /// Stop impersonating, for a route of the application's own, as the PHP
