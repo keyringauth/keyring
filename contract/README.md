@@ -9,6 +9,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [Test Hooks](#test-hooks)
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
+- [The Signals Header](#the-signals-header)
 - [What's Covered](#whats-covered)
 - [Details an Implementation Must Match](#details-an-implementation-must-match)
 
@@ -55,7 +56,7 @@ The suite reads:
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
 | `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php` and `bin/run-rust` pick one. Without it, the single sign-on tests fail and the rest run. |
 
-The PHP contract app reads two of its own, which `bin/run-php` sets:
+The PHP contract app reads three, which `bin/run-php` sets:
 
 | Variable | |
 |---|---|
@@ -106,7 +107,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 
 Routes under `/_keyring-test` that set up what a test needs. Only the contract app has them, never the implementation itself. They're outside the web middleware: no session, cookies or CSRF token, so calling one changes nothing about the browser a test simulates.
 
-Each takes a JSON body and answers `201` with a JSON body, but for the security log's and the mail's, which read and answer `200`. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`, but for the mail hook's, which reads mail to any address. Users are named by their address everywhere, never by an ID.
+Each takes a JSON body and answers `201` with a JSON body, but for the security log's, the session records' and the mail's, which read and answer `200`. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`, but for the mail hook's, which reads mail to any address. Users are named by their address everywhere, never by an ID.
 
 ### `POST /_keyring-test/users`
 
@@ -273,7 +274,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 ### Requests (`requests.test.ts`)
 
-- `GET /login` answers `200` `{ "page": "login", "props": { "canResetPassword", "canRegister", "status": null, "providers": [] } }` with `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
+- `GET /login` answers `200` `{ "page": "login", "props": { "canResetPassword", "canRegister", "status": null, "providers": [...] } }` with `Cache-Control: no-store`, `X-Frame-Options: DENY`, `Referrer-Policy: same-origin` and `X-Content-Type-Options: nosniff`.
 - The first answer sets the session cookie (`HttpOnly`, `SameSite=Lax`) and `XSRF-TOKEN` (readable by scripts, `SameSite=Lax`).
 - A `POST` without `X-XSRF-TOKEN`, or with one that isn't the cookie's, is a `419` `{ "message" }`, and signs nobody in. So is one with another browser's token, sent as both cookie and header.
 - A signed-in route asked by a guest is a `401` `{ "message" }`, naming no page.
@@ -367,6 +368,7 @@ Every route needs a verification from the last 15 minutes: more than that after 
 - The freeze: a user with an app and codes they've had for a while adds a passkey, and then removing the app is a `422` on `authenticator` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`, and so is renaming it. The new passkey can be removed.
 - A user with an app and a passkey they've had for a while signs in with the passkey and adds a second app. Removing the first app is refused with `frozen.skip` `["passkey"]`. `POST /user/authenticators/passkey/proof-options` `{ "action": "remove", "target" }` answers `options` whose `allowCredentials` is that passkey. Its answer to options for another change is a `422` on `proof`; its answer to these, as `proof` `{ "factor": "passkey", "credential" }`, removes the app.
 - Proof options from a factor with nothing established are a `422` on `proof`, and a `rename` without `name` a `422` on `name`.
+
 ### Email codes (`email-codes.test.ts`)
 
 A user with a password and an emailed code ([email code hook](#post-_keyring-testemail-code)), whose codes the tests read from the [mail hook](#post-_keyring-testmail):
@@ -482,7 +484,7 @@ What the PHP package does that's easy to get wrong:
 - **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
 - **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device` (and `remembered_session` with "remember me"), all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
-- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`, and single sign-on's redirects and callback, and starting and stopping an impersonation (`POST /impersonate/{user}`, `POST` and `DELETE /impersonate`). `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
+- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`, and single sign-on's redirects and callback, and starting and stopping an impersonation (`POST /impersonate/{user}`, `POST` and `DELETE /impersonate`). `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
 - **Emailed codes.** Codes, their guesses and the codes already used are kept on the server, in the cache, never in the session, so a copy of an earlier session gets no new guesses and can't bring a replaced code back. A sign in's are kept by its attempt's ID, an enrollment's by the user. Both implementations use the same keys and JSON as the PHP package's `SentCodes` (`keyring:sent:`, `keyring:spent:` and `keyring:guesses:` with the owner's SHA-1), each cache encoding the value its own way, and hash each code with HMAC-SHA256 keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:one-time-codes`, over `email-code|` and the code.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
