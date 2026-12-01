@@ -1,15 +1,20 @@
-//! Signing in with a first factor of the application's own
-//! ([`crate::primary`]), through the steps the password's sign in runs.
+//! Signing in with any primary factor: `POST /login/{factor}` and `GET
+//! /login/{factor}/options`, the PHP package's `AuthenticatedSessionController`
+//! `store` and `options` for a factor other than the password's own form.
+//! The password and passkeys sign in as their own routes do, and a first
+//! factor of the application's own ([`crate::primary`]) through the same
+//! steps.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
-use laravel::http::{Request, Response};
+use laravel::container::Inject;
+use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::session::Session;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use super::{config, refused};
+use super::{config, home, refused};
 use crate::account::Account;
 use crate::events;
 use crate::login::authenticators::{self, Authenticator};
@@ -18,6 +23,144 @@ use crate::login::{self, Factor, Refusal, attempts};
 use crate::primary::PrimaryFactor;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
+
+/// `POST /login/{factor}`: a sign in with any primary factor that can
+/// start one, as the PHP package's `store()`. A `404` for anything else, a
+/// second factor, security keys and a factor this application doesn't have
+/// among them.
+pub(super) async fn store<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    if auth.check().await? {
+        return Ok(home(&config()).into_response());
+    }
+
+    let key = request.route("factor").unwrap_or_default().to_owned();
+
+    sign_in_with_key(&auth, &*users, &session, &request, &key).await
+}
+
+/// `GET /login/{factor}/options`: what the browser needs to start a sign
+/// in with a primary factor that names its own user, as the PHP package's
+/// `options()` for a `DiscoverableFactor`, under `options`. Passkeys have
+/// their own route. A `404` for any factor that isn't discoverable. It
+/// counts against the login options' limit first, as the PHP package's
+/// `throttle:keyring-login-options` does on the route.
+pub(super) async fn options<U>(auth: Auth<U>, request: Request) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+{
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    super::forms::limit_login_options::<U>(&request, &config, None, "keyring.login.options")
+        .await?;
+
+    let key = request.route("factor").unwrap_or_default();
+    let Some(registered) = crate::primary::find::<U>(key).await? else {
+        return Err(laravel::abort(404));
+    };
+    let Some(options) = registered.factor.login_options(&request).await? else {
+        return Err(laravel::abort(404));
+    };
+
+    Ok(Json(json!({ "options": options })).into_response())
+}
+
+/// A sign in with the primary factor `key`, as the PHP package's
+/// `Keyring::attempt()` takes any: the password and passkeys as their own
+/// routes sign in, single sign-on with no identity as one nobody linked, and
+/// a first factor of the application's own. A `404` for any other factor.
+pub(crate) async fn sign_in_with_key<P>(
+    auth: &Auth<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+    key: &str,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    match Factor::from_key(key) {
+        Factor::Password => super::sign_in_with_password::<P>(auth, users, session, request).await,
+        Factor::Passkey => super::sign_in_with_passkey::<P>(auth, users, session, request).await,
+        Factor::Sso if crate::sso::enabled(&config()) => {
+            sign_in_with_no_identity::<P::User>(session, request).await
+        }
+        Factor::Primary(key) => match crate::primary::find::<P::User>(&key).await? {
+            Some(registered) => {
+                sign_in_with_factor::<P>(auth, users, session, request, &registered).await
+            }
+            None => Err(laravel::abort(404)),
+        },
+        _ => Err(laravel::abort(404)),
+    }
+}
+
+/// Single sign-on at `POST /login/sso`, which no provider sent back: its
+/// identity only comes with Keyring's callback, so it names nobody and is
+/// refused as an account nobody linked is, under the address's limit, as
+/// the PHP package's `SingleSignOn::identify()` finds nobody without one.
+async fn sign_in_with_no_identity<U: Authenticatable>(
+    session: &Session,
+    request: &Request,
+) -> laravel::Result<Response> {
+    let config = config();
+    let factor = Factor::Sso;
+
+    attempts::forget(session);
+
+    let timebox = Timebox::start(config.timebox);
+    let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
+
+    let outcome = async {
+        events::dispatch(events::Attempting {
+            factor: factor.key().to_owned(),
+            purpose: events::Purpose::Login,
+        })
+        .await?;
+
+        throttle::run::<()>(
+            limits,
+            &config.limits,
+            &factor,
+            async || Ok(None),
+            async || {
+                events::dispatch(events::FactorFailed::<U> {
+                    attempt: None,
+                    user: None,
+                    authenticator: None,
+                    factor: factor.key().to_owned(),
+                    username: None,
+                })
+                .await
+            },
+            async || Ok(()),
+        )
+        .await
+    }
+    .await;
+
+    timebox.wait().await;
+
+    let refusal = match outcome? {
+        Throttled::LockedOut(retry_after) => Refusal::locked_out_of(&factor, retry_after, &config),
+        _ => Refusal::Credentials,
+    };
+
+    Err(refused(&config.username, &refusal))
+}
 
 /// Who a primary factor of the application's own found, once they can be
 /// signed in here, and the authenticator the request is aimed at.

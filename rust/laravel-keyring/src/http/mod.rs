@@ -134,6 +134,8 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/login"),
     (Method::GET, "/login/passkey/options"),
     (Method::POST, "/login/passkey"),
+    (Method::GET, "/login/{factor}/options"),
+    (Method::POST, "/login/{factor}"),
     (Method::GET, "/login/challenge/{factor?}"),
     (Method::POST, "/login/challenge/{factor}"),
     (Method::POST, "/login/challenge/{factor}/send"),
@@ -182,9 +184,13 @@ where
         route.get("/login", create::<P::User>);
         route.post("/login", store::<P>);
         // The PHP package's `/login/{factor}` routes, which take any primary
-        // factor but `challenge`. Passkeys are the only other one ported.
+        // factor but `challenge`: passkeys have their own, and the rest,
+        // the application's own first factors among them, these two, which
+        // answer `404` for anything else.
         route.get("/login/passkey/options", passkey::options::<P::User>);
         route.post("/login/passkey", passkey::store::<P>);
+        route.get("/login/{factor}/options", primary::options::<P::User>);
+        route.post("/login/{factor}", primary::store::<P>);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route.post("/login/challenge/{factor}", challenge::verify::<P>);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
@@ -888,6 +894,8 @@ mod tests {
                 "/login",
                 "/login/passkey/options",
                 "/login/passkey",
+                "/login/{factor}/options",
+                "/login/{factor}",
                 "/login/challenge/{factor?}",
                 "/login/challenge/{factor}",
                 "/login/challenge/{factor}/send",
