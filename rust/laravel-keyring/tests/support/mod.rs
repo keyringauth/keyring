@@ -21,8 +21,8 @@ use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::InvalidInput;
 use laravel_keyring::http::RequireFreshVerification;
 use laravel_keyring::{
-    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    ChangesEmails, CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -194,6 +194,43 @@ impl UpdatesUserPasswords<User> for Accounts {
     }
 }
 
+// Saving an address checks that a Keyring flow is changing it, as an
+// application's own model would.
+impl ChangesEmails<User> for Accounts {
+    async fn validate(&self, _user: &User, input: Input) -> laravel::Result<String> {
+        match input.get("email").and_then(Value::as_str) {
+            Some(email) if email.contains('@') => Ok(email.trim().to_lowercase()),
+            _ => Err(InvalidInput::new()
+                .with("email", "The email field must be a valid email address.")
+                .into()),
+        }
+    }
+
+    fn email(&self, user: &User) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, user: &User, email: &str, verified: bool) -> laravel::Result<()> {
+        laravel_keyring::protection::guard(&["email"])?;
+        let id = user.id;
+
+        if verified {
+            let now = laravel::now();
+            db::query!(
+                "UPDATE users SET email = {email}, email_verified_at = {now} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!("UPDATE users SET email = {email} WHERE id = {id}")
+                .update()
+                .await?;
+        }
+
+        Ok(())
+    }
+}
+
 pub fn app() -> Application {
     configure(|_| {}).create()
 }
@@ -218,7 +255,8 @@ pub fn configure_with(
                 KeyringServiceProvider::<Users>::new()
                     .create_users_using(Accounts)
                     .reset_user_passwords_using(Accounts)
-                    .update_user_passwords_using(Accounts),
+                    .update_user_passwords_using(Accounts)
+                    .change_emails_using(Accounts),
             ));
         })
         .with_config(move |config, _| {
