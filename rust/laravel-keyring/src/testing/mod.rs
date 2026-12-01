@@ -16,7 +16,21 @@
 //!
 //! - [`fake`] decides factor checks, and [`KeyringFake`] asserts which
 //!   were made.
+//! - [`InteractsWithKeyring`] acts as a user who proved something, with
+//!   [`Proofs`] for a level, real authenticators and a time.
+//! - [`instant_timebox`] has refusals answer at once.
+//! - [`AuthenticatorFactory`] adds authenticator rows for a user, and
+//!   [`totp_code`] gives an authenticator app's code.
+//! - [`SessionErrors`] reads the validation errors a response gave.
 
+pub(crate) mod acting;
+pub(crate) mod factory;
 pub(crate) mod fake;
+pub(crate) mod timebox;
 
+pub use self::acting::{
+    InteractsWithKeyring, Proofs, SessionErrors, totp_code, totp_code_for_secret,
+};
+pub use self::factory::{AuthenticatorFactory, RECOVERY_CODES, TestAuthenticator};
 pub use self::fake::{KeyringFake, fake};
+pub use self::timebox::{InstantTimebox, instant_timebox};

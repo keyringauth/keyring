@@ -30,6 +30,13 @@ impl Timebox {
 
     /// Wait out the rest of the box.
     pub async fn wait(self) {
+        // A test may have refusals answer at once (see
+        // `testing::instant_timebox`).
+        #[cfg(feature = "testing")]
+        if crate::testing::timebox::instant().await {
+            return;
+        }
+
         let remaining = self.remaining_at(Instant::now());
 
         if !remaining.is_zero() {
