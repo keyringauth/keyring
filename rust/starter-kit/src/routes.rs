@@ -117,6 +117,9 @@ async fn update_profile(user: Authenticated<User>, request: Request) -> laravel:
         return Err(errors.into());
     };
 
+    // Only the name: the address changes through Keyring's flow, and a
+    // protected attribute named here would fail.
+    laravel_keyring::protection::guard(&["name"])?;
     let (id, now) = (user.id, now());
     db::query!("UPDATE users SET name = {name}, updated_at = {now} WHERE id = {id}")
         .update()

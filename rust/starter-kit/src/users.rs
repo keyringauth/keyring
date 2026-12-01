@@ -80,7 +80,11 @@ impl UserProvider for Users {
         .await
     }
 
+    // The password is protected: only Keyring's flows (a reset, a change
+    // through `PUT /user/password`) may change it, and this fails anywhere
+    // else, as the PHP package's check on saving the user model does.
     async fn update_password(&self, user: &User, password: &PasswordHash) -> laravel::Result<()> {
+        laravel_keyring::protection::guard(&["password"])?;
         let (id, password, now) = (user.id, password.as_str(), now());
         db::query!("UPDATE users SET password = {password}, updated_at = {now} WHERE id = {id}")
             .update()

@@ -9,7 +9,7 @@
 
 use laravel::auth::UserProvider;
 use laravel::db;
-use laravel::validation::InvalidInput;
+use laravel::validation::{InvalidInput, Rule, Rules};
 use laravel_keyring::{
     ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
 };
@@ -31,9 +31,7 @@ impl CreatesNewUsers<User> for CreateNewUser {
         let email = text(&input, "email", &mut errors, 255);
 
         if let Some(email) = &email
-            && !email
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+            && !valid_email(email).await
         {
             errors.add("email", "The email field must be a valid email address.");
         }
@@ -103,9 +101,7 @@ impl ChangesEmails<User> for ChangeEmail {
         let email = text(&input, "email", &mut errors, 255);
 
         if let Some(email) = &email
-            && !email
-                .split_once('@')
-                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+            && !valid_email(email).await
         {
             errors.add("email", "The email field must be a valid email address.");
         }
@@ -121,6 +117,9 @@ impl ChangesEmails<User> for ChangeEmail {
     }
 
     async fn update(&self, user: &User, email: &str, verified: bool) -> laravel::Result<()> {
+        // Keyring calls this inside its flow, which lets the protected
+        // address through. Anywhere else it fails.
+        laravel_keyring::protection::guard(&["email"])?;
         let (id, now) = (user.id, now());
 
         if verified {
@@ -151,6 +150,19 @@ async fn save(user: &User, input: &Input) -> laravel::Result<()> {
     let hash = laravel::hash::make(&password).await?;
 
     Users.update_password(user, &hash).await
+}
+
+/// Whether it's one address, as laravel-rust's `email` rule checks it: no
+/// display name, comment, whitespace, control character or second `@`, and
+/// a domain that converts to ASCII.
+pub(crate) async fn valid_email(email: &str) -> bool {
+    let input = Input::from_iter([("email".to_owned(), Value::from(email))]);
+
+    Rules::new()
+        .field("email", [Rule::email()])
+        .validate(&input)
+        .await
+        .is_ok()
 }
 
 pub(crate) fn text(
