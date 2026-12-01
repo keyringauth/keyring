@@ -6,6 +6,7 @@ import TextLink from '@/components/text-link'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Field, InputError } from '@/components/ui/input'
 import AuthLayout from '@/layouts/auth-layout'
+import { useFieldErrors } from '@/lib/errors'
 
 /**
  * Keyring's `login` page. A password posts to `POST /login`; a passkey signs
@@ -14,6 +15,9 @@ import AuthLayout from '@/layouts/auth-layout'
 export default function Login({ canResetPassword, canRegister, status, providers }: LoginProps) {
   const form = useForm({ email: '', password: '', remember: false })
   const passkey = usePasskeyLogin({ autofill: true, remember: () => form.data.remember })
+  // An expired or refused sign in comes back here with its error on
+  // `email`, flashed rather than from this form's own submit.
+  const error = useFieldErrors(form.errors)
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -35,7 +39,7 @@ export default function Login({ canResetPassword, canRegister, status, providers
             autoComplete="username webauthn"
             value={form.data.email}
             onChange={e => form.setData('email', e.target.value)}
-            error={form.errors.email}
+            error={error('email')}
           />
 
           <div className="grid gap-1">
@@ -47,7 +51,7 @@ export default function Login({ canResetPassword, canRegister, status, providers
               autoComplete="current-password"
               value={form.data.password}
               onChange={e => form.setData('password', e.target.value)}
-              error={form.errors.password}
+              error={error('password')}
             />
             {canResetPassword && (
               <TextLink href="/forgot-password" className="justify-self-end text-sm">Forgot your password?</TextLink>

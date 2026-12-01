@@ -1,8 +1,12 @@
+import { usePage } from '@inertiajs/react'
 import { useChallenge, type ChallengeProps } from '@keyringjs/keyring/react'
 import { useState } from 'react'
-import { Checkbox } from '@/components/ui/input'
+import { Checkbox, InputError } from '@/components/ui/input'
 import { factors, fallback } from '@/keyring/factors'
 import AuthLayout from '@/layouts/auth-layout'
+
+/** The fields the factor components show errors on themselves. */
+const factorFields = ['password', 'code', 'credential', 'sso', 'provider']
 
 const prompts: Record<string, string> = {
   password: 'Enter your password to continue.',
@@ -23,6 +27,12 @@ export default function Challenge(props: ChallengeProps) {
   const challenge = useChallenge(props, factors)
   const [showAlternatives, setShowAlternatives] = useState(false)
   const Factor = challenge.Component ?? fallback(challenge)
+  // Errors on a field no factor component shows, such as `authenticator`,
+  // from this form or flashed on a redirect here.
+  const { errors } = usePage().props
+  const others = Object.entries({ ...errors, ...challenge.form.errors })
+    .filter(([field]) => !factorFields.includes(field))
+    .map(([, message]) => message)
   const hint = props.authenticator.hint ? ` It goes to ${props.authenticator.hint}.` : ''
 
   return (
@@ -32,6 +42,8 @@ export default function Challenge(props: ChallengeProps) {
     >
       <div className="grid gap-6">
         <Factor key={`${props.factor}:${props.authenticator.id}`} challenge={challenge} />
+
+        {others.map(message => <InputError key={message} message={message} />)}
 
         {props.canTrustDevice && (
           <Checkbox
