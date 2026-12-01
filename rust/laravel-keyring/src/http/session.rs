@@ -12,7 +12,7 @@ use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::cookies::{self, QueuedCookies};
 use crate::devices;
-use crate::login::{self, SignInRecord, unix_now};
+use crate::login::{self, unix_now};
 use crate::remember;
 use crate::sessions::{self, EndReason, Idle, Record};
 use crate::user::IntegerId;
@@ -103,7 +103,25 @@ where
         let held = remember::held(&request, &config);
         let session = request.extension::<Session>().cloned();
 
-        let response = self.check(request, next).await?;
+        let response = match self.check(request, next).await {
+            Ok(response) => response,
+            // A failure after a cookie was queued, such as a listener's after
+            // a sign in gave the browser a new device token, still gives the
+            // browser the cookie: its session is saved all the same, and
+            // without it the browser would hold a value the tables no
+            // longer have. The error is rendered as it would have been.
+            Err(error) => {
+                if let Some(session) = &session {
+                    let _ = remember::sync(session, held.as_deref(), &sent, &queued, &config).await;
+                }
+
+                if queued.is_empty() {
+                    return Err(error);
+                }
+
+                return Ok(queued.attach_to(laravel::http::IntoResponse::into_response(error)));
+            }
+        };
 
         if let Some(session) = session {
             remember::sync(&session, held.as_deref(), &sent, &queued, &config).await?;
@@ -136,6 +154,15 @@ where
         let recorded = session.get::<String>(sessions::KEY);
         let user = auth.user().await?;
         let recalled = user.is_some() && session.id() != before;
+
+        // Noted at once, before anything can fail: a request that fails
+        // before the session is bound to a record or signed out still has
+        // its session saved, and the next one, on that session, finds a
+        // user and no record. Marked, it's carried on (or signed out) as
+        // the recall it was, never recorded as a new sign in.
+        if recalled {
+            remember::bind(&session, true);
+        }
 
         let Some(user) = user else {
             // A session Keyring recorded whose user the guard let go of:
@@ -187,7 +214,9 @@ where
         }
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
-            if recalled {
+            // A session with no record yet that "remember me" signed in, on
+            // this request or one that failed before it was bound.
+            if recalled || remember::marked(&session) {
                 return match resume(&auth, &session, &request, &user, &account, &config, true)
                     .await?
                 {
@@ -213,9 +242,13 @@ where
             // Still open on a record "remember me" has carried on from, so
             // this isn't the browser that did.
             Some(EndReason::Reused) => {
-                reused(&user, &account, &record, idle, request.encrypter()?).await?;
+                let said = reused(&user, &account, &record, idle, request.encrypter()?).await?;
+                let response =
+                    sign_out(&auth, &session, &request, &user, EndReason::Reused).await?;
 
-                return sign_out(&auth, &session, &request, &user, EndReason::Reused).await;
+                say(said).await?;
+
+                return Ok(response);
             }
             Some(reason) => return sign_out(&auth, &session, &request, &user, reason).await,
             None => {}
@@ -297,9 +330,12 @@ where
 
     match ended {
         Some(EndReason::Reused) => {
-            reused(user, account, &record, idle, request.encrypter()?).await?;
+            let said = reused(user, account, &record, idle, request.encrypter()?).await?;
+            let response = signed_out_for(auth, session, request, user, EndReason::Reused).await?;
 
-            return signed_out_for(auth, session, request, user, EndReason::Reused).await;
+            say(said).await?;
+
+            return Ok(response);
         }
         Some(reason) => {
             // An idle session ends for good, as when its own request shows
@@ -353,9 +389,11 @@ where
     session.put(sessions::KEY, &current);
     remember::bind(session, true);
 
-    if let Some(noted) = request.extension::<SignInRecord>() {
-        noted.note(&current);
-    }
+    // Not noted for `EndUnsavedSignIns`, as a sign in's record is: the page
+    // the browser came back to may fail for reasons of its own, and the
+    // session it's on is the one it had. A session that isn't saved leaves
+    // the browser with the cookie it came with, which finds this record as
+    // the one its record moved on to.
 
     // Recorded like a sign in, so a browser the account hasn't used is
     // announced as a new device. The cookie proved nothing, so it never
@@ -421,23 +459,27 @@ where
 /// alongside, or as a session still open on it. Two browsers held the same
 /// cookies, and nothing says which is the owner's, so the session ends for
 /// both, as the PHP package's `Sessions::reused()`: the record the other
-/// one holds now ends for the reuse, and so does the used one, so sending
-/// it again is refused as revoked and the reuse is said once
-/// ([`RememberMeReused`](crate::events::RememberMeReused)).
+/// one holds now ends for the reuse, and the used one is revoked, so
+/// sending it again is refused as revoked and the reuse is said once.
 ///
 /// A session it was carried on to that has since timed out is no reason to
 /// keep quiet: the cookie was still used twice. Nothing is said when it had
 /// already ended some other way.
 ///
-/// The user's remember token is left alone: neither browser's cookies lead
-/// to a record that works any more.
+/// Returns the [`RememberMeReused`](crate::events::RememberMeReused) to
+/// dispatch, if there's one to say, which the caller says once this
+/// browser is signed out ([`say`]), so a listener that fails can't leave
+/// it signed in.
+///
+/// The remember token is left as it is here; signing this browser out
+/// changes it anyway, as every sign out does (see `login::sign_out`).
 async fn reused<U: Authenticatable>(
     user: &U,
     account: &Account,
     record: &Record,
     idle: Idle,
     encrypter: &laravel::crypt::Encrypter,
-) -> laravel::Result<()> {
+) -> laravel::Result<Option<crate::events::RememberMeReused<U>>> {
     let now = unix_now();
 
     let said = match sessions::end_latest(account, record, EndReason::Reused, now).await? {
@@ -448,19 +490,28 @@ async fn reused<U: Authenticatable>(
     };
 
     let Some(said) = said else {
-        return Ok(());
+        return Ok(None);
     };
 
     sessions::end(&record.id, EndReason::Revoked, now).await?;
 
     let registered = registered(&said, encrypter);
 
-    crate::events::dispatch(crate::events::RememberMeReused {
+    Ok(Some(crate::events::RememberMeReused {
         user: user.clone(),
         handle: registered.handle.clone(),
         session: registered,
-    })
-    .await
+    }))
+}
+
+/// Say a reuse [`reused`] found, if it found one.
+async fn say<U: Authenticatable>(
+    said: Option<crate::events::RememberMeReused<U>>,
+) -> laravel::Result<()> {
+    match said {
+        Some(said) => crate::events::dispatch(said).await,
+        None => Ok(()),
+    }
 }
 
 /// A record as an event carries it, by its handle.
@@ -666,6 +717,74 @@ mod tests {
         );
         assert_eq!(
             ended(&record(), &owner(), 8_201, Idle::flat(7_200)),
+            Some(EndReason::Idle)
+        );
+    }
+
+    #[test]
+    fn a_record_remember_me_carried_on_from_is_a_reuse() {
+        let carried_on = Record {
+            replaced_by: Some(sessions::new_id()),
+            ..record()
+        };
+        let idle = Idle::flat(7_200);
+
+        assert_eq!(
+            ended(&carried_on, &owner(), 1_500, idle),
+            Some(EndReason::Reused)
+        );
+        // Ahead of idling out: whoever holds it is a second browser.
+        assert_eq!(
+            ended(&carried_on, &owner(), 8_201, idle),
+            Some(EndReason::Reused)
+        );
+        // Behind running out, another owner, and ending.
+        assert_eq!(
+            ended(
+                &Record {
+                    expires_at: 1_500,
+                    ..carried_on.clone()
+                },
+                &owner(),
+                1_500,
+                idle
+            ),
+            Some(EndReason::Expired)
+        );
+        assert_eq!(
+            ended(&carried_on, &Account { id: 2, ..owner() }, 1_500, idle),
+            Some(EndReason::OtherUser)
+        );
+        // A record a confirm moved on from is revoked as it moves.
+        assert_eq!(
+            ended(
+                &Record {
+                    revoked_at: Some(1_100),
+                    ..carried_on
+                },
+                &owner(),
+                1_500,
+                idle
+            ),
+            Some(EndReason::Revoked)
+        );
+    }
+
+    #[test]
+    fn a_remembered_record_idles_out_on_its_own_clock() {
+        let remembered = Record {
+            remembered: true,
+            expires_at: 10_000_000,
+            ..record()
+        };
+        let idle = Idle {
+            plain: 7_200,
+            remembered: 14 * 24 * 60 * 60,
+        };
+
+        assert_eq!(ended(&remembered, &owner(), 8_201, idle), None);
+        assert_eq!(
+            ended(&remembered, &owner(), 1_000 + 14 * 24 * 60 * 60 + 1, idle),
             Some(EndReason::Idle)
         );
     }

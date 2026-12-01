@@ -44,6 +44,12 @@ pub(crate) fn bind(session: &Session, remembered: bool) {
     }
 }
 
+/// Whether the session may be brought back by "remember me", or, with no
+/// record yet, was signed in by it.
+pub(crate) fn marked(session: &Session) -> bool {
+    session.get::<bool>(REMEMBERED) == Some(true)
+}
+
 /// The record ID the browser's cookie names, under today's name or the one
 /// from before the app was served over HTTPS: 40 characters, or none.
 pub(crate) fn held(request: &Request, config: &KeyringConfig) -> Option<String> {

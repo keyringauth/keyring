@@ -36,6 +36,14 @@ impl QueuedCookies {
             .any(|(held, _)| held == name)
     }
 
+    /// Whether nothing is queued.
+    pub fn is_empty(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
     /// Give the browser the cookies queued.
     pub fn attach_to(&self, response: Response) -> Response {
         let queued = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));

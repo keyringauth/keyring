@@ -12,6 +12,7 @@ use laravel::testing::prelude::*;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
 use laravel_keyring::{KeyringConfig, Requirement};
 use serde_json::Value;
+use sha2::Digest;
 
 use self::support::{Browser, MORPH_CLASS, PASSWORD, code, totp, user};
 
@@ -588,6 +589,73 @@ async fn with_devices_off_nothing_is_recorded_or_routed(app: Application) -> lar
     let listed = browser.get("/user/sessions").await.json();
     assert_eq!(listed["sessions"][0]["device"], Value::Null);
     notifications.assert_nothing_sent();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn reporting_a_device_whose_owner_is_gone_still_ends_its_sessions(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let link = report_link().await?;
+    let props = Browser::new(&app, "Phone").get(&link).await.json()["props"].clone();
+
+    // The provider can't load the owner any more.
+    db::query!("DELETE FROM users WHERE id = {id}")
+        .delete()
+        .await?;
+
+    Browser::new(&app, "Phone")
+        .post(
+            props["url"].as_str().unwrap(),
+            json!({ "expires": props["expires"], "signature": props["signature"] }),
+        )
+        .await
+        .assert_ok();
+
+    let reason = db::query!("SELECT end_reason FROM keyring_sessions")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(reason.as_deref(), Some("device_reported"));
+
+    Ok(())
+}
+
+async fn failing_listener(
+    _: laravel::event::Event<laravel_keyring::events::NewDeviceSignedIn<support::User>>,
+) -> laravel::Result<()> {
+    Err(laravel::Error::msg("the application's listener is down"))
+}
+
+fn with_a_failing_listener() -> Application {
+    let app = support::configure(|_| {})
+        .with_events(|events, _| {
+            events.listen(failing_listener);
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_a_failing_listener)]
+async fn a_request_that_fails_after_a_new_device_token_still_gives_it_to_the_browser(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = browser.sign_in(EMAIL, PASSWORD).await;
+    assert_eq!(answer.status(), 500);
+
+    let token = answer.cookie("known_device").expect("the device cookie");
+    let hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+    let stored = db::query!("SELECT token_hash FROM keyring_devices")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(stored, Some(hash));
 
     Ok(())
 }

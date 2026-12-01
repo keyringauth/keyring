@@ -282,9 +282,14 @@ pub(crate) async fn sign_in(
     }
 
     if !new {
+        // The device's own token, by its ID as well as by the old token
+        // above, so it's on the new one however it was found.
+        let fresh = token.as_deref().map(hash);
+
         db::query!(
             "UPDATE keyring_devices
-            SET name = {name}, user_agent = {user_agent}, ip = {ip}, last_seen_at = {now}, updated_at = {now}
+            SET name = {name}, user_agent = {user_agent}, ip = {ip}, last_seen_at = {now},
+                token_hash = COALESCE({fresh}, token_hash), updated_at = {now}
             WHERE id = {id}"
         )
         .update()
@@ -608,8 +613,9 @@ pub(crate) async fn list(
 /// otherwise, the owner gets a new remember token, and
 /// [`DeviceRevoked`](events::DeviceRevoked) says so. The token is changed
 /// even when ending the sessions fails part way, and that failure is the one
-/// returned. `user` is the device's owner, when there still is one: a
-/// device whose account is gone is only marked signed out.
+/// returned. `user` is the device's owner, when the provider can still load
+/// them: without one, its sessions still end, and there's no token to change
+/// or anyone to tell.
 pub(crate) async fn revoke<P>(
     users: &P,
     user: Option<&P::User>,
@@ -630,18 +636,21 @@ where
     .update()
     .await?;
 
-    let Some(user) = user else {
-        return Ok(());
-    };
-
     let reason = if reported {
         EndReason::DeviceReported
     } else {
         EndReason::DeviceRevoked
     };
+    // Whether or not the owner can still be loaded: the sessions on it are
+    // the device's, and a deactivated account may be let back.
     let ended =
         crate::sessions::end_on_devices(account, &[id.as_str()], reason, crate::login::unix_now())
             .await;
+
+    let Some(user) = user else {
+        return ended.map(|_| ());
+    };
+
     // So no "remember me" cookie brings a session on the device back.
     let cycled = cycle_remember_token(users, user).await;
 

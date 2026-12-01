@@ -8,9 +8,11 @@ use laravel::Application;
 use laravel::db;
 use laravel::event;
 use laravel::testing::prelude::*;
-use laravel_keyring::events::{RememberMeReused, SessionResumed};
+use laravel_keyring::events::{
+    NewDeviceSignedIn, RememberMeReused, SessionResumed, UnrecordedDeviceSignedIn,
+};
 
-use self::support::{Browser, PASSWORD, User, user};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, totp, user};
 
 const EMAIL: &str = "taylor@example.test";
 
@@ -304,6 +306,283 @@ async fn a_step_up_moves_the_cookie_to_the_new_record(app: Application) -> larav
 
     let after = browser.cookie(KEYRINGS_COOKIE).unwrap().to_owned();
     assert_ne!(before, after);
+    lose_the_session(&mut browser);
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+async fn sessions_count() -> laravel::Result<i64> {
+    Ok(db::query!("SELECT COUNT(*) FROM keyring_sessions")
+        .scalar::<i64>()
+        .await?
+        .unwrap_or_default())
+}
+
+async fn failing_listener(_: laravel::event::Event<RememberMeReused<User>>) -> laravel::Result<()> {
+    Err(laravel::Error::msg("the application's listener is down"))
+}
+
+fn with_a_failing_listener() -> Application {
+    let app = support::configure(|_| {})
+        .with_events(|events, _| {
+            events.listen(failing_listener);
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_a_failing_listener)]
+async fn a_reuse_whose_listener_fails_still_signs_the_browser_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut owner = Browser::new(&app, "Browser 1");
+    remember_me(&mut owner).await;
+    let copied = owner.cookies();
+    lose_the_session(&mut owner);
+    assert!(owner.signed_in().await);
+
+    let mut thief = Browser::new(&app, "Browser 2");
+    for (name, value) in &copied {
+        thief.hold(name, value);
+    }
+    lose_the_session(&mut thief);
+    let before = sessions_count().await?;
+
+    // The used pair again: the listener fails the request.
+    let status = thief.get("/user/sessions").await.status();
+    assert_eq!(status, 500);
+
+    // Its session was saved all the same, signed out: sent again, it's no
+    // new sign in.
+    assert!(!thief.signed_in().await);
+    assert_eq!(sessions_count().await?, before);
+    assert!(!owner.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_remembered_browser_back_on_a_page_that_fails_stays_signed_in(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+    lose_the_session(&mut browser);
+
+    let status = browser.get("/broken").await.status();
+    assert_eq!(status, 500);
+
+    assert!(browser.signed_in().await);
+    let open = db::query!(
+        "SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL AND replaced_by IS NULL"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(open, Some(1));
+
+    Ok(())
+}
+
+/// Sessions end with the level they signed in at.
+fn ending_on_lapse() -> Application {
+    let app = support::configure(|keyring| keyring.sessions.end_on_lapse = true).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = ending_on_lapse)]
+async fn where_sessions_end_on_lapse_remember_me_brings_nothing_back(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+    let record = browser.cookie(KEYRINGS_COOKIE).unwrap().to_owned();
+    lose_the_session(&mut browser);
+
+    assert!(!browser.signed_in().await);
+    let reason = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {record}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(reason.as_deref(), Some("expired"));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_reuse_is_said_after_the_session_it_was_carried_on_to_timed_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let events = event::fake().only::<RememberMeReused<User>>();
+    user(EMAIL).await?;
+    let mut owner = Browser::new(&app, "Browser 1");
+    remember_me(&mut owner).await;
+    let copied = owner.cookies();
+    lose_the_session(&mut owner);
+    assert!(owner.signed_in().await);
+    let carried_on = owner.cookie(KEYRINGS_COOKIE).unwrap().to_owned();
+
+    // The session it was carried on to has since run out, as a sweep ends
+    // one, without the user's remember token changing.
+    let now = laravel::now().timestamp().as_second();
+    db::query!(
+        "UPDATE keyring_sessions SET revoked_at = {now}, expires_at = {now}, end_reason = 'expired'
+        WHERE id = {carried_on}"
+    )
+    .update()
+    .await?;
+
+    let mut thief = Browser::new(&app, "Browser 2");
+    for (name, value) in &copied {
+        thief.hold(name, value);
+    }
+    lose_the_session(&mut thief);
+
+    assert!(!thief.signed_in().await);
+    events.assert_dispatched::<RememberMeReused<User>>();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn remember_me_in_a_browser_the_account_hasnt_used_is_a_new_device(
+    app: Application,
+) -> laravel::Result<()> {
+    let events = event::fake().only::<NewDeviceSignedIn<User>>();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+    events.assert_dispatched_times::<NewDeviceSignedIn<User>>(1);
+
+    lose_the_session(&mut browser);
+    browser.drop_cookie("known_device");
+    assert!(browser.signed_in().await);
+
+    events.assert_dispatched_times::<NewDeviceSignedIn<User>>(2);
+    let devices = db::query!("SELECT COUNT(*) FROM keyring_devices")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(devices, Some(2));
+    let listed = browser.get("/user/sessions").await.json();
+    let current = db::query!("SELECT id FROM keyring_devices ORDER BY created_at DESC, id DESC")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(listed["sessions"][0]["device"], current.unwrap().as_str());
+
+    Ok(())
+}
+
+/// One device to an account.
+fn one_device() -> Application {
+    let app = support::configure(|keyring| keyring.devices.limit = Some(1)).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = one_device)]
+async fn at_the_device_limit_remember_me_makes_no_room(app: Application) -> laravel::Result<()> {
+    let events = event::fake().only::<UnrecordedDeviceSignedIn<User>>();
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+
+    lose_the_session(&mut browser);
+    browser.drop_cookie("known_device");
+    assert!(browser.signed_in().await);
+
+    events.assert_dispatched::<UnrecordedDeviceSignedIn<User>>();
+    let devices = db::query!("SELECT COUNT(*) FROM keyring_devices WHERE revoked_at IS NULL")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(devices, Some(1));
+    let listed = browser.get("/user/sessions").await.json();
+    assert_eq!(listed["sessions"][0]["device"], serde_json::Value::Null);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_cookie_naming_another_users_record_brings_nobody_back(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    user("other@example.test").await?;
+    let mut theirs = Browser::new(&app, "Browser 2");
+    theirs
+        .post(
+            "/login",
+            json!({ "email": "other@example.test", "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let their_record = theirs.cookie(KEYRINGS_COOKIE).unwrap().to_owned();
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+    lose_the_session(&mut browser);
+    browser.hold(KEYRINGS_COOKIE, &their_record);
+
+    assert!(!browser.signed_in().await);
+    assert!(theirs.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_cookie_naming_another_guards_record_brings_nobody_back(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    remember_me(&mut browser).await;
+    let record = browser.cookie(KEYRINGS_COOKIE).unwrap().to_owned();
+    db::query!("UPDATE keyring_sessions SET guard = 'admin' WHERE id = {record}")
+        .update()
+        .await?;
+
+    lose_the_session(&mut browser);
+
+    assert!(!browser.signed_in().await);
+    let replaced = db::query!("SELECT replaced_by FROM keyring_sessions WHERE id = {record}")
+        .scalar::<Option<String>>()
+        .await?
+        .flatten();
+    assert_eq!(replaced, None);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn remember_me_ticked_with_the_password_is_kept_through_the_challenge(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post(
+            "/login",
+            json!({ "email": EMAIL, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_status(202);
+    assert!(browser.cookie(KEYRINGS_COOKIE).is_none());
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+
+    assert!(browser.cookie(GUARDS_COOKIE).is_some());
+    let record = browser.cookie(KEYRINGS_COOKIE).expect("Keyring's cookie");
+    let remembered = db::query!("SELECT remembered FROM keyring_sessions WHERE id = {record}")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(remembered, Some(true));
     lose_the_session(&mut browser);
     assert!(browser.signed_in().await);
 

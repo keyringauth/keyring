@@ -233,6 +233,8 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
             routing.web(|route| {
                 route.post("/own-login", own_login);
                 route.post("/rewrite-pending", rewrite_pending);
+                // A page of the application's that fails.
+                route.get("/broken", broken);
                 // An application's own route that needs a verification from
                 // the last five minutes, such as deleting the account.
                 route
@@ -254,6 +256,10 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
             });
         })
         .refresh_database()
+}
+
+async fn broken() -> laravel::Result<StatusCode> {
+    Err(laravel::Error::msg("the page is broken"))
 }
 
 async fn danger() -> StatusCode {

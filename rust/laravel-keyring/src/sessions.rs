@@ -625,6 +625,14 @@ async fn move_record(id: &str, now: i64) -> laravel::Result<Moved> {
     if let Some(latest) = latest(id).await?
         && end(&latest.id, EndReason::Contested, now).await? > 0
     {
+        // The record this request was on too, when "remember me" carried it
+        // on rather than ending it: left open, its browser's next request
+        // would be taken for a used cookie. As the PHP package's
+        // `contested()`.
+        if latest.id != id {
+            end(id, EndReason::Contested, now).await?;
+        }
+
         return Ok(Moved::Contested(Some(Box::new(latest))));
     }
 
@@ -894,6 +902,27 @@ mod tests {
         db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
             .scalar::<String>()
             .await
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_contested_move_ends_the_record_remember_me_carried_on_from_too(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+        let record = find(&id).await?.expect("the record");
+        let carried_on = resume(&owner(), &record, None, None, now)
+            .await?
+            .expect("carried on");
+
+        // A copy still on the record it was carried on from moves it.
+        let moved = swap(&owner(), &id, now).await?;
+
+        assert!(moved.new_record().is_none());
+        assert_eq!(end_reason(&carried_on).await?.as_deref(), Some("contested"));
+        assert_eq!(end_reason(&id).await?.as_deref(), Some("contested"));
+
+        Ok(())
     }
 
     #[laravel::test(app = app)]
