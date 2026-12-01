@@ -63,7 +63,7 @@ where
     // confirming can't help: the user would prove what they can and be
     // stuck, or go round in a loop.
     if !requirement.can_confirm(&authenticators, config) {
-        return enroll_first(request, config).map(Some);
+        return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
     }
 
     let users = laravel::container::resolve::<P>().await?;
@@ -111,7 +111,7 @@ where
     .await?;
 
     if !requirement.can_confirm(&authenticators, config) {
-        return enroll_first(request, config).map(Some);
+        return enroll_first(request, session, config, user, None, Some(&requirement)).map(Some);
     }
 
     let users = laravel::container::resolve::<P>().await?;
@@ -219,11 +219,30 @@ where
     .await
 }
 
-/// The answer for a user who hasn't set up what a confirm would need, as
-/// the PHP package's `EnrollmentRequiredResponse`: a `403` naming
-/// `enrollment_url` for JSON, and for a browser, on to that page, or a
-/// `403` without one.
-pub(crate) fn enroll_first(request: &Request, config: &KeyringConfig) -> laravel::Result<Response> {
+/// The answer for a user who hasn't set up what's needed, as the PHP
+/// package's `StepUp::enrollFirst()` and `EnrollmentRequiredResponse`: a
+/// `403` naming `enrollment_url` for JSON, and for a browser, on to that
+/// page, or a `403` without one.
+///
+/// Where they were going is saved, for the enrollment to hand back as
+/// `continue` once the account can meet `requirement`: the page itself, or
+/// `continue_to` for one of Keyring's own pages that was there on another's
+/// behalf. Without a requirement, the first sign-in method added hands it
+/// back.
+pub(crate) fn enroll_first<U>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &U,
+    continue_to: Option<String>,
+    requirement: Option<&Requirement>,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    crate::http::remember_detour(session, request, user, config, continue_to, requirement)?;
+
     crate::http::respond(
         request,
         &crate::http::KeyringResponse::EnrollmentRequired {

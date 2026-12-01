@@ -1102,10 +1102,46 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_exit_code(1)
         .assert_error_output_contains("Unknown --factor: sms.");
 
-    app.command("keyring:install --factor=totp --require-second-factor")
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn installing_requires_a_second_factor_once_there_is_one(
+    app: Application,
+) -> laravel::Result<()> {
+    // As the PHP command answers without being asked: yes, with a second
+    // factor users can set up.
+    app.command("keyring:install --factor=totp")
+        .await
+        .assert_successful()
+        .assert_output_contains("keyring.enrollment_url = Some(\"/settings/security\".to_owned());")
+        .assert_output_contains("RequireEnrollment::<Users>::new()")
+        .assert_output_contains(
+            "Build your page for adding a sign-in method at /settings/security",
+        );
+
+    app.command("keyring:install --factor=passkeys --require-second-factor")
+        .await
+        .assert_successful()
+        .assert_output_contains("RequireEnrollment::<Users>::new()");
+
+    app.command("keyring:install --factor=totp --optional-second-factor")
+        .await
+        .assert_successful()
+        .assert_output_missing("enrollment_url")
+        .assert_output_missing("RequireEnrollment")
+        .assert_output_contains("Nothing makes users set up a second factor");
+
+    // An emailed code isn't a second factor, so nothing is asked of anyone.
+    app.command("keyring:install --factor=email-codes")
+        .await
+        .assert_successful()
+        .assert_output_missing("RequireEnrollment");
+
+    app.command("keyring:install --factor=email-codes --require-second-factor")
         .await
         .assert_exit_code(1)
-        .assert_error_output_contains("isn't ported to the Rust crate yet");
+        .assert_error_output_contains("an emailed code isn't one. Add --factor=totp");
 
     Ok(())
 }

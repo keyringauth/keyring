@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test",
+    "test": "bun test --timeout=30000",
     "test:php": "bin/run-php",
     "test:rust": "bin/run-rust"
   },

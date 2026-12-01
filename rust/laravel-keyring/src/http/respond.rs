@@ -345,7 +345,7 @@ fn held(
     }
 
     match url {
-        Some(url) if path_of(url) != request.path() => {
+        Some(url) if path_of(url) != request_path(request) => {
             Ok(Response::new(Redirect::to(laravel::url::to(url))).with("status", status))
         }
         _ => Err(laravel::abort_with(403, message.unwrap_or_default())),
@@ -626,19 +626,23 @@ pub(crate) fn load_in_full(url: &str) -> Response {
     Response::new(StatusCode::CONFLICT).with_header("x-inertia-location", url)
 }
 
-/// The path of a URL or path from config.
+/// The path of a URL or path from config, without a trailing slash, as
+/// Laravel's `Uri::path()` and `Request::is()` compare them: `/settings/`
+/// is `/settings`.
 pub(crate) fn path_of(url: &str) -> String {
     let path = match url.split_once("://") {
         Some((_, rest)) => rest.find('/').map_or("/", |at| &rest[at..]),
         None => url,
     };
     let path = path.split(['?', '#']).next().unwrap_or("/");
+    let path = path.trim_matches('/');
 
-    if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    }
+    format!("/{path}")
+}
+
+/// The request's path as [`path_of`] gives one from config.
+pub(crate) fn request_path(request: &Request) -> String {
+    path_of(request.path())
 }
 
 /// Where to send the browser on from a sign in or a verified address: the
@@ -779,5 +783,8 @@ mod tests {
         assert_eq!(path_of("https://example.test/settings#top"), "/settings");
         assert_eq!(path_of("https://example.test"), "/");
         assert_eq!(path_of("settings"), "/settings");
+        assert_eq!(path_of("/settings/security/"), "/settings/security");
+        assert_eq!(path_of("https://example.test/settings/?tab=1"), "/settings");
+        assert_eq!(path_of("/"), "/");
     }
 }

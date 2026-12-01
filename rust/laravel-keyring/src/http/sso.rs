@@ -752,7 +752,7 @@ where
     let back = return_to(Some(&pending.data), config);
     let factor = Factor::Sso;
 
-    if !crate::notifications::address_proven(user) {
+    if !crate::enrollment::allowed(user, config).await? {
         changes::refuse_enrollment(user, &factor, "not_allowed").await?;
 
         return Err(laravel::abort_with(403, VERIFY_EMAIL_FIRST));
@@ -933,6 +933,14 @@ where
 
     let mut data = Map::new();
     data.insert("authenticator".to_owned(), added.present_managed(None));
+
+    // Where they were going when sent to enroll, once the link meets what
+    // sent them: as the authenticator routes hand it back.
+    if let Some(url) =
+        super::detours::pull(session, request, user, config, super::detours::ENROLLMENT).await?
+    {
+        data.insert("continue".to_owned(), Value::String(url));
+    }
 
     super::answer_status(
         request,

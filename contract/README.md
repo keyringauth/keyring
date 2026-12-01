@@ -38,8 +38,10 @@ Against any other server, start it yourself and point the suite at it:
 
 ```bash
 cd contract
-KEYRING_CONTRACT_URL=http://localhost:8765 bun test
+KEYRING_CONTRACT_URL=http://localhost:8765 bun test --timeout=30000
 ```
+
+Give every test 30 seconds with `--timeout=30000`, as `bin/run-php`, `bin/run-rust` and `bun run test` do: a test that takes bun's default five seconds or more under load would otherwise time out and carry on into the next test, its requests still running, and with the [clock header](#the-clock-header) moving the Rust app's one clock, a request of the next test can run at the earlier one's time. `setDefaultTimeout()` in the preload only reaches the first file bun runs.
 
 `bun run typecheck` checks the suite's TypeScript.
 
@@ -100,6 +102,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
 - Pages that also serve guests, `GET /welcome` and `GET /docs/{page}` in the `web` group, each answering `200` `{ "user", "status" }`: the signed-in user's ID (or `null`) and the status flashed to it (or `null`). They're listed in `sessions.continue_as_guest`, the docs pages by a pattern: the PHP app names its routes, `contract.welcome` and `contract.docs.*`, and the Rust app lists paths, `/welcome` and `/docs/*`.
+- `enrollment_url` is `/settings/security`, a frontend's own page too, which the `403` `enroll-first` names as it's set. Two pages of the app's own, in the `web` group, answer `200` `{ "page" }` past the enrollment middleware (the PHP package's `keyring.enrolled`, the Rust crate's `RequireEnrollment`): `GET /enrolled` behind it as it comes (AAL2), and `GET /enrolled/keys` at `aal2,phishing-resistant`.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
@@ -406,6 +409,15 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - `POST /reset-password` `{ "token", "email", "password", "password_confirmation" }` with the link's token: `200` `{ "status": "password-reset", "message", "page": "login", "redirect" }`. Every session is signed out (the `signed-out` `401`), nobody is signed in, the old password is refused and the new one works, and the link works once. The log has `password_reset` (`notice`, `meta` `{ "sign_in_locks_cleared": true }`), and the owner is mailed "Your password was changed".
 - Another token, or an address nobody has: `422` on `email`, and the link still works. A new password the action refuses: `422` on `password`. Fields missing: `422` on `token`, `email` and `password`.
 
+### Requiring a second factor (`enrollment.test.ts`)
+
+- A user signed in with a password alone gets `403` `{ "status": "enroll-first", "message", "redirect": "/settings/security" }` from `GET /enrolled`, the app's `enrollment_url` as it's set, and a page visit is redirected there. Recovery codes and an emailed code don't count. A guest, and a user signed in with an authenticator app, get the page. The app isn't enough for `/enrolled/keys`, which asks for a phishing-resistant key.
+- The routes for adding a sign-in method, the sessions list and signing out are let through.
+- A page the browser navigated to (a page visit with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, or an Inertia visit) and was sent away from comes back as `continue` in the `authenticator-added` answer of the authenticator app added next, as a full URL with its query. A `fetch()`, a prefetch (`Sec-Purpose: prefetch;prerender`) and a visit without `Sec-Fetch-*` aren't remembered, and the answer has no `continue`.
+- An emailed code added first answers no `continue`, as it isn't a second factor, and the app added after it does. An app answers none for `/enrolled/keys`.
+- A page saved for one account isn't handed to the next to sign in on the browser.
+- A browser impersonating a user without a second factor (an admin with an app, as the impersonation tests start one) gets `/enrolled`.
+
 ### Changing the password (`password-change.test.ts`)
 
 - `PUT /user/password` `{ "current_password", "password", "password_confirmation" }`: `200` `{ "status": "password-updated", "message" }`. This browser stays signed in on a new session, a copy of its cookies is signed out, and every other browser gets the `signed-out` `401`. The old password is refused and the new one works. The log has `password_changed` (`notice`, no `meta`), and the owner is mailed "Your password was changed".
@@ -414,6 +426,8 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - A wrong or missing `current_password`: `422` on it. A new password the action refuses: `422` on `password`.
 - More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
+
+After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, which the hold sends to `/settings/password`) comes back as the `redirect` of `200` `{ "status": "password-updated", "message", "redirect" }`, as a full URL with its query, and a page visit's change is redirected there. It's kept through a wrong current password. With nothing saved, or only a `fetch()` or a page of Keyring's own, the answer has no `redirect`.
 
 ### Email verification (`email-verification.test.ts`)
 

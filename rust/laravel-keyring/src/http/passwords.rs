@@ -329,7 +329,14 @@ where
     // Held, they carry on to where they were going when it stopped them. A
     // change they chose leaves them where they are, and drops whatever an
     // earlier hold saved.
-    let carry_on = super::hold::pull_detour(&session, &request, &*user, &config)?;
+    let carry_on = super::detours::pull(
+        &session,
+        &request,
+        &*user,
+        &config,
+        super::detours::PASSWORD_CHANGE,
+    )
+    .await?;
 
     status(
         &request,
