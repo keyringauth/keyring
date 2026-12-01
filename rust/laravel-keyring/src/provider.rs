@@ -286,7 +286,19 @@ where
             return Err(laravel::Error::msg(format!("Keyring: {refused}")));
         }
 
-        crate::login::check_window(config.totp_window)?;
+        if let Some(totp) = &config.factors.totp {
+            crate::login::check_window(totp.window)?;
+        }
+        if config
+            .factors
+            .recovery_codes
+            .as_ref()
+            .is_some_and(|recovery| recovery.count == 0)
+        {
+            return Err(laravel::Error::msg(
+                "Keyring: KeyringConfig::factors.recovery_codes.count is 0. A set needs at least one code.",
+            ));
+        }
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
 

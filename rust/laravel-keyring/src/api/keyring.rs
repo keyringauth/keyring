@@ -17,10 +17,10 @@ pub fn describe_device(user_agent: Option<&str>) -> Option<String> {
 }
 
 /// Whether the application has the factor with this key, such as `totp`,
-/// as the PHP package's `Keyring::hasFactor()`: every factor the crate
-/// knows, but security keys only once `webauthn.security_keys` is set,
-/// emailed codes once `email_codes` is, and a code factor of the
-/// application's own once it's given to the provider.
+/// as the PHP package's `Keyring::hasFactor()`: the crate's own that
+/// [`KeyringConfig::factors`] keeps, security keys once
+/// `webauthn.security_keys` is set, emailed codes once `email_codes` is,
+/// and a factor of the application's own once it's given to the provider.
 pub fn has_factor(key: &str) -> bool {
     config().registers(&Factor::from_key(key))
 }

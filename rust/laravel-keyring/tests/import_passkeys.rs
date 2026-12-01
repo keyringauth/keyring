@@ -487,3 +487,27 @@ async fn a_name_that_isnt_valid_text_comes_across_as_what_can_be_read(
 
     Ok(())
 }
+
+/// Without passkeys among the application's factors.
+fn without_passkeys() -> Application {
+    let app = support::configure(|keyring| keyring.factors.passkeys = false).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = without_passkeys)]
+async fn nothing_comes_across_while_the_application_has_no_passkeys(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    made_by_laravel_passkeys(1, id, |_| {}).await?;
+
+    // Its users couldn't sign in, as the PHP package's command refuses.
+    app.command("keyring:import fortify")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains("Register passkey in KeyringConfig::factors first.");
+    assert!(imported(id).await?.is_empty());
+
+    Ok(())
+}

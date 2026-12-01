@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{FAILURE, SUCCESS, config};
 use crate::config::KeyringConfig;
+use crate::login::Factor;
 
 /// Copies Fortify's two-factor columns and laravel/passkeys' `passkeys`
 /// table into Keyring's authenticators: the authenticator app's secret, the
@@ -138,6 +139,27 @@ impl Import {
                 .await?;
         let has_passkeys = connection.schema().has_table("passkeys").await?
             && db::table("passkeys").exists().await?;
+
+        // Users with authenticators of a factor the application doesn't
+        // have can't sign in, as the PHP package's command refuses.
+        let missing: Vec<String> = [
+            (has_two_factor, Factor::Totp),
+            (has_two_factor, Factor::Recovery),
+            (has_passkeys, Factor::Passkey),
+        ]
+        .into_iter()
+        .filter(|(found, factor)| *found && !config.registers(factor))
+        .map(|(_, factor)| factor.key().to_owned())
+        .collect();
+
+        if !missing.is_empty() {
+            console.error(format!(
+                "Register {} in KeyringConfig::factors first. Users with authenticators for a factor Keyring doesn't have can't sign in.",
+                missing.join(", ")
+            ));
+
+            return Ok(FAILURE);
+        }
 
         if has_two_factor {
             let mut after = 0_i64;

@@ -22,7 +22,7 @@ pub(crate) const USED_AT: &str = "code_used_at";
 /// The purpose the codes' keyed hashes are made for.
 const PURPOSE: &str = "recovery-codes";
 
-/// How many codes a set has.
+/// How many codes a set has, unless the application says otherwise.
 const COUNT: usize = 8;
 
 /// A new set of recovery codes: the codes to show the user once, and the
@@ -51,9 +51,16 @@ impl RecoveryCodes {
     /// `xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xx`. The secret holds their keyed
     /// hashes, made with the encrypter's current key.
     pub fn generate(encrypter: &Encrypter) -> laravel::Result<Self> {
-        let mut codes = Vec::with_capacity(COUNT);
+        Self::generate_count(COUNT, encrypter)
+    }
 
-        for _ in 0..COUNT {
+    /// A set of `count` codes, as [`generate`](Self::generate) makes them:
+    /// the PHP package's `new RecoveryCodes(count: ...)`, as
+    /// `KeyringConfig::factors.recovery_codes` sets it.
+    pub fn generate_count(count: usize, encrypter: &Encrypter) -> laravel::Result<Self> {
+        let mut codes = Vec::with_capacity(count);
+
+        for _ in 0..count {
             let mut bytes = [0_u8; 16];
             getrandom::fill(&mut bytes).map_err(|error| laravel::Error::msg(error.to_string()))?;
 

@@ -29,12 +29,12 @@ const LAST_TIMESTEP: &str = "last_timestep";
 /// OWASP ASVS 5.0.0 (6.5.5) asks.
 pub(crate) const MAX_WINDOW: u8 = 1;
 
-/// Refuse a `totp_window` wider than [`MAX_WINDOW`], at startup: a wider
-/// one keeps every code working for minutes.
+/// Refuse a `factors.totp.window` wider than [`MAX_WINDOW`], at startup: a
+/// wider one keeps every code working for minutes.
 pub(crate) fn check_window(window: u8) -> laravel::Result<()> {
     if window > MAX_WINDOW {
         return Err(laravel::Error::msg(format!(
-            "KeyringConfig::totp_window is {window}. Keyring accepts 0 (a code works for its own 30 seconds, \
+            "KeyringConfig::factors.totp.window is {window}. Keyring accepts 0 (a code works for its own 30 seconds, \
              as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a \
              little off): a wider one keeps every code working for minutes."
         )));
@@ -60,13 +60,19 @@ impl Algorithm {
     fn of(meta: &Map<String, Value>) -> Option<Self> {
         match meta.get("algorithm") {
             None | Some(Value::Null) => Some(Self::Sha1),
-            Some(Value::String(algorithm)) => match algorithm.as_str() {
-                "sha1" => Some(Self::Sha1),
-                "sha256" => Some(Self::Sha256),
-                "sha512" => Some(Self::Sha512),
-                _ => None,
-            },
+            Some(Value::String(algorithm)) => Self::named(algorithm),
             Some(_) => None,
+        }
+    }
+
+    /// The digest by its name, as the PHP package's `Totp::known()` reads
+    /// one: `None` for any other.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "sha1" => Some(Self::Sha1),
+            "sha256" => Some(Self::Sha256),
+            "sha512" => Some(Self::Sha512),
+            _ => None,
         }
     }
 }
@@ -180,16 +186,21 @@ fn key(encoded: &str) -> Option<Vec<u8>> {
 }
 
 /// The step a code from an app being set up was made for, with the secret
-/// it was shown and SHA-1, if it's a right one, as the PHP package's
+/// and the digest it was shown, if it's a right one, as the PHP package's
 /// `Totp::confirmEnrollment()` checks it. Strips the spaces and dashes
 /// users paste codes with.
-pub(crate) fn enrollment_step(secret: &str, code: &str, window: u8) -> Option<i64> {
+pub(crate) fn enrollment_step(
+    secret: &str,
+    algorithm: Algorithm,
+    code: &str,
+    window: u8,
+) -> Option<i64> {
     let secret = key(secret)?;
     let code = super::normalise_code(code);
 
     matching_step(
         &secret,
-        Algorithm::Sha1,
+        algorithm,
         &code,
         timestep(super::unix_now()),
         window,

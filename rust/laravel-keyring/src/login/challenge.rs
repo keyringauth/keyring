@@ -294,7 +294,10 @@ where
             };
 
             let right = match &authenticator.factor {
-                Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
+                Factor::Totp => match &config.factors.totp {
+                    Some(settings) => totp::verify(authenticator, proof, settings.window).await?,
+                    None => false,
+                },
                 Factor::Recovery => {
                     let used = recovery::verify(authenticator, proof, encrypter).await?;
 

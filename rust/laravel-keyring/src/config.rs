@@ -50,11 +50,14 @@ pub struct KeyringConfig {
     /// factor before it has to start again: the PHP package's
     /// `pending_logins.keep_for`.
     pub pending_logins: Duration,
-    /// How many 30 second steps either side of now an authenticator app's
-    /// code may be from: 1 takes the step before and after as well, for a
-    /// clock that's a little off, and 0 only the current step's, as OWASP
-    /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
-    pub totp_window: u8,
+    /// Which of Keyring's own factors the application has, and how each is
+    /// set up, as the PHP package's `Keyring::factors([...])` lists them:
+    /// the password, authenticator apps, recovery codes and passkeys unless
+    /// it's changed. Emailed codes, security keys and single sign-on are
+    /// turned on in their own sections (`email_codes`,
+    /// `webauthn.security_keys` and `sso`), and the application's own
+    /// factors by giving them to the provider.
+    pub factors: Factors,
     /// Emailed codes, the PHP package's `EmailCode::asExtraStep()`: off
     /// (`None`) until the application turns them on, as the PHP package's
     /// is only registered when asked for. Whoever controls the inbox can
@@ -1071,13 +1074,17 @@ impl KeyProfile {
 
 impl KeyringConfig {
     /// Whether the factor is one this application has, as the PHP
-    /// package's registered factors: every factor the crate knows, but
-    /// security keys only once `webauthn.security_keys` is set, emailed
-    /// codes once `email_codes` is, and a code factor of the application's
-    /// once it's given to the provider.
+    /// package's registered factors: the ones `factors` keeps, security keys
+    /// once `webauthn.security_keys` is set, emailed codes once
+    /// `email_codes` is, and a factor of the application's own once it's
+    /// given to the provider.
     pub(crate) fn registers(&self, factor: &crate::login::Factor) -> bool {
         match factor {
             crate::login::Factor::Other(_) => false,
+            crate::login::Factor::Password => self.factors.password,
+            crate::login::Factor::Totp => self.factors.totp.is_some(),
+            crate::login::Factor::Recovery => self.factors.recovery_codes.is_some(),
+            crate::login::Factor::Passkey => self.factors.passkeys,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
             crate::login::Factor::Code(key) => self
@@ -1090,6 +1097,121 @@ impl KeyringConfig {
                 .any(|settings| &settings.key == key),
             _ => true,
         }
+    }
+}
+
+/// Which of Keyring's own factors the application has, as the PHP
+/// package's `Keyring::factors([...])` names them, with each one's options.
+/// One that's off is gone everywhere, as a factor the PHP package doesn't
+/// register is: its routes answer `404`, it isn't offered or enrolled, and a
+/// user who still has one of its authenticators can't sign in until it's
+/// back, since skipping it would let them through on less.
+///
+/// ```no_run
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::config::{Totp, TotpAlgorithm};
+///
+/// laravel::Application::configure().with_config(|config, _| {
+///     let factors = &mut config.section_mut::<laravel_keyring::KeyringConfig>().factors;
+///
+///     // Passkeys and authenticator apps, and no password.
+///     factors.password = false;
+///     factors.totp = Some(Totp {
+///         window: 0,
+///         issuer: Some("Acme Staff".into()),
+///         algorithm: TotpAlgorithm::Sha256,
+///     });
+/// })
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Factors {
+    /// The password, the PHP package's `Password`. Off, `POST /login`
+    /// answers `404` and nobody's password signs them in or answers a
+    /// challenge, though the users table keeps it.
+    pub password: bool,
+    /// Authenticator apps, the PHP package's `Totp`. `None` leaves them out.
+    pub totp: Option<Totp>,
+    /// Recovery codes, the PHP package's `RecoveryCodes`. `None` leaves them
+    /// out: a user's first second factor then comes without a set.
+    pub recovery_codes: Option<RecoveryCodes>,
+    /// Passkeys, the PHP package's `WebAuthn::passkeys()`, set up in
+    /// `webauthn`. Off, `/login/passkey` and its options answer `404`.
+    pub passkeys: bool,
+}
+
+impl Default for Factors {
+    fn default() -> Self {
+        Self {
+            password: true,
+            totp: Some(Totp::default()),
+            recovery_codes: Some(RecoveryCodes::default()),
+            passkeys: true,
+        }
+    }
+}
+
+/// Authenticator apps (RFC 6238), as the PHP package's `Totp` factor takes
+/// its `window`, `issuer` and `algorithm`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Totp {
+    /// How many 30 second steps either side of now a code may be from: 1
+    /// takes the step before and after as well, for a clock that's a little
+    /// off, and 0 only the current step's, as OWASP ASVS 5.0.0 (6.5.5)
+    /// asks. Anything wider stops the application booting.
+    pub window: u8,
+    /// The name an app lists the account under, in the `otpauth://` URL.
+    /// `None` takes the application's name (`app.name`).
+    pub issuer: Option<String>,
+    /// The digest new apps make their codes with. An app already set up
+    /// keeps the one it was shown.
+    pub algorithm: TotpAlgorithm,
+}
+
+impl Default for Totp {
+    fn default() -> Self {
+        Self {
+            window: 1,
+            issuer: None,
+            algorithm: TotpAlgorithm::Sha1,
+        }
+    }
+}
+
+/// The digests RFC 6238 lets a code be made with, as the PHP package's
+/// `Totp` takes `sha1`, `sha256` and `sha512`. SHA-1 is the default, as some
+/// popular apps ignore any other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TotpAlgorithm {
+    #[default]
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+impl TotpAlgorithm {
+    /// Its name, as an authenticator's `meta` keeps it: `sha1`, `sha256` or
+    /// `sha512`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+            Self::Sha512 => "sha512",
+        }
+    }
+}
+
+/// Recovery codes, as the PHP package's `RecoveryCodes` takes its `count`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryCodes {
+    /// How many codes a set has: eight unless it's changed, and at least
+    /// one, or the application stops booting.
+    pub count: usize,
+}
+
+impl Default for RecoveryCodes {
+    fn default() -> Self {
+        Self { count: 8 }
     }
 }
 
@@ -1416,7 +1538,7 @@ impl KeyringConfig {
                 max: Some(100),
             },
             pending_logins: Duration::from_secs(10 * 60),
-            totp_window: 1,
+            factors: Factors::default(),
             email_codes: None,
             code_factors: Vec::new(),
             primary_factors: Vec::new(),

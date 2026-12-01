@@ -239,24 +239,34 @@ where
 
     match factor {
         Factor::Totp => {
+            let settings = config
+                .factors
+                .totp
+                .as_ref()
+                .ok_or_else(|| laravel::abort(404))?;
             let secret = totp::new_secret()?;
-            let issuer = laravel::config().app.name.clone();
+            let issuer = settings
+                .issuer
+                .clone()
+                .unwrap_or_else(|| laravel::config().app.name.clone());
+            let algorithm = settings.algorithm.key();
             let url = format!(
-                "otpauth://totp/{}:{}?secret={secret}&issuer={}&algorithm=SHA1&digits=6&period=30",
+                "otpauth://totp/{}:{}?secret={secret}&issuer={}&algorithm={}&digits=6&period=30",
                 raw_url_encode(&issuer),
                 raw_url_encode(&email),
                 raw_url_encode(&issuer),
+                algorithm.to_uppercase(),
             );
 
             let mut state = Map::new();
             state.insert("secret".into(), json!(secret));
-            state.insert("algorithm".into(), json!("sha1"));
+            state.insert("algorithm".into(), json!(algorithm));
             state.insert("name".into(), json!(name_from(input, "Authenticator app")));
 
             Ok(Begun {
                 props: json!({
                     "secret": secret,
-                    "algorithm": "SHA1",
+                    "algorithm": algorithm.to_uppercase(),
                     "url": url,
                     "qr": qr(&url)?,
                 }),
@@ -264,7 +274,13 @@ where
             })
         }
         Factor::Recovery => {
-            let set = RecoveryCodes::generate(encrypter)?;
+            let count = config
+                .factors
+                .recovery_codes
+                .as_ref()
+                .ok_or_else(|| laravel::abort(404))?
+                .count;
+            let set = RecoveryCodes::generate_count(count, encrypter)?;
 
             let mut state = Map::new();
             state.insert("secret".into(), json!(set.secret));
@@ -478,18 +494,24 @@ pub(crate) async fn confirm(
                 return Ok(None);
             };
 
-            // The digest the app was shown, even if that changed since.
-            if enrollment.state_str("algorithm").unwrap_or("sha1") != "sha1" {
+            let Some(settings) = &config.factors.totp else {
                 return Ok(None);
-            }
+            };
 
-            let Some(step) = totp::enrollment_step(secret, code, config.totp_window) else {
+            // The digest the app was shown, even if the setting changed
+            // since.
+            let shown = enrollment.state_str("algorithm").unwrap_or("sha1");
+            let Some(algorithm) = totp::Algorithm::named(shown) else {
+                return Ok(None);
+            };
+
+            let Some(step) = totp::enrollment_step(secret, algorithm, code, settings.window) else {
                 return Ok(None);
             };
 
             let mut meta = Map::new();
             meta.insert("last_timestep".into(), json!(step));
-            meta.insert("algorithm".into(), json!("sha1"));
+            meta.insert("algorithm".into(), json!(shown));
 
             Ok(Some(Adding {
                 secret: Some(secret.to_owned()),

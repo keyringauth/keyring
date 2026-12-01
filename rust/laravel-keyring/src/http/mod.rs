@@ -58,7 +58,7 @@ pub(crate) use self::sessions::{
 };
 pub(crate) use self::sso::sign_in_with_identity;
 use crate::config::KeyringConfig;
-use crate::login::{self, Credentials, Outcome, Refusal, attempts};
+use crate::login::{self, Credentials, Factor, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
@@ -550,6 +550,13 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
+
+    // Only while the application has the password, as the PHP package's
+    // `attempt()` answers `404` for a factor it doesn't have.
+    if !config.registers(&Factor::Password) {
+        return Err(laravel::abort(404));
+    }
+
     let (username, password, ticked) = credentials_from(request, &config)?;
     let timebox = Timebox::start(config.timebox);
     let mut credentials = Credentials::new(&username, &password);

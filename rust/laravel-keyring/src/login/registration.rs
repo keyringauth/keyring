@@ -88,7 +88,9 @@ pub(crate) fn check_settings(config: &KeyringConfig) -> laravel::Result<()> {
     ];
 
     for (factor, profile) in profiles {
-        let Some(profile) = profile else { continue };
+        let Some(profile) = profile.filter(|_| config.registers(&factor)) else {
+            continue;
+        };
 
         if let Some(aaguids) = &profile.aaguids {
             if !profile.require_attestation {

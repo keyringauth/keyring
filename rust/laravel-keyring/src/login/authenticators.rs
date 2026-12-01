@@ -195,7 +195,9 @@ pub(crate) async fn load(
 
     let mut authenticators = Vec::new();
 
-    if has_password {
+    // Only while the application has the password factor, as the PHP
+    // package's `Password::authenticators()` only runs once it's registered.
+    if has_password && config.registers(&Factor::Password) {
         // Dated only when it's a first one set from a session, which isn't
         // established until it's had a while, as the PHP package's
         // `UserKeyring::datePassword()` reads it.
