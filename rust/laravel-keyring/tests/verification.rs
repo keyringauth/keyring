@@ -407,3 +407,153 @@ async fn an_unverified_address_cant_be_changed_whether_or_not_keyring_verifies_i
 
     Ok(())
 }
+
+/// Registration for members, which never gets as far as making one here.
+struct MemberAccounts;
+
+impl laravel_keyring::CreatesNewUsers<Member> for MemberAccounts {
+    async fn validate(
+        &self,
+        input: laravel_keyring::Input,
+    ) -> laravel::Result<laravel_keyring::Input> {
+        Ok(input)
+    }
+
+    async fn create(&self, _input: laravel_keyring::Input) -> laravel::Result<Member> {
+        Err(laravel::Error::msg("no new members in these tests"))
+    }
+}
+
+/// Members, with registration hiding who has an account, and the
+/// application's own verification link and "already registered" emails.
+fn own_member_emails() -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .create_users_using(MemberAccounts),
+            );
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = false;
+            keyring.registration.verified_before_sign_in = false;
+            keyring
+                .notifications
+                .verification_link(|link| {
+                    let member = link.user::<Member>().expect("the member");
+
+                    laravel::mail::Message::new()
+                        .subject("Verify at Acme")
+                        .text(format!(
+                            "{} {} {} {}",
+                            member.id, link.address, link.minutes, link.url
+                        ))
+                })
+                .already_registered(|registered| {
+                    laravel::mail::Message::new()
+                        .subject("Already at Acme")
+                        .text(format!(
+                            "{} {:?}",
+                            registered.login_url, registered.reset_url
+                        ))
+                });
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(db::migrations!("tests/support/migrations"))
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+/// Every email sent or queued so far, waiting a little for those that go
+/// out after the answer.
+async fn emails(mail: &laravel::mail::MailFake) -> Vec<laravel::mail::Email> {
+    let mut emails = Vec::new();
+
+    for _ in 0..100 {
+        emails = mail
+            .sent::<laravel::mail::Message>()
+            .iter()
+            .map(|email| (**email).clone())
+            .chain(
+                mail.queued::<laravel::mail::Message>()
+                    .iter()
+                    .map(|email| (**email).clone()),
+            )
+            .collect();
+        if !emails.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    emails
+}
+
+#[laravel::test(app = own_member_emails)]
+async fn a_verification_links_own_email_is_given_the_signed_link_and_the_member(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (path, expires, signature) = laravel_link(id);
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let mail = laravel::mail::fake();
+
+    browser
+        .post("/email/verification-notification", json!({}))
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert_eq!(emails[0].subject(), "Verify at Acme");
+    // Keyring's link, as Laravel signs it.
+    let expected =
+        format!("{id} {EMAIL} 60 http://localhost{path}?expires={expires}&signature={signature}");
+    assert_eq!(emails[0].text(), Some(expected.as_str()));
+
+    Ok(())
+}
+
+#[laravel::test(app = own_member_emails)]
+async fn an_address_registered_again_gets_the_applications_own_email(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the member"))
+        .await?;
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert_eq!(emails[0].subject(), "Already at Acme");
+    assert_eq!(emails[0].text(), Some("http://localhost/login None"));
+
+    Ok(())
+}
