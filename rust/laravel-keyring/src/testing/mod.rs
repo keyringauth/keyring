@@ -22,10 +22,15 @@
 //! - [`AuthenticatorFactory`] adds authenticator rows for a user, and
 //!   [`totp_code`] gives an authenticator app's code.
 //! - [`SessionErrors`] reads the validation errors a response gave.
+//! - [`VirtualAuthenticator`] answers Keyring's WebAuthn options with real
+//!   signed responses, and [`VirtualManufacturer`] makes keys that attest.
+//! - [`FakeIdentityProvider`] stands in for an identity provider, with
+//!   really signed ID tokens.
 
 pub(crate) mod acting;
 pub(crate) mod factory;
 pub(crate) mod fake;
+pub(crate) mod idp;
 pub(crate) mod timebox;
 pub(crate) mod virtual_key;
 mod x509;
@@ -35,5 +40,6 @@ pub use self::acting::{
 };
 pub use self::factory::{AuthenticatorFactory, RECOVERY_CODES, TestAuthenticator};
 pub use self::fake::{KeyringFake, fake};
+pub use self::idp::{FakeIdentityProvider, SigningAlgorithm};
 pub use self::timebox::{InstantTimebox, instant_timebox};
 pub use self::virtual_key::{AttestationFormat, VirtualAuthenticator, VirtualManufacturer};

@@ -121,6 +121,11 @@ pub(crate) fn pem(der: &[u8]) -> String {
     )
 }
 
+/// A P-256 public key as PEM, in its `SubjectPublicKeyInfo`.
+pub(crate) fn public_key_pem(key: &VerifyingKey) -> String {
+    pem(&public_key(key)).replace("CERTIFICATE", "PUBLIC KEY")
+}
+
 /// C=US, O=Keyring, OU=Authenticator Attestation, CN=`common`: the
 /// subject a `packed` attestation certificate has to have.
 fn name(common: &str) -> Vec<u8> {
