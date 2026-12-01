@@ -214,6 +214,19 @@ impl ChangesEmails<User> for Accounts {
         laravel_keyring::protection::guard(&["email"])?;
         let id = user.id;
 
+        // A cancellation landing in the middle of a confirmation, as one
+        // that skipped the lock on the user would.
+        if email.ends_with("@cancels.test") {
+            let now = laravel::now();
+            db::query!(
+                "UPDATE keyring_pending_changes SET cancelled_at = {now}, revertable_until = expires_at
+                WHERE authenticatable_id = {id} AND applied_at IS NULL AND cancelled_at IS NULL
+                    AND reverted_at IS NULL"
+            )
+            .update()
+            .await?;
+        }
+
         if verified {
             let now = laravel::now();
             db::query!(
@@ -225,6 +238,12 @@ impl ChangesEmails<User> for Accounts {
             db::query!("UPDATE users SET email = {email} WHERE id = {id}")
                 .update()
                 .await?;
+        }
+
+        // A failure once the address is saved, as an application's own work
+        // after its write might fail.
+        if email.ends_with("@fails-after-save.test") {
+            return Err(laravel::Error::msg("the profile service is down"));
         }
 
         Ok(())

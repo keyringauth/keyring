@@ -375,7 +375,7 @@ where
 
     // An email change waiting for confirmation is cancelled too, though its
     // "this wasn't me" link keeps working.
-    let cancelled = crate::email_changes::cancel(account, &super::config()).await;
+    let cancelled = crate::email_changes::cancel_holding(account, &super::config()).await;
 
     let revoked = revoked?;
     cycled.and(distrusted).and(cancelled)?;

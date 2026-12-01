@@ -80,10 +80,10 @@ where
 
     // A change waits for the current address to confirm, and one nobody has
     // verified never has. Asking would only send mail, to whoever was typed
-    // at registration and whoever is typed now.
-    if let Some(emails) = actions.emails()
-        && !emails.verified(&user)
-    {
+    // at registration and whoever is typed now. Asked of the user type, as
+    // the PHP package asks `MustVerifyEmail`, whether or not the provider
+    // was told with `verify_emails()`.
+    if !crate::notifications::address_proven(&*user) {
         return Err(InvalidInput::new().with(&config.email, VERIFY_FIRST).into());
     }
 
@@ -158,7 +158,7 @@ where
 {
     let config = config();
 
-    email_changes::cancel(&Account::of(&*user, &config)?, &config).await?;
+    email_changes::cancel_holding(&Account::of(&*user, &config)?, &config).await?;
 
     Ok(status("email-change-cancelled", None))
 }
@@ -249,6 +249,7 @@ where
         Confirming {
             session: &session,
             signed_in_as_owner,
+            encrypter: request.encrypter()?,
         },
     )
     .await?;

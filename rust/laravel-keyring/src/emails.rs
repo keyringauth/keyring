@@ -232,3 +232,16 @@ pub(crate) async fn notifying(
 
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_with_just_under_a_day_left_says_23_hours_as_carbon_does() {
+        assert_eq!(from_now(24 * 60 * 60 - 1), "23 hours from now");
+        assert_eq!(from_now(24 * 60 * 60), "1 day from now");
+        assert_eq!(from_now(90), "1 minute from now");
+        assert_eq!(from_now(0), "1 second from now");
+    }
+}

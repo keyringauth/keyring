@@ -54,10 +54,14 @@ fn sha256(token: &str) -> String {
 /// The keyed hash the PHP package keeps a replaced address under, for an
 /// address its fold leaves as it is (lowercase ASCII without "ss").
 fn lookup_hash(address: &str) -> String {
+    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app).unwrap();
+
+    lookup_hash_with(encrypter.keys().next().unwrap(), address)
+}
+
+fn lookup_hash_with(key: &[u8], address: &str) -> String {
     use hmac::{Hmac, KeyInit, Mac};
 
-    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app).unwrap();
-    let key = encrypter.keys().next().unwrap();
     let mut derived = [0_u8; 32];
     hkdf::Hkdf::<sha2::Sha256>::new(None, key)
         .expand(b"keyring:reserved-addresses", &mut derived)
@@ -533,6 +537,369 @@ async fn protected_attributes_change_only_in_a_flow_or_a_logged_bypass(
         meta => meta,
     };
     assert_eq!(meta, json!({ "reason": "Support ticket 42" }));
+
+    Ok(())
+}
+
+/// A change from [`OLD`] to `to`, asked for a minute ago by a session that
+/// signed in ten minutes before, applied `applied_ago` seconds ago if at all.
+async fn change_to(id: i64, to: &str, applied_ago: Option<i64>) -> laravel::Result<String> {
+    PhpChange {
+        owner: id,
+        from: OLD,
+        to,
+        n: 1,
+        needs_current: false,
+        applied_ago,
+        created_ago: 60,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await
+}
+
+/// Press a link's button from a new browser.
+async fn press(app: &Application, uri: String, token: &str) -> u16 {
+    let mut browser = Browser::new(app, "Browser 1");
+
+    browser
+        .post(&uri, json!({ "token": token }))
+        .await
+        .status()
+        .as_u16()
+}
+
+async fn press_for_status(app: &Application, uri: String, token: &str) -> Option<String> {
+    let mut browser = Browser::new(app, "Browser 1");
+    let answer = browser.post(&uri, json!({ "token": token })).await;
+
+    answer.json()["status"].as_str().map(str::to_owned)
+}
+
+/// The `meta` of the user's last entry of this type.
+async fn last_meta(id: i64, kind: &str) -> laravel::Result<serde_json::Value> {
+    let meta = db::query!(
+        "SELECT meta FROM keyring_events WHERE authenticatable_id = {id} AND type = {kind}
+        ORDER BY id DESC"
+    )
+    .scalar::<serde_json::Value>()
+    .await?
+    .unwrap_or_default();
+
+    // Some drivers hand it back as text.
+    Ok(match meta {
+        serde_json::Value::String(text) => serde_json::from_str(&text)?,
+        meta => meta,
+    })
+}
+
+#[laravel::test(app = changes)]
+async fn a_failure_after_the_address_is_saved_leaves_the_change_waiting(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, "taylor@fails-after-save.test", None).await?;
+
+    assert_eq!(
+        press(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        500
+    );
+
+    // The action's write went with the rest: nothing changed, and the
+    // change still waits for its link.
+    assert_eq!(email_of(id).await?, OLD);
+    let pending = laravel_keyring::pending_email_change(&the_user(id).await?)
+        .await?
+        .expect("the change still waits");
+    assert_eq!(pending.confirmed_at, None);
+    assert!(!laravel_keyring::address_reserved::<User>(OLD, None).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_cancellation_that_lands_mid_confirm_leaves_the_change_applied_and_undoable(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, "taylor@cancels.test", None).await?;
+
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-changed".to_owned())
+    );
+
+    // The change was claimed before the address moved, so the cancellation
+    // found nothing waiting: the old address is still held, and the undo
+    // still puts it back.
+    assert_eq!(email_of(id).await?, "taylor@cancels.test");
+    assert!(laravel_keyring::address_reserved::<User>(OLD, None).await?);
+
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-reverted".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    Ok(())
+}
+
+static FAIL_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+async fn fails_once(
+    _event: laravel::event::Event<laravel_keyring::events::AuthenticatorRemoved<User>>,
+) -> laravel::Result<()> {
+    if FAIL_ONCE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        return Err(laravel::Error::msg("the listener is down"));
+    }
+
+    Ok(())
+}
+
+fn failing_listener() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+    })
+    .with_events(|events, _| {
+        events.listen(fails_once);
+    })
+    .create()
+}
+
+#[laravel::test(app = failing_listener)]
+async fn a_listener_that_fails_during_an_undo_leaves_it_whole(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let added = support::totp(id, MORPH_CLASS).await?;
+    date(&added, 30).await?;
+    let change = change_to(id, NEW, Some(30)).await?;
+    let mut signed_in = Browser::new(&app, "Browser 2");
+    signed_in.sign_in(NEW, PASSWORD).await;
+
+    // laravel-rust runs the listener once the undo has committed, so its
+    // failure is answered, and the undo is done in full: nothing is left
+    // half way, the sign-out everywhere included.
+    assert_eq!(
+        press(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        500
+    );
+
+    assert_eq!(email_of(id).await?, OLD);
+    assert!(authenticators(id).await?.is_empty());
+    assert!(!signed_in.signed_in().await);
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-invalid".to_owned())
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_failure_during_an_undo_leaves_the_link_working(app: Application) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let added = support::totp(id, MORPH_CLASS).await?;
+    date(&added, 30).await?;
+    // Putting this address back fails once it's written.
+    let change = PhpChange {
+        owner: id,
+        from: "taylor@fails-after-save.test",
+        to: NEW,
+        n: 1,
+        needs_current: false,
+        applied_ago: Some(30),
+        created_ago: 60,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await?;
+
+    assert_eq!(
+        press(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        500
+    );
+
+    // Nothing the undo did stayed, and the link can be tried again.
+    assert_eq!(email_of(id).await?, NEW);
+    assert_eq!(authenticators(id).await?, [added]);
+    let reverted = db::query!(
+        "SELECT COUNT(*) FROM keyring_pending_changes WHERE id = {change} AND reverted_at IS NULL"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(reverted, Some(1));
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_confirm_link_stops_working_when_the_change_expires(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+
+    app.travel(std::time::Duration::from_secs(24 * 60 * 60));
+
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-change-invalid".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+    // The right token to a change that's over.
+    assert_eq!(
+        last_meta(id, "link_refused").await?,
+        json!({ "link": "email_change_confirm", "reason": "ended" })
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_wrong_token_is_said_to_be_wrong(app: Application) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+
+    press(
+        &app,
+        format!("/email-changes/{change}/confirm"),
+        "confirm-2",
+    )
+    .await;
+
+    assert_eq!(
+        last_meta(id, "link_refused").await?,
+        json!({ "link": "email_change_confirm", "reason": "token" })
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn the_undo_and_the_reservation_end_with_the_revert_window(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let change = change_to(id, NEW, Some(30)).await?;
+
+    assert!(laravel_keyring::address_reserved::<User>(OLD, None).await?);
+
+    app.travel(std::time::Duration::from_secs(7 * 24 * 60 * 60));
+
+    assert!(!laravel_keyring::address_reserved::<User>(OLD, None).await?);
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-invalid".to_owned())
+    );
+    assert_eq!(email_of(id).await?, NEW);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn undoing_a_change_still_waiting_closes_it_and_keeps_the_address(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-reverted".to_owned())
+    );
+
+    assert_eq!(email_of(id).await?, OLD);
+    assert!(
+        laravel_keyring::pending_email_change(&the_user(id).await?)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-change-invalid".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn the_last_change_is_when_it_applied_or_was_undone(app: Application) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let user = the_user(id).await?;
+    assert_eq!(laravel_keyring::email_last_changed_at(&user).await?, None);
+
+    let change = change_to(id, NEW, None).await?;
+    assert_eq!(laravel_keyring::email_last_changed_at(&user).await?, None);
+
+    press(
+        &app,
+        format!("/email-changes/{change}/confirm"),
+        "confirm-1",
+    )
+    .await;
+    let applied = laravel_keyring::email_last_changed_at(&user)
+        .await?
+        .expect("it changed");
+    assert!((now() - applied.as_second()).abs() <= 1);
+
+    app.travel(std::time::Duration::from_secs(60 * 60));
+    press(&app, format!("/email-changes/{change}/revert"), "revert-1").await;
+    let reverted = laravel_keyring::email_last_changed_at(&user)
+        .await?
+        .expect("it changed back");
+    assert!(reverted.as_second() - applied.as_second() >= 60 * 60);
+
+    Ok(())
+}
+
+/// The application's key as it was before a rotation.
+const OLD_KEY: &str = "base64:YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=";
+
+fn rotated() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+    })
+    .with_config(|config, _| config.app.previous_keys = vec![OLD_KEY.to_owned()])
+    .create()
+}
+
+#[laravel::test(app = rotated)]
+async fn an_address_reserved_under_a_previous_key_is_still_held(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let change = change_to(id, NEW, Some(30)).await?;
+    let old = laravel::crypt::Encrypter::new(OLD_KEY, laravel::config().app.cipher)?;
+    let hash = lookup_hash_with(old.keys().next().unwrap(), OLD);
+    db::query!(
+        "UPDATE keyring_pending_changes SET previous_value_hash = {hash} WHERE id = {change}"
+    )
+    .update()
+    .await?;
+
+    assert!(laravel_keyring::address_reserved::<User>(OLD, None).await?);
 
     Ok(())
 }

@@ -366,7 +366,7 @@ async fn changed_over<P>(
     // it: the reset links it could have asked for, the devices it trusted,
     // and the sessions it signed in.
     forget_links(saved, failures).await;
-    failures.note(crate::email_changes::cancel(account, &config()).await);
+    failures.note(crate::email_changes::cancel_holding(account, &config()).await);
     failures.note(holds::lift(account, Some(after.before)).await);
     failures.note(devices::distrust(account, None).await);
     failures.note(crate::login::clear_account(saved).await);
