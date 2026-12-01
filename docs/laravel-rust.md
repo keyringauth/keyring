@@ -80,8 +80,10 @@ Compared with the PHP package:
 
 Not yet:
 
-- The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
-- `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
+- Primary factors of your own, `Keyring::extend()` with a factor that starts a sign in, so `sign_in::attempt()` can't sign in with one, as [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself) does with its `partner` factor. It takes the password, a passkey or a provider's identity. Code factors of your own are supported.
+- `Keyring::allowSignInWhen()`, `Keyring::signInAfterRegistering()` and `Keyring::normalizeUsernamesUsing()`. Your user provider's `find_for_login()` finds the user, as `Keyring::findUsersUsing()` would.
+- `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
+- Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
@@ -412,6 +414,7 @@ use laravel::auth::Auth;
 use laravel::http::{IntoResponse, Redirect, Request, Response};
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
+use laravel_keyring::http::wants_json;
 use laravel_keyring::sign_in::{self, SignInWith, Verified};
 use laravel_keyring::sso::{self, SsoFailed, StartOptions};
 
@@ -437,10 +440,13 @@ async fn signed_up_with_google(auth: Auth<User>, session: Session, request: Requ
         return Err(laravel::abort(404));
     }
 
-    // Someone who already signed up: an ordinary sign in. A refusal is an
-    // error, a 422 that sends a browser back with it.
+    // Someone who already signed up: an ordinary sign in. A refusal goes to
+    // the login page, as Keyring's own callback sends it: back would be
+    // Google.
     if sso::linked(&identity).await?.is_some() {
-        return sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember: false }).await;
+        let signed_in = sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember: false }).await;
+
+        return to_login(&request, signed_in);
     }
 
     let email = identity.email.as_deref().map(|email| email.trim().to_lowercase());
@@ -468,13 +474,26 @@ async fn signed_up_with_google(auth: Auth<User>, session: Session, request: Requ
 
     // The account didn't exist until this request, so this sign in counts
     // as fresh: long enough to choose a password or add a passkey.
-    sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await?;
+    let signed_in = sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await;
 
-    Ok(Redirect::to("/settings/security").into_response())
+    to_login(&request, signed_in.map(|_| Redirect::to("/settings/security").into_response()))
+}
+
+// A sign in Keyring refused, as the PHP example catches its
+// ValidationException: to the login page with the errors, or the 422 for
+// JSON.
+fn to_login(request: &Request, answer: laravel::Result<Response>) -> laravel::Result<Response> {
+    match answer {
+        Err(error) if !wants_json(request) => match error.downcast_ref::<InvalidInput>() {
+            Some(errors) => Ok(Redirect::to("/login").with_errors(errors).into_response()),
+            None => Err(error),
+        },
+        answer => answer,
+    }
 }
 ```
 
-The [PHP example's notes](sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to. Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. Put the routes behind laravel-rust's `guest` middleware, as the example does: `attempt()` sends a browser someone is signed in on `home`, as Keyring's own routes do, and `as_user()` refuses one that's impersonating someone. `remember` is "remember me", which the PHP package reads from the request: keep it with the request's data in `StartOptions` and read it back from `identity.request.data`, as Keyring's own redirect does with `?remember`.
+The [PHP example's notes](sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to. Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. Put the routes behind laravel-rust's `RedirectIfAuthenticated`, as the PHP example puts them behind `guest`: `attempt()` sends a browser someone is signed in on `home`, as Keyring's own routes do, and `as_user()` refuses one that's impersonating someone with a `403`, as Keyring's routes do. The PHP example limits its callback with `throttle:keyring-login-options`, as each call may create an account. The crate has no named limiter to give a route of yours, so put a rate limit of your own on the callback with `laravel::rate_limit`. `remember` is "remember me", which the PHP package reads from the request: keep it with the request's data in `StartOptions` and read it back from `identity.request.data`, as Keyring's own redirect does with `?remember`.
 
 ### Impersonation
 
