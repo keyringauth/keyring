@@ -5,7 +5,9 @@
 //! The providers are in [`SsoConfig::providers`], each with one of the
 //! drivers the PHP package ships: any OpenID Connect provider found through
 //! discovery ([`Driver::Oidc`]), Google, Microsoft, and GitHub's OAuth 2.0
-//! API. Turn the factor on with `features.sso`:
+//! API, or a driver of the application's own, an [`IdentityProvider`]
+//! registered with [`SsoConfig::extend`]. Turn the factor on with
+//! `features.sso`:
 //!
 //! ```no_run
 //! # fn configure() -> laravel::foundation::ApplicationBuilder {
@@ -31,8 +33,12 @@
 //! only believed once it's signed by one of the provider's published keys
 //! (cached for `cache_for`), from its issuer, for this app, current, and
 //! carrying the nonce.
+//!
+//! [`start`] and [`complete`] send a user to a provider and take them back
+//! at the application's own routes, for a purpose of its own.
 
 mod config;
+mod driver;
 pub(crate) mod flow;
 mod metadata;
 mod providers;
@@ -45,8 +51,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use self::config::{Driver, SsoConfig, SsoProvider};
-
-pub(crate) use self::providers::Provider;
+pub use self::driver::IdentityProvider;
+pub(crate) use self::driver::Provider;
 pub use self::request::AuthorizationRequest;
 pub(crate) use self::request::pending;
 use crate::config::KeyringConfig;
@@ -147,7 +153,9 @@ pub struct SsoFailed {
 }
 
 impl SsoFailed {
-    pub(crate) fn because(reason: SsoFailure, detail: impl fmt::Display) -> Self {
+    /// A failure for this reason, saying which check failed. Never put a
+    /// code, token or secret in it.
+    pub fn because(reason: SsoFailure, detail: impl fmt::Display) -> Self {
         Self {
             reason,
             message: format!("Single sign-on failed ({}): {detail}", reason.key()),
@@ -234,13 +242,136 @@ impl fmt::Debug for Identity {
 /// credential ID, as the PHP package's `SingleSignOn::credentialId()`: its
 /// issuer and subject, hashed to a fixed length no WebAuthn credential ID
 /// takes.
-pub(crate) fn credential_id(issuer: &str, subject: &str) -> String {
+pub fn credential_id(issuer: &str, subject: &str) -> String {
     use sha2::{Digest, Sha256};
 
     format!(
         "sso:{}",
         hex::encode(Sha256::digest(format!("{issuer}\0{subject}").as_bytes()))
     )
+}
+
+/// What else [`start`] sends a user to a provider with, as the PHP
+/// package's `Sso::start()` takes it.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    /// Anything the application wants back with the identity, in its
+    /// request's `data`. It stays on the server, never in the URL.
+    pub data: Map<String, Value>,
+    /// The user has to have signed in at the provider no more than this
+    /// many seconds before they were sent there, and `0` has them sign in
+    /// again there and then. Only a provider that can reauthenticate can be
+    /// asked: any other, or a negative one, is an error.
+    pub max_age: Option<i64>,
+    /// The account they should sign in with, for an OpenID Connect
+    /// provider, as `login_hint`.
+    pub login_hint: Option<String>,
+}
+
+/// Start signing in with a provider for a purpose of the application's
+/// own, as the PHP package's `Keyring::sso()->start()`: the URL to send the
+/// user to. The request is kept in the session, and `redirect_uri`, which
+/// has to be registered with the provider exactly as it's given here, is
+/// where it sends them back to, a route of the application's own that
+/// calls [`complete`]. The purpose and `data` come back with the identity.
+///
+/// Give it a purpose other than `login`, `link` or `confirm`, which are
+/// Keyring's own: Keyring's callback (`/auth/{provider}/callback`) spends a
+/// request with any other purpose and answers `404`, so the application's
+/// requests only finish at its own routes, and don't put those under
+/// `/auth/{provider}/`.
+///
+/// A provider that isn't configured is a `404`, and one whose metadata
+/// can't be read fails with [`SsoFailed`], leaving nothing in the session.
+///
+/// ```no_run
+/// use laravel::http::{IntoResponse, Redirect, Request, Response};
+/// use laravel::session::Session;
+/// use laravel_keyring::sso::{self, StartOptions};
+///
+/// async fn sign_up_with_google(session: Session) -> laravel::Result<Response> {
+///     let url = sso::start(
+///         &session,
+///         "google",
+///         "sign-up",
+///         &laravel::url::to("/sign-up/google/callback"),
+///         StartOptions::default(),
+///     )
+///     .await?;
+///
+///     Ok(Redirect::to(url).into_response())
+/// }
+///
+/// async fn sign_up_callback(session: Session, request: Request) -> laravel::Result<Response> {
+///     let identity = sso::complete(&session, &request, "google").await?;
+///
+///     if identity.request.purpose != "sign-up" {
+///         return Err(laravel::abort(404));
+///     }
+///
+///     // Create the account and link it, with sso::credential_id().
+///     # todo!()
+/// }
+/// ```
+pub async fn start(
+    session: &laravel::session::Session,
+    provider: &str,
+    purpose: &str,
+    redirect_uri: &str,
+    options: StartOptions,
+) -> laravel::Result<String> {
+    let config = laravel::config();
+
+    flow::start(
+        session,
+        config.section::<KeyringConfig>(),
+        provider,
+        purpose,
+        redirect_uri,
+        options.data,
+        options.max_age,
+        options.login_hint,
+    )
+    .await
+}
+
+/// Who the provider sent back, from its callback to a redirect URI the
+/// application gave [`start`], as the PHP package's
+/// `Keyring::sso()->complete()`. The request its state names is taken from
+/// the session first, so it's spent whether or not the rest succeeds, and
+/// it has to have been started for this provider. One started with a
+/// `max_age` has to come back with an `auth_time` within it of when the
+/// user was sent there, give or take [`LEEWAY`], and not in the future.
+///
+/// Every check Keyring makes of what the provider sent has been made. It
+/// fails with [`SsoFailed`] (inside the error: `downcast_ref`), and a
+/// request Keyring itself started (`login`, `link` or `confirm`) comes back
+/// with its purpose like any other, so check the purpose is the
+/// application's own.
+pub async fn complete(
+    session: &laravel::session::Session,
+    request: &laravel::http::Request,
+    provider: &str,
+) -> laravel::Result<Identity> {
+    let config = laravel::config();
+
+    flow::complete(
+        session,
+        config.section::<KeyringConfig>(),
+        &query_of(request),
+        provider,
+    )
+    .await
+}
+
+/// The query string, as the provider sent it: the last of a name given
+/// twice, as PHP reads it.
+pub(crate) fn query_of(request: &laravel::http::Request) -> Map<String, Value> {
+    let query = request.uri().query().unwrap_or_default();
+
+    url::form_urlencoded::parse(query.as_bytes())
+        .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
+        .collect()
 }
 
 /// The provider configured under the name, built, or `None` when there's
@@ -252,7 +383,7 @@ pub(crate) fn provider(config: &KeyringConfig, name: &str) -> laravel::Result<Op
         .iter()
         .find(|provider| provider.name == name)
     {
-        Some(provider) => Provider::build(provider).map(Some),
+        Some(provider) => Provider::build(provider, &config.sso).map(Some),
         None => Ok(None),
     }
 }
@@ -287,17 +418,19 @@ pub(crate) fn buttons(config: &KeyringConfig) -> Vec<Value> {
         .sso
         .providers
         .iter()
-        .filter_map(|configured| match Provider::build(configured) {
-            Ok(provider) => Some(serde_json::json!({
-                "name": provider.name(),
-                "label": provider.label(),
-                "url": crate::emails::link(&format!("/auth/{}/redirect", provider.name())),
-            })),
-            Err(error) => {
-                laravel::report(error);
-                None
-            }
-        })
+        .filter_map(
+            |configured| match Provider::build(configured, &config.sso) {
+                Ok(provider) => Some(serde_json::json!({
+                    "name": provider.name(),
+                    "label": provider.label(),
+                    "url": crate::emails::link(&format!("/auth/{}/redirect", provider.name())),
+                })),
+                Err(error) => {
+                    laravel::report(error);
+                    None
+                }
+            },
+        )
         .collect()
 }
 

@@ -1087,14 +1087,8 @@ fn provider_name(request: &Request) -> String {
         .to_owned()
 }
 
-/// The query string, as the provider sent it: the last of a name given
-/// twice, as PHP reads it.
 fn query_of(request: &Request) -> Map<String, Value> {
-    let query = request.uri().query().unwrap_or_default();
-
-    url::form_urlencoded::parse(query.as_bytes())
-        .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
-        .collect()
+    sso::query_of(request)
 }
 
 /// Off to the provider: the URL as JSON for a frontend that goes there
