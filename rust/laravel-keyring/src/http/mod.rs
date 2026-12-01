@@ -626,7 +626,6 @@ where
         let signed_out = crate::impersonation::sign_out_browser(
             &session,
             &request,
-            None,
             EndReason::LoggedOut,
             login::unix_now(),
         )

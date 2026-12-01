@@ -20,6 +20,23 @@ use crate::config::KeyringConfig;
 use crate::cookies::{self, QueuedCookies, Sent};
 use crate::sessions::{self, Record};
 
+/// Marks a request whose answer leaves the browser's `remembered_session`
+/// cookie as it is, whatever its session says: one that lost the race to
+/// end an impersonation another of the browser's requests ended, whose
+/// copy of the session is a stale one.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LeaveAlone(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl LeaveAlone {
+    pub(crate) fn leave(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn left(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Set on a session "remember me" may bring back, as the PHP package's
 /// `Sessions::REMEMBERED`.
 pub(crate) const REMEMBERED: &str = "keyring.remembered";
