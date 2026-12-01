@@ -15,6 +15,8 @@ use Keyring\Concerns\HasKeyring;
 /**
  * The contract app's user, as a new Laravel app's would be once Keyring is
  * installed.
+ *
+ * @property string $name
  */
 #[Unguarded]
 #[Hidden('password', 'remember_token')]

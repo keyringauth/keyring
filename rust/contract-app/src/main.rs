@@ -67,7 +67,12 @@ fn main() -> ExitCode {
                     .create_users_using(CreateNewUser)
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
-                    .verify_emails(),
+                    .verify_emails()
+                    // As the PHP app: someone whose name starts with "Admin"
+                    // may sign in as anyone whose name doesn't.
+                    .allow_impersonation_when(|impersonator: &User, user: &User| {
+                        impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
+                    }),
             );
         })
         .with_config(move |config, _| {
@@ -86,6 +91,7 @@ fn main() -> ExitCode {
             keyring.features.update_passwords = true;
             keyring.features.manage_authenticators = true;
             keyring.features.devices = true;
+            keyring.features.impersonation = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.

@@ -117,6 +117,10 @@ class ContractServiceProvider extends ServiceProvider
 
         Event::listen(Registered::class, SendEmailVerificationNotification::class);
 
+        // Someone whose name starts with "Admin" may sign in as anyone whose
+        // name doesn't, as the Rust app has it.
+        Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.
         $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path()]);

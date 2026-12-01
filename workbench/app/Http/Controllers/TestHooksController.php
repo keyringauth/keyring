@@ -51,14 +51,14 @@ class TestHooksController
             return new JsonResponse(['message' => 'That address already has an account.'], 409);
         }
 
-        User::create([
+        $user = User::create([
             'name' => $input['name'] ?? 'Contract User',
             'email' => $email,
             'password' => $password,
             'email_verified_at' => now(),
         ]);
 
-        return new JsonResponse(['email' => $email, 'password' => $password], 201);
+        return new JsonResponse(['id' => $user->getKey(), 'email' => $email, 'password' => $password], 201);
     }
 
     /**
