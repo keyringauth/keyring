@@ -99,6 +99,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
+- A page that also serves guests, `GET /welcome` in the `web` group, answering `200` `{ "user", "status" }`: the signed-in user's ID (or `null`) and the status flashed to it (or `null`). It's listed in `sessions.continue_as_guest`: the PHP app names its route, `contract.welcome`, and the Rust app lists its path.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
@@ -473,6 +474,12 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 - A page visit whose session ended (another browser signed it out): a `302` to `/login`, and the next JSON sign in's `redirect` is that page. A JSON request whose session ended with no `Referer` and no page visited: the next sign in's `redirect` is the site's root. One with a `Referer` on another site: `home`.
 - The pages emailed links open (a reset link, a verification link, an email change's two links and "this wasn't me") are sent with `Referrer-Policy: no-referrer`, and Keyring's other pages with `same-origin`.
 - An Inertia form on a reset link's page: refused, a `302` back to the link; done, a `409` with `X-Inertia-Location` naming `/login`, so the next page loads in full.
+
+### Pages that also serve guests (`guest-pages.test.ts`)
+
+- A page visit to `GET /welcome?from=email` whose session ended (another browser signed it out): a `302` to the same URL, query string kept, with `Clear-Site-Data: "cache", "storage"`. The page then answers `{ "user": null, "status": "signed-out" }`, and without the status the time after. No intended URL is saved: the next sign in's `redirect` is `home`.
+- An Inertia visit: a `409` with `X-Inertia-Location` naming the page. A JSON request: the `signed-out` `401`. A page visit to a page not listed (`/user/sessions`): a `302` to `/login`.
+- An impersonation whose admin's own session ended meanwhile signs out the same way at `/welcome`: a `302` back to it, then a guest.
 
 ### Logout (`logout.test.ts`)
 
