@@ -527,7 +527,7 @@ The provider registers Keyring's commands with your application's console, under
 | `keyring:prune` | Deletes old devices, ended email changes, old security log entries, sign-in changes that freeze nothing, ended sessions nothing is left to announce for, and password holds lifted over a year ago. |
 | `keyring:sweep` | Ends sessions that timed out with no request to end them, and announces again any ended session whose announcement was lost. |
 | `keyring:sign-out {user}` | Signs one user out of every session, by ID or username (`--id` for an ID alone). `--all` signs everyone out, asking first unless `--force`. |
-| `keyring:import fortify` | Copies Fortify's two-factor columns into Keyring's authenticators, with `--dry-run`, `--unconfirmed`, `--fortify-confirm=on\|off` and `--table` (the users table, `users` by default). |
+| `keyring:import fortify` | Copies Fortify's two-factor columns into Keyring's authenticators, with `--dry-run`, `--unconfirmed`, `--fortify-confirm=on\|off` and `--table` (the user provider's table, as `session_user_type` names it, by default). A `passkeys` table with rows fails it. |
 | `keyring:install` | Checks `--factor` and `--feature` and prints the `with_config` that turns them on, with what's left to do. |
 
 `keyring:prune` runs every day at `prune_at`, and `keyring:sweep` every `sessions.sweep_every` once it's set, through laravel-rust's scheduler, so run your application's `schedule:run` every minute, or `schedule:work` locally:
@@ -539,7 +539,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-`import` can't read Fortify's config, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret. It doesn't import laravel/passkeys' passkeys; the PHP package's `keyring:import fortify` does, into the same tables. `install` publishes nothing: the migrations come with the provider, and the config, the provider and the actions are your own code.
+`import` can't read Fortify's config, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret. It doesn't import laravel/passkeys' passkeys, and fails while a `passkeys` table has rows, so the table isn't dropped with them in it; the PHP package's `keyring:import fortify` imports them, into the same tables. `sign-out` warns when the default cache store is `memory`: its locks don't keep the web server's requests out, so use a store every process shares. With `sweep_every` set, every session that ends is announced at least once; without it, one whose listener failed stays unannounced. `install` publishes nothing: the migrations come with the provider, and the config, the provider and the actions are your own code.
 
 ## Settings
 
@@ -599,7 +599,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `security_log.keep_for` | 180 days | How long `keyring:prune` keeps an entry. |
 | `sessions.sweep_every` | `None` | How often `keyring:sweep` runs, as `sessions.sweep_every`. `None` or zero leaves it off. Under a minute is a minute, and over 12 hours is 12 hours. |
 | `sessions.sweep_limit` | 1000 | How many sessions one sweep ends, and how many it announces again, at most 10,000 of each. |
-| `prune_at` | `Some("03:00")` | When `keyring:prune` runs each day. `None` leaves scheduling it to you. |
+| `prune_at` | `Some("03:00")` | When `keyring:prune` runs each day, in UTC, as laravel-rust's scheduler reads times. One that isn't `HH:MM` stops the application starting. `None` leaves scheduling it to you. |
 | `notifications` | All on but `clone_suspected` | A switch for each security email, and `mail_using` to write every notice's email yourself. |
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
 | `support_contact` | `None` | Where to get help, which every security email ends with. |

@@ -141,8 +141,10 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
-    /// When `keyring:prune` runs each day, `HH:MM` in the schedule's
-    /// timezone, as the PHP package's `prune_at`: the provider adds it to
+    /// When `keyring:prune` runs each day, `HH:MM` in UTC (laravel-rust's
+    /// scheduler reads every time in UTC, where the PHP package's uses
+    /// the app's timezone), as the PHP package's `prune_at`. A time that
+    /// isn't `HH:MM` stops the application starting. The provider adds it to
     /// laravel-rust's scheduler, so it runs wherever `schedule:run` does.
     /// `None` leaves scheduling it to the application.
     pub prune_at: Option<String>,
