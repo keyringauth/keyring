@@ -187,6 +187,19 @@ where
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
 
+        // Said once a day, as the schedule is read every minute.
+        if let Some(problem) = crate::console::sweep_problem(&config)
+            && laravel::cache::add(
+                "keyring:sweep:problem",
+                true,
+                std::time::Duration::from_secs(86_400),
+            )
+            .await
+            .unwrap_or(false)
+        {
+            tracing::warn!("{problem}");
+        }
+
         // As the PHP package's `checkImpersonationLifetime()`: one that
         // lasts no time at all would end every impersonation as it began.
         if config.features.impersonation && config.impersonation.lifetime.is_zero() {
@@ -212,8 +225,9 @@ where
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
         let config = app.config().section::<KeyringConfig>().clone();
+        let routed = config.clone();
         app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &config));
+            .web(move |route| crate::http::routes::<P>(route, &routed));
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
@@ -226,5 +240,24 @@ where
         // its listeners when it boots.
         crate::security_log::listen::<P::User>(app.events());
         crate::notifications::listen::<P::User>(app.events());
+        app.commands()
+            .add::<crate::console::Prune>()
+            .add::<crate::console::Sweep>()
+            .add::<crate::console::SignOut<P>>()
+            .add::<crate::console::Import>()
+            .add::<crate::console::Install>();
+        // As the PHP package's `schedulePruning()`: the sweep first, which
+        // leaves less for the prune. Held by one runner at a time, with a
+        // lock that a server that died lets go of within a few runs.
+        if let Some(every) = crate::console::sweep_every(&config) {
+            app.schedule()
+                .command("keyring:sweep")
+                .cron(crate::console::cron(every))
+                .without_overlapping_for(crate::console::lock_for(every))
+                .on_one_runner();
+        }
+        if let Some(at) = &config.prune_at {
+            app.schedule().command("keyring:prune").daily_at(at);
+        }
     }
 }

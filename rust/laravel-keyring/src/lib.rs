@@ -45,10 +45,12 @@
 
 mod account;
 pub mod actions;
+mod announce;
 mod assurance;
 mod changes;
 pub mod codes;
 pub mod config;
+pub mod console;
 mod cookies;
 mod devices;
 mod emails;

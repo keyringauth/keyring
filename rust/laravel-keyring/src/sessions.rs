@@ -214,7 +214,13 @@ where
     );
     let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
 
-    match lock.block(WAIT_FOR).get(change).await {
+    // What the change ended is announced once the lock has gone, so no
+    // listener runs while it's held.
+    let (changed, ended) =
+        crate::announce::holding_back(Box::pin(lock.block(WAIT_FOR).get(change))).await;
+    crate::announce::revoked(ended).await;
+
+    match changed {
         // laravel-rust answers its own `LockTimeout` with a `423`, which a
         // Keyring client reads as a step-up the request needs.
         Err(error) if error.is::<LockTimeout>() => Err(laravel::Error::msg(format!(
@@ -388,16 +394,56 @@ impl EndReason {
 
 /// End a record, for the reason given, and return how many records ended:
 /// 0 when it had already ended, or moved to a new record, which keeps the
-/// reason it ended for.
+/// reason it ended for. One that ended is announced
+/// ([`RegisteredSessionEnded`](crate::events::RegisteredSessionEnded)),
+/// unless it was replaced.
 pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
     let reason = reason.as_str();
 
-    db::query!(
+    let ended = db::query!(
         "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
         WHERE id = {id} AND revoked_at IS NULL"
     )
     .update()
-    .await
+    .await?;
+
+    if ended > 0 {
+        crate::announce::revoked(vec![id.to_owned()]).await;
+    }
+
+    Ok(ended)
+}
+
+/// End each of these records that is still open, for `reason`, one at a
+/// time, so what's announced is exactly what this call ended: a record the
+/// session middleware ended meanwhile is its to announce. Returns how many
+/// ended.
+async fn end_open(ids: Vec<String>, reason: EndReason, now: i64) -> laravel::Result<u64> {
+    let reason = reason.as_str();
+    let mut ended = Vec::with_capacity(ids.len());
+
+    for id in ids {
+        if db::query!(
+            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
+        )
+        .update()
+        .await?
+            > 0
+        {
+            ended.push(id);
+        }
+    }
+
+    let count = u64::try_from(ended.len()).unwrap_or(u64::MAX);
+    crate::announce::revoked(ended).await;
+
+    Ok(count)
+}
+
+/// The IDs of the rows a query found.
+fn ids(rows: &[db::AnyRow]) -> laravel::Result<Vec<String>> {
+    rows.iter().map(|row| row.try_get::<String>("id")).collect()
 }
 
 /// Note that the session was used at `now`.
@@ -534,19 +580,23 @@ pub(crate) async fn revoke_others(
 ) -> laravel::Result<u64> {
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
     let except = except.unwrap_or("");
-    let reason = reason.as_str();
 
     holding(account, || async {
         #[cfg(test)]
         tests::pause().await;
 
-        db::query!(
-            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+        // Found, then ended one by one, under the owner's lock: no session
+        // of theirs can start or move in between.
+        let found = db::query!(
+            "SELECT id FROM keyring_sessions
             WHERE user_type = {user_type} AND user_id = {user_id}
-                AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}"
+                AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}
+            ORDER BY id"
         )
-        .update()
-        .await
+        .select()
+        .await?;
+
+        end_open(ids(&found)?, reason, now).await
     })
     .await
 }
@@ -563,20 +613,19 @@ pub(crate) async fn end_on_devices(
         return Ok(0);
     }
 
-    let (user_id, user_type, reason) = (
-        &account.session_user_id(),
-        &account.session_kind,
-        reason.as_str(),
-    );
+    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
     holding(account, || async {
-        db::query!(
-            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
+        let found = db::query!(
+            "SELECT id FROM keyring_sessions
             WHERE user_type = {user_type} AND user_id = {user_id} AND device_id IN ({...devices})
-                AND revoked_at IS NULL AND replaced_by IS NULL"
+                AND revoked_at IS NULL AND replaced_by IS NULL
+            ORDER BY id"
         )
-        .update()
-        .await
+        .select()
+        .await?;
+
+        end_open(ids(&found)?, reason, now).await
     })
     .await
 }
