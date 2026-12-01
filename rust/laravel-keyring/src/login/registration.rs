@@ -284,6 +284,21 @@ pub(crate) fn register(
     credential: &Value,
     options: &str,
 ) -> Registration {
+    // Where the profile asks for attestation, any key it can't add is one it
+    // won't take, as the PHP package answers every refusal then: "check it
+    // and try again" would send someone round in circles.
+    match check(config, profile, credential, options) {
+        Registration::Invalid if profile.require_attestation => Registration::NotAccepted,
+        checked => checked,
+    }
+}
+
+fn check(
+    config: &KeyringConfig,
+    profile: &KeyProfile,
+    credential: &Value,
+    options: &str,
+) -> Registration {
     let refused = || {
         if profile.require_attestation {
             Registration::NotAccepted
@@ -345,11 +360,6 @@ pub(crate) fn register(
     }
 
     let id = URL_SAFE_NO_PAD.encode(&made.cred_id);
-
-    // Longer than the column allows.
-    if id.len() > 512 {
-        return Registration::Invalid;
-    }
 
     let Some(handle) = decode(&options.user.id) else {
         return Registration::Invalid;
@@ -499,10 +509,12 @@ fn vouched_for(
         return false;
     }
 
-    // A U2F statement signs the credential but not the flags. A U2F key sets
-    // none of them, so one that arrives set was put there on the way.
+    // A U2F statement signs the credential but not the flags, nor the AAGUID.
+    // A U2F key sets none of the flags and has no AAGUID, so one that arrives
+    // with either was changed on the way: an AAGUID there would let any U2F
+    // key pass for a model the factor lists, and be trusted as one.
     if statement.format == "fido-u2f"
-        && (data.user_verified || data.backup_eligible || data.backed_up)
+        && (data.user_verified || data.backup_eligible || data.backed_up || !data.aaguid.is_nil())
     {
         return false;
     }

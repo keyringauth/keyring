@@ -86,9 +86,11 @@ fn human(seconds: i64) -> String {
     let mut count = (seconds + UNITS[index].0 - 1) / UNITS[index].0;
 
     // Rounding up can make a whole one of the unit above: 7 days is a week.
+    // That unit is rounded up from the wait itself, as Carbon's CEIL does,
+    // never from a count already rounded.
     while index > 0 && count * UNITS[index].0 >= UNITS[index - 1].0 {
-        count = (count * UNITS[index].0 + UNITS[index - 1].0 - 1) / UNITS[index - 1].0;
         index -= 1;
+        count = (seconds + UNITS[index].0 - 1) / UNITS[index].0;
     }
 
     let unit = UNITS[index].1;
@@ -107,6 +109,9 @@ pub(crate) enum Refused {
     Frozen(Freeze),
     /// Anything else, such as a validation error, as it's answered.
     Error(laravel::Error),
+    /// Saved, and then something failed, such as a listener of the
+    /// application's: the failure, with what was saved.
+    AfterSaved(Box<Authenticator>, laravel::Error),
 }
 
 impl From<laravel::Error> for Refused {
@@ -463,29 +468,42 @@ where
 
             return Err(Refused::Error(error));
         }
+        Ok(Err(refused)) => return Err(refused),
         Err(error) => return Err(Refused::Error(error)),
     };
 
-    if is_recovery {
-        events::dispatch(events::RecoveryCodesGenerated {
-            user: user.clone(),
-            authenticator: events::Authenticator::from(&authenticator),
-        })
-        .await?;
-    } else {
-        events::dispatch(events::AuthenticatorAdded {
-            user: user.clone(),
-            authenticator: events::Authenticator::from(&authenticator),
-        })
-        .await?;
-    }
+    // Saved, and then a listener of the application's may fail: the failure
+    // is returned with what was saved, so the caller can still see to what
+    // follows a new sign-in method.
+    let announced = async {
+        if is_recovery {
+            events::dispatch(events::RecoveryCodesGenerated {
+                user: user.clone(),
+                authenticator: events::Authenticator::from(&authenticator),
+            })
+            .await?;
+        } else {
+            events::dispatch(events::AuthenticatorAdded {
+                user: user.clone(),
+                authenticator: events::Authenticator::from(&authenticator),
+            })
+            .await?;
+        }
 
-    if let Some(set) = &recovery_set {
-        events::dispatch(events::RecoveryCodesGenerated {
-            user: user.clone(),
-            authenticator: events::Authenticator::from(set),
-        })
-        .await?;
+        if let Some(set) = &recovery_set {
+            events::dispatch(events::RecoveryCodesGenerated {
+                user: user.clone(),
+                authenticator: events::Authenticator::from(set),
+            })
+            .await?;
+        }
+
+        laravel::Result::Ok(())
+    }
+    .await;
+
+    if let Err(error) = announced {
+        return Err(Refused::AfterSaved(Box::new(authenticator), error));
     }
 
     Ok(Added {
@@ -1145,11 +1163,10 @@ where
 
             Err(invalid("password", "The password is incorrect."))
         }
-        Err(error) => {
-            refuse_enrollment(user, factor, "password").await?;
-
-            Err(error)
-        }
+        // A lockout, or anything else that stopped the check, is answered as
+        // it is: the password wasn't refused, as the PHP package's check
+        // throws past its refusal.
+        Err(error) => Err(error),
     }
 }
 
@@ -1167,5 +1184,8 @@ mod tests {
         assert_eq!(human(90 * 60), "2 hours");
         assert_eq!(human(59), "59 seconds");
         assert_eq!(human(0), "1 second");
+        // Rounded up once, from the wait itself: 29 days and 23 hours is 5
+        // weeks rounded up, but a month from the wait.
+        assert_eq!(human(29 * 24 * 60 * 60 + 23 * 60 * 60), "1 month");
     }
 }

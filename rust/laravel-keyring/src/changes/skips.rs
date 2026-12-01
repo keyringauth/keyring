@@ -293,6 +293,12 @@ where
     let aimed = match proof.get("authenticator") {
         None => None,
         Some(Value::String(id)) if id.chars().count() <= 255 => Some(id.clone()),
+        Some(Value::String(_)) => {
+            return Err(invalid(
+                "proof.authenticator",
+                "The proof.authenticator field must not be greater than 255 characters.",
+            ));
+        }
         Some(_) => {
             return Err(invalid(
                 "proof.authenticator",
@@ -300,12 +306,21 @@ where
             ));
         }
     };
-    if let Some(code) = proof.get("code")
-        && !code.as_str().is_some_and(|code| code.chars().count() <= 64)
+    match proof.get("code") {
+        None | Some(Value::String(_)) => {}
+        Some(_) => {
+            return Err(invalid(
+                "proof.code",
+                "The proof.code field must be a string.",
+            ));
+        }
+    }
+    if let Some(Value::String(code)) = proof.get("code")
+        && code.chars().count() > 64
     {
         return Err(invalid(
             "proof.code",
-            "The proof.code field must be a string.",
+            "The proof.code field must not be greater than 64 characters.",
         ));
     }
 

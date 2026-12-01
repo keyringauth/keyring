@@ -41,6 +41,9 @@ pub struct VirtualPasskey {
     pub counter_stays_zero: bool,
     pub credential_type: String,
     pub id: Option<String>,
+    /// The public key a registration sends, as COSE, in place of this
+    /// key's own P-256 one: an RSA key, say. It can't sign for it.
+    pub cose_key: Option<Vec<u8>>,
 }
 
 impl VirtualPasskey {
@@ -70,6 +73,7 @@ impl VirtualPasskey {
             counter_stays_zero: false,
             credential_type: "public-key".to_owned(),
             id: None,
+            cose_key: None,
         }
     }
 
@@ -190,7 +194,12 @@ impl VirtualPasskey {
                 .to_be_bytes(),
         );
         data.extend_from_slice(&self.credential_id);
-        data.extend_from_slice(&laravel_keyring::PasskeyRecord::es256_key(&x, &y));
+        data.extend_from_slice(
+            &self
+                .cose_key
+                .clone()
+                .unwrap_or_else(|| laravel_keyring::PasskeyRecord::es256_key(&x, &y)),
+        );
 
         let mut object = BTreeMap::new();
         match maker {
@@ -199,12 +208,30 @@ impl VirtualPasskey {
                 object.insert(Cbor::Text("attStmt".into()), Cbor::Map(BTreeMap::new()));
             }
             Some(maker) => {
-                let mut signed = data.clone();
-                signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                let u2f = maker.format == "fido-u2f";
+                // A U2F statement signs 0x00, the relying party's hash, the
+                // client data's, the credential ID and the raw public key;
+                // a packed one the authenticator data and the client data's
+                // hash.
+                let mut signed = Vec::new();
+                if u2f {
+                    signed.push(0);
+                    signed.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
+                    signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                    signed.extend_from_slice(&self.credential_id);
+                    signed.push(0x04);
+                    signed.extend_from_slice(&x);
+                    signed.extend_from_slice(&y);
+                } else {
+                    signed.extend_from_slice(&data);
+                    signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                }
                 let signature: Signature = maker.key.sign(&signed);
 
                 let mut statement = BTreeMap::new();
-                statement.insert(Cbor::Text("alg".into()), Cbor::Integer(-7));
+                if !u2f {
+                    statement.insert(Cbor::Text("alg".into()), Cbor::Integer(-7));
+                }
                 statement.insert(
                     Cbor::Text("sig".into()),
                     Cbor::Bytes(signature.to_der().as_bytes().to_vec()),
@@ -213,7 +240,7 @@ impl VirtualPasskey {
                     Cbor::Text("x5c".into()),
                     Cbor::Array(vec![Cbor::Bytes(maker.certificate.clone())]),
                 );
-                object.insert(Cbor::Text("fmt".into()), Cbor::Text("packed".into()));
+                object.insert(Cbor::Text("fmt".into()), Cbor::Text(maker.format.into()));
                 object.insert(Cbor::Text("attStmt".into()), Cbor::Map(statement));
             }
         }
@@ -299,12 +326,34 @@ impl VirtualPasskey {
     }
 }
 
+/// An RSA public key as COSE, for RS256: the key type (RSA), the
+/// algorithm, the modulus `bits` long and the exponent 65537.
+pub fn rs256_key(bits: usize) -> Vec<u8> {
+    use std::collections::BTreeMap;
+
+    use serde_cbor_2::Value as Cbor;
+
+    let mut modulus = vec![0xc5; bits / 8];
+    modulus[0] = 0xd1;
+    *modulus.last_mut().unwrap() = 0x0b;
+
+    let mut key = BTreeMap::new();
+    key.insert(Cbor::Integer(1), Cbor::Integer(3));
+    key.insert(Cbor::Integer(3), Cbor::Integer(-257));
+    key.insert(Cbor::Integer(-1), Cbor::Bytes(modulus));
+    key.insert(Cbor::Integer(-2), Cbor::Bytes(vec![0x01, 0x00, 0x01]));
+
+    serde_cbor_2::to_vec(&Cbor::Map(key)).unwrap()
+}
+
 /// Who made a key, as its attestation shows: the attestation certificate
 /// and its key, and the model's AAGUID.
 pub struct Maker {
     pub key: SigningKey,
     pub certificate: Vec<u8>,
     pub aaguid: [u8; 16],
+    /// `packed`, or `fido-u2f` for an older key.
+    pub format: &'static str,
 }
 
 impl Maker {
@@ -320,6 +369,17 @@ impl Maker {
             aaguid: *uuid::Uuid::parse_str(attestation::AAGUID)
                 .unwrap()
                 .as_bytes(),
+            format: "packed",
+        }
+    }
+
+    /// The same maker's older keys, which attest as `fido-u2f` and have no
+    /// AAGUID.
+    pub fn u2f() -> Self {
+        Self {
+            aaguid: [0; 16],
+            format: "fido-u2f",
+            ..Self::test()
         }
     }
 }

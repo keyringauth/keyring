@@ -88,7 +88,7 @@ where
 
             Ok(frozen(&freeze, &skip))
         }
-        Refused::Error(error) => Err(error),
+        Refused::Error(error) | Refused::AfterSaved(_, error) => Err(error),
     }
 }
 
@@ -341,6 +341,31 @@ where
 
     let added = match added {
         Ok(added) => added,
+        // Saved, and then something failed, an `AuthenticatorAdded`
+        // listener say: the other sessions still go, if asked, and the
+        // session still gets its new ID, as the PHP package's `confirm()`
+        // has it. The failure is the one returned.
+        Err(Refused::AfterSaved(saved, error)) => {
+            let _ = after_change(
+                &*users,
+                &user,
+                &session,
+                &request,
+                &config,
+                (factor != Factor::Recovery).then_some(&*saved),
+                sign_out_others(&input),
+            )
+            .await;
+
+            // The session is saved with the error's answer and keeps its new
+            // record, as the PHP package's does: it isn't a sign in whose
+            // session failed to save, for `EndUnsavedSignIns` to end.
+            if let Some(record) = request.extension::<SignInRecord>() {
+                record.take();
+            }
+
+            return Err(error);
+        }
         Err(refusal) => return refused(refusal, &user, &session, &config).await,
     };
 
@@ -474,7 +499,8 @@ where
     let input = input(&request);
 
     let mut errors = InvalidInput::new();
-    let name = match input.get("name") {
+    let given = enrollment::as_laravel_reads(input.get("name"));
+    let name = match given.as_ref() {
         None => None,
         value => match enrollment::name_error(value, false) {
             Some(message) => {
@@ -663,12 +689,13 @@ where
         }
     };
     let renaming = action.as_deref() == Some("rename");
-    let name = match input.get("name") {
+    let given = enrollment::as_laravel_reads(input.get("name"));
+    let name = match given.as_ref() {
         None | Some(Value::Null) if renaming => {
             errors.add("name", "The name field is required when action is rename.");
             None
         }
-        None => None,
+        None | Some(Value::Null) => None,
         Some(_) if !renaming => {
             errors.add(
                 "name",

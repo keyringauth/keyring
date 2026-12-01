@@ -55,10 +55,12 @@ async fn signed_in<'a>(app: &'a Application) -> Browser<'a> {
     browser
 }
 
-/// Signed in with the password and the authenticator app.
+/// Signed in with the password and the authenticator app the challenge
+/// page shows.
 async fn signed_in_with_totp<'a>(app: &'a Application) -> Browser<'a> {
     let mut browser = Browser::new(app, "Browser 1");
     browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser.get("/login/challenge").await.assert_ok();
     browser
         .post("/login/challenge/totp", json!({ "code": code(0) }))
         .await
@@ -1274,6 +1276,449 @@ async fn a_passkey_with_attestation_is_refused_where_none_is_asked_for(
         error(refused, "credential"),
         "That didn't work. Check it and try again."
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_the_maker)]
+async fn an_older_key_that_attests_as_fido_u2f_is_added(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+
+    // A U2F key verifies nobody, and has no AAGUID.
+    let mut key = VirtualPasskey::new();
+    key.user_verified = false;
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": key.attest_packed(&options, &Maker::u2f()) }),
+        )
+        .await
+        .assert_ok();
+
+    let row = db::query!(
+        "SELECT attestation, aaguid FROM keyring_authenticators WHERE factor = 'security-key'"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Option<String>>("attestation")?.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(
+        row.try_get::<String>("aaguid")?,
+        "00000000-0000-0000-0000-000000000000"
+    );
+
+    Ok(())
+}
+
+// A fido-u2f statement signs the credential, not the flags or the AAGUID
+// beside it. A U2F key sets none of them, so a registration that has one
+// says more than its maker vouched for, and would be trusted for it.
+#[laravel::test(app = trusting_the_maker)]
+async fn a_fido_u2f_key_claiming_what_its_statement_doesnt_sign_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    for (user_verified, backup_eligible, backed_up) in [
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let options = security_key_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        key.user_verified = user_verified;
+        key.backup_eligible = backup_eligible;
+        key.backed_up = backed_up;
+
+        let refused = browser
+            .post(
+                "/user/authenticators/security-key/confirm",
+                json!({ "credential": key.attest_packed(&options, &Maker::u2f()) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+    }
+
+    // An AAGUID it can't have, which would pass it off as a model a factor
+    // lists.
+    let options = security_key_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.user_verified = false;
+    let claiming = Maker {
+        aaguid: Maker::test().aaguid,
+        ..Maker::u2f()
+    };
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": key.attest_packed(&options, &claiming) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_the_maker)]
+async fn a_credential_that_cant_be_read_isnt_a_key_that_can_be_added(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    security_key_options(&mut browser).await;
+
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": { "id": "nonsense" } }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_keyring_limiter_holds_a_user_to_six_a_minute(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    for _ in 0..6 {
+        browser
+            .post(
+                "/user/authenticators/totp/confirm",
+                json!({ "code": "000000" }),
+            )
+            .await
+            .assert_unprocessable();
+    }
+
+    browser
+        .post(
+            "/user/authenticators/totp/confirm",
+            json!({ "code": "000000" }),
+        )
+        .await
+        .assert_status(429);
+    assert!(logged().await?.contains(&"rate_limited".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_name_is_trimmed_and_one_of_spaces_is_none(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+    let uri = format!("/user/authenticators/{app_id}");
+
+    let blank = patch(&mut browser, &app, &uri, json!({ "name": "   " })).await;
+    blank.assert_unprocessable();
+    assert_eq!(error(blank, "name"), "The name field must be a string.");
+
+    patch(
+        &mut browser,
+        &app,
+        &uri,
+        json!({ "name": "  Work phone  " }),
+    )
+    .await
+    .assert_ok()
+    .assert_json_path("authenticator.name", "Work phone");
+
+    let blank = browser
+        .post(
+            "/user/authenticators/passkey/proof-options",
+            json!({ "action": "rename", "target": app_id, "name": " " }),
+        )
+        .await;
+    blank.assert_unprocessable();
+    assert_eq!(
+        error(blank, "name"),
+        "The name field is required when action is rename."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_established_key_proves_a_rename_to_one_name(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    added_days_ago(id, 8).await?;
+    // Added a moment ago: the account is frozen.
+    totp(id, MORPH_CLASS).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+    let uri = format!("/user/authenticators/{app_id}");
+
+    patch(&mut browser, &app, &uri, json!({ "name": "Old phone" }))
+        .await
+        .assert_unprocessable();
+
+    // Asked for with spaces around it: the name is the trimmed one.
+    let options = browser
+        .post(
+            "/user/authenticators/passkey/proof-options",
+            json!({ "action": "rename", "target": app_id, "name": "  Old phone " }),
+        )
+        .await
+        .json()["options"]
+        .clone();
+
+    // A proof for one name doesn't give the key another.
+    let wrong = patch(
+        &mut browser,
+        &app,
+        &uri,
+        json!({ "name": "Something else", "proof": { "factor": "passkey", "credential": key.assert(&options) } }),
+    )
+    .await;
+    wrong.assert_unprocessable();
+    assert_eq!(
+        error(wrong, "proof"),
+        "That didn't prove it's you. Try again."
+    );
+
+    let options = browser
+        .post(
+            "/user/authenticators/passkey/proof-options",
+            json!({ "action": "rename", "target": app_id, "name": "Old phone" }),
+        )
+        .await
+        .json()["options"]
+        .clone();
+    patch(
+        &mut browser,
+        &app,
+        &uri,
+        json!({ "name": "Old phone", "proof": { "factor": "passkey", "credential": key.assert(&options) } }),
+    )
+    .await
+    .assert_ok()
+    .assert_json_path("authenticator.name", "Old phone");
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn removing_an_established_method_freezes_the_rest(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let first = totp(id, MORPH_CLASS).await?;
+    let second = totp(id, MORPH_CLASS).await?;
+    recovery_codes(id).await?;
+    added_days_ago(id, 8).await?;
+    // The first is the one the challenge page shows, and the sign in proves.
+    let yes = true;
+    db::query!("UPDATE keyring_authenticators SET is_default = {yes} WHERE id = {first}")
+        .update()
+        .await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{second}"),
+        json!({}),
+    )
+    .await
+    .assert_ok();
+
+    let refused = delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{first}"),
+        json!({ "password": PASSWORD }),
+    )
+    .await;
+    refused.assert_unprocessable();
+    assert_eq!(refused.json()["frozen"]["reason"], "recent-change");
+    assert!(error(refused, "authenticator").contains("were removed or replaced recently"));
+
+    // New recovery codes are refused before any are shown.
+    let replaced = browser
+        .post("/user/authenticators/recovery", json!({}))
+        .await;
+    replaced.assert_unprocessable();
+    assert_eq!(replaced.json()["frozen"]["reason"], "recent-change");
+    assert!(replaced.json()["errors"].get("authenticator").is_some());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn removing_can_sign_out_every_other_session(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let first = totp(id, MORPH_CLASS).await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut other = signed_in_with_totp(&app).await;
+    let mut browser = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser.get("/login/challenge").await.assert_ok();
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(1) }))
+        .await
+        .assert_ok();
+
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{first}"),
+        json!({ "sign_out_others": true }),
+    )
+    .await
+    .assert_ok();
+
+    assert!(!other.signed_in().await);
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+fn taking_rs256() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec!["ES256".into(), "RS256".into()];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// Begin adding a passkey, and return the options.
+async fn passkey_options(browser: &mut Browser<'_>) -> Value {
+    browser
+        .post(
+            "/user/authenticators/passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .json()["enrollment"]["options"]
+        .clone()
+}
+
+#[laravel::test(app = taking_rs256)]
+async fn an_rsa_key_is_added_where_rs256_is_listed(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = passkey_options(&mut browser).await;
+    assert_eq!(
+        options["pubKeyCredParams"],
+        json!([{ "type": "public-key", "alg": -7 }, { "type": "public-key", "alg": -257 }])
+    );
+
+    // Shorter than 2048 bits, it's refused.
+    let mut short = VirtualPasskey::new();
+    short.cose_key = Some(support::passkey::rs256_key(1024));
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": short.attest(&options) }),
+        )
+        .await
+        .assert_unprocessable();
+
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::rs256_key(2048));
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_rsa_key_is_refused_where_rs256_isnt_listed(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = passkey_options(&mut browser).await;
+
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::rs256_key(2048));
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
+
+    Ok(())
+}
+
+async fn failing_listener(
+    _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
+) -> laravel::Result<()> {
+    Err(laravel::Error::msg("the application's listener is down"))
+}
+
+fn with_a_failing_listener() -> Application {
+    let app = support::configure(|_| {})
+        .with_events(|events, _| {
+            events.listen(failing_listener);
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_a_failing_listener)]
+async fn a_listener_that_fails_after_the_save_still_moves_the_session_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut other = signed_in(&app).await;
+    let mut browser = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let before = browser.session_cookie();
+
+    let secret = browser
+        .post("/user/authenticators/totp", json!({ "password": PASSWORD }))
+        .await
+        .json()["enrollment"]["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = browser
+        .post(
+            "/user/authenticators/totp/confirm",
+            json!({ "code": code_of(&secret, 0), "sign_out_others": true }),
+        )
+        .await;
+    failed.assert_status(500);
+    assert_ne!(browser.session_cookie(), before);
+
+    // Saved all the same, and the other sessions went, as asked.
+    assert_eq!(factors(id).await?, ["recovery", "totp"]);
+    assert!(!other.signed_in().await);
+    assert!(browser.signed_in().await);
 
     Ok(())
 }

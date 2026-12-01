@@ -136,22 +136,47 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
 }
 
 /// The name the user gave a new authenticator, or the default, as the PHP
-/// package's `nameFrom()`: trimmed, and cut to 64 characters.
+/// package's `nameFrom()`: trimmed, and cut to 64 columns as Laravel's
+/// `Str::limit()` cuts, by `mb_strwidth()`'s count, where a wide character
+/// such as a CJK one takes two.
 fn name_from(input: &Map<String, Value>, default: &str) -> String {
-    let name: String = input
+    let name = input
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default()
-        .trim()
-        .chars()
-        .take(64)
-        .collect();
+        .trim();
+    let name = limit(name, 64);
 
     if name.is_empty() {
         default.to_owned()
     } else {
         name
     }
+}
+
+/// `Str::limit($value, $width, '')`: the text as it is when it fits, or as
+/// much of it as fits, with the spaces at its end trimmed.
+fn limit(value: &str, width: usize) -> String {
+    let columns = |character: char| {
+        unicode_width::UnicodeWidthChar::width(character)
+            .unwrap_or(1)
+            .max(1)
+    };
+
+    if value.chars().map(columns).sum::<usize>() <= width {
+        return value.to_owned();
+    }
+
+    let mut used = 0;
+    let cut: String = value
+        .chars()
+        .take_while(|character| {
+            used += columns(*character);
+            used <= width
+        })
+        .collect();
+
+    cut.trim_end().to_owned()
 }
 
 /// What beginning gives: what the user sees, and what's kept to check it.
@@ -175,9 +200,13 @@ where
     U::Id: IntegerId,
 {
     let address = user.mail_address();
-    let email = address
-        .as_ref()
-        .map_or_else(String::new, |address| address.email().to_owned());
+    // The name the user signs in with, as the PHP package takes the username
+    // attribute. laravel-rust's user only says its address and its ID, so
+    // a user with no address is named by their ID, never left blank.
+    let email = match &address {
+        Some(address) => address.email().to_owned(),
+        None => user.auth_id().to_i64()?.to_string(),
+    };
 
     match factor {
         Factor::Totp => {
@@ -320,7 +349,7 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
 
     // Recovery codes take no fields of their own, so no name either.
     if *factor != Factor::Recovery
-        && let Some(message) = name_error(input.get("name"), true)
+        && let Some(message) = name_error(as_laravel_reads(input.get("name")).as_ref(), true)
     {
         errors.add("name", message);
     }
@@ -338,6 +367,24 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
         Ok(())
     } else {
         Err(errors.into())
+    }
+}
+
+/// A field as Laravel's `TrimStrings` and `ConvertEmptyStringsToNull`
+/// middleware hand it to the PHP package: text trimmed, and text that's
+/// left empty as `null`. So a name of spaces is no name.
+pub(crate) fn as_laravel_reads(value: Option<&Value>) -> Option<Value> {
+    match value? {
+        Value::String(text) => {
+            let trimmed = text.trim();
+
+            Some(if trimmed.is_empty() {
+                Value::Null
+            } else {
+                Value::String(trimmed.to_owned())
+            })
+        }
+        other => Some(other.clone()),
     }
 }
 
@@ -484,6 +531,11 @@ async fn confirm_key(
         }
     };
 
+    // Longer than the column allows.
+    if registered.credential_id.len() > 512 {
+        return Ok(None);
+    }
+
     // Already registered, to anyone.
     let id = registered.credential_id.clone();
     let taken =
@@ -536,6 +588,10 @@ mod tests {
 
         input.insert("name".into(), json!(42));
         assert_eq!(name_from(&input, "Passkey"), "Passkey");
+
+        // A wide character takes two of the 64 columns.
+        input.insert("name".into(), json!("鍵".repeat(40)));
+        assert_eq!(name_from(&input, "Passkey").chars().count(), 32);
     }
 
     #[test]

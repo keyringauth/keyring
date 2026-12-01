@@ -27,6 +27,7 @@ webauthn-rs-core.workspace = true
 webauthn-attestation-ca.workspace = true
 uuid.workspace = true
 unicode-normalization.workspace = true
+unicode-width.workspace = true
 qrcode.workspace = true
 serde_cbor_2.workspace = true
 base64.workspace = true

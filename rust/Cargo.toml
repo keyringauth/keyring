@@ -35,6 +35,8 @@ uuid = "1"
 # Passwords are measured as they're hashed, in NFC, as the PHP package
 # measures them.
 unicode-normalization = "0.1"
+# Names are cut to 64 columns as Laravel's `Str::limit()` counts them.
+unicode-width = "0.2"
 # The QR code an authenticator app scans when it's set up, as an SVG.
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde_cbor_2 = "0.13"
