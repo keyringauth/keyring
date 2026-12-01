@@ -225,6 +225,38 @@ where
                     .await;
             }
 
+            // A first factor of the application's own checks its own proof,
+            // and validates its own fields, inside the limits, as the PHP
+            // package's pipeline runs `verify()`. One whose proof is who
+            // its `identify()` found has nothing to check here.
+            if let Factor::Primary(key) = factor {
+                let Some(authenticator) = authenticator else {
+                    return Ok(None);
+                };
+                let right = match crate::primary::find::<U>(key).await? {
+                    Some(registered) if factor.answers_challenges() => {
+                        registered
+                            .factor
+                            .verify(
+                                user,
+                                &crate::primary::Authenticator::from(authenticator),
+                                request,
+                                input,
+                            )
+                            .await?
+                    }
+                    _ => false,
+                };
+
+                if right && !authenticator.is_virtual() {
+                    super::authenticators::mark_used(authenticator).await?;
+                }
+
+                return lock
+                    .unless_refused(right.then_some((authenticator, None)), None)
+                    .await;
+            }
+
             if factor.is_key() {
                 let checked = key(
                     attempt,
@@ -312,7 +344,11 @@ where
                     valid
                 }
                 // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey | Factor::SecurityKey | Factor::Sso | Factor::Other(_) => false,
+                Factor::Passkey
+                | Factor::SecurityKey
+                | Factor::Sso
+                | Factor::Primary(_)
+                | Factor::Other(_) => false,
             };
 
             lock.unless_refused(right.then_some((authenticator, None)), None)

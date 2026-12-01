@@ -17,6 +17,7 @@ mod impersonation;
 mod lock;
 mod passkey;
 mod passwords;
+mod primary;
 mod register;
 mod respond;
 mod session;

@@ -26,6 +26,11 @@ pub enum Factor {
     /// [`code_factor`](crate::KeyringServiceProvider::code_factor): the PHP
     /// package's `CodeFactor` subclasses.
     Code(String),
+    /// A first factor of the application's own, such as a partner's
+    /// callback, given to the provider with
+    /// [`primary_factor`](crate::KeyringServiceProvider::primary_factor): the
+    /// PHP package's `PrimaryFactor` classes of the application's own.
+    Primary(String),
     /// An account at an identity provider the user linked: single sign-on.
     Sso,
     /// A factor this crate doesn't know yet, kept by its key so a row
@@ -43,7 +48,7 @@ impl Factor {
             Self::SecurityKey => "security-key",
             Self::EmailCode => "email-code",
             Self::Sso => "sso",
-            Self::Code(key) | Self::Other(key) => key,
+            Self::Code(key) | Self::Primary(key) | Self::Other(key) => key,
         }
     }
 
@@ -59,6 +64,7 @@ impl Factor {
             "email-code" => Self::EmailCode,
             "sso" => Self::Sso,
             other if crate::codes::is_registered(other) => Self::Code(other.to_owned()),
+            other if crate::primary::is_registered(other) => Self::Primary(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
     }
@@ -73,16 +79,48 @@ impl Factor {
     /// coming second. Its rate limits are then the account's sign-in limits:
     /// `lock_after` holds it, and a password reset clears it.
     pub fn starts_sign_in(&self) -> bool {
-        matches!(self, Self::Password | Self::Passkey | Self::Sso)
+        matches!(
+            self,
+            Self::Password | Self::Passkey | Self::Sso | Self::Primary(_)
+        )
     }
 
     /// Whether the challenge step can check this factor's proof. A factor
     /// this crate doesn't know never can, so it's never offered on the
     /// challenge page. Nor is single sign-on, whose proof only comes with
     /// the provider's callback, though a confirm can send the user back to
-    /// a link's provider.
+    /// a link's provider. A first factor of the application's own does
+    /// when it says so.
     pub fn answers_challenges(&self) -> bool {
-        !matches!(self, Self::Other(_) | Self::Sso)
+        match self {
+            Self::Other(_) | Self::Sso => false,
+            Self::Primary(key) => {
+                crate::primary::traits(key).is_some_and(|traits| traits.answers_challenges)
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether its proofs are bound to the site's origin: a WebAuthn key,
+    /// or a first factor of the application's own that says so.
+    pub(crate) fn phishing_resistant(&self) -> bool {
+        match self {
+            Self::Primary(key) => {
+                crate::primary::traits(key).is_some_and(|traits| traits.phishing_resistant)
+            }
+            other => other.is_key(),
+        }
+    }
+
+    /// Whether a first factor of the application's own said its secret
+    /// can't leave its device. A key says so of itself, as it's added.
+    pub(crate) fn device_bound(&self) -> bool {
+        match self {
+            Self::Primary(key) => {
+                crate::primary::traits(key).is_some_and(|traits| traits.device_bound)
+            }
+            _ => false,
+        }
     }
 
     /// Whether it's a WebAuthn key, a passkey or a security key: answered
@@ -135,6 +173,7 @@ impl Factor {
             Self::Password => 40,
             Self::EmailCode | Self::Code(_) | Self::Sso => 30,
             Self::Recovery => 0,
+            Self::Primary(key) => crate::primary::traits(key).map_or(50, |traits| traits.priority),
             Self::Other(_) => 50,
         }
     }
@@ -146,6 +185,9 @@ impl Factor {
         match self {
             Self::Password => "password",
             Self::Passkey | Self::SecurityKey => "credential",
+            Self::Primary(key) => {
+                crate::primary::traits(key).map_or("code", |traits| traits.error_key)
+            }
             _ => "code",
         }
     }
@@ -243,12 +285,12 @@ impl Proof {
 
     pub fn new(factor: Factor) -> Self {
         Self {
-            phishing_resistant: factor.is_key(),
+            phishing_resistant: factor.phishing_resistant(),
+            device_bound: factor.device_bound(),
             factor,
             authenticator: None,
             user_verified: false,
             at: 0,
-            device_bound: false,
             attested: false,
             authenticated_at: None,
             provider_amr: Vec::new(),
@@ -400,6 +442,11 @@ impl Proof {
             // says, unless the factor said otherwise, such as that its codes
             // go to an address.
             Factor::Code(key) => match crate::codes::traits(key) {
+                Some(traits) => traits.categories.as_slice(),
+                None => &[],
+            },
+            // What the application's own first factor said it proves.
+            Factor::Primary(key) => match crate::primary::traits(key) {
                 Some(traits) => traits.categories.as_slice(),
                 None => &[],
             },

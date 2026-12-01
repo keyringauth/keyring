@@ -14,6 +14,7 @@ use crate::actions::{
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
 use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
+use crate::primary::{PrimaryFactor, PrimaryFactors};
 use crate::user::IntegerId;
 
 /// Keyring's entry point: its config defaults, its migrations, its routes
@@ -75,10 +76,12 @@ use crate::user::IntegerId;
 /// [`actions`](crate::actions)), and are turned on in
 /// [`KeyringConfig::features`](crate::config::Features). So do the code
 /// factors of the application's own, such as text messages, with
-/// [`code_factor`](Self::code_factor).
+/// [`code_factor`](Self::code_factor), and their own first factors, such
+/// as a partner's callback, with [`primary_factor`](Self::primary_factor).
 pub struct KeyringServiceProvider<P: UserProvider> {
     actions: Actions<P::User>,
     codes: Vec<CodeFactor<P::User>>,
+    primaries: Vec<PrimaryFactor<P::User>>,
     policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
     steps: crate::pipeline::Steps,
     provider: PhantomData<fn() -> P>,
@@ -91,6 +94,7 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         Self {
             actions: Actions::default(),
             codes: Vec::new(),
+            primaries: Vec::new(),
             policy: None,
             steps: crate::pipeline::Steps::defaults(),
             provider: PhantomData,
@@ -108,6 +112,23 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         P::User: Sync,
     {
         self.codes.push(factor);
+        self
+    }
+
+    /// A first factor of the application's own, such as a partner's
+    /// callback, as the PHP package's `PrimaryFactor` classes registered
+    /// with `Keyring::factors()`: it signs in at `POST /login/{key}`, and
+    /// with [`sign_in::attempt()`](crate::sign_in::attempt), through the
+    /// same rate limits, pipeline, risk and policy as the password, and its
+    /// [`IdentifiesUsers`](crate::primary::IdentifiesUsers) finds the user.
+    /// See [`primary`](crate::primary). Its key names it across the whole
+    /// process.
+    #[must_use]
+    pub fn primary_factor(mut self, factor: PrimaryFactor<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.primaries.push(factor);
         self
     }
 
@@ -235,6 +256,11 @@ where
             .iter()
             .map(|factor| factor.settings.clone())
             .collect();
+        keyring.primary_factors = self
+            .primaries
+            .iter()
+            .map(|factor| factor.settings.clone())
+            .collect();
         config.set(keyring);
         // How the user's address is read where nothing can wait for the
         // container, such as a pending login's check that it hasn't changed.
@@ -278,6 +304,7 @@ where
         }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
+        crate::primary::check_settings(&self.primaries)?;
 
         // Said once a day, as the schedule is read every minute. Said every
         // time when the cache can't say whether it was today.
@@ -328,6 +355,10 @@ where
             let _ = crate::codes::register(&factor.settings);
         }
         app.instance(CodeFactors(std::sync::Arc::new(self.codes.clone())));
+        for factor in &self.primaries {
+            let _ = crate::primary::register(&factor.settings);
+        }
+        app.instance(PrimaryFactors(std::sync::Arc::new(self.primaries.clone())));
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
         let config = app.config().section::<KeyringConfig>().clone();

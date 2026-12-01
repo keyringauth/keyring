@@ -45,7 +45,8 @@ pub(crate) fn would_prove(authenticator: &Authenticator, config: &KeyringConfig)
     Proof {
         user_verified,
         authenticated_at: never_fresh.then_some(Proof::UNKNOWN),
-        device_bound: factor.is_key() && meta("backup_eligible") == Some(false),
+        device_bound: (factor.is_key() && meta("backup_eligible") == Some(false))
+            || factor.device_bound(),
         attested: factor.is_key()
             && profile
                 .as_ref()

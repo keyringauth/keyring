@@ -197,9 +197,25 @@ pub(crate) fn limits_for(
     known: bool,
     cleared: &str,
 ) -> Vec<Limit> {
+    limits_for_factor(settings, FACTOR, typed, ip, account, known, cleared)
+}
+
+/// The same limits for any factor that names its user by the username, as
+/// the PHP package's `Throttle::limitsFor()` gives a primary factor whose
+/// `identificationRules()` has the username: the password, or a first
+/// factor of the application's own. Each counts under its own key.
+pub(crate) fn limits_for_factor(
+    settings: &Limits,
+    factor: &str,
+    typed: &str,
+    ip: IpAddr,
+    account: Option<&Account>,
+    known: bool,
+    cleared: &str,
+) -> Vec<Limit> {
     // Nobody's name has no browsers.
     let known = known && account.is_some();
-    let consecutive = consecutive(settings, account, known);
+    let consecutive = consecutive(settings, factor, account, known);
     let name = match account {
         Some(account) => account.key(),
         None => format!("name:{typed}"),
@@ -211,14 +227,14 @@ pub(crate) fn limits_for(
     if let Some(per_ip) = settings.per_ip {
         limits.push(Limit {
             kind: Kind::Shared,
-            ..Limit::per_minute(ip_key(FACTOR, ip, known.then_some(&name)), per_ip, false)
+            ..Limit::per_minute(ip_key(factor, ip, known.then_some(&name)), per_ip, false)
         });
     }
 
     limits.push(Limit {
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{FACTOR}|account|typed:{typed}{suffix}"),
+            format!("{factor}|account|typed:{typed}{suffix}"),
             settings.per_account,
             true,
         )
@@ -226,7 +242,7 @@ pub(crate) fn limits_for(
 
     if let Some(consecutive) = &consecutive {
         limits.push(Limit {
-            key: format!("{FACTOR}|consecutive|typed:{typed}{suffix}"),
+            key: format!("{factor}|consecutive|typed:{typed}{suffix}"),
             max: consecutive.share.map_or(u64::MAX, u64::from),
             decay: settings.remember_names_for,
             kind: Kind::Name,
@@ -241,7 +257,7 @@ pub(crate) fn limits_for(
         unowned: account.is_none(),
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{FACTOR}|account|{name}|cleared|{cleared}{suffix}"),
+            format!("{factor}|account|{name}|cleared|{cleared}{suffix}"),
             settings.per_account,
             false,
         )
@@ -249,7 +265,7 @@ pub(crate) fn limits_for(
 
     if let Some(consecutive) = consecutive {
         limits.push(Limit {
-            key: format!("{FACTOR}|consecutive{suffix}"),
+            key: format!("{factor}|consecutive{suffix}"),
             max: u64::MAX,
             decay: Duration::ZERO,
             kind: Kind::Consecutive(consecutive),
@@ -262,18 +278,23 @@ pub(crate) fn limits_for(
     limits
 }
 
-/// The failures in a row the password allows, and how many of them the
+/// The failures in a row the factor allows, and how many of them the
 /// attempt's kind of browser may make. `None` when nothing counts them: no
 /// cap, and no `lock_after` to hold one either.
-fn consecutive(settings: &Limits, account: Option<&Account>, known: bool) -> Option<Consecutive> {
+fn consecutive(
+    settings: &Limits,
+    factor: &str,
+    account: Option<&Account>,
+    known: bool,
+) -> Option<Consecutive> {
     if settings.consecutive.is_none() && settings.lock_after.is_none() {
         return None;
     }
 
     Some(Consecutive {
         account: account.cloned(),
-        factor: FACTOR.to_owned(),
-        authenticator: FACTOR.to_owned(),
+        factor: factor.to_owned(),
+        authenticator: factor.to_owned(),
         cap: settings.consecutive,
         share: share(settings, known),
         known,
@@ -434,8 +455,8 @@ pub(crate) async fn cleared(account: &str) -> laravel::Result<String> {
 /// `Throttle::clearAccount()` does when a password is reset: the account's
 /// minute counts, its locks and how long the next would last, for its known
 /// browsers and everyone else's, and the failures in a row on the factors
-/// that can start a sign in (the password and passkeys), with whatever
-/// they had got refused. A password refused for too many failures in a row,
+/// that can start a sign in (the password, passkeys and the application's
+/// own first factors), with whatever they had got refused. A password refused for too many failures in a row,
 /// or held by `lock_after`, stays refused until this is called. Keyring's
 /// password reset and change call it; call it from a support tool once the
 /// owner has proved who they are some other way, say. Nothing here checks
@@ -481,8 +502,13 @@ where
     .await?;
 
     let (kind, id) = (&account.kind, account.id);
-    // The factors that can start a sign in, whose limits are the account's.
-    let factors = [Factor::Password.key(), Factor::Passkey.key()];
+    // The factors that can start a sign in, whose limits are the account's,
+    // the application's own first factors among them.
+    let mut factors = vec![
+        Factor::Password.key().to_owned(),
+        Factor::Passkey.key().to_owned(),
+    ];
+    factors.extend(crate::primary::keys());
 
     db::query!(
         "DELETE FROM keyring_failure_counts

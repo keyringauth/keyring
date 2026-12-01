@@ -65,6 +65,7 @@ pub mod notifications;
 mod passwords;
 pub mod pipeline;
 pub mod policy;
+pub mod primary;
 pub mod protection;
 mod provider;
 mod remember;
