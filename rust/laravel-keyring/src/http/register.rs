@@ -87,7 +87,7 @@ where
     // them to sign in instead, as the PHP package's
     // `signsInAfterRegistering()`.
     if !crate::verification::signs_in_after_registering(&user, &request).await? {
-        return status(&request, "registered", Some(laravel::url::to("/login")));
+        return status(&request, "registered", Some(crate::urls::url("/login")));
     }
 
     // They just chose their password, which counts as knowing it.
