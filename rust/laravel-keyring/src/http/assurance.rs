@@ -80,14 +80,23 @@ pub struct RequireAssurance<P> {
 
 impl<P> RequireAssurance<P> {
     fn level(level: u8) -> Self {
+        let requirement = Requirement::for_level(level);
+
         Self {
             level,
-            requirement: Requirement::for_level(level),
+            // A recovery code stands in for a lost factor beside another
+            // one, never as the whole of what's asked, as a fresh
+            // verification of one factor never takes one either.
+            requirement: if level < 2 {
+                requirement.without_recovery_codes()
+            } else {
+                requirement
+            },
             provider: PhantomData,
         }
     }
 
-    /// AAL1, `keyring:aal1`: any one factor.
+    /// AAL1, `keyring:aal1`: any one factor but a recovery code alone.
     pub fn aal1() -> Self {
         Self::level(1)
     }
@@ -200,5 +209,63 @@ where
             Some(response) => Ok(response),
             None => Ok(next.run(request).await),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::login::{Factor, Proof};
+
+    struct Users;
+
+    #[test]
+    fn a_recovery_code_alone_never_reaches_aal1() {
+        let recovery = [Proof::new(Factor::Recovery)];
+
+        assert!(
+            !RequireAssurance::<Users>::aal1()
+                .requirement
+                .is_met_by(&recovery)
+        );
+        assert!(
+            RequireAssurance::<Users>::aal1()
+                .requirement
+                .is_met_by(&[Proof::new(Factor::Password)])
+        );
+    }
+
+    #[test]
+    fn beside_another_factor_a_recovery_code_counts_toward_aal2() {
+        let proved = [Proof::new(Factor::Password), Proof::new(Factor::Recovery)];
+
+        assert!(
+            RequireAssurance::<Users>::aal2()
+                .requirement
+                .is_met_by(&proved)
+        );
+    }
+
+    #[test]
+    fn named_variants_ask_more_of_the_level() {
+        let proved = [Proof::new(Factor::Password), Proof::new(Factor::Totp)];
+
+        assert!(
+            RequireAssurance::<Users>::aal2()
+                .requirement
+                .is_met_by(&proved)
+        );
+        assert!(
+            !RequireAssurance::<Users>::aal2()
+                .device_bound()
+                .requirement
+                .is_met_by(&proved)
+        );
+        assert!(
+            !RequireAssurance::<Users>::aal2()
+                .phishing_resistant()
+                .requirement
+                .is_met_by(&proved)
+        );
     }
 }
