@@ -42,18 +42,17 @@ const NO_FACTORS: &str = "none";
 /// to set up. An emailed code doesn't: the inbox also resets the password.
 const SECOND_FACTORS: [&str; 3] = ["totp", "passkeys", "security-keys"];
 
-/// Features, each with its switch in `KeyringConfig::features`, or `None`
-/// for one the crate doesn't have yet.
-const FEATURES: [(&str, Option<&str>); 9] = [
-    ("registration", Some("registration")),
-    ("reset-passwords", Some("reset_passwords")),
-    ("email-verification", Some("email_verification")),
-    ("update-passwords", Some("update_passwords")),
-    ("manage-authenticators", Some("manage_authenticators")),
-    ("devices", Some("devices")),
-    ("email-changes", None),
-    ("security-log", Some("security_log")),
-    ("impersonation", Some("impersonation")),
+/// Features, each with its switch in `KeyringConfig::features`.
+const FEATURES: [(&str, &str); 9] = [
+    ("registration", "registration"),
+    ("reset-passwords", "reset_passwords"),
+    ("email-verification", "email_verification"),
+    ("update-passwords", "update_passwords"),
+    ("manage-authenticators", "manage_authenticators"),
+    ("devices", "devices"),
+    ("email-changes", "email_changes"),
+    ("security-log", "security_log"),
+    ("impersonation", "impersonation"),
 ];
 
 /// The features turned on unless others are picked, as the PHP package's
@@ -77,7 +76,7 @@ pub struct Install {
     /// A sign-in method to add besides the password: totp, passkeys, security-keys or email-codes. Without one, or with none, users sign in with the password alone
     #[arg(long = "factor")]
     factors: Vec<String>,
-    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, security-log or impersonation
+    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log or impersonation
     #[arg(long = "feature")]
     features: Vec<String>,
     /// Make every user set up a second factor. Not ported to this crate yet
@@ -162,12 +161,6 @@ impl Install {
                 .collect()
         };
 
-        if features.contains(&"email-changes") {
-            console.error("Email changes aren't ported to the Rust crate yet. Leave out --feature=email-changes.");
-
-            return Ok(FAILURE);
-        }
-
         // Without it nobody can set up the sign-in methods picked.
         if !factors.is_empty() && !features.contains(&"manage-authenticators") {
             features.push("manage-authenticators");
@@ -189,7 +182,8 @@ impl Install {
             [
                 Some("Add laravel_keyring::KeyringServiceProvider::<Users>::new() to with_providers, for your user provider, with your actions for the features above (create_users_using, reset_user_passwords_using, update_user_passwords_using)".to_owned()),
                 features.contains(&"email-verification").then(|| "Derive MustVerifyEmail on your user type, and call verify_emails() on the provider".to_owned()),
-                features.contains(&"impersonation").then(|| "Say who may impersonate whom with allow_impersonation_when() on the provider: until then nobody may".to_owned()),
+                features.contains(&"email-changes").then(|| "Give the provider your ChangesEmails with change_emails_using(), which saves the new address".to_owned()),
+                features.contains(&"impersonation").then(||"Say who may impersonate whom with allow_impersonation_when() on the provider: until then nobody may".to_owned()),
                 (!migrated).then(|| "Run your application's migrate command: the provider brings Keyring's migrations".to_owned()),
                 Some("Build Keyring's pages in your frontend, see the \"Headless Frontends\" docs".to_owned()),
                 Some("Set support_contact to a page or an address users can reach you at: the emails then say who to contact if something wasn't them".to_owned()),
@@ -224,7 +218,6 @@ fn config_snippet(factors: &[&str], features: &[&str]) -> String {
     ];
 
     for (feature, field) in FEATURES {
-        let Some(field) = field else { continue };
         let on = features.contains(&feature);
 
         // The security log starts on, and the rest off.

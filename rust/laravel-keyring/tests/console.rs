@@ -880,6 +880,12 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_output_missing("keyring.features.registration")
         .assert_error_output_contains("Keyring installed.");
 
+    app.command("keyring:install --feature=email-changes")
+        .await
+        .assert_successful()
+        .assert_output_contains("keyring.features.email_changes = true;")
+        .assert_output_contains("change_emails_using()");
+
     app.command("keyring:install --factor=sms")
         .await
         .assert_exit_code(1)
