@@ -13,6 +13,7 @@ pub(crate) mod attempts;
 pub(crate) mod authenticators;
 pub(crate) mod challenge;
 pub(crate) mod factor;
+pub(crate) mod key_factors;
 pub(crate) mod keyring;
 pub(crate) mod passkeys;
 pub mod recovery;

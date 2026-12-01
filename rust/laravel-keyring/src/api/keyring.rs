@@ -17,10 +17,10 @@ pub fn describe_device(user_agent: Option<&str>) -> Option<String> {
 }
 
 /// Whether the application has the factor with this key, such as `totp`,
-/// as the PHP package's `Keyring::hasFactor()`: every factor the crate
-/// knows, but security keys only once `webauthn.security_keys` is set,
-/// emailed codes once `email_codes` is, and a code factor of the
-/// application's own once it's given to the provider.
+/// as the PHP package's `Keyring::hasFactor()`: the crate's own that
+/// [`KeyringConfig::factors`] keeps, security keys once
+/// `webauthn.security_keys` is set, emailed codes once `email_codes` is,
+/// and a factor of the application's own once it's given to the provider.
 pub fn has_factor(key: &str) -> bool {
     config().registers(&Factor::from_key(key))
 }
@@ -36,10 +36,16 @@ pub fn registered_factors() -> Vec<String> {
         Factor::Recovery,
         Factor::Passkey,
         Factor::SecurityKey,
-        Factor::EmailCode,
-        Factor::Sso,
     ]
     .into_iter()
+    .chain(
+        config
+            .webauthn
+            .keys
+            .iter()
+            .map(|keys| Factor::Key(keys.key.clone())),
+    )
+    .chain([Factor::EmailCode, Factor::Sso])
     .chain(
         config
             .code_factors
@@ -51,6 +57,12 @@ pub fn registered_factors() -> Vec<String> {
             .primary_factors
             .iter()
             .map(|settings| Factor::Primary(settings.key.clone())),
+    )
+    .chain(
+        config
+            .second_factors
+            .iter()
+            .map(|settings| Factor::Second(settings.key.clone())),
     )
     .filter(|factor| config.registers(factor))
     .map(|factor| factor.key().to_owned())

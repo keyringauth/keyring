@@ -85,10 +85,19 @@ pub(crate) fn check_settings(config: &KeyringConfig) -> laravel::Result<()> {
     let profiles = [
         (Factor::Passkey, webauthn.profile(&Factor::Passkey)),
         (Factor::SecurityKey, webauthn.security_keys.clone()),
-    ];
+    ]
+    .into_iter()
+    .chain(
+        webauthn
+            .keys
+            .iter()
+            .map(|keys| (Factor::Key(keys.key.clone()), Some(keys.profile.clone()))),
+    );
 
     for (factor, profile) in profiles {
-        let Some(profile) = profile else { continue };
+        let Some(profile) = profile.filter(|_| config.registers(&factor)) else {
+            continue;
+        };
 
         if let Some(aaguids) = &profile.aaguids {
             if !profile.require_attestation {

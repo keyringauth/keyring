@@ -457,14 +457,18 @@ where
     let factor = adding.factor.clone();
     let is_recovery = factor == Factor::Recovery;
     let before = load(user, config).await?;
-    let recovery = if !is_recovery
-        && factor.answers_challenges()
-        && is_factor(&factor)
-        && !keyring::has_recovery_codes(&before)
-    {
-        Some(RecoveryCodes::generate(encrypter)?)
-    } else {
-        None
+    // Only while the application has recovery codes, as the PHP package
+    // adds a set only once `RecoveryCodes` is registered.
+    let recovery = match &config.factors.recovery_codes {
+        Some(settings)
+            if !is_recovery
+                && factor.answers_challenges()
+                && is_factor(&factor)
+                && !keyring::has_recovery_codes(&before) =>
+        {
+            Some(RecoveryCodes::generate_count(settings.count, encrypter)?)
+        }
+        _ => None,
     };
 
     let saved = holding(&account, || async {
@@ -1048,6 +1052,7 @@ where
             if !password_checked
                 && leaves_no_second_factor(&all, &authenticator, config)
                 && user.auth_password().is_some()
+                && config.registers(&Factor::Password)
             {
                 return Err(invalid("password", PASSWORD_TO_REMOVE));
             }
@@ -1282,17 +1287,32 @@ where
         })
         .collect();
 
-    let mut candidates = vec![
-        Factor::Passkey,
-        Factor::SecurityKey,
-        Factor::Totp,
-        Factor::EmailCode,
-    ];
+    let mut candidates = vec![Factor::Passkey, Factor::SecurityKey];
+    candidates.extend(
+        config
+            .webauthn
+            .keys
+            .iter()
+            .map(|keys| Factor::Key(keys.key.clone())),
+    );
+    candidates.extend([Factor::Totp, Factor::EmailCode]);
     candidates.extend(
         config
             .code_factors
             .iter()
             .map(|settings| Factor::Code(settings.key.clone())),
+    );
+    candidates.extend(
+        config
+            .primary_factors
+            .iter()
+            .map(|settings| Factor::Primary(settings.key.clone()))
+            .chain(
+                config
+                    .second_factors
+                    .iter()
+                    .map(|settings| Factor::Second(settings.key.clone())),
+            ),
     );
     candidates.extend([Factor::Recovery, Factor::Sso]);
 

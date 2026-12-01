@@ -203,7 +203,18 @@ where
     };
 
     attempt.present(&chosen.factor, &chosen.id);
-    let challenge = challenge_for(chosen, &mut attempt, &authenticators, &config).await?;
+    // A second factor of the application's own says what it needs itself.
+    let own = crate::second::challenge::<P::User>(
+        &chosen.factor,
+        &user,
+        &crate::primary::Authenticator::from(chosen),
+        request,
+    )
+    .await?;
+    let challenge = match own {
+        Some(props) => Value::Object(props),
+        None => challenge_for(chosen, &mut attempt, &authenticators, &config).await?,
+    };
     attempts::save(session, &attempt)?;
 
     crate::events::dispatch(crate::events::FactorChallenged {

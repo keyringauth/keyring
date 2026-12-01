@@ -179,8 +179,9 @@ impl std::fmt::Debug for Recipient {
     }
 }
 
-/// What a new authenticator of a code factor is saved with, once its
-/// enrollment is confirmed.
+/// What a new authenticator of a code factor, or of another
+/// [factor of the application's own](crate::second::Enrolls), is saved
+/// with, once its enrollment is confirmed.
 #[derive(Clone, Default)]
 pub struct NewAuthenticator {
     /// Its name, or `None` for the one the user gave, else the factor's
@@ -189,6 +190,10 @@ pub struct NewAuthenticator {
     /// Kept encrypted, as an authenticator's secret is.
     pub secret: Option<String>,
     pub meta: Map<String, Value>,
+    /// What finds the row again, such as a token's serial number, kept in
+    /// plain text in `credential_id`: unique across every authenticator, up
+    /// to 512 characters.
+    pub credential_id: Option<String>,
 }
 
 // By hand, so the secret and meta never reach a log through `{:?}`.
@@ -199,6 +204,7 @@ impl std::fmt::Debug for NewAuthenticator {
             .field("name", &self.name)
             .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
             .field("meta", &"[redacted]")
+            .field("credential_id", &self.credential_id)
             .finish()
     }
 }
@@ -1202,6 +1208,7 @@ where
     state.insert("name".into(), json!(name));
     state.insert("secret".into(), json!(new.secret));
     state.insert("meta".into(), Value::Object(new.meta));
+    state.insert("credential_id".into(), json!(new.credential_id));
 
     Ok(crate::enrollment::Begun {
         props: json!({ "length": settings.length, "sent": true }),
@@ -1256,10 +1263,16 @@ pub(crate) async fn confirm_enrollment(
         Some(Value::Object(meta)) => meta.clone(),
         _ => Map::new(),
     };
+    let credential_id = enrollment.state_str("credential_id");
+
+    if crate::enrollment::credential_taken(credential_id).await? {
+        return Ok(None);
+    }
 
     Ok(Some(crate::changes::Adding {
         secret: enrollment.state_str("secret").map(str::to_owned),
         meta,
+        credential_id: credential_id.map(str::to_owned),
         ..crate::changes::Adding::new(
             factor.clone(),
             crate::enrollment::name_from(

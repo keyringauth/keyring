@@ -171,7 +171,8 @@ async fn codes_from_one_step_either_side_of_now_work_and_none_from_further_off(
 
 /// Codes for the current step only, as OWASP ASVS 5.0.0 (6.5.5) asks.
 fn zero_window() -> Application {
-    let app = support::configure(|keyring| keyring.totp_window = 0).create();
+    let app =
+        support::configure(|keyring| keyring.factors.totp.as_mut().unwrap().window = 0).create();
     app.freeze_second();
     app
 }
@@ -938,11 +939,12 @@ async fn a_secret_too_short_to_be_one_matches_nothing(app: Application) -> larav
 
 #[tokio::test]
 async fn a_window_wider_than_one_stops_the_application_booting() {
-    let app = support::configure(|keyring| keyring.totp_window = 2).create();
+    let app =
+        support::configure(|keyring| keyring.factors.totp.as_mut().unwrap().window = 2).create();
 
     let error = app.boot().await.expect_err("a window of 2 can't boot");
 
-    assert!(error.to_string().contains("totp_window"), "{error}");
+    assert!(error.to_string().contains("factors.totp.window"), "{error}");
 }
 
 /// Four failures in a row on an authenticator, of which browsers the

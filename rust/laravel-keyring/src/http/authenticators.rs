@@ -268,7 +268,16 @@ where
     let begun = if factor == Factor::Sso {
         super::sso::begin_link(&user, &id, &input, &session, &request, &config).await?
     } else {
-        enrollment::begin(&factor, &user, &input, &all, &config, request.encrypter()?).await?
+        enrollment::begin(
+            &factor,
+            &user,
+            &request,
+            &input,
+            &all,
+            &config,
+            request.encrypter()?,
+        )
+        .await?
     };
 
     let mut state = begun.state;
@@ -332,6 +341,8 @@ where
     let all = changes::load(&user, &config).await?;
     let confirmed = enrollment::confirm(
         &factor,
+        &user,
+        &request,
         &enrollment,
         &input,
         &all,

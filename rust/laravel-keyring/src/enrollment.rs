@@ -153,15 +153,16 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
     }
 
     config.registers(factor)
-        && matches!(
+        && (matches!(
             factor,
             Factor::Totp
                 | Factor::Recovery
                 | Factor::Passkey
                 | Factor::SecurityKey
+                | Factor::Key(_)
                 | Factor::EmailCode
                 | Factor::Code(_)
-        )
+        ) || crate::second::enrollable(factor))
 }
 
 /// The name the user gave a new authenticator, or the default, as the PHP
@@ -219,6 +220,7 @@ pub(crate) struct Begun {
 pub(crate) async fn begin<U>(
     factor: &Factor,
     user: &U,
+    request: &laravel::http::Request,
     input: &Map<String, Value>,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
@@ -239,24 +241,34 @@ where
 
     match factor {
         Factor::Totp => {
+            let settings = config
+                .factors
+                .totp
+                .as_ref()
+                .ok_or_else(|| laravel::abort(404))?;
             let secret = totp::new_secret()?;
-            let issuer = laravel::config().app.name.clone();
+            let issuer = settings
+                .issuer
+                .clone()
+                .unwrap_or_else(|| laravel::config().app.name.clone());
+            let algorithm = settings.algorithm.key();
             let url = format!(
-                "otpauth://totp/{}:{}?secret={secret}&issuer={}&algorithm=SHA1&digits=6&period=30",
+                "otpauth://totp/{}:{}?secret={secret}&issuer={}&algorithm={}&digits=6&period=30",
                 raw_url_encode(&issuer),
                 raw_url_encode(&email),
                 raw_url_encode(&issuer),
+                algorithm.to_uppercase(),
             );
 
             let mut state = Map::new();
             state.insert("secret".into(), json!(secret));
-            state.insert("algorithm".into(), json!("sha1"));
+            state.insert("algorithm".into(), json!(algorithm));
             state.insert("name".into(), json!(name_from(input, "Authenticator app")));
 
             Ok(Begun {
                 props: json!({
                     "secret": secret,
-                    "algorithm": "SHA1",
+                    "algorithm": algorithm.to_uppercase(),
                     "url": url,
                     "qr": qr(&url)?,
                 }),
@@ -264,7 +276,13 @@ where
             })
         }
         Factor::Recovery => {
-            let set = RecoveryCodes::generate(encrypter)?;
+            let count = config
+                .factors
+                .recovery_codes
+                .as_ref()
+                .ok_or_else(|| laravel::abort(404))?
+                .count;
+            let set = RecoveryCodes::generate_count(count, encrypter)?;
 
             let mut state = Map::new();
             state.insert("secret".into(), json!(set.secret));
@@ -274,7 +292,7 @@ where
                 state,
             })
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             let profile = config
                 .webauthn
                 .profile(factor)
@@ -313,9 +331,44 @@ where
         Factor::EmailCode | Factor::Code(_) => {
             crate::codes::begin_enrollment(factor, user, input, config, encrypter).await
         }
+        // A factor of the application's own begins as it says, and the
+        // name the user gave is kept for the confirm.
+        Factor::Primary(_) | Factor::Second(_) => {
+            let (enrolls, default_name) = crate::second::enrolls::<U>(factor)
+                .await?
+                .ok_or_else(|| laravel::abort(404))?;
+            let begun = enrolls.begin(user, request, input).await?;
+
+            let mut state = begun.state;
+            state.insert(OWN_NAME.into(), json!(name_from(input, &default_name)));
+
+            Ok(Begun {
+                props: Value::Object(begun.props),
+                state,
+            })
+        }
         _ => Err(laravel::abort(404)),
     }
 }
+
+/// Whether a credential ID a factor of the application's own gave its new
+/// authenticator can't be kept: longer than the column allows, or already
+/// another authenticator's. Its confirm is then answered as a wrong proof.
+pub(crate) async fn credential_taken(id: Option<&str>) -> laravel::Result<bool> {
+    let Some(id) = id else {
+        return Ok(false);
+    };
+
+    Ok(id.len() > 512
+        || laravel::db::query!("SELECT id FROM keyring_authenticators WHERE credential_id = {id}")
+            .scalar::<String>()
+            .await?
+            .is_some())
+}
+
+/// Where an enrollment of a factor of the application's own keeps the name
+/// it began with.
+const OWN_NAME: &str = "keyring.name";
 
 /// The QR code for an `otpauth://` URL, as an SVG 192 pixels across with no
 /// margin, without the XML declaration, as the PHP package draws it.
@@ -379,7 +432,7 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
                 }
             }
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             crate::login::challenge::credential(input)?;
         }
         _ => {}
@@ -460,8 +513,11 @@ pub(crate) fn boolean(value: &Value) -> Option<bool> {
 /// factors' `confirmEnrollment()` does: the authenticator to save, or
 /// `None` when the proof is wrong. An error is a refusal of its own, such
 /// as recovery codes with nothing to back up.
-pub(crate) async fn confirm(
+#[allow(clippy::too_many_arguments, reason = "each is what one factor needs")]
+pub(crate) async fn confirm<U: Sync + 'static>(
     factor: &Factor,
+    user: &U,
+    request: &laravel::http::Request,
     enrollment: &Enrollment,
     input: &Map<String, Value>,
     authenticators: &[Authenticator],
@@ -478,18 +534,24 @@ pub(crate) async fn confirm(
                 return Ok(None);
             };
 
-            // The digest the app was shown, even if that changed since.
-            if enrollment.state_str("algorithm").unwrap_or("sha1") != "sha1" {
+            let Some(settings) = &config.factors.totp else {
                 return Ok(None);
-            }
+            };
 
-            let Some(step) = totp::enrollment_step(secret, code, config.totp_window) else {
+            // The digest the app was shown, even if the setting changed
+            // since.
+            let shown = enrollment.state_str("algorithm").unwrap_or("sha1");
+            let Some(algorithm) = totp::Algorithm::named(shown) else {
+                return Ok(None);
+            };
+
+            let Some(step) = totp::enrollment_step(secret, algorithm, code, settings.window) else {
                 return Ok(None);
             };
 
             let mut meta = Map::new();
             meta.insert("last_timestep".into(), json!(step));
-            meta.insert("algorithm".into(), json!("sha1"));
+            meta.insert("algorithm".into(), json!(shown));
 
             Ok(Some(Adding {
                 secret: Some(secret.to_owned()),
@@ -521,11 +583,47 @@ pub(crate) async fn confirm(
                 ..Adding::new(Factor::Recovery, "Recovery codes")
             }))
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             confirm_key(factor, enrollment, input, session, config).await
         }
         Factor::EmailCode | Factor::Code(_) => {
             crate::codes::confirm_enrollment(factor, enrollment, input, config, encrypter).await
+        }
+        Factor::Primary(_) | Factor::Second(_) => {
+            let Some((enrolls, default_name)) = crate::second::enrolls::<U>(factor).await? else {
+                return Ok(None);
+            };
+            // What the factor kept, without what Keyring keeps beside it.
+            let state: Map<String, Value> = enrollment
+                .state
+                .iter()
+                .filter(|(key, _)| !key.starts_with("keyring."))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+
+            let Some(new) = enrolls.confirm(user, &state, request, input).await? else {
+                return Ok(None);
+            };
+            let name = new
+                .name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| {
+                    name_from(
+                        input,
+                        enrollment.state_str(OWN_NAME).unwrap_or(&default_name),
+                    )
+                });
+
+            if credential_taken(new.credential_id.as_deref()).await? {
+                return Ok(None);
+            }
+
+            Ok(Some(Adding {
+                secret: new.secret,
+                meta: new.meta,
+                credential_id: new.credential_id,
+                ..Adding::new(factor.clone(), name)
+            }))
         }
         _ => Ok(None),
     }

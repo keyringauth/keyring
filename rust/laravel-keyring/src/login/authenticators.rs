@@ -195,7 +195,9 @@ pub(crate) async fn load(
 
     let mut authenticators = Vec::new();
 
-    if has_password {
+    // Only while the application has the password factor, as the PHP
+    // package's `Password::authenticators()` only runs once it's registered.
+    if has_password && config.registers(&Factor::Password) {
         // Dated only when it's a first one set from a session, which isn't
         // established until it's had a while, as the PHP package's
         // `UserKeyring::datePassword()` reads it.
@@ -358,8 +360,14 @@ pub(crate) async fn consume(
     authenticator: &Authenticator,
     spend: impl FnOnce(Stored) -> Option<Stored>,
 ) -> laravel::Result<bool> {
-    let id = authenticator.id.clone();
+    consume_row(authenticator.id.clone(), spend).await
+}
 
+/// [`consume`], for the row with this ID.
+pub(crate) async fn consume_row(
+    id: String,
+    spend: impl FnOnce(Stored) -> Option<Stored>,
+) -> laravel::Result<bool> {
     db::transaction(async move |tx| {
         db::query!(
             tx,

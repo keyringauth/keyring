@@ -44,6 +44,12 @@ pub(super) async fn options<U: Authenticatable>(
     super::forms::limit_login_options::<U>(&request, &config, None, "keyring.login.options")
         .await?;
 
+    // Only while the application has passkeys, as the PHP package answers
+    // `404` for a factor it doesn't have, once its limiter has counted.
+    if !config.registers(&Factor::Passkey) {
+        return Err(laravel::abort(404));
+    }
+
     let options = passkeys::login_options(&session, &config, unix_now())?;
 
     Ok(Json(json!({ "options": options })).into_response())
@@ -87,6 +93,12 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
+
+    // Only while the application has passkeys, as the PHP package's
+    // `attempt()` answers `404` for a factor it doesn't have.
+    if !config.registers(&Factor::Passkey) {
+        return Err(laravel::abort(404));
+    }
 
     // A sign in that was half done in this browser is over, as the PHP
     // package's `attempt()` forgets it before it starts another.

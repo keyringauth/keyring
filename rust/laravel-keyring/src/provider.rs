@@ -15,6 +15,7 @@ use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
 use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
 use crate::primary::{PrimaryFactor, PrimaryFactors};
+use crate::second::{SecondFactor, SecondFactors};
 use crate::user::IntegerId;
 
 /// Keyring's entry point: its config defaults, its migrations, its routes
@@ -78,12 +79,15 @@ use crate::user::IntegerId;
 /// [`actions`](crate::actions)), and are turned on in
 /// [`KeyringConfig::features`](crate::config::Features). So do the code
 /// factors of the application's own, such as text messages, with
-/// [`code_factor`](Self::code_factor), and their own first factors, such
-/// as a partner's callback, with [`primary_factor`](Self::primary_factor).
+/// [`code_factor`](Self::code_factor), their own first factors, such as a
+/// partner's callback, with [`primary_factor`](Self::primary_factor), and
+/// their own second factors, such as a hardware token, with
+/// [`second_factor`](Self::second_factor).
 pub struct KeyringServiceProvider<P: UserProvider> {
     actions: Actions<P::User>,
     codes: Vec<CodeFactor<P::User>>,
     primaries: Vec<PrimaryFactor<P::User>>,
+    seconds: Vec<SecondFactor<P::User>>,
     policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
     steps: crate::pipeline::Steps,
     normalizer: Option<std::sync::Arc<Normalize>>,
@@ -101,6 +105,7 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
             actions: Actions::default(),
             codes: Vec::new(),
             primaries: Vec::new(),
+            seconds: Vec::new(),
             policy: None,
             steps: crate::pipeline::Steps::defaults(),
             normalizer: None,
@@ -137,6 +142,23 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         P::User: Sync,
     {
         self.primaries.push(factor);
+        self
+    }
+
+    /// A second factor of the application's own, such as a hardware token,
+    /// as the PHP package's `Factor` classes registered with
+    /// `Keyring::factors()`: offered and answered on the challenge and
+    /// confirm pages under its key, counted as its categories say, and,
+    /// once it's [`enrollable`](crate::second::SecondFactor::enrollable),
+    /// added by users at `/user/authenticators/{key}`. Its
+    /// [`ChecksProofs`](crate::second::ChecksProofs) checks the proof. See
+    /// [`second`](crate::second). Its key names it across the whole process.
+    #[must_use]
+    pub fn second_factor(mut self, factor: SecondFactor<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.seconds.push(factor);
         self
     }
 
@@ -325,6 +347,11 @@ where
             .iter()
             .map(|factor| factor.settings.clone())
             .collect();
+        keyring.second_factors = self
+            .seconds
+            .iter()
+            .map(|factor| factor.settings.clone())
+            .collect();
         config.set(keyring);
         // How the user's address is read where nothing can wait for the
         // container, such as a pending login's check that it hasn't changed.
@@ -361,7 +388,20 @@ where
         }
 
         crate::urls::check(&config)?;
-        crate::login::check_window(config.totp_window)?;
+        if let Some(totp) = &config.factors.totp {
+            crate::login::check_window(totp.window)?;
+        }
+        if config
+            .factors
+            .recovery_codes
+            .as_ref()
+            .is_some_and(|recovery| recovery.count == 0)
+        {
+            return Err(laravel::Error::msg(
+                "Keyring: KeyringConfig::factors.recovery_codes.count is 0. A set needs at least one code.",
+            ));
+        }
+        crate::login::key_factors::check_settings(&config)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
 
@@ -380,6 +420,7 @@ where
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
         crate::primary::check_settings(&self.primaries)?;
+        crate::second::check_settings(&self.seconds)?;
 
         // Said once a day, as the schedule is read every minute. Said every
         // time when the cache can't say whether it was today.
@@ -435,10 +476,16 @@ where
             let _ = crate::primary::register(&factor.settings);
         }
         app.instance(PrimaryFactors(std::sync::Arc::new(self.primaries.clone())));
+        for factor in &self.seconds {
+            let _ = crate::second::register(&factor.settings);
+        }
+        app.instance(SecondFactors(std::sync::Arc::new(self.seconds.clone())));
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run, unless the
         // application places them itself with `http::routes()`.
         let config = app.config().section::<KeyringConfig>().clone();
+        // Its further WebAuthn factors, known by their keys as the others.
+        crate::login::key_factors::register(&config);
         if config.routes {
             let routed = config.clone();
             app.routing()
