@@ -81,6 +81,18 @@ class TestHooksController
     }
 
     /**
+     * An emailed code as a sign-in method, confirmed, as if the user had
+     * added it.
+     */
+    public function emailCode(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+        $authenticator = $this->add($user, ['factor' => 'email-code', 'name' => 'Email']);
+
+        return new JsonResponse(['id' => $authenticator->id], 201);
+    }
+
+    /**
      * A fresh set of recovery codes.
      */
     public function recoveryCodes(Request $request): JsonResponse

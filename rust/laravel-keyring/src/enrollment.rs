@@ -131,7 +131,12 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
     config.registers(factor)
         && matches!(
             factor,
-            Factor::Totp | Factor::Recovery | Factor::Passkey | Factor::SecurityKey
+            Factor::Totp
+                | Factor::Recovery
+                | Factor::Passkey
+                | Factor::SecurityKey
+                | Factor::EmailCode
+                | Factor::Code(_)
         )
 }
 
@@ -139,7 +144,7 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
 /// package's `nameFrom()`: trimmed, and cut to 64 columns as Laravel's
 /// `Str::limit()` cuts, by `mb_strwidth()`'s count, where a wide character
 /// such as a CJK one takes two.
-fn name_from(input: &Map<String, Value>, default: &str) -> String {
+pub(crate) fn name_from(input: &Map<String, Value>, default: &str) -> String {
     let name = input
         .get("name")
         .and_then(Value::as_str)
@@ -186,7 +191,7 @@ pub(crate) struct Begun {
 }
 
 /// Begin enrolling the factor, as each of the PHP package's factors'
-/// `beginEnrollment()` does.
+/// `beginEnrollment()` does. A code factor sends its first code here.
 pub(crate) async fn begin<U>(
     factor: &Factor,
     user: &U,
@@ -281,6 +286,9 @@ where
                 state,
             })
         }
+        Factor::EmailCode | Factor::Code(_) => {
+            crate::codes::begin_enrollment(factor, user, input, config, encrypter).await
+        }
         _ => Err(laravel::abort(404)),
     }
 }
@@ -344,6 +352,24 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
         Factor::Passkey | Factor::SecurityKey => {
             crate::login::challenge::credential(input)?;
         }
+        Factor::EmailCode | Factor::Code(_) => match input.get("code") {
+            None | Some(Value::Null) => {
+                errors.add("code", "The code field is required.");
+            }
+            Some(Value::String(code)) if code.is_empty() => {
+                errors.add("code", "The code field is required.");
+            }
+            Some(Value::String(code)) if code.chars().count() > 32 => {
+                errors.add(
+                    "code",
+                    "The code field must not be greater than 32 characters.",
+                );
+            }
+            Some(Value::String(_)) => {}
+            Some(_) => {
+                errors.add("code", "The code field must be a string.");
+            }
+        },
         _ => {}
     }
 
@@ -429,6 +455,7 @@ pub(crate) async fn confirm(
     authenticators: &[Authenticator],
     session: &Session,
     config: &KeyringConfig,
+    encrypter: &laravel::crypt::Encrypter,
 ) -> laravel::Result<Option<Adding>> {
     match factor {
         Factor::Totp => {
@@ -484,6 +511,9 @@ pub(crate) async fn confirm(
         }
         Factor::Passkey | Factor::SecurityKey => {
             confirm_key(factor, enrollment, input, session, config).await
+        }
+        Factor::EmailCode | Factor::Code(_) => {
+            crate::codes::confirm_enrollment(factor, enrollment, input, config, encrypter).await
         }
         _ => Ok(None),
     }

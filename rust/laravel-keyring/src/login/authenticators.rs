@@ -80,7 +80,8 @@ impl Authenticator {
     /// As a page that manages them shows it, the PHP package's `present()`:
     /// with when it was added and last used, so the owner can spot one they
     /// didn't add.
-    pub fn present_managed(&self) -> Value {
+    /// `email` is the user's address, which an emailed code's hint shows.
+    pub fn present_managed(&self, email: Option<&str>) -> Value {
         let time = |seconds: Option<i64>| seconds.and_then(crate::http::iso8601);
         let mut presented = json!({
             "factor": self.factor.key(),
@@ -90,7 +91,9 @@ impl Authenticator {
             "lastUsedAt": time(self.last_used_at),
         });
 
-        if let (Value::Object(presented), Value::Object(base)) = (&mut presented, self.present()) {
+        if let (Value::Object(presented), Value::Object(base)) =
+            (&mut presented, self.present(email))
+        {
             for (key, value) in base {
                 presented.entry(key).or_insert(value);
             }
@@ -122,13 +125,19 @@ impl Authenticator {
     /// As the challenge page offers it, the PHP package's `present()`
     /// without when it was added or last used: the page is shown to
     /// whoever has the password, who has no call to learn when its owner
-    /// was last here.
-    pub fn present(&self) -> Value {
+    /// was last here. An emailed code adds a `hint` of the address it goes
+    /// to, from `email`, the user's, as the PHP package's `EmailCode`
+    /// does.
+    pub fn present(&self, email: Option<&str>) -> Value {
         let mut presented = json!({
             "factor": self.factor.key(),
             "id": if self.is_virtual() { None } else { Some(&self.id) },
             "name": self.name,
         });
+
+        if self.factor == Factor::EmailCode {
+            presented["hint"] = json!(crate::codes::mask_address(email.unwrap_or_default()));
+        }
 
         if self.factor == Factor::Recovery {
             presented["remaining"] = json!(self.hashes().len());

@@ -16,6 +16,7 @@ pub fn routes(route: &mut Router) {
     route.prefix("/_keyring-test").group(|route| {
         route.post("/users", create_user);
         route.post("/totp", add_totp);
+        route.post("/email-code", add_email_code);
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
         route.post("/security-log", security_log);
@@ -188,6 +189,35 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
         "period": 30,
     })))
     .with_status(StatusCode::CREATED))
+}
+
+/// `POST /_keyring-test/email-code`: an emailed code as a sign-in method,
+/// confirmed, as if the user had added it: one row with no secret, as the
+/// PHP package stores it.
+async fn add_email_code(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let is_default = false;
+    let now = added_at(&request)?;
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, is_default,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({ "id": row }))).with_status(StatusCode::CREATED))
 }
 
 /// `POST /_keyring-test/recovery-codes`: a set of recovery codes, stored as

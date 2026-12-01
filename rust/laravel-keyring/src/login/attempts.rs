@@ -80,7 +80,7 @@ pub(crate) struct Attempt {
     #[serde(default)]
     pub presented: BTreeMap<String, String>,
     /// Whether a sent code ran out of guesses, so the user has to start
-    /// again. No factor ported yet sends codes.
+    /// again.
     #[serde(default)]
     pub exhausted: bool,
     /// What it has to meet. A sign in's is the policy's, asked again with

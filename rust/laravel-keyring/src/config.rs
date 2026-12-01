@@ -55,6 +55,12 @@ pub struct KeyringConfig {
     /// clock that's a little off, and 0 only the current step's, as OWASP
     /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
     pub totp_window: u8,
+    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()`: off
+    /// (`None`) until the application turns them on, as the PHP package's
+    /// is only registered when asked for. Whoever controls the inbox can
+    /// reset the password too, so an emailed code is a step at sign in and
+    /// never a second factor: it counts toward no assurance level.
+    pub email_codes: Option<EmailCodes>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -428,12 +434,63 @@ impl KeyProfile {
 impl KeyringConfig {
     /// Whether the factor is one this application has, as the PHP
     /// package's registered factors: every factor the crate knows, but
-    /// security keys only once `webauthn.security_keys` is set.
+    /// security keys only once `webauthn.security_keys` is set, emailed
+    /// codes once `email_codes` is, and a code factor of the application's
+    /// once it's given to the provider.
     pub(crate) fn registers(&self, factor: &crate::login::Factor) -> bool {
         match factor {
             crate::login::Factor::Other(_) => false,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
+            crate::login::Factor::EmailCode => self.email_codes.is_some(),
+            crate::login::Factor::Code(key) => crate::codes::registered(key).is_some(),
             _ => true,
+        }
+    }
+}
+
+/// Emailed codes, as the PHP package's `EmailCode::asExtraStep()` sets them
+/// up: eight digits, good for ten minutes and five wrong guesses, unless
+/// they're changed. Six digits is the fewest and ten minutes the longest
+/// Keyring takes (OWASP ASVS 5.0.0, 6.5.4 and 6.5.5): anything outside
+/// those stops the application booting.
+///
+/// ```no_run
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::config::EmailCodes;
+///
+/// laravel::Application::configure().with_config(|config, _| {
+///     config.section_mut::<laravel_keyring::KeyringConfig>().email_codes = Some(EmailCodes {
+///         length: 6,
+///         ..EmailCodes::as_extra_step()
+///     });
+/// })
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct EmailCodes {
+    /// Digits in each code, 6 or more.
+    pub length: u32,
+    /// How long a code stays good, ten minutes at most.
+    pub expire_after: Duration,
+    /// Wrong guesses allowed per sign in, step-up or enrollment, however
+    /// many codes it sends.
+    pub max_guesses: u32,
+    /// The application's own email for the code, in place of Keyring's, as
+    /// the PHP package's `Keyring::notifications(['verification_code' =>
+    /// ...])`: given the code, it returns the message. The recipient's
+    /// address is added to it. Never log the code.
+    pub mail_using: Option<fn(&crate::notifications::VerificationCode) -> laravel::mail::Message>,
+}
+
+impl EmailCodes {
+    /// Emailed codes as a step beside the password, knowing a password and
+    /// a code is still AAL1: the PHP package's `EmailCode::asExtraStep()`.
+    pub fn as_extra_step() -> Self {
+        Self {
+            length: 8,
+            expire_after: Duration::from_secs(10 * 60),
+            max_guesses: 5,
+            mail_using: None,
         }
     }
 }
@@ -508,6 +565,11 @@ pub struct Limits {
     /// every one. `None` for no limit.
     pub notices: Option<u32>,
     pub notices_per: Duration,
+    /// How many codes an account can be sent for one factor every
+    /// `codes_per`, counted across sign ins, step-ups and enrollments, so
+    /// starting again doesn't buy more: the PHP package's `limits.codes`.
+    pub codes: u32,
+    pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
     /// address, sending another link, confirming an authenticator, a proof's
     /// options, removing an authenticator) from one signed-in user: the
@@ -635,6 +697,8 @@ impl KeyringConfig {
                 session_changes_per_user: Some(30),
                 notices: Some(5),
                 notices_per: Duration::from_secs(60 * 60),
+                codes: 3,
+                codes_per: Duration::from_secs(10 * 60),
                 forms: Some(6),
                 guest_forms: Some(6),
                 pages: Some(60),
@@ -659,6 +723,7 @@ impl KeyringConfig {
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
+            email_codes: None,
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),

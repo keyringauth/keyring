@@ -137,6 +137,11 @@ where
     // answer is checked and said once the failure is counted.
     let cloned: std::sync::Mutex<Option<events::Authenticator>> = std::sync::Mutex::default();
 
+    // A code factor's guesses that ran out as its answer was checked: the
+    // sign in has to start again.
+    let exhausted = std::sync::atomic::AtomicBool::new(false);
+    let (attempt_id, attempt_expires_at) = (attempt.id.clone(), attempt.expires_at);
+
     let outcome = throttle::run(
         limits,
         &config.limits,
@@ -201,6 +206,27 @@ where
                     }
                     None => false,
                 },
+                Factor::EmailCode | Factor::Code(_) => {
+                    let Some(settings) = crate::codes::settings(&authenticator.factor, config)
+                    else {
+                        return Ok(None);
+                    };
+                    let (valid, out_of_guesses) = crate::codes::verify(
+                        &attempt_id,
+                        attempt_expires_at,
+                        authenticator,
+                        proof,
+                        &settings,
+                        encrypter,
+                    )
+                    .await?;
+
+                    if out_of_guesses {
+                        exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+
+                    valid
+                }
                 // Checked above, or never offered: see `answers_challenges()`.
                 Factor::Passkey | Factor::SecurityKey | Factor::Other(_) => false,
             };
@@ -247,6 +273,10 @@ where
         },
     )
     .await?;
+
+    if exhausted.load(std::sync::atomic::Ordering::Relaxed) {
+        attempt.exhausted = true;
+    }
 
     let (authenticator, asserted) = match outcome {
         Throttled::Verified(verified) => verified,

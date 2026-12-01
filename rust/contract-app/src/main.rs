@@ -85,6 +85,9 @@ fn main() -> ExitCode {
             keyring.limits.guest_forms = Some(10_000);
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
+            // Emailed codes as a step at sign in, as the PHP app registers
+            // `EmailCode::asExtraStep()`.
+            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
 
             config
                 .mail

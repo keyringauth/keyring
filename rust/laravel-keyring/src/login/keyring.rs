@@ -88,19 +88,19 @@ fn provable_now(authenticator: &Authenticator, config: &KeyringConfig) -> Proof 
     }
 }
 
-/// Whether it's a stored factor, rather than recovery codes or the password.
+/// Whether it's a stored factor, rather than recovery codes, the password,
+/// or a step like an emailed code.
 pub(crate) fn is_factor(authenticator: &Authenticator) -> bool {
     !authenticator.is_virtual()
         && authenticator.factor != Factor::Recovery
-        && !Proof::new(authenticator.factor.clone())
-            .categories()
-            .is_empty()
+        && Proof::new(authenticator.factor.clone()).authenticates()
 }
 
 /// Whether the account has had it long enough to count on it, as the PHP
 /// package's `UserKeyring::isEstablished()`: `established_after` since it
 /// was added. Only factors, recovery codes and the password can be anything
-/// else, and the password only when it's a first one set from a session.
+/// else, and the password only when it's a first one set from a session. An
+/// emailed code always is.
 pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     if !is_factor(authenticator)
         && !matches!(authenticator.factor, Factor::Recovery | Factor::Password)
@@ -163,7 +163,9 @@ pub(crate) fn has_second_factor(authenticators: &[Authenticator], config: &Keyri
     )
 }
 
-/// Whether the user has a factor recovery codes can stand in for.
+/// Whether the user has a factor recovery codes can stand in for. An
+/// emailed code isn't: the inbox it goes to is how the account is
+/// recovered anyway.
 pub(crate) fn has_factor_to_recover(authenticators: &[Authenticator]) -> bool {
     authenticators
         .iter()

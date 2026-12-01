@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
@@ -93,7 +94,7 @@ class ContractServiceProvider extends ServiceProvider
     {
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does.
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class]);
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
@@ -112,6 +113,7 @@ class ContractServiceProvider extends ServiceProvider
         Route::prefix('_keyring-test')->group(function () {
             Route::post('/users', [TestHooksController::class, 'user']);
             Route::post('/totp', [TestHooksController::class, 'totp']);
+            Route::post('/email-code', [TestHooksController::class, 'emailCode']);
             Route::post('/recovery-codes', [TestHooksController::class, 'recoveryCodes']);
             Route::post('/passkeys', [TestHooksController::class, 'passkey']);
             Route::post('/security-log', [TestHooksController::class, 'securityLog']);

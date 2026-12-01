@@ -1,0 +1,461 @@
+//! Code factors: emailed codes, and a code factor of the application's own
+//! with its own sender, as the PHP package's `EmailCode` and `CodeFactor`.
+//! The contract suite covers emailed codes over HTTP; these cover what it
+//! can't see: what's kept in the cache, the application's hook, and the
+//! settings that stop the application booting.
+
+mod support;
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::cache;
+use laravel::db;
+use laravel::mail::Message;
+use laravel_keyring::KeyringServiceProvider;
+use laravel_keyring::codes::{CodeFactor, Input, NewAuthenticator, Recipient, SendsCodes};
+use laravel_keyring::config::EmailCodes;
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+
+use self::support::{Browser, MORPH_CLASS, PASSWORD, User, Users, user};
+
+const EMAIL: &str = "taylor@example.test";
+
+/// Emailed codes on, with the clock stopped at the start of a second.
+fn emailed() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_extra_step());
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// A code the application's own sender sent: where to, and what.
+#[derive(Debug, Clone)]
+struct Sent {
+    to: Option<String>,
+    id: Option<String>,
+    code: String,
+    enrolling: bool,
+}
+
+/// Every code the test sender has sent, across the tests: each test sends
+/// to numbers of its own.
+static SENT: Mutex<Vec<Sent>> = Mutex::new(Vec::new());
+
+/// Codes by text message, to the number the enrollment collected.
+struct TextMessage;
+
+impl SendsCodes<User> for TextMessage {
+    async fn deliver(&self, _user: &User, to: &Recipient, code: &str) -> laravel::Result<()> {
+        assert_eq!(to.expires_in, Duration::from_secs(300));
+
+        SENT.lock().unwrap().push(Sent {
+            to: to.secret.clone(),
+            id: to.id.clone(),
+            code: code.to_owned(),
+            enrolling: to.enrolling,
+        });
+
+        Ok(())
+    }
+
+    async fn new_authenticator(
+        &self,
+        _user: &User,
+        input: &Input,
+    ) -> laravel::Result<NewAuthenticator> {
+        let Some(phone) = input.get("phone").and_then(Value::as_str) else {
+            return Err(laravel::validation::InvalidInput::new()
+                .with("phone", "The phone field is required.")
+                .into());
+        };
+
+        Ok(NewAuthenticator {
+            secret: Some(phone.to_owned()),
+            ..NewAuthenticator::default()
+        })
+    }
+}
+
+/// The codes sent to a number, oldest first.
+fn sent_to(phone: &str) -> Vec<Sent> {
+    SENT.lock()
+        .unwrap()
+        .iter()
+        .filter(|sent| sent.to.as_deref() == Some(phone))
+        .cloned()
+        .collect()
+}
+
+fn text_message() -> CodeFactor<User> {
+    CodeFactor::new("text", "Text message", TextMessage)
+        .length(6)
+        .expire_after(Duration::from_secs(300))
+}
+
+/// The application's own code factor, `text`, registered with the
+/// provider.
+fn texting() -> Application {
+    let app =
+        support::configure_with(|_| {}, |provider| provider.code_factor(text_message())).create();
+    app.freeze_second();
+    app
+}
+
+/// Give the user a `text` authenticator sending to `phone`. Returns its ID.
+async fn phone(id: i64, phone: &str) -> laravel::Result<String> {
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let secret = laravel::crypt::encrypt_string(phone)?;
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'text', 'Phone', {secret}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+/// The code in a verification code email's text.
+fn code_in(text: &str) -> String {
+    let start = text.find("**").expect("the code is in bold") + 2;
+    let end = start + text[start..].find("**").expect("the bold ends");
+
+    text[start..end].replace(' ', "")
+}
+
+/// The key the cache keeps an owner's code under.
+fn sent_key(owner: &str) -> String {
+    format!(
+        "keyring:sent:{}",
+        hex::encode(Sha1::digest(owner.as_bytes()))
+    )
+}
+
+/// The PHP package's keyed hash of a one-time code, made here from HKDF and
+/// HMAC rather than with the crate's own code.
+fn code_hash(key: &[u8], factor: &str, code: &str) -> String {
+    use hmac::{Hmac, KeyInit, Mac};
+
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, key)
+        .expand(b"keyring:one-time-codes", &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(format!("{factor}|{code}").as_bytes());
+
+    hex::encode(mac.finalize().into_bytes())
+}
+
+#[laravel::test(app = emailed)]
+async fn an_emailed_code_is_kept_as_the_php_package_keeps_it(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_ok()
+        .assert_json_path("enrollment", json!({ "length": 8, "sent": true }));
+
+    let emails = mail.sent::<Message>();
+    assert_eq!(emails.len(), 1);
+    assert_eq!(emails[0].subject(), "Your verification code");
+    assert!(emails[0].has_to(EMAIL));
+    let text = emails[0].text().unwrap_or_default().to_owned();
+    assert!(text.contains("It expires in 10 minutes."), "{text}");
+    assert!(
+        text.contains("add this email as a sign-in method"),
+        "{text}"
+    );
+    let code = code_in(&text);
+    assert_eq!(code.len(), 8);
+
+    // As JSON in the cache, the code's keyed hash with when it expires and
+    // the enrollment it was sent for.
+    let owner = format!("enrollment|email-code|{MORPH_CLASS}:{id}");
+    let stored: String = cache::get(&sent_key(&owner))
+        .await?
+        .expect("a code is kept");
+    let stored: Value = serde_json::from_str(&stored)?;
+    let key = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let key = key.keys().next().unwrap();
+
+    assert_eq!(stored["hash"], json!(code_hash(key, "email-code", &code)));
+    assert_eq!(
+        stored["expires_at"],
+        json!(laravel::now().timestamp().as_second() + 600)
+    );
+    assert_eq!(stored["for"].as_str().map(str::len), Some(40));
+    assert!(!stored.to_string().contains(&code));
+
+    browser
+        .post(
+            "/user/authenticators/email-code/confirm",
+            json!({ "code": code }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("authenticator.factor", "email-code")
+        .assert_json_path("authenticator.name", "Email")
+        .assert_json_path("authenticator.hint", "t•••@example.test");
+
+    // Used up, on the server.
+    assert!(cache::get::<String>(&sent_key(&owner)).await?.is_none());
+    // Neither a factor nor anything to recover.
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'recovery'")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn a_password_and_an_emailed_code_sign_in_at_aal1(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mail = laravel::mail::fake();
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let now = laravel::now();
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "code-sent");
+
+    let text = mail.sent::<Message>()[0]
+        .text()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(text.contains("If you didn't try to sign in"), "{text}");
+
+    browser
+        .post(
+            "/login/challenge/email-code",
+            json!({ "code": code_in(&text) }),
+        )
+        .await
+        .assert_ok();
+
+    // A step, never a second factor.
+    assert_eq!(
+        db::query!("SELECT assurance FROM keyring_sessions")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = texting)]
+async fn an_applications_code_factor_is_added_and_signs_in_through_its_sender(
+    app: Application,
+) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550101";
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // What the sender collects is its to validate. A first second factor
+    // takes the password.
+    browser
+        .post("/user/authenticators/text", json!({ "password": PASSWORD }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors.phone", json!(["The phone field is required."]));
+
+    browser
+        .post(
+            "/user/authenticators/text",
+            json!({ "password": PASSWORD, "phone": NUMBER }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("enrollment", json!({ "length": 6, "sent": true }));
+
+    let enrolling = sent_to(NUMBER);
+    assert_eq!(enrolling.len(), 1);
+    assert!(enrolling[0].enrolling && enrolling[0].id.is_none());
+    assert_eq!(enrolling[0].code.len(), 6);
+
+    let added = browser
+        .post(
+            "/user/authenticators/text/confirm",
+            json!({ "code": enrolling[0].code }),
+        )
+        .await;
+    added
+        .assert_ok()
+        .assert_json_path("authenticator.factor", "text")
+        .assert_json_path("authenticator.name", "Text message");
+    // Something the user has, so it comes with recovery codes.
+    assert_eq!(
+        added.json()["recoveryCodes"].as_array().map(Vec::len),
+        Some(8)
+    );
+    let id = added.json()["authenticator"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Its secret is the number, encrypted.
+    let secret = db::query!("SELECT secret FROM keyring_authenticators WHERE id = {id}")
+        .scalar::<String>()
+        .await?
+        .unwrap();
+    assert_eq!(laravel::crypt::decrypt_string(&secret)?, NUMBER);
+
+    // The next sign in asks for it, sends to it, and proves AAL2.
+    let mut next = Browser::new(&app, "Browser 2");
+    next.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    next.get("/login/challenge")
+        .await
+        .assert_ok()
+        .assert_json_path("props.factor", "text")
+        .assert_json_path("props.challenge.length", 6)
+        .assert_json_path("props.challenge.sent", false);
+
+    next.post("/login/challenge/text/send", json!({}))
+        .await
+        .assert_ok();
+    let signing_in = sent_to(NUMBER);
+    assert_eq!(signing_in.len(), 2);
+    assert_eq!(signing_in[1].id.as_deref(), Some(id.as_str()));
+    assert!(!signing_in[1].enrolling);
+
+    next.post(
+        "/login/challenge/text",
+        json!({ "code": signing_in[1].code }),
+    )
+    .await
+    .assert_ok();
+
+    assert_eq!(
+        db::query!("SELECT MAX(assurance) FROM keyring_sessions")
+            .scalar::<i64>()
+            .await?,
+        Some(2)
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = texting)]
+async fn a_code_only_proves_the_authenticator_it_was_sent_to(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let first = phone(id, "+15555550102").await?;
+    let second = phone(id, "+15555550103").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    browser
+        .post(
+            "/login/challenge/text/send",
+            json!({ "authenticator": first }),
+        )
+        .await
+        .assert_ok();
+    let code = sent_to("+15555550102")[0].code.clone();
+    assert!(sent_to("+15555550103").is_empty());
+
+    browser
+        .post(
+            "/login/challenge/text",
+            json!({ "authenticator": second, "code": code }),
+        )
+        .await
+        .assert_unprocessable();
+
+    browser
+        .post(
+            "/login/challenge/text",
+            json!({ "authenticator": first, "code": code }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = texting)]
+async fn sending_without_naming_one_of_two_is_a_404(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    phone(id, "+15555550104").await?;
+    phone(id, "+15555550105").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    browser
+        .post("/login/challenge/text/send", json!({}))
+        .await
+        .assert_not_found();
+
+    assert!(sent_to("+15555550104").is_empty() && sent_to("+15555550105").is_empty());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn emailed_codes_too_short_or_too_long_lived_stop_the_application_booting() {
+    for email in [
+        EmailCodes {
+            length: 5,
+            ..EmailCodes::as_extra_step()
+        },
+        EmailCodes {
+            expire_after: Duration::from_secs(601),
+            ..EmailCodes::as_extra_step()
+        },
+    ] {
+        let app = support::configure(move |keyring| keyring.email_codes = Some(email)).create();
+
+        let error = app.boot().await.expect_err("these can't boot");
+
+        assert!(error.to_string().contains("[email-code]"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn an_applications_code_factor_needs_a_key_and_safe_codes_of_its_own() {
+    let refused: [fn(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>; 3] = [
+        |provider| provider.code_factor(CodeFactor::new("totp", "Phone", TextMessage)),
+        |provider| provider.code_factor(CodeFactor::new("Not A Key", "Phone", TextMessage)),
+        |provider| provider.code_factor(CodeFactor::new("short", "Phone", TextMessage).length(4)),
+    ];
+
+    for provider in refused {
+        let app = support::configure_with(|_| {}, provider).create();
+
+        let error = app.boot().await.expect_err("these can't boot");
+
+        assert!(error.to_string().contains("code"), "{error}");
+    }
+}
