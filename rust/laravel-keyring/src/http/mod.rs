@@ -1,6 +1,7 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
 //! `contract/` describes, and the middleware they run under.
 
+mod authenticators;
 mod challenge;
 mod fresh;
 mod headers;
@@ -46,6 +47,10 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::POST, "/user/authenticators/{factor}"),
+    (Method::POST, "/user/authenticators/{factor}/confirm"),
+    (Method::PATCH, "/user/authenticators/{factor}"),
+    (Method::DELETE, "/user/authenticators/{factor}"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
@@ -53,6 +58,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
 pub(crate) fn routes<P>(route: &mut Router)
 where
     P: UserProvider,
+    P::User: laravel::notification::ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     route.middleware(SecurityHeaders).group(|route| {
@@ -80,6 +86,25 @@ where
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+                // Adding, renaming and removing authenticators, the PHP
+                // package's `keyring.authenticators.*` routes. Renaming and
+                // removing name the authenticator where enrolling names the
+                // factor: laravel-rust's router takes one parameter name
+                // there, so both are `{factor}`.
+                route.post("/user/authenticators/{factor}", authenticators::store::<P>);
+                route.post(
+                    "/user/authenticators/{factor}/confirm",
+                    authenticators::confirm::<P>,
+                );
+                route.post(
+                    "/user/authenticators/{factor}/proof-options",
+                    authenticators::proof_options::<P>,
+                );
+                route.patch("/user/authenticators/{factor}", authenticators::update::<P>);
+                route.delete(
+                    "/user/authenticators/{factor}",
+                    authenticators::destroy::<P>,
+                );
             });
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
@@ -333,6 +358,10 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}/confirm",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}",
             ]
         );
         assert!(!uris.contains(&"/logout"));

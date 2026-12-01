@@ -163,6 +163,27 @@ pub(crate) fn has_second_factor(authenticators: &[Authenticator], config: &Keyri
     )
 }
 
+/// Whether the user has a factor recovery codes can stand in for.
+pub(crate) fn has_factor_to_recover(authenticators: &[Authenticator]) -> bool {
+    authenticators
+        .iter()
+        .any(|authenticator| is_factor(authenticator) && authenticator.factor.answers_challenges())
+}
+
+/// Whether the user has recovery codes left.
+pub(crate) fn has_recovery_codes(authenticators: &[Authenticator]) -> bool {
+    authenticators
+        .iter()
+        .any(|authenticator| authenticator.factor == Factor::Recovery && authenticator.usable())
+}
+
+/// Whether anything can start a sign in on its own.
+pub(crate) fn can_sign_in(authenticators: &[Authenticator]) -> bool {
+    authenticators
+        .iter()
+        .any(|authenticator| authenticator.factor.starts_sign_in())
+}
+
 /// Whether adding a factor takes the password, typed for it: the account
 /// has an established one and no established second factor.
 pub(crate) fn adds_factors_with_password(

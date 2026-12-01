@@ -179,6 +179,48 @@ fn key(encoded: &str) -> Option<Vec<u8>> {
     base32_decode(encoded).filter(|key| key.len() >= MIN_SECRET_BYTES)
 }
 
+/// The step a code from an app being set up was made for, with the secret
+/// it was shown and SHA-1, if it's a right one, as the PHP package's
+/// `Totp::confirmEnrollment()` checks it. Strips the spaces and dashes
+/// users paste codes with.
+pub(crate) fn enrollment_step(secret: &str, code: &str, window: u8) -> Option<i64> {
+    let secret = key(secret)?;
+    let code = super::normalise_code(code);
+
+    matching_step(
+        &secret,
+        Algorithm::Sha1,
+        &code,
+        timestep(super::unix_now()),
+        window,
+        0,
+    )
+}
+
+/// A new secret for an app: 20 random bytes as 32 characters of base32,
+/// as Google2FA's `generateSecretKey(32)` makes one.
+pub(crate) fn new_secret() -> laravel::Result<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    let mut bytes = [0_u8; 20];
+    getrandom::fill(&mut bytes).map_err(|error| laravel::Error::msg(error.to_string()))?;
+
+    let mut encoded = String::with_capacity(32);
+    let (mut buffer, mut bits) = (0_u32, 0_u32);
+
+    for byte in bytes {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+
+        while bits >= 5 {
+            bits -= 5;
+            encoded.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
+        }
+    }
+
+    Ok(encoded)
+}
+
 /// Check a code against the authenticator, and use up its step if it's
 /// right, so the same code can't be used again, from this browser or any
 /// other. Strips the spaces and dashes users paste codes with.

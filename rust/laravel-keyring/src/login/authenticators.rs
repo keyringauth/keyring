@@ -77,6 +77,28 @@ impl Authenticator {
         }
     }
 
+    /// As a page that manages them shows it, the PHP package's `present()`:
+    /// with when it was added and last used, so the owner can spot one they
+    /// didn't add.
+    pub fn present_managed(&self) -> Value {
+        let time = |seconds: Option<i64>| seconds.and_then(crate::http::iso8601);
+        let mut presented = json!({
+            "factor": self.factor.key(),
+            "id": if self.is_virtual() { None } else { Some(&self.id) },
+            "name": self.name,
+            "createdAt": if self.is_virtual() { None } else { time(self.created_at) },
+            "lastUsedAt": time(self.last_used_at),
+        });
+
+        if let (Value::Object(presented), Value::Object(base)) = (&mut presented, self.present()) {
+            for (key, value) in base {
+                presented.entry(key).or_insert(value);
+            }
+        }
+
+        presented
+    }
+
     /// Whether it has a row of its own.
     pub fn is_virtual(&self) -> bool {
         self.id == self.factor.key()

@@ -131,6 +131,80 @@ impl VirtualPasskey {
         .await
     }
 
+    /// Answer creation options, as `navigator.credentials.create()` and
+    /// `PublicKeyCredential.toJSON()` give it, with `none` attestation: the
+    /// key it makes is this one. Its user handle becomes the options'.
+    pub fn attest(&mut self, options: &Value) -> Value {
+        use std::collections::BTreeMap;
+
+        use serde_cbor_2::Value as Cbor;
+
+        let rp_id = self.rp_id.clone().unwrap_or_else(|| {
+            options["rp"]["id"]
+                .as_str()
+                .expect("the options name the relying party")
+                .to_owned()
+        });
+        let client_data = json!({
+            "type": "webauthn.create",
+            "challenge": options["challenge"],
+            "origin": self.origin,
+            "crossOrigin": self.cross_origin,
+        })
+        .to_string();
+
+        let point = self.key.verifying_key().to_sec1_point(false);
+        let point = point.as_bytes();
+        let (x, y): ([u8; 32], [u8; 32]) = (
+            point[1..33].try_into().unwrap(),
+            point[33..65].try_into().unwrap(),
+        );
+
+        // The relying party's hash, the flags (user present, verified,
+        // attested credential data), the count, then the AAGUID, the
+        // credential ID and the public key.
+        let mut data = Sha256::digest(rp_id.as_bytes()).to_vec();
+        data.push(
+            if self.user_present { 0x01 } else { 0 }
+                | if self.user_verified { 0x04 } else { 0 }
+                | if self.backup_eligible { 0x08 } else { 0 }
+                | if self.backed_up { 0x10 } else { 0 }
+                | 0x40,
+        );
+        data.extend_from_slice(&self.counter.to_be_bytes());
+        data.extend_from_slice(&[0; 16]);
+        data.extend_from_slice(
+            &u16::try_from(self.credential_id.len())
+                .unwrap()
+                .to_be_bytes(),
+        );
+        data.extend_from_slice(&self.credential_id);
+        data.extend_from_slice(&laravel_keyring::PasskeyRecord::es256_key(&x, &y));
+
+        let mut object = BTreeMap::new();
+        object.insert(Cbor::Text("fmt".into()), Cbor::Text("none".into()));
+        object.insert(Cbor::Text("attStmt".into()), Cbor::Map(BTreeMap::new()));
+        object.insert(Cbor::Text("authData".into()), Cbor::Bytes(data));
+        let object = serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap();
+
+        self.user_handle = options["user"]["id"]
+            .as_str()
+            .and_then(|handle| URL_SAFE_NO_PAD.decode(handle).ok());
+
+        json!({
+            "id": URL_SAFE_NO_PAD.encode(&self.credential_id),
+            "rawId": URL_SAFE_NO_PAD.encode(&self.credential_id),
+            "type": "public-key",
+            "authenticatorAttachment": "platform",
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "attestationObject": URL_SAFE_NO_PAD.encode(&object),
+                "transports": ["internal", "hybrid"],
+            },
+            "clientExtensionResults": {},
+        })
+    }
+
     /// Answer the options, as `PublicKeyCredential.toJSON()` gives it.
     pub fn assert(&mut self, options: &Value) -> Value {
         let rp_id = self.rp_id.as_deref().unwrap_or_else(|| {

@@ -1,0 +1,571 @@
+//! Setting up a new authenticator, as the PHP package's `Enrollable`
+//! factors and `EnrollmentStore` do it: always two steps. Beginning shows
+//! the user what they need (a QR code, recovery codes, options for the
+//! browser) and keeps what checks it in the session; confirming proves it
+//! works, and only then is anything stored.
+
+use std::time::Duration;
+
+use laravel::auth::Authenticatable;
+use laravel::cache;
+use laravel::notification::ReceivesMail;
+use laravel::session::Session;
+use laravel::validation::InvalidInput;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sha1::{Digest, Sha1};
+
+use crate::changes::{Adding, invalid};
+use crate::config::KeyringConfig;
+use crate::login::authenticators::Authenticator;
+use crate::login::registration::{self, Holder, Registration};
+use crate::login::{Factor, RecoveryCodes, keyring, passkeys, totp, unix_now};
+use crate::user::IntegerId;
+
+/// Where enrollments are kept in the session, by factor: the PHP package's
+/// `EnrollmentStore::KEY`.
+const KEY: &str = "keyring.enrollment";
+
+pub(crate) const EXPIRED: &str = "Setting this up took too long. Please start again.";
+pub(crate) const INVALID: &str = "That didn't work. Check it and try again.";
+
+/// An authenticator being set up: what checks it stays here until it's
+/// confirmed. Its ID is what the server remembers it by once it has been
+/// confirmed, so it can't be again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Enrollment {
+    pub id: String,
+    pub factor: String,
+    pub state: Map<String, Value>,
+    pub expires_at: i64,
+    /// The account that began it, `type:id`: what it remembers was given by
+    /// them, and holds for no other.
+    pub user: String,
+}
+
+impl Enrollment {
+    pub fn state_str(&self, key: &str) -> Option<&str> {
+        self.state.get(key).and_then(Value::as_str)
+    }
+
+    pub fn state_bool(&self, key: &str) -> bool {
+        self.state.get(key).and_then(Value::as_bool) == Some(true)
+    }
+}
+
+/// The account an enrollment is kept for.
+pub(crate) fn owner<U>(user: &U, config: &KeyringConfig) -> laravel::Result<String>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    Ok(format!(
+        "{}:{}",
+        config.authenticatable_type,
+        user.auth_id().to_i64()?
+    ))
+}
+
+fn key(factor: &Factor) -> String {
+    format!("{KEY}.{}", factor.key())
+}
+
+/// Keep the enrollment, encrypted with the application key as the PHP
+/// package's `EncryptedSession` keeps it, in place of any of its factor.
+pub(crate) fn put(session: &Session, enrollment: &Enrollment) -> laravel::Result<()> {
+    session.put(
+        &key(&Factor::from_key(&enrollment.factor)),
+        laravel::crypt::encrypt(enrollment)?,
+    );
+
+    Ok(())
+}
+
+/// The user's enrollment of this factor, if one is in progress. One begun
+/// by another account, or that has expired, reads as gone.
+pub(crate) fn get(session: &Session, factor: &Factor, owner: &str) -> Option<Enrollment> {
+    let enrollment = session
+        .get::<String>(&key(factor))
+        .and_then(|payload| laravel::crypt::decrypt::<Enrollment>(&payload).ok());
+
+    match enrollment {
+        Some(enrollment) if enrollment.expires_at >= unix_now() && enrollment.user == owner => {
+            Some(enrollment)
+        }
+        Some(_) => {
+            forget(session, factor);
+
+            None
+        }
+        None => None,
+    }
+}
+
+pub(crate) fn forget(session: &Session, factor: &Factor) {
+    session.forget(&key(factor));
+}
+
+/// Take the enrollment's one confirmation: true the first time, false
+/// after. Forgetting it clears the session, but an earlier copy of the
+/// session still has it, so it's remembered on the server, in the cache,
+/// until it would have expired.
+pub(crate) async fn claim(enrollment: &Enrollment) -> laravel::Result<bool> {
+    let lasts = u64::try_from(enrollment.expires_at.saturating_sub(unix_now()))
+        .unwrap_or(0)
+        .max(1)
+        + 1;
+
+    cache::add(
+        &format!(
+            "keyring:enrolled:{}",
+            hex::encode(Sha1::digest(enrollment.id.as_bytes()))
+        ),
+        true,
+        Duration::from_secs(lasts),
+    )
+    .await
+}
+
+/// Whether the factor is one users can add themselves here.
+pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
+    config.registers(factor)
+        && matches!(
+            factor,
+            Factor::Totp | Factor::Recovery | Factor::Passkey | Factor::SecurityKey
+        )
+}
+
+/// The name the user gave a new authenticator, or the default, as the PHP
+/// package's `nameFrom()`: trimmed, and cut to 64 characters.
+fn name_from(input: &Map<String, Value>, default: &str) -> String {
+    let name: String = input
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(64)
+        .collect();
+
+    if name.is_empty() {
+        default.to_owned()
+    } else {
+        name
+    }
+}
+
+/// What beginning gives: what the user sees, and what's kept to check it.
+pub(crate) struct Begun {
+    pub props: Value,
+    pub state: Map<String, Value>,
+}
+
+/// Begin enrolling the factor, as each of the PHP package's factors'
+/// `beginEnrollment()` does.
+pub(crate) async fn begin<U>(
+    factor: &Factor,
+    user: &U,
+    input: &Map<String, Value>,
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<Begun>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let address = user.mail_address();
+    let email = address
+        .as_ref()
+        .map_or_else(String::new, |address| address.email().to_owned());
+
+    match factor {
+        Factor::Totp => {
+            let secret = totp::new_secret()?;
+            let issuer = laravel::config().app.name.clone();
+            let url = format!(
+                "otpauth://totp/{}:{}?secret={secret}&issuer={}&algorithm=SHA1&digits=6&period=30",
+                raw_url_encode(&issuer),
+                raw_url_encode(&email),
+                raw_url_encode(&issuer),
+            );
+
+            let mut state = Map::new();
+            state.insert("secret".into(), json!(secret));
+            state.insert("algorithm".into(), json!("sha1"));
+            state.insert("name".into(), json!(name_from(input, "Authenticator app")));
+
+            Ok(Begun {
+                props: json!({
+                    "secret": secret,
+                    "algorithm": "SHA1",
+                    "url": url,
+                    "qr": qr(&url)?,
+                }),
+                state,
+            })
+        }
+        Factor::Recovery => {
+            let set = RecoveryCodes::generate(encrypter)?;
+
+            let mut state = Map::new();
+            state.insert("secret".into(), json!(set.secret));
+
+            Ok(Begun {
+                props: json!({ "codes": set.codes }),
+                state,
+            })
+        }
+        Factor::Passkey | Factor::SecurityKey => {
+            let profile = config
+                .webauthn
+                .profile(factor)
+                .ok_or_else(|| laravel::abort(404))?;
+            let handle = passkeys::user_handle(config, encrypter, user.auth_id().to_i64()?).await?;
+            let display = address
+                .as_ref()
+                .and_then(|address| address.name().map(str::to_owned))
+                .unwrap_or_else(|| email.clone());
+            // Every key the user has, of any kind, so the browser doesn't
+            // make a second one on the same authenticator.
+            let exclude: Vec<&Authenticator> = authenticators
+                .iter()
+                .filter(|authenticator| authenticator.credential_id.is_some())
+                .collect();
+            let issued = registration::creation_options(
+                config,
+                &profile,
+                *factor == Factor::Passkey,
+                &Holder {
+                    handle: &handle,
+                    name: &email,
+                    display_name: &display,
+                },
+                &exclude,
+            )?;
+
+            let mut state = Map::new();
+            state.insert("options".into(), json!(issued.kept));
+
+            Ok(Begun {
+                props: json!({ "options": issued.browser }),
+                state,
+            })
+        }
+        _ => Err(laravel::abort(404)),
+    }
+}
+
+/// The QR code for an `otpauth://` URL, as an SVG 192 pixels across with no
+/// margin, without the XML declaration, as the PHP package draws it.
+fn qr(url: &str) -> laravel::Result<String> {
+    let code = qrcode::QrCode::new(url.as_bytes())
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let svg = code
+        .render::<qrcode::render::svg::Color<'_>>()
+        .min_dimensions(192, 192)
+        .quiet_zone(false)
+        .build();
+
+    Ok(match svg.find("<svg") {
+        Some(start) => svg[start..].trim().to_owned(),
+        None => svg,
+    })
+}
+
+/// PHP's `rawurlencode()`: everything but letters, digits and `-_.~`
+/// percent-encoded.
+fn raw_url_encode(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// Validate the fields confirming the factor takes, as the PHP package's
+/// `enrollmentRules()` and the controller's: the factor's own, an optional
+/// `name`, and `sign_out_others`.
+pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::Result<()> {
+    let mut errors = InvalidInput::new();
+
+    match factor {
+        Factor::Totp => match input.get("code") {
+            None | Some(Value::Null) => {
+                errors.add("code", "The code field is required.");
+            }
+            Some(Value::String(code)) if code.is_empty() => {
+                errors.add("code", "The code field is required.");
+            }
+            Some(Value::String(code)) if code.chars().count() > 16 => {
+                errors.add(
+                    "code",
+                    "The code field must not be greater than 16 characters.",
+                );
+            }
+            Some(Value::String(_)) => {}
+            Some(_) => {
+                errors.add("code", "The code field must be a string.");
+            }
+        },
+        Factor::Passkey | Factor::SecurityKey => {
+            crate::login::challenge::credential(input)?;
+        }
+        _ => {}
+    }
+
+    // Recovery codes take no fields of their own, so no name either.
+    if *factor != Factor::Recovery
+        && let Some(message) = name_error(input.get("name"), true)
+    {
+        errors.add("name", message);
+    }
+
+    if let Some(value) = input.get("sign_out_others")
+        && boolean(value).is_none()
+    {
+        errors.add(
+            "sign_out_others",
+            "The sign out others field must be true or false.",
+        );
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.into())
+    }
+}
+
+/// What's wrong with a name, as the PHP package's `nameRules()` sees it:
+/// text of up to 64 characters with no NUL in it. `nullable` takes `null`.
+pub(crate) fn name_error(value: Option<&Value>, nullable: bool) -> Option<&'static str> {
+    match value {
+        None => None,
+        Some(Value::Null) if nullable => None,
+        Some(Value::String(name)) if name.contains('\0') => {
+            Some("The name has characters that aren't valid text.")
+        }
+        Some(Value::String(name)) if name.chars().count() > 64 => {
+            Some("The name field must not be greater than 64 characters.")
+        }
+        Some(Value::String(_)) => None,
+        Some(_) => Some("The name field must be a string."),
+    }
+}
+
+/// A value as Laravel's `boolean` rule takes it: true, false, 1, 0, "1" or
+/// "0".
+pub(crate) fn boolean(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(value) => Some(*value),
+        Value::Number(number) if number.as_i64() == Some(1) => Some(true),
+        Value::Number(number) if number.as_i64() == Some(0) => Some(false),
+        Value::String(text) if text == "1" => Some(true),
+        Value::String(text) if text == "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Check the proof that the enrollment works, as each of the PHP package's
+/// factors' `confirmEnrollment()` does: the authenticator to save, or
+/// `None` when the proof is wrong. An error is a refusal of its own, such
+/// as recovery codes with nothing to back up.
+pub(crate) async fn confirm(
+    factor: &Factor,
+    enrollment: &Enrollment,
+    input: &Map<String, Value>,
+    authenticators: &[Authenticator],
+    session: &Session,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Adding>> {
+    match factor {
+        Factor::Totp => {
+            let (Some(secret), Some(code)) = (
+                enrollment.state_str("secret"),
+                input.get("code").and_then(Value::as_str),
+            ) else {
+                return Ok(None);
+            };
+
+            // The digest the app was shown, even if that changed since.
+            if enrollment.state_str("algorithm").unwrap_or("sha1") != "sha1" {
+                return Ok(None);
+            }
+
+            let Some(step) = totp::enrollment_step(secret, code, config.totp_window) else {
+                return Ok(None);
+            };
+
+            let mut meta = Map::new();
+            meta.insert("last_timestep".into(), json!(step));
+            meta.insert("algorithm".into(), json!("sha1"));
+
+            Ok(Some(Adding {
+                secret: Some(secret.to_owned()),
+                meta,
+                ..Adding::new(
+                    Factor::Totp,
+                    name_from(
+                        input,
+                        enrollment.state_str("name").unwrap_or("Authenticator app"),
+                    ),
+                )
+            }))
+        }
+        Factor::Recovery => {
+            // Codes are a fallback, so the first set needs a real second
+            // factor to back up. A live set can be replaced.
+            if !keyring::has_factor_to_recover(authenticators)
+                && !keyring::has_recovery_codes(authenticators)
+            {
+                return Err(invalid(
+                    "authenticator",
+                    "Recovery codes back up another second factor. Add one first, like an \
+                     authenticator app or a passkey.",
+                ));
+            }
+
+            Ok(Some(Adding {
+                secret: enrollment.state_str("secret").map(str::to_owned),
+                ..Adding::new(Factor::Recovery, "Recovery codes")
+            }))
+        }
+        Factor::Passkey | Factor::SecurityKey => {
+            confirm_key(factor, enrollment, input, session, config).await
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A key's registration, as the PHP package's `WebAuthn::confirmEnrollment()`:
+/// its options are spent whether or not this works, in this session and on
+/// the server.
+async fn confirm_key(
+    factor: &Factor,
+    enrollment: &Enrollment,
+    input: &Map<String, Value>,
+    session: &Session,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Adding>> {
+    forget(session, factor);
+
+    let options = match enrollment.state_str("options") {
+        Some(options) => passkeys::once(options, enrollment.expires_at, unix_now()).await?,
+        None => None,
+    };
+
+    // Answered before, in another copy of the session.
+    let Some(options) = options else {
+        return Err(invalid(factor.error_key(), EXPIRED));
+    };
+
+    let profile = config
+        .webauthn
+        .profile(factor)
+        .ok_or_else(|| laravel::abort(404))?;
+    let credential = crate::login::challenge::credential(input)?;
+
+    let registered = match registration::register(config, &profile, credential, &options) {
+        Registration::Registered(registered) => registered,
+        Registration::Invalid => return Ok(None),
+        // "Check it and try again" would send someone round in circles with
+        // a key this factor will never take.
+        Registration::NotAccepted => {
+            return Err(invalid(
+                factor.error_key(),
+                "This key couldn't be added. Only certain security keys are accepted here, and \
+                 this doesn't appear to be one of them.",
+            ));
+        }
+    };
+
+    // Already registered, to anyone.
+    let id = registered.credential_id.clone();
+    let taken =
+        laravel::db::query!("SELECT id FROM keyring_authenticators WHERE credential_id = {id}")
+            .scalar::<String>()
+            .await?
+            .is_some();
+
+    if taken {
+        return Ok(None);
+    }
+
+    let mut meta = Map::new();
+    meta.insert("user_verified".into(), json!(registered.user_verified));
+    meta.insert("backup_eligible".into(), json!(registered.backup_eligible));
+    meta.insert("backed_up".into(), json!(registered.backed_up));
+
+    let default = if *factor == Factor::Passkey {
+        "Passkey"
+    } else {
+        "Security key"
+    };
+
+    Ok(Some(Adding {
+        meta,
+        credential_id: Some(registered.credential_id.clone()),
+        public_key: Some(registered.record.clone()),
+        sign_count: registered.sign_count,
+        aaguid: Some(registered.aaguid.clone()),
+        attestation: registered.attestation.clone(),
+        transports: registered.transports.clone(),
+        ..Adding::new(factor.clone(), name_from(input, default))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_trimmed_and_cut_to_64_characters() {
+        let mut input = Map::new();
+        assert_eq!(name_from(&input, "Passkey"), "Passkey");
+
+        input.insert("name".into(), json!("  Laptop  "));
+        assert_eq!(name_from(&input, "Passkey"), "Laptop");
+
+        input.insert("name".into(), json!("x".repeat(70)));
+        assert_eq!(name_from(&input, "Passkey").len(), 64);
+
+        input.insert("name".into(), json!(42));
+        assert_eq!(name_from(&input, "Passkey"), "Passkey");
+    }
+
+    #[test]
+    fn urls_are_encoded_as_phps_rawurlencode() {
+        assert_eq!(
+            raw_url_encode("taylor+1@example.com"),
+            "taylor%2B1%40example.com"
+        );
+        assert_eq!(raw_url_encode("My App"), "My%20App");
+        assert_eq!(raw_url_encode("a-b_c.d~e"), "a-b_c.d~e");
+    }
+
+    #[test]
+    fn a_qr_code_is_an_svg() {
+        let svg = qr("otpauth://totp/App:taylor%40example.com?secret=ABC").unwrap();
+
+        assert!(svg.starts_with("<svg"), "{svg}");
+        assert!(svg.ends_with("</svg>"), "{svg}");
+    }
+
+    #[test]
+    fn booleans_are_what_laravels_rule_takes() {
+        for (value, expected) in [
+            (json!(true), Some(true)),
+            (json!(0), Some(false)),
+            (json!("1"), Some(true)),
+            (json!("yes"), None),
+            (json!(2), None),
+        ] {
+            assert_eq!(boolean(&value), expected, "{value}");
+        }
+    }
+}

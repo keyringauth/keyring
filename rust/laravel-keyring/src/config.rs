@@ -392,6 +392,11 @@ pub struct Limits {
     /// The same a minute from all the user's sessions together, thirty, so
     /// signing in again and again doesn't buy more. `None` for no limit.
     pub session_changes_per_user: Option<u32>,
+    /// Requests a minute from one user to the routes that manage their
+    /// authenticators (confirming one, the options of a proof, removing
+    /// one): the PHP package's `keyring` limiter, six a minute. `None` for
+    /// no limit.
+    pub forms: Option<u32>,
     /// How many security emails of one kind an account gets every
     /// `notices_per`, however often the event comes, so nobody can make the
     /// application mail one person without end. The security log still has
@@ -498,6 +503,7 @@ impl KeyringConfig {
                 login_options: Some(60),
                 session_changes: Some(6),
                 session_changes_per_user: Some(30),
+                forms: Some(6),
                 notices: Some(5),
                 notices_per: Duration::from_secs(60 * 60),
             },

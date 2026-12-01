@@ -45,8 +45,10 @@
 
 mod account;
 mod assurance;
+mod changes;
 pub mod config;
 mod devices;
+mod enrollment;
 pub mod events;
 pub mod http;
 mod login;

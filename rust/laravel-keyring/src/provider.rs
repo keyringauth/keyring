@@ -94,6 +94,7 @@ where
         let config = laravel::config().section::<KeyringConfig>().clone();
 
         crate::login::check_window(config.totp_window)?;
+        crate::login::registration::check_settings(&config)?;
         crate::login::check_origins(&config)
     }
 

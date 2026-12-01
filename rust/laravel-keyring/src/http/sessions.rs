@@ -327,7 +327,7 @@ where
 /// `signOutEverywhere()`. The token and the devices are seen to whether or
 /// not the revocation failed, and the revocation's failure is the one
 /// returned. Returns how many sessions ended.
-async fn sign_out_everywhere<P>(
+pub(super) async fn sign_out_everywhere<P>(
     users: &P,
     user: &P::User,
     account: &Account,

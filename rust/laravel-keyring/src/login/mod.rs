@@ -16,6 +16,7 @@ pub(crate) mod factor;
 pub(crate) mod keyring;
 pub(crate) mod passkeys;
 pub mod recovery;
+pub(crate) mod registration;
 pub(crate) mod requirement;
 pub(crate) mod throttle;
 pub(crate) mod totp;
