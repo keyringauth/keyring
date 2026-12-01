@@ -16,35 +16,62 @@ require dirname(__DIR__, 4).'/vendor/autoload.php';
 use Illuminate\Support\Str;
 
 // Latin-1 to Latin Extended-B, IPA and spacing modifiers and combining
-// marks, Greek and Cyrillic, Latin Extended Additional, general
-// punctuation, Latin Extended-C's lowercase letters, and the byte order
-// mark. Uppercase letters are lowercased before they're folded, so each
-// uppercase letter's lowercase has to be here too.
+// marks, Greek and Cyrillic; Cyrillic Extended-B and -C, Phonetic
+// Extensions and their supplement, Latin Extended Additional, -C, -D and
+// -E; general punctuation; and the byte order mark. Uppercase letters are
+// lowercased before they're folded, so each uppercase letter's lowercase
+// has to be here too. Format characters (\p{Cf}), which PHP drops, are
+// added from anywhere below.
 const BLOCKS = [
     [0x0080, 0x052F],
+    [0x1C80, 0x1C8F],
+    [0x1D00, 0x1DBF],
     [0x1E00, 0x1EFF],
     [0x2000, 0x206F],
-    [0x2C65, 0x2C66],
+    [0x2C60, 0x2C7F],
+    [0xA640, 0xA69F],
+    [0xA720, 0xA7FF],
+    [0xAB30, 0xAB6F],
     [0xFEFF, 0xFEFF],
 ];
 
-$entries = [];
+$codes = [];
 
 foreach (BLOCKS as [$first, $last]) {
     for ($code = $first; $code <= $last; $code++) {
-        $character = mb_chr($code, 'UTF-8');
+        $codes[$code] = true;
+    }
+}
 
-        if ($character === false || Normalizer::normalize($character, Normalizer::NFKD) !== $character) {
-            continue;
-        }
+for ($code = 0; $code <= 0x10FFFF; $code++) {
+    if ($code >= 0xD800 && $code <= 0xDFFF) {
+        continue;
+    }
 
-        $folded = preg_match('/^[\p{M}\p{C}\s]$/u', $character) === 1
-            ? ''
-            : Str::lower(Str::transliterate($character, ''));
+    $character = mb_chr($code, 'UTF-8');
 
-        if ($folded !== mb_strtolower($character)) {
-            $entries[] = [$code, $code, $folded];
-        }
+    if ($character !== false && preg_match('/^\p{Cf}$/u', $character) === 1) {
+        $codes[$code] = true;
+    }
+}
+
+ksort($codes);
+
+$entries = [];
+
+foreach (array_keys($codes) as $code) {
+    $character = mb_chr($code, 'UTF-8');
+
+    if ($character === false || Normalizer::normalize($character, Normalizer::NFKD) !== $character) {
+        continue;
+    }
+
+    $folded = preg_match('/^[\p{M}\p{C}\s]$/u', $character) === 1
+        ? ''
+        : Str::lower(Str::transliterate($character, ''));
+
+    if ($folded !== mb_strtolower($character)) {
+        $entries[] = [$code, $code, $folded];
     }
 }
 
