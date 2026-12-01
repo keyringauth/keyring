@@ -59,6 +59,7 @@ mod email_changes;
 mod emails;
 mod enrollment;
 pub mod events;
+mod faked;
 pub mod http;
 pub mod impersonation;
 pub mod location;
@@ -80,6 +81,8 @@ pub mod sso;
 mod step_up;
 #[cfg(test)]
 mod test_support;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod time;
 mod timebox;
 mod user;

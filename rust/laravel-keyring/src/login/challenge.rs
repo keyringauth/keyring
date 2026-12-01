@@ -182,177 +182,224 @@ where
         &settings,
         factor,
         async || {
-            // Who the provider vouched for, which has to be the link's
-            // account, from a confirm started for this user and this link,
-            // as the PHP package's `SingleSignOn::verify()` checks. It has no
-            // rules: there's nothing in the input to check.
-            if *factor == Factor::Sso {
-                let (Some(identity), Some(authenticator)) = (identity, authenticator) else {
-                    return Ok(None);
-                };
-                let credential = crate::sso::credential_id(&identity.issuer, &identity.subject);
-
-                if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
-                    return Ok(None);
-                }
-
-                let proof = if purpose == super::Purpose::Confirm {
-                    if !crate::sso::flow::confirmed_by(config, identity, user_id, authenticator) {
-                        return Ok(None);
-                    }
-
-                    crate::sso::flow::proved_by_confirm(config, authenticator, identity)
-                } else {
-                    crate::sso::flow::proved_by(config, authenticator, identity)
-                };
-
-                crate::sso::flow::bring_up_to_date(config, authenticator, identity, true).await?;
-
-                events::dispatch(events::ProviderIdentityAccepted {
-                    user: user.clone(),
-                    authenticator: events::Authenticator::from(authenticator),
-                    identity: identity.clone(),
-                    purpose: events::Purpose::from(purpose).key().to_owned(),
-                })
-                .await?;
-
-                *sso_proof
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof.clone());
-
-                return lock
-                    .unless_refused(Some((authenticator, None)), Some(proof))
-                    .await;
-            }
-
-            // A first factor of the application's own checks its own proof,
-            // and validates its own fields, inside the limits, as the PHP
-            // package's pipeline runs `verify()`. One whose proof is who
-            // its `identify()` found has nothing to check here.
-            if let Factor::Primary(key) = factor {
+            // A test may decide the answer itself (see `testing::fake`), for
+            // the authenticator the answer is for, without looking at it.
+            // A check inside another request is always real.
+            if steps && let Some(passes) = crate::faked::decision(factor.key()).await {
                 let Some(authenticator) = authenticator else {
                     return Ok(None);
                 };
-                let right = match crate::primary::find::<U>(key).await? {
-                    Some(registered) if factor.answers_challenges() => {
-                        registered
-                            .factor
-                            .verify(
-                                user,
-                                &crate::primary::Authenticator::from(authenticator),
-                                request,
-                                input,
-                            )
-                            .await?
-                    }
-                    _ => false,
-                };
-
-                if right && !authenticator.is_virtual() {
-                    super::authenticators::mark_used(authenticator).await?;
-                }
+                crate::faked::record(factor.key(), passes).await;
 
                 return lock
-                    .unless_refused(right.then_some((authenticator, None)), None)
+                    .unless_refused(passes.then_some((authenticator, None)), None)
                     .await;
             }
 
-            if factor.is_key() {
-                let checked = key(
-                    attempt,
-                    factor,
-                    authenticator,
-                    authenticators,
-                    input,
-                    config,
-                )
-                .await?;
+            let checked: laravel::Result<Option<(&Authenticator, Option<passkeys::Asserted>)>> =
+                async {
+                    // Who the provider vouched for, which has to be the link's
+                    // account, from a confirm started for this user and this link,
+                    // as the PHP package's `SingleSignOn::verify()` checks. It has no
+                    // rules: there's nothing in the input to check.
+                    if *factor == Factor::Sso {
+                        let (Some(identity), Some(authenticator)) = (identity, authenticator)
+                        else {
+                            return Ok(None);
+                        };
+                        let credential =
+                            crate::sso::credential_id(&identity.issuer, &identity.subject);
 
-                let answered = match checked {
-                    Some((answered, Checked::Right(asserted))) => Some((answered, Some(asserted))),
-                    Some((answered, Checked::Cloned)) => {
-                        *cloned
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                            Some(events::Authenticator::from(answered));
+                        if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
+                            return Ok(None);
+                        }
 
-                        None
-                    }
-                    _ => None,
-                };
+                        let proof = if purpose == super::Purpose::Confirm {
+                            if !crate::sso::flow::confirmed_by(
+                                config,
+                                identity,
+                                user_id,
+                                authenticator,
+                            ) {
+                                return Ok(None);
+                            }
 
-                return lock.unless_refused(answered, None).await;
-            }
+                            crate::sso::flow::proved_by_confirm(config, authenticator, identity)
+                        } else {
+                            crate::sso::flow::proved_by(config, authenticator, identity)
+                        };
 
-            // Inside the limits, as the PHP package validates in the pipeline: an
-            // answer that doesn't validate is counted, but not as a failure in a
-            // row.
-            let proof = validated(factor, input)?;
+                        crate::sso::flow::bring_up_to_date(config, authenticator, identity, true)
+                            .await?;
 
-            let Some(authenticator) = authenticator else {
-                return Ok(None);
-            };
-
-            let right = match &authenticator.factor {
-                Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
-                Factor::Recovery => {
-                    let used = recovery::verify(authenticator, proof, encrypter).await?;
-
-                    if let Some(remaining) = used {
-                        events::dispatch(events::RecoveryCodeUsed {
+                        events::dispatch(events::ProviderIdentityAccepted {
                             user: user.clone(),
                             authenticator: events::Authenticator::from(authenticator),
-                            remaining,
+                            identity: identity.clone(),
+                            purpose: events::Purpose::from(purpose).key().to_owned(),
                         })
                         .await?;
+
+                        *sso_proof
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(proof.clone());
+
+                        return lock
+                            .unless_refused(Some((authenticator, None)), Some(proof))
+                            .await;
                     }
 
-                    used.is_some()
-                }
-                Factor::Password => match user.auth_password() {
-                    Some(hash) => {
-                        let proof =
-                            crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
+                    // A first factor of the application's own checks its own proof,
+                    // and validates its own fields, inside the limits, as the PHP
+                    // package's pipeline runs `verify()`. One whose proof is who
+                    // its `identify()` found has nothing to check here.
+                    if let Factor::Primary(key) = factor {
+                        let Some(authenticator) = authenticator else {
+                            return Ok(None);
+                        };
+                        let right = match crate::primary::find::<U>(key).await? {
+                            Some(registered) if factor.answers_challenges() => {
+                                registered
+                                    .factor
+                                    .verify(
+                                        user,
+                                        &crate::primary::Authenticator::from(authenticator),
+                                        request,
+                                        input,
+                                    )
+                                    .await?
+                            }
+                            _ => false,
+                        };
 
-                        laravel::hash::check(proof, hash.as_str()).await
+                        if right && !authenticator.is_virtual() {
+                            super::authenticators::mark_used(authenticator).await?;
+                        }
+
+                        return lock
+                            .unless_refused(right.then_some((authenticator, None)), None)
+                            .await;
                     }
-                    None => false,
-                },
-                Factor::EmailCode | Factor::Code(_) => {
-                    let Some(settings) = crate::codes::settings(&authenticator.factor, config)
-                    else {
+
+                    if factor.is_key() {
+                        let checked = key(
+                            attempt,
+                            factor,
+                            authenticator,
+                            authenticators,
+                            input,
+                            config,
+                        )
+                        .await?;
+
+                        let answered = match checked {
+                            Some((answered, Checked::Right(asserted))) => {
+                                Some((answered, Some(asserted)))
+                            }
+                            Some((answered, Checked::Cloned)) => {
+                                *cloned
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                    Some(events::Authenticator::from(answered));
+
+                                None
+                            }
+                            _ => None,
+                        };
+
+                        return lock.unless_refused(answered, None).await;
+                    }
+
+                    // Inside the limits, as the PHP package validates in the pipeline: an
+                    // answer that doesn't validate is counted, but not as a failure in a
+                    // row.
+                    let proof = validated(factor, input)?;
+
+                    let Some(authenticator) = authenticator else {
                         return Ok(None);
                     };
-                    let (valid, out_of_guesses) = crate::codes::verify(
-                        &attempt_id,
-                        attempt_expires_at,
-                        authenticator,
-                        proof,
-                        &settings,
-                        encrypter,
-                    )
-                    .await?;
 
-                    if out_of_guesses {
-                        exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
+                    let right = match &authenticator.factor {
+                        Factor::Totp => {
+                            totp::verify(authenticator, proof, config.totp_window).await?
+                        }
+                        Factor::Recovery => {
+                            let used = recovery::verify(authenticator, proof, encrypter).await?;
 
-                    if valid {
-                        super::authenticators::mark_used(authenticator).await?;
-                    }
+                            if let Some(remaining) = used {
+                                events::dispatch(events::RecoveryCodeUsed {
+                                    user: user.clone(),
+                                    authenticator: events::Authenticator::from(authenticator),
+                                    remaining,
+                                })
+                                .await?;
+                            }
 
-                    valid
+                            used.is_some()
+                        }
+                        Factor::Password => match user.auth_password() {
+                            Some(hash) => {
+                                let proof = crate::passwords::rules::for_verifying(
+                                    proof,
+                                    Some(hash.as_str()),
+                                );
+
+                                laravel::hash::check(proof, hash.as_str()).await
+                            }
+                            None => false,
+                        },
+                        Factor::EmailCode | Factor::Code(_) => {
+                            let Some(settings) =
+                                crate::codes::settings(&authenticator.factor, config)
+                            else {
+                                return Ok(None);
+                            };
+                            let (valid, out_of_guesses) = crate::codes::verify(
+                                &attempt_id,
+                                attempt_expires_at,
+                                authenticator,
+                                proof,
+                                &settings,
+                                encrypter,
+                            )
+                            .await?;
+
+                            if out_of_guesses {
+                                exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+
+                            if valid {
+                                super::authenticators::mark_used(authenticator).await?;
+                            }
+
+                            valid
+                        }
+                        // Checked above, or never offered: see `answers_challenges()`.
+                        Factor::Passkey
+                        | Factor::SecurityKey
+                        | Factor::Sso
+                        | Factor::Primary(_)
+                        | Factor::Other(_) => false,
+                    };
+
+                    lock.unless_refused(right.then_some((authenticator, None)), None)
+                        .await
                 }
-                // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey
-                | Factor::SecurityKey
-                | Factor::Sso
-                | Factor::Primary(_)
-                | Factor::Other(_) => false,
-            };
+                .await;
 
-            lock.unless_refused(right.then_some((authenticator, None)), None)
-                .await
+            // Noted for a test's fake once the answer was looked at, right
+            // even when a step after the proof refused it.
+            if steps
+                && authenticator.is_some()
+                && let Ok(answered) = &checked
+            {
+                let right =
+                    answered.is_some() || risk_locked.load(std::sync::atomic::Ordering::Relaxed);
+                crate::faked::record(factor.key(), right).await;
+            }
+
+            checked
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.

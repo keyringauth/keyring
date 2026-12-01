@@ -146,28 +146,46 @@ where
                 *identified.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((user.clone(), events::Authenticator::from(&passkey)));
 
-                let Some(options) = options else {
-                    return Ok(None);
+                // A test may decide the answer itself (see `testing::fake`),
+                // proving what the passkey's row says it would.
+                let asserted = match crate::faked::decision(factor.key()).await {
+                    Some(passes) => {
+                        crate::faked::record(factor.key(), passes).await;
+
+                        if !passes {
+                            return Ok(None);
+                        }
+
+                        None
+                    }
+                    None => {
+                        let Some(options) = options else {
+                            crate::faked::record(factor.key(), false).await;
+
+                            return Ok(None);
+                        };
+
+                        let checked =
+                            passkeys::verify(&config, &passkey, &answer, &options).await?;
+                        cloned.store(matches!(checked, Checked::Cloned), Ordering::Relaxed);
+
+                        // The options asked the key to verify the user, and
+                        // webauthn-rs enforces it, but what makes a passkey
+                        // enough alone is checked here, where it's relied on.
+                        let asserted = checked.asserted().filter(|asserted| asserted.user_verified);
+                        crate::faked::record(factor.key(), asserted.is_some()).await;
+
+                        let Some(asserted) = asserted else {
+                            return Ok(None);
+                        };
+
+                        Some(asserted)
+                    }
                 };
-
-                let checked = passkeys::verify(&config, &passkey, &answer, &options).await?;
-                cloned.store(matches!(checked, Checked::Cloned), Ordering::Relaxed);
-
-                let Some(asserted) = checked.asserted() else {
-                    return Ok(None);
-                };
-
-                // The options asked the key to verify the user, and webauthn-rs
-                // enforces it, but what makes a passkey enough alone is checked
-                // here, where it's relied on.
-                if !asserted.user_verified {
-                    return Ok(None);
-                }
 
                 // Right, said where the PHP package's pipeline says it: before
                 // the steps after the proof, which may still refuse it.
-                let proof =
-                    login::keyring::verified(&passkey, Some(asserted), &config).proved_now();
+                let proof = login::keyring::verified(&passkey, asserted, &config).proved_now();
 
                 events::dispatch(events::FactorVerified {
                     user: user.clone(),

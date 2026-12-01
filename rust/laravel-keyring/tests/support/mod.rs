@@ -299,9 +299,39 @@ pub fn configure_with(
     keyring: impl FnOnce(&mut KeyringConfig) + 'static,
     provider: impl FnOnce(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>,
 ) -> ApplicationBuilder {
+    unrefreshed(keyring, provider)
+        .with_envs(database::refreshed())
+        .refresh_database()
+}
+
+/// The application in the `production` environment, where laravel-rust
+/// won't refresh a database: on a new SQLite file of its own (whatever
+/// `KEYRING_TEST_DATABASE_URL` says), which the test migrates with
+/// `migrate --force`. The file is left in the temporary directory.
+pub fn production(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Application {
+    let path = std::env::temp_dir().join(format!(
+        "keyring-production-{}.sqlite",
+        laravel::str::ulid().to_string().to_lowercase()
+    ));
+
+    unrefreshed(keyring, |provider| provider)
+        .with_envs([
+            ("DB_CONNECTION", "sqlite".to_owned()),
+            (
+                "DATABASE_URL",
+                format!("sqlite://{}?mode=rwc", path.display()),
+            ),
+            ("APP_ENV", "production".to_owned()),
+        ])
+        .create()
+}
+
+fn unrefreshed(
+    keyring: impl FnOnce(&mut KeyringConfig) + 'static,
+    provider: impl FnOnce(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>,
+) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
-        .with_envs(database::refreshed())
         .with_providers(|providers| {
             // The account actions, for a test that turns their features on.
             providers.add(provider(
@@ -390,7 +420,6 @@ pub fn configure_with(
                     });
             });
         })
-        .refresh_database()
 }
 
 async fn broken() -> laravel::Result<StatusCode> {

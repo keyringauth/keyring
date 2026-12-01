@@ -280,15 +280,22 @@ where
                 *identified.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((user.clone(), events::Authenticator::from(&authenticator)));
 
-                let right = registered
-                    .factor
-                    .verify(
-                        &user,
-                        &crate::primary::Authenticator::from(&authenticator),
-                        request,
-                        &input,
-                    )
-                    .await?;
+                // A test may decide the proof itself (see `testing::fake`).
+                let right = match crate::faked::decision(factor.key()).await {
+                    Some(passes) => passes,
+                    None => {
+                        registered
+                            .factor
+                            .verify(
+                                &user,
+                                &crate::primary::Authenticator::from(&authenticator),
+                                request,
+                                &input,
+                            )
+                            .await?
+                    }
+                };
+                crate::faked::record(factor.key(), right).await;
 
                 if !right {
                     return Ok(None);
