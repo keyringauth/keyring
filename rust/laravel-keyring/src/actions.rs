@@ -74,6 +74,15 @@ pub trait CreatesNewUsers<U>: Send + Sync + 'static {
     /// with their password hashed. Keyring only calls this for an address
     /// nobody has.
     fn create(&self, input: Input) -> impl Future<Output = laravel::Result<U>> + Send;
+
+    /// Whether nobody new can have the address, or `None` to ask the user
+    /// provider's `find_for_login`, as by default. Answer for addresses the
+    /// provider doesn't find: a soft-deleted account, or one the provider
+    /// keeps out of signing in, still holds its address.
+    fn taken(&self, email: &str) -> impl Future<Output = laravel::Result<Option<bool>>> + Send {
+        let _ = email;
+        std::future::ready(Ok(None))
+    }
 }
 
 /// Your password reset, as the PHP package's `ResetsUserPasswords`.
@@ -97,6 +106,7 @@ pub trait UpdatesUserPasswords<U>: Send + Sync + 'static {
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
+    fn taken<'a>(&'a self, email: &'a str) -> Boxed<'a, Option<bool>>;
 }
 
 impl<U: 'static, T: CreatesNewUsers<U>> ErasedCreate<U> for T {
@@ -106,6 +116,10 @@ impl<U: 'static, T: CreatesNewUsers<U>> ErasedCreate<U> for T {
 
     fn create(&self, input: Input) -> Boxed<'_, U> {
         Box::pin(CreatesNewUsers::create(self, input))
+    }
+
+    fn taken<'a>(&'a self, email: &'a str) -> Boxed<'a, Option<bool>> {
+        Box::pin(CreatesNewUsers::taken(self, email))
     }
 }
 
@@ -286,6 +300,14 @@ impl<U: Authenticatable> Actions<U> {
             .ok_or_else(missing)?
             .create(input)
             .await
+    }
+
+    /// The action's answer to whether an address is taken, if it gives one.
+    pub(crate) async fn taken(&self, email: &str) -> laravel::Result<Option<bool>> {
+        match &self.create {
+            Some(create) => create.taken(email).await,
+            None => Ok(None),
+        }
     }
 
     pub(crate) async fn reset(&self, user: &U, input: Input) -> laravel::Result<()> {

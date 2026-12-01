@@ -188,7 +188,12 @@ where
                     used.is_some()
                 }
                 Factor::Password => match user.auth_password() {
-                    Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
+                    Some(hash) => {
+                        let proof =
+                            crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
+
+                        laravel::hash::check(proof, hash.as_str()).await
+                    }
                     None => false,
                 },
                 // Checked above, or never offered: see `answers_challenges()`.

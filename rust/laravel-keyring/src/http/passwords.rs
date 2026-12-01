@@ -19,7 +19,7 @@ use crate::actions::Input;
 use crate::config::KeyringConfig;
 use crate::events;
 use crate::login::{normalise_username, unix_now};
-use crate::passwords::{self, Change, holds, tokens};
+use crate::passwords::{self, Change, Reset, holds, tokens};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -163,7 +163,8 @@ where
 
     super::forms::limit::<P::User>(&config, &request, None, "password.update").await?;
 
-    let input: Input = request.parse()?;
+    let mut input: Input = request.parse()?;
+    passwords::rules::normalize_input(&mut input);
     let mut errors = InvalidInput::new();
     let token = super::required_string(&input, "token", &mut errors);
     let email = super::email_field(&input, &config.email, &mut errors);
@@ -180,18 +181,13 @@ where
         let Some(user) = users.find_for_login(&email).await? else {
             return Ok(None);
         };
-        let Some(address) = passwords::address_of(&user).await? else {
-            return Ok(None);
-        };
 
-        if !tokens::exists(&address, &token, &config).await? {
-            return Ok(None);
-        }
-
-        let saved = passwords::reset(&*users, &user, input, &password).await?;
-        tokens::forget(&address).await?;
-
-        laravel::Result::Ok(Some(saved))
+        Ok(
+            match passwords::reset(&*users, &user, &token, input, &password).await? {
+                Reset::Done(saved) => Some(saved),
+                Reset::Refused => None,
+            },
+        )
     }
     .await;
 
@@ -255,7 +251,8 @@ where
     )
     .await?;
 
-    let input: Input = request.parse()?;
+    let mut input: Input = request.parse()?;
+    passwords::rules::normalize_input(&mut input);
     let mut errors = InvalidInput::new();
 
     let sign_out_others = match input.get("sign_out_others") {
@@ -290,7 +287,9 @@ where
                 None
             }
             Some(Value::String(current)) => {
-                if !laravel::hash::check(current, hash.as_str()).await {
+                let checked = passwords::rules::for_verifying(current, Some(hash.as_str()));
+
+                if !laravel::hash::check(checked, hash.as_str()).await {
                     errors.add("current_password", "The password is incorrect.");
                 }
                 Some(current.clone())

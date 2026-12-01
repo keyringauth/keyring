@@ -437,7 +437,8 @@ pub struct AuthenticatorAdded<U> {
 }
 
 /// The user removed a sign-in method. Authenticator management isn't
-/// ported, so nothing dispatches it yet.
+/// ported; a password reset dispatches it for each identity provider link
+/// it removes.
 #[derive(Clone)]
 pub struct AuthenticatorRemoved<U> {
     pub user: U,

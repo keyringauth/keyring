@@ -137,11 +137,28 @@ pub struct Features {
 }
 
 /// How registration answers, as the PHP package's `registration` section.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Registration {
     /// Say when an address is taken, and sign new users in straight away,
     /// rather than answer the same for every address: `reveal_taken`.
     pub reveal_taken: bool,
+    /// Keep a user whose address isn't verified from signing in, but from
+    /// the browser that followed their verification link, where signing in
+    /// verifies it. The PHP package does this while its registration hides
+    /// who has an account, which its default config does, so this is on by
+    /// default: keep it as the PHP side has it when the two share users,
+    /// whether or not registration is on here. It only reaches a user type
+    /// that verifies its address ([`verify_emails`](crate::KeyringServiceProvider::verify_emails)).
+    pub verified_before_sign_in: bool,
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self {
+            reveal_taken: false,
+            verified_before_sign_in: true,
+        }
+    }
 }
 
 /// Password reset links, as Laravel's password broker keeps them, in the

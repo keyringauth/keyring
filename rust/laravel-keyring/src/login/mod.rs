@@ -53,10 +53,12 @@ pub(crate) struct Credentials {
 }
 
 impl Credentials {
-    pub fn new(username: &str, password: impl Into<Password>) -> Self {
+    pub fn new(username: &str, password: &str) -> Self {
         Self {
             username: normalise_username(username),
-            password: password.into(),
+            // As the PHP package checks one: in NFC, and never passing on
+            // the start of one bcrypt would cut short.
+            password: crate::passwords::rules::for_verifying(password, None).into(),
         }
     }
 }

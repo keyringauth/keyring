@@ -137,7 +137,7 @@ where
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
 
-    if !config.hides_registered_addresses() {
+    if !config.registration.verified_before_sign_in {
         return Ok(true);
     }
 
@@ -157,7 +157,7 @@ where
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
 
-    if !config.hides_registered_addresses() {
+    if !config.registration.verified_before_sign_in {
         return Ok(());
     }
 
@@ -187,7 +187,7 @@ where
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
 
-    if !config.hides_registered_addresses() {
+    if !config.registration.verified_before_sign_in {
         return Ok(());
     }
 

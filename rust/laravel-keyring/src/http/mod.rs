@@ -306,22 +306,6 @@ fn looks_like_an_address(value: &str) -> bool {
     }
 }
 
-/// Why bcrypt can't take a password, as the PHP package's
-/// `PasswordRules::hashable()`: it only reads the first 72 bytes, so a
-/// longer one is refused rather than cut short, and it can't hash a NUL.
-fn unhashable(password: &str) -> Option<&'static str> {
-    if password.contains('\0') {
-        Some("The password can't contain a null character.")
-    } else if password.len() > laravel::hash::MAX_PASSWORD_BYTES {
-        Some(
-            "The password is too long. It can take up 72 bytes: that's 72 plain letters, \
-            digits and symbols, and fewer with accented letters, other alphabets or emoji.",
-        )
-    } else {
-        None
-    }
-}
-
 /// Where a signed-in browser is sent from a guest route: `home`, as an
 /// absolute URL.
 fn home(config: &KeyringConfig) -> Redirect {
@@ -367,7 +351,7 @@ where
 
     let (username, password) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
-    let credentials = Credentials::new(&username, password);
+    let credentials = Credentials::new(&username, &password);
     let device = crate::devices::token(&request, &config);
 
     match login::attempt(

@@ -2069,6 +2069,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "url",
  "webauthn-rs-core",
 ]
