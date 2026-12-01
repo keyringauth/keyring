@@ -1231,6 +1231,57 @@ async fn a_key_whose_maker_isnt_trusted_isnt_taken(app: Application) -> laravel:
     Ok(())
 }
 
+fn trusting_a_sha1_chain() -> Application {
+    attesting(vec![support::attestation::SHA1_ROOT], None)
+}
+
+fn trusting_a_short_rsa_root() -> Application {
+    attesting(vec![support::attestation::SHORT_RSA_ROOT], None)
+}
+
+/// Add a security key attested by `maker`, and return the refusal's message.
+async fn refused_from(app: &Application, maker: &Maker) -> laravel::Result<String> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(app).await;
+    let options = security_key_options(&mut browser).await;
+
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, maker) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+
+    Ok(error(refused, "credential"))
+}
+
+#[laravel::test(app = trusting_a_sha1_chain)]
+async fn a_chain_signed_over_sha1_isnt_taken(app: Application) -> laravel::Result<()> {
+    let maker = Maker::with(
+        support::attestation::SHA1_LEAF,
+        support::attestation::SHA1_LEAF_KEY,
+    );
+
+    assert_eq!(refused_from(&app, &maker).await?, NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_a_short_rsa_root)]
+async fn a_chain_with_an_rsa_key_under_2048_bits_isnt_taken(
+    app: Application,
+) -> laravel::Result<()> {
+    let maker = Maker::with(
+        support::attestation::SHORT_RSA_LEAF,
+        support::attestation::SHORT_RSA_LEAF_KEY,
+    );
+
+    assert_eq!(refused_from(&app, &maker).await?, NOT_ACCEPTED);
+
+    Ok(())
+}
+
 #[laravel::test(app = taking_another_model)]
 async fn a_model_the_factor_doesnt_list_isnt_taken(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;

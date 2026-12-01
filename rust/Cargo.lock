@@ -2169,6 +2169,7 @@ dependencies = [
  "uuid",
  "webauthn-attestation-ca",
  "webauthn-rs-core",
+ "x509-parser",
 ]
 
 [[package]]

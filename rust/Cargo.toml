@@ -31,6 +31,10 @@ webauthn-rs-core = "=0.6.2"
 # Attestation roots for keys that have to show who made them, the CA list
 # webauthn-rs-core checks a chain against, and the AAGUIDs that name models.
 webauthn-attestation-ca = "=0.6.2"
+# Reading an attestation chain's signature algorithms and key sizes, as the
+# PHP package's hardened path validation refuses SHA-1 and short RSA keys:
+# the version webauthn-rs-core already builds.
+x509-parser = "=0.18.1"
 uuid = "1"
 # Names are cut to 64 columns as Laravel's `Str::limit()` counts them.
 unicode-width = "0.2"

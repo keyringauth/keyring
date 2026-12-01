@@ -27,6 +27,7 @@ sha2.workspace = true
 subtle.workspace = true
 webauthn-rs-core.workspace = true
 webauthn-attestation-ca.workspace = true
+x509-parser.workspace = true
 uuid.workspace = true
 unicode-width.workspace = true
 qrcode.workspace = true

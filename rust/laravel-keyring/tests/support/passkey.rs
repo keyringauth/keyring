@@ -383,6 +383,18 @@ impl Maker {
         }
     }
 
+    /// The made-up maker, attesting with another certificate and its key
+    /// (base64 DER and hex), such as one signed over SHA-1.
+    pub fn with(certificate: &str, key: &str) -> Self {
+        Self {
+            key: SigningKey::from_slice(&hex::decode(key).unwrap()).unwrap(),
+            certificate: base64::engine::general_purpose::STANDARD
+                .decode(certificate)
+                .unwrap(),
+            ..Self::test()
+        }
+    }
+
     /// The same maker's older keys, which attest as `fido-u2f` and have no
     /// AAGUID.
     pub fn u2f() -> Self {

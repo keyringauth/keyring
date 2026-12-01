@@ -575,11 +575,97 @@ fn vouched_for(
         return false;
     }
 
+    // webauthn-rs-core's chain check takes SHA-1 signatures and short RSA
+    // keys, which the PHP package's hardened one refuses.
+    if !hardened_chain(&statement.certificates, &trusted) {
+        return false;
+    }
+
     let now = SystemTime::UNIX_EPOCH
         + Duration::from_secs(u64::try_from(super::unix_now()).unwrap_or_default());
 
     webauthn_rs_core::attestation::verify_attestation_ca_chain(&made.attestation.data, &roots, now)
         .is_ok_and(|root| root.is_some())
+}
+
+/// The signatures a certificate in an attestation chain may be made with,
+/// as the PHP package's `PathValidationConfig::HARDENED_ALLOWED_SIGNATURE_ALGORITHMS`:
+/// RSA (PKCS #1 v1.5) and ECDSA over SHA-224 to SHA-512, Ed25519 and Ed448.
+/// Never SHA-1, and not RSASSA-PSS, which the PHP package can't check.
+const HARDENED_SIGNATURES: [&str; 10] = [
+    "1.2.840.113549.1.1.14",
+    "1.2.840.113549.1.1.11",
+    "1.2.840.113549.1.1.12",
+    "1.2.840.113549.1.1.13",
+    "1.2.840.10045.4.3.1",
+    "1.2.840.10045.4.3.2",
+    "1.2.840.10045.4.3.3",
+    "1.2.840.10045.4.3.4",
+    "1.3.101.112",
+    "1.3.101.113",
+];
+
+/// The shortest RSA key a chain may be signed with, as the PHP package's
+/// `PathValidationConfig::HARDENED_MINIMUM_RSA_KEY_SIZE`.
+const HARDENED_RSA_BITS: usize = 2048;
+
+/// Whether the attestation chain holds up to the PHP package's hardened
+/// path validation: every certificate the key sent signed with one of
+/// [`HARDENED_SIGNATURES`], and no RSA key under [`HARDENED_RSA_BITS`]
+/// among them or in the trusted root that signed the last of them. A
+/// certificate that can't be read refuses the key.
+fn hardened_chain(certificates: &[Vec<u8>], roots: &[String]) -> bool {
+    use x509_parser::prelude::{FromDer, X509Certificate};
+    use x509_parser::public_key::PublicKey;
+
+    fn short_rsa(certificate: &X509Certificate<'_>) -> bool {
+        matches!(
+            certificate.public_key().parsed(),
+            Ok(PublicKey::RSA(key)) if key.key_size() < HARDENED_RSA_BITS
+        )
+    }
+
+    let mut sent = Vec::new();
+
+    for der in certificates {
+        let Ok((_, certificate)) = X509Certificate::from_der(der) else {
+            return false;
+        };
+
+        if !HARDENED_SIGNATURES.contains(
+            &certificate
+                .signature_algorithm
+                .algorithm
+                .to_id_string()
+                .as_str(),
+        ) || short_rsa(&certificate)
+        {
+            return false;
+        }
+
+        sent.push(certificate);
+    }
+
+    let Some(last) = sent.last() else {
+        return false;
+    };
+
+    // The root that signed the last certificate verifies its signature, so
+    // its key has to be long enough too.
+    for root in roots {
+        let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(root.as_bytes()) else {
+            continue;
+        };
+        let Ok(root) = pem.parse_x509() else {
+            continue;
+        };
+
+        if root.subject() == last.issuer() && short_rsa(&root) {
+            return false;
+        }
+    }
+
+    true
 }
 
 /// The roots the application trusts for a model, as PEM certificates, one
