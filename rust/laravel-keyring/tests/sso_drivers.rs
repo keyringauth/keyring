@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use laravel::Application;
@@ -13,14 +14,16 @@ use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::session::Session;
 use laravel::testing::prelude::*;
-use laravel_keyring::KeyringConfig;
+use laravel_keyring::events::Purpose;
+use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
 use laravel_keyring::sso::{
     self, AuthorizationRequest, Identity, IdentityProvider, SsoFailed, SsoFailure, SsoFreshness,
     SsoProvider, StartOptions,
 };
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement, policy};
 use serde_json::{Map, Value, json};
 
-use self::support::{Browser, PASSWORD, Users, user, user_without_password};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, Users, totp, user, user_without_password};
 
 const EMAIL: &str = "taylor@example.test";
 const ISSUER: &str = "https://acme.test";
@@ -101,40 +104,50 @@ fn build_acme(provider: &SsoProvider) -> laravel::Result<Acme> {
 /// to reauthenticate that can't, one whose driver nobody registered, and
 /// one whose driver fails to build it.
 fn acme() -> Application {
-    let app = support::configure(|keyring: &mut KeyringConfig| {
-        keyring.features.sso = true;
-        keyring.sso.extend("acme", build_acme);
-        keyring.sso.extend("failing", |_| -> laravel::Result<Acme> {
-            Err(laravel::Error::msg("the driver is down"))
-        });
-        keyring
-            .sso
-            .providers
-            .push(SsoProvider::custom("acme", "acme", "client", None));
-        keyring.sso.providers.push(SsoProvider {
-            freshness: Some(SsoFreshness::RoundTrip),
-            ..SsoProvider::custom("acme-fresh", "acme", "client", None)
-        });
+    acme_with(|provider| provider)
+}
 
-        let mut misnamed = SsoProvider::custom("misnamed", "acme", "client", None);
-        misnamed
-            .options
-            .insert("reports".to_owned(), json!("someone-else"));
-        keyring.sso.providers.push(misnamed);
+/// [`acme`], with the provider given more, such as a policy.
+fn acme_with(
+    provider: impl FnOnce(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>,
+) -> Application {
+    let app = support::configure_with(
+        |keyring: &mut KeyringConfig| {
+            keyring.features.sso = true;
+            keyring.sso.extend("acme", build_acme);
+            keyring.sso.extend("failing", |_| -> laravel::Result<Acme> {
+                Err(laravel::Error::msg("the driver is down"))
+            });
+            keyring
+                .sso
+                .providers
+                .push(SsoProvider::custom("acme", "acme", "client", None));
+            keyring.sso.providers.push(SsoProvider {
+                freshness: Some(SsoFreshness::RoundTrip),
+                ..SsoProvider::custom("acme-fresh", "acme", "client", None)
+            });
 
-        keyring.sso.providers.push(SsoProvider {
-            freshness: Some(SsoFreshness::Reauthenticate),
-            ..SsoProvider::custom("stale", "acme", "client", None)
-        });
-        keyring
-            .sso
-            .providers
-            .push(SsoProvider::custom("unknown", "nobody", "client", None));
-        keyring
-            .sso
-            .providers
-            .push(SsoProvider::custom("failing", "failing", "client", None));
-    })
+            let mut misnamed = SsoProvider::custom("misnamed", "acme", "client", None);
+            misnamed
+                .options
+                .insert("reports".to_owned(), json!("someone-else"));
+            keyring.sso.providers.push(misnamed);
+
+            keyring.sso.providers.push(SsoProvider {
+                freshness: Some(SsoFreshness::Reauthenticate),
+                ..SsoProvider::custom("stale", "acme", "client", None)
+            });
+            keyring
+                .sso
+                .providers
+                .push(SsoProvider::custom("unknown", "nobody", "client", None));
+            keyring
+                .sso
+                .providers
+                .push(SsoProvider::custom("failing", "failing", "client", None));
+        },
+        provider,
+    )
     .with_routing(|routing, _| {
         routing.web(|route| {
             route.get("/sign-up/{provider}", sign_up);
@@ -680,6 +693,167 @@ async fn one_of_keyrings_drivers_can_be_replaced(app: Application) -> laravel::R
 
     let url = away(&mut browser, "/auth/github/redirect").await;
     assert!(url.starts_with("https://acme.test/authorize"), "{url}");
+
+    Ok(())
+}
+
+// A driver of the application's own goes through what Keyring's own do:
+// the policy, the pipeline, risk and who may enroll.
+
+/// Whether [`one_factor`]'s policy was asked about a sign in through a
+/// link. Only its own test uses it.
+static ASKED_ABOUT_A_LINK: AtomicBool = AtomicBool::new(false);
+
+/// A policy that's asked, with what the attempt proved, whenever a sign in
+/// is decided: two kinds of factor after a link, where Keyring's own policy
+/// takes the link alone.
+fn one_factor() -> Application {
+    acme_with(|provider| {
+        provider.policy(|_, attempt: &policy::Attempt| {
+            if attempt
+                .verifications
+                .iter()
+                .any(|proved| proved.factor == "sso")
+            {
+                ASKED_ABOUT_A_LINK.store(true, Ordering::SeqCst);
+
+                return Requirement::steps(2);
+            }
+
+            Requirement::aal1()
+        })
+    })
+}
+
+#[laravel::test(app = one_factor)]
+async fn a_sign_in_through_a_driver_of_the_applications_own_asks_the_policy(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(&app, "Browser 1");
+    let id = signed_up_through(&mut signing_up, "acme", "taylor").await?;
+    totp(id, MORPH_CLASS).await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_through(&mut browser, "acme", "taylor").await;
+    browser
+        .last()
+        .assert_status(202)
+        .assert_json_path("status", "challenge");
+    assert!(!browser.signed_in().await);
+    assert!(ASKED_ABOUT_A_LINK.load(Ordering::SeqCst));
+
+    Ok(())
+}
+
+/// Refuses every verification through a link for the purpose given.
+#[derive(Debug)]
+struct RefuseLinks(Purpose);
+
+impl Step for RefuseLinks {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            Ok(
+                if context.factor == "sso" && context.attempt.purpose == self.0 {
+                    Flow::Fail
+                } else {
+                    Flow::Next
+                },
+            )
+        })
+    }
+}
+
+fn refusing_sign_ins() -> Application {
+    acme_with(|provider| {
+        provider
+            .pipeline(|steps| steps.after(pipeline::RESOLVE_DEVICE, RefuseLinks(Purpose::Login)))
+    })
+}
+
+#[laravel::test(app = refusing_sign_ins)]
+async fn a_step_of_the_applications_own_runs_for_a_sign_in_through_its_driver(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(&app, "Browser 1");
+    signed_up_through(&mut signing_up, "acme", "taylor").await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_through(&mut browser, "acme", "taylor").await;
+    browser.last().assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+fn refusing_confirms() -> Application {
+    acme_with(|provider| {
+        provider
+            .pipeline(|steps| steps.after(pipeline::RESOLVE_DEVICE, RefuseLinks(Purpose::Confirm)))
+    })
+}
+
+#[laravel::test(app = refusing_confirms)]
+async fn a_step_of_the_applications_own_runs_for_a_confirm_through_its_driver(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(&app, "Browser 1");
+    signed_up_through(&mut signing_up, "acme-fresh", "taylor").await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_through(&mut browser, "acme-fresh", "taylor").await;
+    browser.last().assert_ok();
+
+    app.travel(Duration::from_secs(16 * 60));
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    let page = browser.get("/confirm/sso").await.json();
+    let link = url::Url::parse(
+        page["props"]["challenge"]["url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .expect("the link's redirect");
+    let url = away(
+        &mut browser,
+        &format!("{}?{}", link.path(), link.query().unwrap_or_default()),
+    )
+    .await;
+    browser
+        .get(&format!(
+            "/auth/acme-fresh/callback?state={}&code=good&sub=taylor",
+            state_in(&url)
+        ))
+        .await
+        .assert_unprocessable();
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    Ok(())
+}
+
+fn approving_nobody() -> Application {
+    acme_with(|provider| provider.allow_enrollment_when(|_: &support::User| false))
+}
+
+#[laravel::test(app = approving_nobody)]
+async fn a_link_through_a_driver_of_the_applications_own_asks_who_may_enroll(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": "acme", "password": PASSWORD }),
+        )
+        .await
+        .assert_status(403);
+
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
 
     Ok(())
 }
