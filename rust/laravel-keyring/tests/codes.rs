@@ -1293,3 +1293,66 @@ async fn an_established_step_to_an_address_of_its_own_is_frozen_like_a_factor(
 
     Ok(())
 }
+
+/// A browser that signed in with the password alone, and then added an
+/// emailed code, which sign ins now ask for: it stops counting as known
+/// until it signs in again, and its device, if it has one, stays trusted.
+async fn adding_a_step_forgets_the_browsers_that_signed_in_without_it(
+    app: &Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mail = laravel::mail::fake();
+    let mut owner = Browser::new(app, "Owner");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let until = laravel::now().timestamp() + Duration::from_secs(30 * 24 * 60 * 60);
+    db::query!("UPDATE keyring_devices SET trusted_until = {until}")
+        .update()
+        .await?;
+    app.travel(Duration::from_secs(1));
+
+    owner
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_ok();
+    owner
+        .post(
+            "/user/authenticators/email-code/confirm",
+            json!({ "code": emailed_codes(&mail)[0] }),
+        )
+        .await
+        .assert_ok();
+    owner.post("/logout", json!({})).await.assert_no_content();
+
+    use_up_codes_elsewhere(app).await;
+
+    owner.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    owner
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_status(429);
+
+    let trusted =
+        db::query!("SELECT COUNT(*) FROM keyring_devices WHERE trusted_until IS NOT NULL")
+            .scalar::<i64>()
+            .await?;
+    let devices = db::query!("SELECT COUNT(*) FROM keyring_devices")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(trusted, devices);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn adding_a_step_forgets_known_devices_and_leaves_them_trusted(
+    app: Application,
+) -> laravel::Result<()> {
+    adding_a_step_forgets_the_browsers_that_signed_in_without_it(&app).await
+}
+
+#[laravel::test(app = emailed_without_devices)]
+async fn without_devices_adding_a_step_forgets_browsers_that_signed_in_without_it(
+    app: Application,
+) -> laravel::Result<()> {
+    adding_a_step_forgets_the_browsers_that_signed_in_without_it(&app).await
+}

@@ -598,9 +598,15 @@ where
 
     delete(account, &replaced).await?;
 
-    // New recovery codes are upkeep, not a change of sign-in method.
+    // New recovery codes are upkeep, not a change of sign-in method. Any
+    // other new one may be asked for at sign in, so browsers that signed in
+    // without it stop counting as known for the rate limits, and get no
+    // codes of their own, until they sign in again, as the PHP package's
+    // `add()`. Devices stay trusted unless something was replaced.
     if !is_recovery && !replaced.is_empty() {
         crate::devices::distrust(account, None).await?;
+    } else if !is_recovery {
+        crate::login::throttle::forget_browsers(account).await?;
     }
 
     let mut meta = adding.meta.clone();

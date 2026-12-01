@@ -1250,9 +1250,13 @@ class Sessions
             return;
         }
 
-        $distrust = function () use ($user, $except) {
-            app(Throttle::class)->forgetBrowsers($user);
+        // Outside the transaction below: where the limiter's cache is a
+        // database store on the same connection, a missing devices table
+        // would roll the mark back with it, and the browsers it forgets
+        // would still count as known.
+        app(Throttle::class)->forgetBrowsers($user);
 
+        $distrust = function () use ($except, $user) {
             $this->keyring->deviceModel()::query()
                 ->ownedBy($user)
                 ->whereNotNull('trusted_until')

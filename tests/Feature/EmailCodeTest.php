@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
+use Keyring\Changes\AuthenticatorChanges;
 use Keyring\Contracts\SessionRegistry;
 use Keyring\Enums\Assurance;
 use Keyring\Enums\Category;
@@ -470,6 +471,20 @@ it('counts a device cookie that\'s someone else\'s, forgotten or signed out with
     }
 });
 
+it('stops counting a device as known once a step it signed in without is added, and leaves it trusted', function () {
+    $device = knownBrowserOf($this->user, $phone = str_repeat('a', 40));
+    $device->forceFill(['trusted_until' => now()->addMonth()])->save();
+    $this->travel(1)->second();
+    app(AuthenticatorChanges::class)->add($this->user, Keyring::factor('email-code'), Authenticator::factory()->emailCode()->make());
+
+    expect($device->fresh()->trusted_until)->not->toBeNull();
+
+    useUpCodesElsewhere();
+
+    $this->withCookie('known_device', $phone)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->withCookie('known_device', $phone)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
+});
+
 describe('with devices off', function () {
     beforeEach(fn () => withoutDevices());
 
@@ -512,6 +527,17 @@ describe('with devices off', function () {
             $this->withCookie('known_browser', $proof)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
             $this->withCookie('known_browser', $proof)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
         }
+    });
+
+    it('stops counting a browser as known once a step it signed in without is added', function () {
+        $proof = finishSignInWithoutDevices();
+        $this->travel(1)->second();
+        app(AuthenticatorChanges::class)->add($this->user, Keyring::factor('email-code'), Authenticator::factory()->emailCode()->make());
+
+        useUpCodesElsewhere();
+
+        $this->withCookie('known_browser', $proof)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+        $this->withCookie('known_browser', $proof)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
     });
 
     it('gives nothing to a sign in that hasn\'t finished', function () {

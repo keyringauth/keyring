@@ -36,6 +36,7 @@ use Keyring\Support\Duration;
 use Keyring\Support\FactorCheck;
 use Keyring\Support\PasswordRules;
 use Keyring\Support\RowLock;
+use Keyring\Support\Throttle;
 use Keyring\UserKeyring;
 
 /**
@@ -124,8 +125,14 @@ class AuthenticatorChanges
             $replaced->each->delete();
 
             // New recovery codes are upkeep, not a change of sign-in method.
+            // Any other new one may be asked for at sign in, so browsers
+            // that signed in without it stop counting as known for the rate
+            // limits, and get no codes of their own, until they sign in
+            // again. Devices stay trusted unless something was replaced.
             if (! $isRecovery && $replaced->isNotEmpty()) {
                 $this->sessions->distrustDevices($user);
+            } elseif (! $isRecovery) {
+                app(Throttle::class)->forgetBrowsers($user);
             }
 
             if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
