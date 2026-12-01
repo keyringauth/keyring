@@ -1,5 +1,5 @@
-//! Where Keyring's routes are, as the PHP package's `routes`, `prefix`
-//! and `domain` settings place them, and
+//! Where Keyring's routes are, as the PHP package's `routes`, `prefix`,
+//! `domain` and `sessions.middleware` settings place them, and
 //! `Keyring::routes()` for an application that places them itself.
 
 mod support;
@@ -374,4 +374,89 @@ async fn a_domain_that_names_no_single_host_stops_the_application_booting() {
     let error = app.boot().await.expect_err("it can't boot");
 
     assert!(error.to_string().contains("isn't a plain host"), "{error}");
+}
+
+// Without Keyring's session middleware.
+
+/// `sessions.middleware` off, with a route of the application's own that
+/// says whether the browser is signed in. With `everywhere`, the
+/// application adds the middleware back to the whole `web` group; without
+/// it, only to Keyring's routes, which it places itself: Keyring's own
+/// routes refuse to run without `AuthenticateSession`.
+fn without_session_middleware(everywhere: bool) -> Application {
+    support::configure(move |config| {
+        config.sessions.middleware = false;
+        config.routes = everywhere;
+    })
+    .with_routing(move |routing, config| {
+        let keyring = config.section::<KeyringConfig>().clone();
+
+        routing.web(move |route| {
+            route.get("/_test/who", who);
+
+            if !everywhere {
+                route
+                    .middleware(laravel_keyring::http::AuthenticateSession::<Users>::new())
+                    .middleware(laravel_keyring::http::RequirePasswordChange::<Users>::new())
+                    .group(|route| laravel_keyring::http::routes::<Users>(route, &keyring));
+            }
+        });
+    })
+    .with_middleware(move |middleware, _| {
+        if everywhere {
+            middleware.web(|web| {
+                web.append(laravel_keyring::http::AuthenticateSession::<Users>::new());
+                web.append(laravel_keyring::http::RequirePasswordChange::<Users>::new());
+            });
+        }
+    })
+    .create()
+}
+
+fn session_middleware_off() -> Application {
+    without_session_middleware(false)
+}
+
+fn session_middleware_added_back() -> Application {
+    without_session_middleware(true)
+}
+
+async fn who(auth: laravel::auth::Auth<support::User>) -> laravel::Result<String> {
+    Ok(if auth.check().await? {
+        "signed in"
+    } else {
+        "guest"
+    }
+    .to_owned())
+}
+
+/// Sign two browsers in, and sign the first out from the second: only
+/// Keyring's session middleware signs the first out on its next request.
+async fn signed_out_elsewhere(app: &Application) -> String {
+    user(TAYLOR).await.unwrap();
+    let mut first = Browser::new(app, "Browser 1");
+    let mut second = Browser::new(app, "Browser 2");
+    first.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    second.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    second.delete("/user/sessions").await.assert_ok();
+
+    first.get("/_test/who").await.text()
+}
+
+#[laravel::test(app = session_middleware_off)]
+async fn without_the_session_middleware_keyring_adds_none(app: Application) -> laravel::Result<()> {
+    // Only Keyring's routes run it, so a route of the application's own
+    // still finds the session signed out elsewhere signed in.
+    assert_eq!(signed_out_elsewhere(&app).await, "signed in");
+
+    Ok(())
+}
+
+#[laravel::test(app = session_middleware_added_back)]
+async fn the_application_adds_the_session_middleware_itself(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_ne!(signed_out_elsewhere(&app).await, "signed in");
+
+    Ok(())
 }

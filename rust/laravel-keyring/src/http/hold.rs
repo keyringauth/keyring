@@ -27,7 +27,10 @@ use crate::user::IntegerId;
 /// `password_change_except`.
 ///
 /// [`KeyringServiceProvider`](crate::KeyringServiceProvider) adds it to the
-/// end of the `web` group, after [`AuthenticateSession`](super::AuthenticateSession).
+/// end of the `web` group, after [`AuthenticateSession`](super::AuthenticateSession),
+/// unless `sessions.middleware` is off
+/// ([`Sessions::middleware`](crate::config::Sessions::middleware)): then
+/// the application adds both itself.
 pub struct RequirePasswordChange<P>(PhantomData<fn() -> P>);
 
 impl<P> RequirePasswordChange<P> {

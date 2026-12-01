@@ -1325,6 +1325,48 @@ pub struct Sessions {
     /// room for each device's session in use and one left behind. `None`
     /// for no limit; `Some(0)` is taken as `Some(1)`.
     pub max: Option<u32>,
+    /// Whether the provider adds Keyring's session middleware to the end
+    /// of the `web` group, as the PHP package's `sessions.middleware`:
+    /// [`AuthenticateSession`](crate::http::AuthenticateSession), then
+    /// [`RequirePasswordChange`](crate::http::RequirePasswordChange).
+    /// `true`, as it starts. With `false`, add both yourself, in that
+    /// order, wherever signed-in requests come, and to Keyring's own
+    /// routes too, `POST /logout` above all: without the first, a session
+    /// ended elsewhere stays signed in, and without the second, a user held
+    /// for a new password goes where they like. Keyring's own routes refuse
+    /// to run without `AuthenticateSession`, with an error that names it.
+    ///
+    /// ```no_run
+    /// # #[derive(Clone)] struct User;
+    /// # impl laravel::auth::Authenticatable for User {
+    /// #     type Id = i64;
+    /// #     fn auth_id(&self) -> i64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # struct Users;
+    /// # impl laravel::auth::UserProvider for Users {
+    /// #     type User = User;
+    /// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    /// use laravel_keyring::KeyringConfig;
+    /// use laravel_keyring::http::{AuthenticateSession, RequirePasswordChange};
+    ///
+    /// laravel::Application::configure()
+    ///     .with_config(|config, _| {
+    ///         config.section_mut::<KeyringConfig>().sessions.middleware = false;
+    ///     })
+    ///     .with_middleware(|middleware, _| {
+    ///         middleware.web(|web| {
+    ///             web.append(AuthenticateSession::<Users>::new());
+    ///             web.append(RequirePasswordChange::<Users>::new());
+    ///         });
+    ///     });
+    /// ```
+    pub middleware: bool,
 }
 
 /// The clocks of the levels above AAL1.
@@ -1439,6 +1481,7 @@ impl KeyringConfig {
                 sweep_every: None,
                 sweep_limit: 1000,
                 max: Some(100),
+                middleware: true,
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,

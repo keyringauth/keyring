@@ -63,7 +63,9 @@ use crate::user::IntegerId;
 /// ```
 ///
 /// In the `web` group it puts [`BlockSession`] and [`EndUnsavedSignIns`]
-/// just ahead of `StartSession`, and [`AuthenticateSession`] at the end. An
+/// just ahead of `StartSession`, and [`AuthenticateSession`] and
+/// [`RequirePasswordChange`] at the end, unless `sessions.middleware` is
+/// off ([`Sessions::middleware`](crate::config::Sessions::middleware)). An
 /// application that replaces `StartSession` with middleware of its own type
 /// gets neither of the first two.
 ///
@@ -375,8 +377,12 @@ where
             // lock is taken after the cookies are decrypted and before the
             // session is read.
             web.replace((BlockSession, EndUnsavedSignIns, StartSession));
-            web.append(AuthenticateSession::<P>::new());
-            web.append(RequirePasswordChange::<P>::new());
+            // Unless the application adds them itself, with
+            // `sessions.middleware` off.
+            if config.sessions.middleware {
+                web.append(AuthenticateSession::<P>::new());
+                web.append(RequirePasswordChange::<P>::new());
+            }
         });
         // Ahead of the application's own, as the PHP package subscribes
         // its listeners when it boots.
