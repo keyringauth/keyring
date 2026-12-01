@@ -100,6 +100,23 @@ impl VirtualPasskey {
         user: i64,
         change: impl FnOnce(&mut laravel_keyring::PasskeyRecord),
     ) -> laravel::Result<String> {
+        let mut record = self.record_for(user).await?;
+        change(&mut record);
+
+        store(
+            user,
+            &URL_SAFE_NO_PAD.encode(&self.credential_id),
+            &record.to_json(),
+        )
+        .await
+    }
+
+    /// Its record as the user's, as the PHP package and laravel/passkeys
+    /// store it, without adding it anywhere.
+    pub async fn record_for(
+        &mut self,
+        user: i64,
+    ) -> laravel::Result<laravel_keyring::PasskeyRecord> {
         let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
         let handle = laravel_keyring::PasskeyRecord::user_handle(
             laravel::config().section::<laravel_keyring::KeyringConfig>(),
@@ -114,25 +131,18 @@ impl VirtualPasskey {
             point[33..65].try_into().unwrap(),
         );
 
-        let mut record = laravel_keyring::PasskeyRecord {
+        self.user_handle = Some(handle.clone());
+
+        Ok(laravel_keyring::PasskeyRecord {
             credential_id: self.credential_id.clone(),
             public_key: laravel_keyring::PasskeyRecord::es256_key(&x, &y),
-            user_handle: handle.clone(),
+            user_handle: handle,
             transports: vec!["internal".to_owned()],
             counter: 0,
             user_verified: true,
             backup_eligible: false,
             backed_up: false,
-        };
-        change(&mut record);
-        self.user_handle = Some(handle);
-
-        store(
-            user,
-            &URL_SAFE_NO_PAD.encode(&self.credential_id),
-            &record.to_json(),
-        )
-        .await
+        })
     }
 
     /// Answer creation options, as `navigator.credentials.create()` and
