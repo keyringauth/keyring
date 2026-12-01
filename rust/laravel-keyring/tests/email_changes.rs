@@ -143,7 +143,7 @@ async fn reset_links() -> laravel::Result<Vec<String>> {
         .select()
         .await?
         .iter()
-        .map(|row| Ok(row.try_get::<String>("email")?))
+        .map(|row| row.try_get::<String>("email"))
         .collect()
 }
 

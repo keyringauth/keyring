@@ -56,7 +56,7 @@ async fn ended(email: &str) -> laravel::Result<Vec<Option<String>>> {
     .select()
     .await?
     .iter()
-    .map(|row| Ok(row.try_get::<Option<String>>("end_reason")?))
+    .map(|row| row.try_get::<Option<String>>("end_reason"))
     .collect()
 }
 
