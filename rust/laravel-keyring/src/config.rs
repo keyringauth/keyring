@@ -73,6 +73,10 @@ pub struct KeyringConfig {
     /// with [`primary_factor`](crate::KeyringServiceProvider::primary_factor),
     /// written by the provider as the code factors are.
     pub(crate) primary_factors: Vec<crate::primary::Settings>,
+    /// The application's own second factors, as the provider was given them
+    /// with [`second_factor`](crate::KeyringServiceProvider::second_factor),
+    /// written by the provider as the code factors are.
+    pub(crate) second_factors: Vec<crate::primary::Settings>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -1140,6 +1144,10 @@ impl KeyringConfig {
                 .primary_factors
                 .iter()
                 .any(|settings| &settings.key == key),
+            crate::login::Factor::Second(key) => self
+                .second_factors
+                .iter()
+                .any(|settings| &settings.key == key),
             _ => true,
         }
     }
@@ -1592,6 +1600,7 @@ impl KeyringConfig {
             email_codes: None,
             code_factors: Vec::new(),
             primary_factors: Vec::new(),
+            second_factors: Vec::new(),
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),

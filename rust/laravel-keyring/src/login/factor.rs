@@ -35,6 +35,12 @@ pub enum Factor {
     /// [`primary_factor`](crate::KeyringServiceProvider::primary_factor): the
     /// PHP package's `PrimaryFactor` classes of the application's own.
     Primary(String),
+    /// A second factor of the application's own, such as a hardware token,
+    /// given to the provider with
+    /// [`second_factor`](crate::KeyringServiceProvider::second_factor): the
+    /// PHP package's `Factor` classes of the application's own that only
+    /// come second.
+    Second(String),
     /// An account at an identity provider the user linked: single sign-on.
     Sso,
     /// A factor this crate doesn't know yet, kept by its key so a row
@@ -52,7 +58,11 @@ impl Factor {
             Self::SecurityKey => "security-key",
             Self::EmailCode => "email-code",
             Self::Sso => "sso",
-            Self::Code(key) | Self::Primary(key) | Self::Key(key) | Self::Other(key) => key,
+            Self::Code(key)
+            | Self::Primary(key)
+            | Self::Second(key)
+            | Self::Key(key)
+            | Self::Other(key) => key,
         }
     }
 
@@ -70,6 +80,7 @@ impl Factor {
             other if crate::codes::is_registered(other) => Self::Code(other.to_owned()),
             other if crate::primary::is_registered(other) => Self::Primary(other.to_owned()),
             other if super::key_factors::is_registered(other) => Self::Key(other.to_owned()),
+            other if crate::second::is_registered(other) => Self::Second(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
     }
@@ -109,23 +120,26 @@ impl Factor {
     /// Whether its proofs are bound to the site's origin: a WebAuthn key,
     /// or a first factor of the application's own that says so.
     pub(crate) fn phishing_resistant(&self) -> bool {
+        match self.own_traits() {
+            Some(traits) => traits.phishing_resistant,
+            None => self.is_key(),
+        }
+    }
+
+    /// What a factor of the application's own that isn't a code factor
+    /// said of itself, if it's one that's registered.
+    fn own_traits(&self) -> Option<crate::primary::Traits> {
         match self {
-            Self::Primary(key) => {
-                crate::primary::traits(key).is_some_and(|traits| traits.phishing_resistant)
-            }
-            other => other.is_key(),
+            Self::Primary(key) => crate::primary::traits(key),
+            Self::Second(key) => crate::second::traits(key),
+            _ => None,
         }
     }
 
     /// Whether a first factor of the application's own said its secret
     /// can't leave its device. A key says so of itself, as it's added.
     pub(crate) fn device_bound(&self) -> bool {
-        match self {
-            Self::Primary(key) => {
-                crate::primary::traits(key).is_some_and(|traits| traits.device_bound)
-            }
-            _ => false,
-        }
+        self.own_traits().is_some_and(|traits| traits.device_bound)
     }
 
     /// Whether it's a WebAuthn key, a passkey or a security key: answered
@@ -143,6 +157,9 @@ impl Factor {
         match self {
             Self::Recovery | Self::EmailCode => false,
             Self::Code(key) => crate::codes::traits(key).is_none_or(|traits| traits.multiple),
+            Self::Primary(_) | Self::Second(_) => {
+                self.own_traits().is_none_or(|traits| traits.multiple)
+            }
             _ => true,
         }
     }
@@ -178,7 +195,9 @@ impl Factor {
             Self::Password => 40,
             Self::EmailCode | Self::Code(_) | Self::Sso => 30,
             Self::Recovery => 0,
-            Self::Primary(key) => crate::primary::traits(key).map_or(50, |traits| traits.priority),
+            Self::Primary(_) | Self::Second(_) => {
+                self.own_traits().map_or(50, |traits| traits.priority)
+            }
             Self::Other(_) => 50,
         }
     }
@@ -190,8 +209,8 @@ impl Factor {
         match self {
             Self::Password => "password",
             Self::Passkey | Self::SecurityKey | Self::Key(_) => "credential",
-            Self::Primary(key) => {
-                crate::primary::traits(key).map_or("code", |traits| traits.error_key)
+            Self::Primary(_) | Self::Second(_) => {
+                self.own_traits().map_or("code", |traits| traits.error_key)
             }
             _ => "code",
         }
@@ -451,8 +470,9 @@ impl Proof {
                 Some(traits) => traits.categories.as_slice(),
                 None => &[],
             },
-            // What the application's own first factor said it proves.
-            Factor::Primary(key) => match crate::primary::traits(key) {
+            // What the application's own first or second factor said it
+            // proves.
+            Factor::Primary(_) | Factor::Second(_) => match self.factor.own_traits() {
                 Some(traits) => traits.categories.as_slice(),
                 None => &[],
             },

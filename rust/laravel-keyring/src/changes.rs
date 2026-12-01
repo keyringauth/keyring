@@ -1302,6 +1302,18 @@ where
             .iter()
             .map(|settings| Factor::Code(settings.key.clone())),
     );
+    candidates.extend(
+        config
+            .primary_factors
+            .iter()
+            .map(|settings| Factor::Primary(settings.key.clone()))
+            .chain(
+                config
+                    .second_factors
+                    .iter()
+                    .map(|settings| Factor::Second(settings.key.clone())),
+            ),
+    );
     candidates.extend([Factor::Recovery, Factor::Sso]);
 
     let enrollable: Vec<Factor> = candidates

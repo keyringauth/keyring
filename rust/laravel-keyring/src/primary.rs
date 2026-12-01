@@ -14,6 +14,10 @@
 //! dispatches the same events, so the security log and the security emails
 //! have it too.
 //!
+//! Users add their own with [`PrimaryFactor::enrollable`], given something
+//! that [`Enrolls`](crate::second::Enrolls), as a second factor of the
+//! application's own takes it: see [`second`](crate::second).
+//!
 //! ```no_run
 //! # #[derive(Clone)] struct User;
 //! # impl laravel::auth::Authenticatable for User {
@@ -208,6 +212,61 @@ impl std::fmt::Debug for Authenticator {
     }
 }
 
+/// What [`Authenticator::consume`] hands its callback and writes back: the
+/// parts of a row that something single use is kept in.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stored {
+    /// Its secret, decrypted. Encrypted again as it's written.
+    pub secret: Option<String>,
+    pub meta: Map<String, Value>,
+}
+
+// By hand, so the secret never reaches a log through `{:?}`.
+impl std::fmt::Debug for Stored {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Stored")
+            .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
+            .field("meta", &"[redacted]")
+            .finish()
+    }
+}
+
+impl Authenticator {
+    /// Use up something single use on it, such as a code, as the PHP
+    /// package's `Factor::consume()` does under a row lock: `spend` gets the
+    /// row's secret and meta as they stand now, and returns them as they're
+    /// to be stored, or `None` when the proof can't be used. `true` once
+    /// it's spent, and the row is marked used. Two requests with the same
+    /// proof can't both pass. `false` for one with no row of its own.
+    pub async fn consume(
+        &self,
+        spend: impl FnOnce(Stored) -> Option<Stored> + Send,
+    ) -> laravel::Result<bool> {
+        let Some(id) = &self.id else {
+            return Ok(false);
+        };
+
+        crate::login::authenticators::consume_row(id.clone(), |stored| {
+            let crate::login::authenticators::Stored {
+                secret,
+                meta,
+                public_key,
+                sign_count,
+            } = stored;
+            let spent = spend(Stored { secret, meta })?;
+
+            Some(crate::login::authenticators::Stored {
+                secret: spent.secret,
+                meta: spent.meta,
+                public_key,
+                sign_count,
+            })
+        })
+        .await
+    }
+}
+
 impl From<&crate::login::authenticators::Authenticator> for Authenticator {
     fn from(authenticator: &crate::login::authenticators::Authenticator) -> Self {
         Self {
@@ -250,8 +309,9 @@ impl Settings {
     }
 }
 
-/// What a primary factor's key says about it wherever only the key is
-/// kept, a session's proofs among them.
+/// What a factor of the application's own says about it wherever only the
+/// key is kept, a session's proofs among them: a primary factor's, or a
+/// [second factor](crate::second)'s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Traits {
     pub categories: Categories,
@@ -262,6 +322,26 @@ pub(crate) struct Traits {
     /// Kept for the process, so a factor's `error_key()` can be read as
     /// the crate's own are.
     pub error_key: &'static str,
+    /// Whether users add their own, through its
+    /// [`Enrolls`](crate::second::Enrolls).
+    pub enrollable: bool,
+    /// Whether a user may have more than one.
+    pub multiple: bool,
+}
+
+impl Default for Traits {
+    fn default() -> Self {
+        Self {
+            categories: Categories::of([Category::Possession]),
+            answers_challenges: false,
+            phishing_resistant: false,
+            device_bound: false,
+            priority: 50,
+            error_key: "code",
+            enrollable: false,
+            multiple: true,
+        }
+    }
 }
 
 /// A first factor of the application's own, given to the provider with
@@ -272,6 +352,7 @@ pub(crate) struct Traits {
 pub struct PrimaryFactor<U> {
     pub(crate) settings: Settings,
     pub(crate) factor: Arc<dyn ErasedFactor<U>>,
+    pub(crate) enrolls: Option<Arc<dyn crate::second::ErasedEnrolls<U>>>,
 }
 
 impl<U> Clone for PrimaryFactor<U> {
@@ -279,6 +360,7 @@ impl<U> Clone for PrimaryFactor<U> {
         Self {
             settings: self.settings.clone(),
             factor: Arc::clone(&self.factor),
+            enrolls: self.enrolls.clone(),
         }
     }
 }
@@ -307,18 +389,30 @@ impl<U: Sync + 'static> PrimaryFactor<U> {
             settings: Settings {
                 key: key.into(),
                 default_name: default_name.into(),
-                traits: Traits {
-                    categories: Categories::of([Category::Possession]),
-                    answers_challenges: false,
-                    phishing_resistant: false,
-                    device_bound: false,
-                    priority: 50,
-                    error_key: "code",
-                },
+                traits: Traits::default(),
                 identified_by: Vec::new(),
             },
             factor: Arc::new(factor),
+            enrolls: None,
         }
+    }
+
+    /// Users add their own, as the PHP package's `Enrollable`, at
+    /// `POST /user/authenticators/{key}` and its `/confirm`, through
+    /// `enrolls`: see [`second`](crate::second).
+    #[must_use]
+    pub fn enrollable(mut self, enrolls: impl crate::second::Enrolls<U>) -> Self {
+        self.settings.traits.enrollable = true;
+        self.enrolls = Some(Arc::new(enrolls));
+        self
+    }
+
+    /// A user has at most one, and adding another replaces it, as the PHP
+    /// package's `multiple()` returning `false`.
+    #[must_use]
+    pub fn one_per_user(mut self) -> Self {
+        self.settings.traits.multiple = false;
+        self
     }
 
     /// What its proofs prove, as the PHP package's `categories()`. Something
@@ -388,7 +482,7 @@ impl<U: Sync + 'static> PrimaryFactor<U> {
 }
 
 /// A field name, kept for the process. Each distinct one is kept once.
-fn leak(field: &str) -> &'static str {
+pub(crate) fn leak(field: &str) -> &'static str {
     static FIELDS: LazyLock<RwLock<BTreeMap<String, &'static str>>> =
         LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
@@ -516,9 +610,10 @@ pub(crate) fn keys() -> Vec<String> {
         .collect()
 }
 
-/// Refuse a key a route can't name, or that's one of Keyring's own or a
-/// code factor's, and a factor that proves nothing.
-fn validate(settings: &Settings) -> laravel::Result<()> {
+/// Refuse a key a route can't name, or that's one of Keyring's own or
+/// another factor's (`free` says which classifications of the key are its
+/// own or nobody's), and a factor that proves nothing.
+pub(crate) fn validate(settings: &Settings, free: impl Fn(&Factor) -> bool) -> laravel::Result<()> {
     let key = settings.key.as_str();
 
     if key.is_empty()
@@ -532,11 +627,10 @@ fn validate(settings: &Settings) -> laravel::Result<()> {
         )));
     }
 
-    if !matches!(Factor::from_key(key), Factor::Primary(_) | Factor::Other(_)) || key == "challenge"
-    {
+    if !free(&Factor::from_key(key)) || key == "challenge" {
         return Err(laravel::Error::msg(format!(
-            "The primary factor [{key}] has the key of one of Keyring's own factors or routes, or \
-             of a code factor. Give it a key of its own."
+            "The factor [{key}] has the key of one of Keyring's own factors or routes, or of \
+             another factor of the application's. Give it a key of its own."
         )));
     }
 
@@ -555,7 +649,9 @@ fn validate(settings: &Settings) -> laravel::Result<()> {
 /// traits, is left out, and [`check_settings`] stops the application
 /// booting with the reason.
 pub(crate) fn register(settings: &Settings) -> laravel::Result<()> {
-    validate(settings)?;
+    validate(settings, |factor| {
+        matches!(factor, Factor::Primary(_) | Factor::Other(_))
+    })?;
 
     let mut classified = CLASSIFIED.write().unwrap_or_else(PoisonError::into_inner);
     let traits = *classified

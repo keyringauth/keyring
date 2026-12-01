@@ -360,8 +360,14 @@ pub(crate) async fn consume(
     authenticator: &Authenticator,
     spend: impl FnOnce(Stored) -> Option<Stored>,
 ) -> laravel::Result<bool> {
-    let id = authenticator.id.clone();
+    consume_row(authenticator.id.clone(), spend).await
+}
 
+/// [`consume`], for the row with this ID.
+pub(crate) async fn consume_row(
+    id: String,
+    spend: impl FnOnce(Stored) -> Option<Stored>,
+) -> laravel::Result<bool> {
     db::transaction(async move |tx| {
         db::query!(
             tx,

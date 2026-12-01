@@ -58,6 +58,12 @@ pub fn registered_factors() -> Vec<String> {
             .iter()
             .map(|settings| Factor::Primary(settings.key.clone())),
     )
+    .chain(
+        config
+            .second_factors
+            .iter()
+            .map(|settings| Factor::Second(settings.key.clone())),
+    )
     .filter(|factor| config.registers(factor))
     .map(|factor| factor.key().to_owned())
     .collect()

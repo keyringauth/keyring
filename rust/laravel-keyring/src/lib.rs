@@ -72,6 +72,7 @@ pub mod protection;
 mod provider;
 mod remember;
 pub mod risk;
+pub mod second;
 pub mod security_log;
 mod sessions;
 pub mod sign_in;
