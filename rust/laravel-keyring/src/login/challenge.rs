@@ -225,6 +225,10 @@ where
                         exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
 
+                    if valid {
+                        super::authenticators::mark_used(authenticator).await?;
+                    }
+
                     valid
                 }
                 // Checked above, or never offered: see `answers_challenges()`.

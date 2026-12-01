@@ -54,7 +54,7 @@ impl Factor {
             "passkey" => Self::Passkey,
             "security-key" => Self::SecurityKey,
             "email-code" => Self::EmailCode,
-            other if crate::codes::registered(other).is_some() => Self::Code(other.to_owned()),
+            other if crate::codes::is_registered(other) => Self::Code(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
     }
@@ -93,7 +93,7 @@ impl Factor {
     pub fn multiple(&self) -> bool {
         match self {
             Self::Recovery | Self::EmailCode => false,
-            Self::Code(key) => crate::codes::registered(key).is_none_or(|traits| traits.multiple),
+            Self::Code(key) => crate::codes::traits(key).is_none_or(|traits| traits.multiple),
             _ => true,
         }
     }
@@ -269,7 +269,7 @@ impl Proof {
             Factor::EmailCode => &[Category::Address],
             // Something the user has, as the PHP package's `CodeFactor`
             // says, unless the factor said its codes go to an address.
-            Factor::Code(key) => match crate::codes::registered(key) {
+            Factor::Code(key) => match crate::codes::traits(key) {
                 Some(traits) if traits.address => &[Category::Address],
                 Some(_) => &[Category::Possession],
                 None => &[],

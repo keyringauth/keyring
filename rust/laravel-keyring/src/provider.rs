@@ -152,7 +152,13 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     fn config(&self, config: &mut Config, env: &Env) {
-        config.set(KeyringConfig::from_env(env));
+        let mut keyring = KeyringConfig::from_env(env);
+        keyring.code_factors = self
+            .codes
+            .iter()
+            .map(|factor| factor.settings.clone())
+            .collect();
+        config.set(keyring);
     }
 
     // A setting that can't work stops the application at startup, as the PHP
@@ -171,9 +177,10 @@ where
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
         app.instance(self.actions.clone());
-        // Known by their keys from here on, wherever a factor is read.
+        // Known by their keys from here on, wherever a factor is read. One
+        // that's refused stops the application booting, with the reason.
         for factor in &self.codes {
-            crate::codes::register(&factor.settings);
+            let _ = crate::codes::register(&factor.settings);
         }
         app.instance(CodeFactors(std::sync::Arc::new(self.codes.clone())));
         // The routes of the features that are on, as the config has them

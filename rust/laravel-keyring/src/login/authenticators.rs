@@ -277,6 +277,28 @@ impl Authenticator {
     }
 }
 
+/// Note that the authenticator was just used, as the PHP package's
+/// `markAsUsed()`: for a factor that spends nothing on its own row, such as
+/// a code factor, whose codes are kept in the cache. One with no row of its
+/// own has nothing to note.
+pub(crate) async fn mark_used(authenticator: &Authenticator) -> laravel::Result<()> {
+    if authenticator.is_virtual() {
+        return Ok(());
+    }
+
+    let id = authenticator.id.clone();
+    let now = crate::time::now();
+
+    db::query!(
+        "UPDATE keyring_authenticators SET last_used_at = {now}, updated_at = {now}
+        WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
 /// What [`consume`] hands its callback and writes back: the parts of a row
 /// that something single-use is kept in.
 #[derive(Clone, PartialEq)]

@@ -93,7 +93,8 @@ pub struct Verification {
     /// When Keyring checked it, in seconds since the epoch.
     pub at: i64,
     /// What kinds of factor it proved: `knowledge`, `possession`,
-    /// `inherence`.
+    /// `inherence`, or `address` for a step that isn't a factor, such as an
+    /// emailed code.
     pub categories: Vec<&'static str>,
 }
 

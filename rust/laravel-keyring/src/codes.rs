@@ -162,7 +162,8 @@ pub struct Recipient {
     pub expires_in: Duration,
 }
 
-// By hand, so the secret never reaches a log through `{:?}`.
+// By hand, so the secret and meta, which may hold a phone number, never
+// reach a log through `{:?}`.
 impl std::fmt::Debug for Recipient {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -170,7 +171,7 @@ impl std::fmt::Debug for Recipient {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
-            .field("meta", &self.meta)
+            .field("meta", &"[redacted]")
             .field("enrolling", &self.enrolling)
             .field("expires_in", &self.expires_in)
             .finish()
@@ -189,14 +190,14 @@ pub struct NewAuthenticator {
     pub meta: Map<String, Value>,
 }
 
-// By hand, so the secret never reaches a log through `{:?}`.
+// By hand, so the secret and meta never reach a log through `{:?}`.
 impl std::fmt::Debug for NewAuthenticator {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("NewAuthenticator")
             .field("name", &self.name)
             .field("secret", &self.secret.as_ref().map(|_| "[redacted]"))
-            .field("meta", &self.meta)
+            .field("meta", &"[redacted]")
             .finish()
     }
 }
@@ -397,37 +398,102 @@ impl<U> Clone for CodeFactors<U> {
     }
 }
 
-/// The application's code factors, by key, for the whole process: what
-/// [`Factor::from_key`] reads to know `sms` from a factor it doesn't know,
-/// since a factor is named by its key alone wherever it's kept, a session
-/// among them.
-static REGISTERED: LazyLock<RwLock<BTreeMap<String, Settings>>> =
+/// What a code factor's key says about it wherever it's read, a session's
+/// proofs among them, where only the key is kept: whether its codes go to
+/// an address, and whether a user may have more than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Traits {
+    pub address: bool,
+    pub multiple: bool,
+}
+
+impl Settings {
+    fn traits(&self) -> Traits {
+        Traits {
+            address: self.address,
+            multiple: self.multiple,
+        }
+    }
+}
+
+/// How each application code factor's key is classified, for the whole
+/// process: what [`Factor::from_key`] reads to know `sms` from a factor it
+/// doesn't know, since a factor is named by its key alone wherever it's
+/// kept. Which factors an application has, and their settings, are its
+/// own, in its config.
+static CLASSIFIED: LazyLock<RwLock<BTreeMap<String, Traits>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
 
-/// The settings of the application's code factor with this key, if one is
-/// registered.
-pub(crate) fn registered(key: &str) -> Option<Settings> {
-    REGISTERED
+/// Whether a code factor with this key is registered in the process.
+pub(crate) fn is_registered(key: &str) -> bool {
+    CLASSIFIED
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains_key(key)
+}
+
+/// How the code factor with this key is classified, if one is registered.
+pub(crate) fn traits(key: &str) -> Option<Traits> {
+    CLASSIFIED
         .read()
         .unwrap_or_else(PoisonError::into_inner)
         .get(key)
-        .cloned()
+        .copied()
 }
 
-/// Register the application's code factor for the process. The first to
-/// take a key keeps it: [`check_settings`] refuses a second with other settings as
-/// the application boots.
-pub(crate) fn register(settings: &Settings) {
-    REGISTERED
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
+/// Refuse a key a route can't name, or that's one of Keyring's own, and
+/// codes that aren't safe.
+fn validate(settings: &Settings) -> laravel::Result<()> {
+    let key = settings.key.as_str();
+
+    if key.is_empty()
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    {
+        return Err(laravel::Error::msg(format!(
+            "A code factor's key is lowercase letters, digits and dashes, as a route names it, \
+             which [{key}] isn't."
+        )));
+    }
+
+    if !matches!(Factor::from_key(key), Factor::Code(_) | Factor::Other(_)) || key == "challenge" {
+        return Err(laravel::Error::msg(format!(
+            "The code factor [{key}] has the key of one of Keyring's own factors or routes. Give \
+             it a key of its own."
+        )));
+    }
+
+    settings.ensure_safe()
+}
+
+/// Classify the application's code factor for the process, once it's
+/// checked: one that isn't safe, or whose key another registered with
+/// other traits, is refused and left out, and [`check_settings`] stops the
+/// application booting with the reason.
+pub(crate) fn register(settings: &Settings) -> laravel::Result<()> {
+    validate(settings)?;
+
+    let mut classified = CLASSIFIED.write().unwrap_or_else(PoisonError::into_inner);
+    let traits = *classified
         .entry(settings.key.clone())
-        .or_insert_with(|| settings.clone());
+        .or_insert_with(|| settings.traits());
+
+    if traits == settings.traits() {
+        Ok(())
+    } else {
+        Err(laravel::Error::msg(format!(
+            "The code factor [{}] is registered twice in this process, as something the user has \
+             and as an address, or as one per user and as many. A code factor's key is the \
+             process's, so give each its own.",
+            settings.key
+        )))
+    }
 }
 
 /// Check every code factor's settings as the application boots: emailed
-/// codes' in the config, and each of the application's own, whose key has
-/// to be one of its own and registered with these settings.
+/// codes' in the config, and each of the application's own, as
+/// [`register`] took it, given to the provider once.
 pub(crate) fn check_settings<U>(
     config: &KeyringConfig,
     factors: &[CodeFactor<U>],
@@ -438,32 +504,9 @@ pub(crate) fn check_settings<U>(
 
     for factor in factors {
         let settings = &factor.settings;
-        let key = settings.key.as_str();
 
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        {
-            return Err(laravel::Error::msg(format!(
-                "A code factor's key is lowercase letters, digits and dashes, as a route names it, \
-                 which [{key}] isn't."
-            )));
-        }
-
-        if !matches!(Factor::from_key(key), Factor::Code(_)) || key == "challenge" {
-            return Err(laravel::Error::msg(format!(
-                "The code factor [{key}] has the key of one of Keyring's own factors or routes. Give \
-                 it a key of its own."
-            )));
-        }
-
-        if registered(key).as_ref() != Some(settings) {
-            return Err(laravel::Error::msg(format!(
-                "The code factor [{key}] is registered twice in this process, with different \
-                 settings. A code factor's key is the process's, so give each its own."
-            )));
-        }
+        // The reason it was left out, or one another took the key for.
+        register(settings)?;
 
         if factors
             .iter()
@@ -472,18 +515,18 @@ pub(crate) fn check_settings<U>(
             > 1
         {
             return Err(laravel::Error::msg(format!(
-                "The code factor [{key}] was given to the provider twice."
+                "The code factor [{}] was given to the provider twice.",
+                settings.key
             )));
         }
-
-        settings.ensure_safe()?;
     }
 
     Ok(())
 }
 
 /// The settings of a code factor this application has, or `None` for any
-/// other factor.
+/// other factor, an application code factor of another in the process
+/// among them.
 pub(crate) fn settings(factor: &Factor, config: &KeyringConfig) -> Option<Settings> {
     match factor {
         Factor::EmailCode => config.email_codes.as_ref().map(|email| Settings {
@@ -495,8 +538,41 @@ pub(crate) fn settings(factor: &Factor, config: &KeyringConfig) -> Option<Settin
             address: true,
             multiple: false,
         }),
-        Factor::Code(key) => registered(key),
+        Factor::Code(key) => config
+            .code_factors
+            .iter()
+            .find(|settings| &settings.key == key)
+            .cloned(),
         _ => None,
+    }
+}
+
+/// How a code factor's codes go out: by email, or through the
+/// application's sender.
+pub(crate) enum Sender<U> {
+    Email,
+    App(Arc<dyn ErasedSender<U>>),
+}
+
+/// The sender of a code factor this application has, found before anything
+/// is counted or kept, or a `404` for any other factor.
+pub(crate) async fn sender<U: 'static>(
+    factor: &Factor,
+    config: &KeyringConfig,
+) -> laravel::Result<Sender<U>> {
+    match factor {
+        Factor::EmailCode if config.email_codes.is_some() => Ok(Sender::Email),
+        Factor::Code(key) if config.registers(factor) => {
+            let factors = laravel::container::resolve::<CodeFactors<U>>().await?;
+
+            factors
+                .0
+                .iter()
+                .find(|registered| &registered.settings.key == key)
+                .map(|registered| Sender::App(Arc::clone(&registered.sender)))
+                .ok_or_else(|| laravel::abort(404))
+        }
+        _ => Err(laravel::abort(404)),
     }
 }
 
@@ -691,7 +767,9 @@ async fn check(
 
 /// Count a code about to be sent, and refuse it when the account has been
 /// sent `limits.codes` for the factor in `limits.codes_per`, as the PHP
-/// package's `Throttle::sending()`: a `429` on `code`. Counted per account,
+/// package's `Throttle::sending()`: a `429` on `code`. The PHP package
+/// checks and then counts; this counts and then checks, so the limit holds
+/// for requests that arrive together. Counted per account,
 /// not per sign in, so starting again doesn't buy more, and sign ins,
 /// step-ups and enrollments share the count.
 pub(crate) async fn sending(
@@ -704,7 +782,11 @@ pub(crate) async fn sending(
         sha1(&format!("{}|{}", factor.key(), account.key()))
     );
 
-    if rate::too_many_attempts(&key, u64::from(config.limits.codes)).await? {
+    // Counted first, and refused past the limit, so two requests at once
+    // can't both find room for the last code.
+    let sent = rate::hit(&key, config.limits.codes_per).await?;
+
+    if sent > u64::from(config.limits.codes) {
         let wait = rate::available_in(&key).await?;
         let message = Refusal::Throttled(Duration::from_secs(wait)).message();
 
@@ -713,8 +795,6 @@ pub(crate) async fn sending(
             InvalidInput::new().with("code", message),
         ));
     }
-
-    rate::hit(&key, config.limits.codes_per).await?;
 
     Ok(())
 }
@@ -748,7 +828,7 @@ pub(crate) struct Target<'a> {
 /// its factor's sender.
 async fn deliver<U>(
     user: &U,
-    factor: &Factor,
+    sender: &Sender<U>,
     settings: &Settings,
     target: Target<'_>,
     code: &str,
@@ -759,7 +839,7 @@ where
 {
     let enrolling = target.id.is_none();
 
-    if *factor == Factor::EmailCode {
+    let Sender::App(sender) = sender else {
         // As the PHP package's mail channel: a user with no address is sent
         // nothing.
         let Some(address) = user.mail_address() else {
@@ -784,15 +864,6 @@ where
         laravel::mail::to(address).send(message).await?;
 
         return Ok(());
-    }
-
-    let factors = laravel::container::resolve::<CodeFactors<U>>().await?;
-    let Some(registered) = factors
-        .0
-        .iter()
-        .find(|registered| registered.settings.key == factor.key())
-    else {
-        return Err(laravel::abort(404));
     };
 
     let recipient = Recipient {
@@ -804,7 +875,7 @@ where
         expires_in: settings.ttl,
     };
 
-    registered.sender.deliver(user, &recipient, code).await
+    sender.deliver(user, &recipient, code).await
 }
 
 /// Send a code for the attempt to the authenticator, as the PHP package's
@@ -813,6 +884,7 @@ where
 /// be one nobody could use.
 pub(crate) async fn send<U>(
     user: &U,
+    sender: &Sender<U>,
     attempt: &str,
     authenticator: &crate::login::authenticators::Authenticator,
     settings: &Settings,
@@ -838,7 +910,7 @@ where
 
     deliver(
         user,
-        factor,
+        sender,
         settings,
         Target {
             id: Some(&authenticator.id),
@@ -907,24 +979,16 @@ where
     U::Id: IntegerId,
 {
     let settings = settings(factor, config).ok_or_else(|| laravel::abort(404))?;
+    let sender = sender::<U>(factor, config).await?;
     let owner = enrollment_owner(factor, &crate::enrollment::owner(user, config)?);
 
     if store::guesses(&owner).await? >= u64::from(settings.max_guesses) {
         return Err(too_many_enrollment_guesses());
     }
 
-    let new = match factor {
-        Factor::Code(key) => {
-            let factors = laravel::container::resolve::<CodeFactors<U>>().await?;
-            let registered = factors
-                .0
-                .iter()
-                .find(|registered| &registered.settings.key == key)
-                .ok_or_else(|| laravel::abort(404))?;
-
-            registered.sender.new_authenticator(user, input).await?
-        }
-        _ => NewAuthenticator::default(),
+    let new = match &sender {
+        Sender::App(sender) => sender.new_authenticator(user, input).await?,
+        Sender::Email => NewAuthenticator::default(),
     };
     let name = new
         .name
@@ -938,7 +1002,7 @@ where
 
     deliver(
         user,
-        factor,
+        &sender,
         &settings,
         Target {
             id: None,
@@ -1108,6 +1172,77 @@ mod tests {
             }
             .ensure_safe()
             .is_err()
+        );
+    }
+
+    fn clock() -> laravel::Application {
+        laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .create()
+    }
+
+    #[laravel::test(app = clock)]
+    async fn sends_at_once_get_exactly_the_limit(_app: laravel::Application) {
+        let config = KeyringConfig::default();
+        let account = Account {
+            id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
+        };
+        let send = || sending(&Factor::EmailCode, &account, &config);
+
+        let sent = tokio::join!(send(), send(), send(), send(), send(), send());
+        let sent = [sent.0, sent.1, sent.2, sent.3, sent.4, sent.5];
+
+        assert_eq!(
+            sent.iter().filter(|sent| sent.is_ok()).count(),
+            usize::try_from(config.limits.codes).unwrap()
+        );
+        assert!(
+            sent.iter()
+                .filter_map(|sent| sent.as_ref().err())
+                .all(|error| error.status() == 429)
+        );
+    }
+
+    #[test]
+    fn a_refused_factor_is_never_known_by_its_key() {
+        let settings = Settings {
+            key: "unit-refused".into(),
+            default_name: "Phone".into(),
+            length: 4,
+            ttl: MAX_TTL,
+            max_guesses: 5,
+            address: false,
+            multiple: true,
+        };
+
+        assert!(register(&settings).is_err());
+        assert!(!is_registered("unit-refused"));
+        assert!(matches!(Factor::from_key("unit-refused"), Factor::Other(_)));
+
+        let settings = Settings {
+            key: "unit-taken".into(),
+            length: 8,
+            ..settings
+        };
+
+        assert!(register(&settings).is_ok());
+        assert!(matches!(Factor::from_key("unit-taken"), Factor::Code(_)));
+        // The same key as an address is refused, and the first stays.
+        assert!(
+            register(&Settings {
+                address: true,
+                ..settings
+            })
+            .is_err()
+        );
+        assert_eq!(
+            traits("unit-taken"),
+            Some(Traits {
+                address: false,
+                multiple: true
+            })
         );
     }
 

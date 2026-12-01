@@ -61,6 +61,11 @@ pub struct KeyringConfig {
     /// reset the password too, so an emailed code is a step at sign in and
     /// never a second factor: it counts toward no assurance level.
     pub email_codes: Option<EmailCodes>,
+    /// The application's own code factors, as the provider was given them
+    /// with [`code_factor`](crate::KeyringServiceProvider::code_factor):
+    /// the provider writes them, so this application's factors are its own
+    /// even where another in the process has others.
+    pub(crate) code_factors: Vec<crate::codes::Settings>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -420,7 +425,10 @@ impl KeyringConfig {
             crate::login::Factor::Other(_) => false,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
-            crate::login::Factor::Code(key) => crate::codes::registered(key).is_some(),
+            crate::login::Factor::Code(key) => self
+                .code_factors
+                .iter()
+                .any(|settings| &settings.key == key),
             _ => true,
         }
     }
@@ -549,9 +557,10 @@ pub struct Limits {
     pub codes: u32,
     pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
-    /// address, sending another link, confirming an authenticator, a proof's
-    /// options, removing an authenticator) from one signed-in user: the
-    /// signed-in half of the PHP package's `keyring` limiter, six a minute.
+    /// address, sending another link, beginning and confirming an
+    /// authenticator, a proof's options, removing an authenticator) from one
+    /// signed-in user: the signed-in half of the PHP package's `keyring`
+    /// limiter, six a minute, which the PHP package doesn't put on beginning.
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
@@ -688,6 +697,7 @@ impl KeyringConfig {
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
             email_codes: None,
+            code_factors: Vec::new(),
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),
