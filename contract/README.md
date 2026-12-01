@@ -465,6 +465,10 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 - A sign in: a `302` to where a JSON client's `redirect` says. One that needs another factor: a `302` to `/login/challenge`, whose page is `auth/challenge`. A wrong code from an Inertia visit with no `Referer` goes back to the challenge page, which noted itself as the page to go back to, with the error on `code`, and a right one goes on, signed in.
 - A stale verification at `DELETE /user/sessions` from a page visit: a `302` to `/confirm` (`auth/confirm`), and once confirmed from an Inertia visit, a `302` back to the page the `Referer` named.
 - `POST /logout`: a `302` to the site's root, with `Clear-Site-Data: "cache", "storage"`.
+- An Inertia visit that asks for JSON (`Accept: application/json`) is told a lockout as JSON, with its `429`.
+- A page visit whose session ended (another browser signed it out): a `302` to `/login`, and the next JSON sign in's `redirect` is that page. A JSON request whose session ended with no `Referer` and no page visited: the next sign in's `redirect` is the site's root. One with a `Referer` on another site: `home`.
+- The pages emailed links open (a reset link, a verification link, an email change's two links and "this wasn't me") are sent with `Referrer-Policy: no-referrer`, and Keyring's other pages with `same-origin`.
+- An Inertia form on a reset link's page: refused, a `302` back to the link; done, a `409` with `X-Inertia-Location` naming `/login`, so the next page loads in full.
 
 ### Logout (`logout.test.ts`)
 

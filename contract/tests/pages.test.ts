@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { baseUrl } from '../src/config'
 import { codeFor, signedIn, signInWithPassword } from '../src/flows'
-import { addTotp, createUser } from '../src/hooks'
+import { addTotp, createUser, latestLinkTo, type User } from '../src/hooks'
 
 /**
  * A browser that doesn't ask for JSON: a page visit, a form posted without
@@ -82,6 +82,21 @@ describe('pages and answers for a browser', () => {
     expect(answer.headers.get('location')).toBe(url('/login'))
     expect((await inertiaPage(browser, '/login')).props.errors).toEqual({ email: expect.stringContaining('Too many') })
     expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('an Inertia visit that asks for JSON is told a lockout as JSON, with its 429', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    const json = { Accept: 'application/json', Referer: url('/login') }
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expect((await browser.inertia('POST', '/login', { email: user.email, password: 'not the password' }, json)).status).toBe(422)
+    }
+
+    const answer = await browser.inertia('POST', '/login', { email: user.email, password: user.password }, json)
+
+    expect(answer.status).toBe(429)
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
   })
 
   test('a status goes back with its message for the page to show', async () => {
@@ -175,5 +190,100 @@ describe('pages and answers for a browser', () => {
     expect(answer.headers.get('location')!.replace(/\/$/, '')).toBe(baseUrl())
     expect(answer.headers.get('clear-site-data')).toBe('"cache", "storage"')
     expect(await signedIn(browser)).toBe(false)
+  })
+
+  /**
+   * Sign the user's other browsers out from a new one, so the next request
+   * of each finds its session ended.
+   */
+  async function signOutOthers(user: User): Promise<void> {
+    const other = new Browser(undefined, 'KeyringContract/1.0 (Elsewhere)')
+    await signInWithPassword(other, user)
+
+    expect((await other.delete('/user/sessions')).status).toBe(200)
+  }
+
+  test('a page visit whose session ended is where the next sign in goes on to', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+    await signOutOthers(user)
+
+    const ended = await browser.visit('GET', '/user/sessions')
+
+    expect(ended.status).toBe(302)
+    expect(ended.headers.get('location')).toBe(url('/login'))
+
+    const signedIn = await browser.post('/login', { email: user.email, password: user.password })
+
+    expect(signedIn.body.redirect).toBe(url('/user/sessions'))
+  })
+
+  test('a JSON request whose session ended, from no page, has the next sign in go on to the site\'s root', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+    await signOutOthers(user)
+
+    expect((await browser.get('/user/sessions')).status).toBe(401)
+
+    const signedIn = await browser.post('/login', { email: user.email, password: user.password })
+
+    expect(signedIn.body.redirect).toBe(baseUrl())
+  })
+
+  test('a page on another site is never gone back to', async () => {
+    const user = await createUser()
+    const home = (await signInWithPassword(new Browser(), user)).body.redirect
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+    await signOutOthers(user)
+
+    expect((await browser.get('/user/sessions', { Referer: 'https://elsewhere.example/settings' })).status).toBe(401)
+
+    const signedIn = await browser.post('/login', { email: user.email, password: user.password })
+
+    expect(signedIn.body.redirect).toBe(home)
+  })
+
+  test('the pages emailed links open send no Referer, and Keyring\'s other pages only to the site', async () => {
+    const browser = new Browser()
+
+    for (const path of [
+      '/reset-password/a-token?email=nobody%40example.test',
+      '/email/verify/1/a-hash?expires=1&signature=a-signature',
+      '/email-changes/a-change/confirm/a-token',
+      '/email-changes/a-change/revert/a-token',
+      '/devices/a-device/report?expires=1&signature=a-signature',
+    ]) {
+      expect((await browser.inertia('GET', path)).headers.get('referrer-policy')).toBe('no-referrer')
+    }
+
+    expect((await browser.get('/forgot-password')).headers.get('referrer-policy')).toBe('same-origin')
+  })
+
+  test('an Inertia form on an emailed link\'s page loads the next page in full once it\'s done', async () => {
+    const user = await createUser()
+    expect((await new Browser().post('/forgot-password', { email: user.email })).status).toBe(200)
+    const path = (await latestLinkTo(user.email, '/reset-password/'))!
+    const link = new URL(path, baseUrl())
+    const browser = new Browser()
+    const form = (password: string) => ({
+      token: link.pathname.split('/').pop()!,
+      email: link.searchParams.get('email')!,
+      password,
+      password_confirmation: password,
+    })
+
+    // Refused, it goes back to the page it's on, as an Inertia visit.
+    const refused = await browser.inertia('POST', '/reset-password', form('short'), { Referer: link.toString() })
+
+    expect(refused.status).toBe(302)
+    expect(refused.headers.get('location')).toBe(link.toString())
+
+    const done = await browser.inertia('POST', '/reset-password', form('saffron kettle orbit meadow'), { Referer: link.toString() })
+
+    expect(done.status).toBe(409)
+    expect(done.headers.get('x-inertia-location')).toBe(url('/login'))
   })
 })
