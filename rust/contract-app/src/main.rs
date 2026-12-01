@@ -147,6 +147,15 @@ fn main() -> ExitCode {
             keyring.devices.locator = Some(std::sync::Arc::new(
                 laravel_keyring::location::HeaderLocator::cloudflare(),
             ));
+            // The app's own name for its own user agent, KeyringContractApp,
+            // and Keyring's reading of every other, as the PHP app has it.
+            keyring.devices.describe_using(|agent| {
+                if agent.contains("KeyringContractApp/") {
+                    Some("Contract App".to_owned())
+                } else {
+                    laravel_keyring::describe_user_agent(agent)
+                }
+            });
             // Each risk signal only for a request that names it in
             // X-Keyring-Test-Signals, as in the PHP app.
             keyring.risk.signals = risk::signals();

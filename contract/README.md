@@ -320,9 +320,10 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 ### Devices (`devices.test.ts`)
 
-The contract apps turn `Features::devices()` on.
+The contract apps turn `Features::devices()` on, and name devices their own way (`Keyring::describeDevicesUsing()`, `devices.describe_using()` in the Rust app): `Contract App` for a user agent with `KeyringContractApp/` in it, and Keyring's own reading for any other.
 
 - `GET /user/devices`: `200` `{ "devices": [...] }`, the user's devices that haven't been signed out, each `{ "id", "name", "description", "ip", "location": null, "lastActiveAt", "trusted", "current", "sessions" }`. `id` is a 26-character ULID, the one the sessions list names as `device`. `name` is `null` and `description` `Unknown device` for the suite's user agents, `ip` is `127.0.0.1`, `lastActiveAt` is RFC 3339, only the asking browser's device is `current`, and `sessions` counts its sessions. A guest: `401`.
+- Device names: a browser whose user agent is `KeyringContractApp/2.0 (Browser)` is listed with the `name` and `description` `Contract App`, in the devices list and the sessions list, and one sent as Firefox on Windows as `Firefox on Windows`.
 - `DELETE /user/devices/{id}` for another device: `200` `{ "status": "device-revoked", "message" }`. Its browser gets the `signed-out` `401`, it's gone from the list, and the log has `device_revoked`. This browser's own device: `200` `{ "status": "device-revoked", "message", "page": "login", "redirect" }`, and this browser is signed out. Someone else's device, or one that doesn't exist: `404`, logged as `access_refused`.
 - `DELETE /user/devices`: `200` `{ "status": "sessions-revoked", "message" }`, as `DELETE /user/sessions`.
 - Trust: for a user with an authenticator app, the challenge page's `canTrustDevice` is `true`. The code posted with `"trust": true`, or a password posted with it and then the code, marks the device `trusted`. Without it, or with a password alone, the device isn't. Signing out everywhere else stops trusting the other devices.

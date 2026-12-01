@@ -6,7 +6,8 @@
 //! laravel-rust's [`ReceivesMail`]: a user whose `mail_address()` is `None`
 //! gets none. A user type that derives laravel-rust's `MustVerifyEmail`
 //! gets none until their address is verified, as in the PHP package. Each
-//! kind can be turned off in [`KeyringConfig::notifications`](crate::config::Notifications),
+//! kind can be turned off, or given an email of the application's own, in
+//! [`KeyringConfig::notifications`](crate::config::Notifications),
 //! and an account gets each kind at most `limits.notices` times every
 //! `limits.notices_per`. The security log has every event either way.
 //!
@@ -277,10 +278,7 @@ impl<U: ReceivesMail + Send + Sync + 'static> Notification<U> for SecurityNotice
 
 impl<U: ReceivesMail> ToMail<U> for SecurityNotice {
     fn mail(&self, _user: &U) -> laravel::Result<impl Mailable> {
-        Ok(match config().notifications.mail_using {
-            Some(build) => build(self),
-            None => self.message(),
-        })
+        Ok(config().notifications.message(self))
     }
 }
 
@@ -572,10 +570,7 @@ async fn send_to_address(
     }
 
     let notice = notice(kind, With::default(), describe_request, &config).await;
-    let message = match config.notifications.mail_using {
-        Some(build) => build(&notice),
-        None => notice.message(),
-    };
+    let message = config.notifications.message(&notice);
 
     if let Err(error) = laravel::mail::to(laravel::mail::Address::new(address))
         .queue(message)
@@ -1065,5 +1060,49 @@ mod tests {
         assert!(!config.notifications.enabled(NoticeKind::CloneSuspected));
         assert!(config.notifications.enabled(NoticeKind::NewDevice));
         assert!(config.notifications.enabled(NoticeKind::AccountLocked));
+    }
+
+    #[test]
+    fn a_kinds_own_email_comes_before_mail_using_and_keyrings() {
+        let mut config = KeyringConfig::default();
+        config.notifications.mail_using = Some(|_| Message::new().subject("Every other"));
+        config
+            .notifications
+            .mail(NoticeKind::NewDevice, |_| Message::new().subject("First"))
+            .mail(NoticeKind::NewDevice, |_| Message::new().subject("Mine"));
+
+        let says = |config: &KeyringConfig, kind, subject: &str| {
+            format!("{:?}", config.notifications.message(&notice(kind)))
+                .contains(&format!("{subject:?}"))
+        };
+
+        // The later one for a kind replaces the first.
+        assert!(says(&config, NoticeKind::NewDevice, "Mine"));
+        assert!(says(&config, NoticeKind::PasswordChanged, "Every other"));
+
+        config.notifications.mail_using = None;
+        assert!(says(
+            &config,
+            NoticeKind::PasswordChanged,
+            "Your password was changed"
+        ));
+    }
+
+    #[test]
+    fn a_kind_can_be_turned_on_and_off() {
+        let mut config = KeyringConfig::default();
+        config
+            .notifications
+            .turn_on(NoticeKind::CloneSuspected)
+            .turn_off(NoticeKind::NewDevice);
+
+        assert!(config.notifications.enabled(NoticeKind::CloneSuspected));
+        assert!(!config.notifications.enabled(NoticeKind::NewDevice));
+
+        // An email of the application's own turns its kind on.
+        config
+            .notifications
+            .mail(NoticeKind::NewDevice, |_| Message::new());
+        assert!(config.notifications.enabled(NoticeKind::NewDevice));
     }
 }

@@ -293,9 +293,16 @@ impl Proof {
 }
 
 /// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
-/// `Category` has them, and the one kind of step that isn't a factor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Category {
+/// `Category` has them, and the one kind of step that isn't a factor. A
+/// [code factor](crate::codes::CodeFactor::categories) of the
+/// application's own says which it proves.
+///
+/// AAL2 and AAL3 need `Possession` among what was proved (NIST SP
+/// 800-63B-4, Sec. 2.2.1), and a biometric only counts with the
+/// authenticator it unlocks: report `Inherence` only beside `Possession`,
+/// for a check a device the user holds made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
     Knowledge,
     Possession,
     Inherence,
@@ -308,8 +315,16 @@ pub(crate) enum Category {
 }
 
 impl Category {
+    /// Every one, in the order a set of them is listed in.
+    const ALL: [Self; 4] = [
+        Self::Knowledge,
+        Self::Possession,
+        Self::Inherence,
+        Self::Address,
+    ];
+
     /// Its name, as the PHP package stores it.
-    pub(crate) fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Self::Knowledge => "knowledge",
             Self::Possession => "possession",
@@ -321,8 +336,46 @@ impl Category {
     /// Whether it's an authentication factor, which counts toward an
     /// assurance level, rather than a step an application chose to ask for,
     /// as the PHP package's `Category::authenticates()`.
-    pub(crate) fn authenticates(self) -> bool {
+    pub fn authenticates(self) -> bool {
         self != Self::Address
+    }
+
+    /// Its bit in a [`Categories`] set.
+    const fn bit(self) -> u8 {
+        1 << self as u8
+    }
+}
+
+/// A set of [`Category`], as a code factor of the application's own
+/// proves them: kept as bits, so the set a key was registered with can be
+/// compared and read anywhere in the process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Categories(u8);
+
+impl Categories {
+    pub(crate) fn of(categories: impl IntoIterator<Item = Category>) -> Self {
+        Self(
+            categories
+                .into_iter()
+                .fold(0, |bits, category| bits | category.bit()),
+        )
+    }
+
+    /// The set, in [`Category::ALL`]'s order, as `Proof::categories()`
+    /// gives it: every set there can be is made once, for the process.
+    pub(crate) fn as_slice(self) -> &'static [Category] {
+        static SETS: std::sync::LazyLock<Vec<Vec<Category>>> = std::sync::LazyLock::new(|| {
+            (0..1u8 << Category::ALL.len())
+                .map(|bits| {
+                    Category::ALL
+                        .into_iter()
+                        .filter(|category| bits & category.bit() != 0)
+                        .collect()
+                })
+                .collect()
+        });
+
+        &SETS[usize::from(self.0)]
     }
 }
 
@@ -344,10 +397,10 @@ impl Proof {
             // has.
             Factor::EmailCode => &[Category::Address],
             // Something the user has, as the PHP package's `CodeFactor`
-            // says, unless the factor said its codes go to an address.
+            // says, unless the factor said otherwise, such as that its codes
+            // go to an address.
             Factor::Code(key) => match crate::codes::traits(key) {
-                Some(traits) if traits.address => &[Category::Address],
-                Some(_) => &[Category::Possession],
+                Some(traits) => traits.categories.as_slice(),
                 None => &[],
             },
             Factor::Other(_) => &[],
@@ -476,5 +529,18 @@ mod tests {
         ] {
             assert_eq!(Factor::from_key(key).key(), key);
         }
+    }
+
+    #[test]
+    fn a_set_of_categories_is_listed_in_one_order_whatever_its_given_in() {
+        let set = Categories::of([Category::Inherence, Category::Possession]);
+
+        assert_eq!(set.as_slice(), &[Category::Possession, Category::Inherence]);
+        assert_eq!(
+            set,
+            Categories::of([Category::Possession, Category::Inherence])
+        );
+        assert!(Categories::default().as_slice().is_empty());
+        assert_eq!(Categories::of(Category::ALL).as_slice(), &Category::ALL[..]);
     }
 }
