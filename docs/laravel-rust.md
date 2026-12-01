@@ -11,6 +11,7 @@
     - [Single Sign-On](#single-sign-on)
     - [Impersonation](#impersonation)
     - [Risk Signals](#risk-signals)
+    - [Policies and the Pipeline](#policies-and-the-pipeline)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
@@ -54,7 +55,9 @@ Compared with the PHP package:
 | Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
-| Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, and `devices.trusted_policy` for a device the user trusts. A closure per user isn't ported. |
+| Policies | Yes | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, or a closure of the user and the attempt given to the provider's `policy()`, as `Keyring::require()` takes one. See [Policies and the Pipeline](#policies-and-the-pipeline). |
+| Assurance middleware | Yes | `RequireAssurance` on routes of your own, as `keyring:aal2` (`aal1()`, `aal2()`, `aal3()`, with `device_bound()` and `phishing_resistant()`). See [Your Own Routes](#your-own-routes). |
+| The pipeline | Yes, after the proof | Steps of your own with the provider's `pipeline()`, as `Keyring::pipeline()`, between `VerifyFactor` and `CompleteAttempt`, replacing or removing `ResolveDevice` and `AssessRisk`, and `risk::assess()` and `risk::enforce()` to run risk yourself. A step can fail a verification, not lock it out, and the `dangerously` methods aren't ported. |
 | Events | Yes | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them, every event but `VerificationRefused`. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
 | Security emails | Yes | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
@@ -76,7 +79,6 @@ Not yet:
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - `Keyring::describeDevicesUsing()`: a device's name is always Keyring's own reading of the user agent.
-- A `keyring:aal2` middleware for routes of your own. `RequireFreshVerification` is the only one.
 - `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
@@ -391,7 +393,7 @@ laravel::Application::configure()
 
 The closure runs on every request of a running impersonation, so decide from its two arguments alone. When it needs to look something up, implement `laravel_keyring::AuthorizesImpersonation` instead: an error then counts as a no while it runs, and is a server error before it starts.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. For an application that only signs in with a password, set `impersonation.requires_aal2` to `false`, and `impersonation.fresh_for` to `None` to ask for nothing more. A banner reads `laravel_keyring::impersonation::banner(&session)`, and `impersonation::allows(&impersonator, &user)` says whether to show a button. Put `laravel_keyring::http::RefuseWhileImpersonating` on routes of your own that only the user should use, as `keyring.not-impersonating`.
+Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. For an application that only signs in with a password, set `impersonation.requires_aal2` to `false`, and `impersonation.fresh_for` to `None` to ask for nothing more. They're two settings rather than a list of middleware, as laravel-rust has no middleware names (`keyring:aal2`) for a config list to hold: `requires_aal2` asks what `RequireAssurance::aal2()` asks. A banner reads `laravel_keyring::impersonation::banner(&session)`, and `impersonation::allows(&impersonator, &user)` says whether to show a button. Put `laravel_keyring::http::RefuseWhileImpersonating` on routes of your own that only the user should use, as `keyring.not-impersonating`.
 
 Someone's name, in the banner and the user's sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute and username. Your application's own session data carries over as the browser changes hands, both ways, as the PHP package's does: Keyring only forgets its own keys, the password confirmation and the intended URL. Look up roles and "is admin" flags from the signed-in user rather than keeping them in the session.
 
@@ -465,6 +467,53 @@ impl Signal for CountryRules {
 
 Add it with the others, as `Arc::new(CountryRules { blocked: vec!["XX".into()] })`. A signal runs at sign in unless `checkpoints()` returns `&[Checkpoint::Request]`, which runs it on every signed-in request, so keep those cheap. `laravel_keyring::unlock(&user)` lifts a risk lock and starts the account's sign-in limits over, as `Keyring::unlock($user)`; a password reset does too. The `unlock($user, $factor)` form, for one factor's limits, isn't ported.
 
+### Policies and the Pipeline
+
+The [policy](policies.md) is `KeyringConfig::policy`, one requirement for everybody. To decide for each user and attempt, as `Keyring::require()` takes a closure, give the provider one. It gets the user as your type and a `laravel_keyring::policy::Attempt`, with `purpose`, `verifications`, `remember`, `risk` (the `Risk` the signals found at sign in, or `None`), `step_up`, `device()` (the browser's `Device`, whose `is_trusted()` is "don't ask again on this device", or `None`) and `is_new_device()`:
+
+```rust
+use laravel_keyring::policy::{Attempt, Device};
+use laravel_keyring::{KeyringServiceProvider, Requirement};
+
+KeyringServiceProvider::<Users>::new().policy(|user: &User, attempt: &Attempt| {
+    if user.is_admin {
+        Requirement::aal2().phishing_resistant()
+    } else if attempt.device().is_some_and(Device::is_trusted) {
+        Requirement::aal1()
+    } else if attempt.risk.as_ref().is_some_and(|risk| risk.is_elevated()) {
+        Requirement::aal2()
+    } else {
+        Requirement::aal2().if_enrolled()
+    }
+})
+```
+
+It's asked when the PHP package asks it: after every factor in a sign in, with what the attempt has proved so far, when a user removes an authenticator (with no device and no risk), and twice for a fresh verification, about this browser and about one nothing is known of, the stricter answer standing. Trusted devices do nothing until it reads them, as in the PHP package. `laravel_keyring::policy::ask(&user, &attempt)` is `Keyring::policy()`.
+
+Change the steps a verification runs through with the provider's `pipeline()`, as `Keyring::pipeline()`. A step implements `laravel_keyring::pipeline::Step`, gets the `Context` (the request, the factor, the attempt as the policy sees it, and the requirement once `DetermineRequirement` has run), and returns `Flow::Next` or `Flow::Fail`, which refuses the verification as a wrong proof would be:
+
+```rust
+use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
+
+#[derive(Debug)]
+struct RefuseGuestNetwork;
+
+impl Step for RefuseGuestNetwork {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            let guest = context.request.header("x-network") == Some("guest");
+
+            Ok(if guest { Flow::Fail } else { Flow::Next })
+        })
+    }
+}
+
+KeyringServiceProvider::<Users>::new()
+    .pipeline(|steps| steps.after(pipeline::RESOLVE_DEVICE, RefuseGuestNetwork))
+```
+
+`before()`, `after()`, `replace()` and `remove()` take a step's name: Keyring's are constants in `pipeline` (`RESOLVE_DEVICE`, `ASSESS_RISK` and the rest), and yours is its type's name unless `name()` says otherwise. A step that replaces `ASSESS_RISK` runs the signals with `risk::assess(&Assessment::for_user(...)?)` and carries out the answer with `risk::enforce::<Users>(&user, &risk, Checkpoint::Login)`, then sets `context.attempt.risk` and `step_up` for the policy, and fails for a denial. Steps of your own run between `VerifyFactor` and `CompleteAttempt`: Keyring's checks before the proof and its sign in after are fixed places in its code, so a step placed before or after them, a mandatory step replaced or removed, or a name that isn't there stops the application booting. `dangerouslyReplace()` and `dangerouslyRemove()` aren't ported, so the mandatory steps always run, and a step can't answer with a lockout.
+
 ### The Two User Types
 
 The PHP package writes a user's type in two places, and the crate has a setting for each:
@@ -507,6 +556,8 @@ laravel::Application::configure()
 ```
 
 `delete_account` is your handler. `RequireFreshVerification::<Users>::within(duration)` gives a route a window of its own. A JSON request that's too old gets a `423` naming the confirm page, and any other request is redirected there. Put these routes in the `web` group, after the session has started. Without a session the middleware is a server error, not a way past it.
+
+Routes that need an [assurance level](step-up.md#raising-assurance) use `RequireAssurance`, as `keyring:aal2`: `RequireAssurance::<Users>::aal2()`, or `aal1()` and `aal3()`, with `.device_bound()` for `keyring:aal2,device-bound` and `.phishing_resistant()` for `keyring:aal2,phishing-resistant`. A session short of it is sent to confirm as above, a user without the authenticators for it gets the `403` `enroll-first`, and a guest is turned away as laravel-rust's `Authenticated` turns one away. The confirm asks for the whole level afresh, where the PHP package's builds on what still counts toward it.
 
 ### Events
 
@@ -570,7 +621,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `sessions.remember_idle` | 14 days | How long a session that ticked "remember me" may go unused, in place of the idle timeout. |
 | `sessions.remember_cookie` | `None` | The name of the cookie that ties "remember me" to its session. `None` gives `remembered_session`, prefixed over HTTPS like the device cookie. |
 | `sessions.remember_grace` | 10 seconds | How long after "remember me" brings a session back the browser's other requests sent alongside join it. |
-| `policy` | `Requirement::aal2().if_enrolled()` | What signing in asks, as `Keyring::policy()`. |
+| `policy` | `Requirement::aal2().if_enrolled()` | What signing in asks, as `Keyring::require()` with a requirement. A closure given to the provider's `policy()` takes its place. |
 | `authenticator_changes.established_after` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. `0` turns the freeze off. |
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
@@ -584,8 +635,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `devices.cookie` | `None` | The device cookie's name. `None` gives `known_device` over plain HTTP, and a `__Host-` or `__Secure-` prefixed name over HTTPS. |
 | `devices.cookie_lifetime` | 400 days | |
 | `devices.limit` | 50 | Devices per account. A new one takes the place of the one seen longest ago, and that device's sessions are signed out. "Remember me" never makes room. |
-| `devices.trust_for` | 30 days | How long "don't ask again on this device" trusts a device. `None` never offers it. |
-| `devices.trusted_policy` | `None` | What signing in asks on a trusted device, in place of `policy`, as a PHP policy closure reading `$attempt->device()?->isTrusted()`. `None` leaves trust doing nothing. A fresh verification never takes it. |
+| `devices.trust_for` | 30 days | How long "don't ask again on this device" trusts a device. `None` never offers it. Trust does nothing until a [policy closure](#policies-and-the-pipeline) reads it. |
 | `devices.report_link_for` | 7 days | How long a "this wasn't me" link works. |
 | `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `keyring:prune` keeps a signed-out device, and one nobody has signed in from. |
 | `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. Anyone can send those headers: only use `HeaderLocator` when every request reaches the application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on. |
@@ -763,9 +813,10 @@ laravel::Application::configure()
 - **Locks on users.** Every change to a user's sessions, password or sign-in methods takes one cache lock keyed on the user. The PHP package uses a row lock on the user's model.
 - **Pages.** Keyring renders through Inertia only with the crate's `inertia` feature, for a request that ran laravel-rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. A component that doesn't exist isn't checked for. A refused sign in or step-up is laravel-rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with `Errors::render`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
-- **Devices.** They start off, as in the PHP package's config. The locator is an `Arc` in `devices.locator`, not a class the container builds. Trust does nothing until `devices.trusted_policy` says what a trusted device is asked.
+- **Devices.** They start off, as in the PHP package's config. The locator is an `Arc` in `devices.locator`, not a class the container builds.
 - **User IDs.** They're integers. Each application has one user type.
-- **Risk.** Signals are values in `risk.signals`, with their options as fields, and `risk.respond` is a plain function that can't capture anything. There's no pipeline step to move, and you can't run `assess()` or `enforce()` yourself or read the risk in a policy. Locks are in the default cache store, as there's no `risk.store`. A reason names a duration in its largest whole unit (`15m`), where the PHP package writes the config's text.
+- **Risk.** Signals are values in `risk.signals`, with their options as fields, and `risk.respond` is a plain function that can't capture anything. `risk::enforce()` takes your user provider's type (`enforce::<Users>(&user, &risk, checkpoint)`), and `Assessment::for_user()` builds the assessment `risk::assess()` takes. Locks are in the default cache store, as there's no `risk.store`. A reason names a duration in its largest whole unit (`15m`), where the PHP package writes the config's text.
+- **Policies and the pipeline.** The policy closure goes to the provider, not `Keyring::require()`. Pipeline steps are values, not class names the container builds, and only run between `VerifyFactor` and `CompleteAttempt`. A step can fail a verification but not lock it out, and there's no `dangerouslyReplace()` or `dangerouslyRemove()`. The steps don't run for a factor checked inside another request (the password that removes the last second factor), as the PHP package's `FactorCheck` doesn't run them either. `RequireAssurance`'s confirm asks for the level afresh.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
 - **Single sign-on.** Providers are `SsoProvider` values with one of the four drivers, so there's no driver of your own. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
