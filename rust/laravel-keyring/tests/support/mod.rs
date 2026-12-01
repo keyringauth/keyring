@@ -6,6 +6,7 @@
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
 pub mod database;
+pub mod idp;
 pub mod passkey;
 
 use laravel::Application;
