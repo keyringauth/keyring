@@ -42,6 +42,10 @@ pub(crate) struct Started<'a> {
     pub expires_at: i64,
     /// The user ticked "remember me".
     pub remembered: bool,
+    /// How many sessions the account may have, `sessions.max`.
+    pub max: Option<u32>,
+    /// How long its sessions may go unused, for which to end first.
+    pub idle: Idle,
 }
 
 /// A record, as the session middleware and the sessions list read it.
@@ -231,11 +235,87 @@ where
     }
 }
 
-/// Record a session that just signed in, and return the record's ID.
+/// Record a session that just signed in, and return the record's ID,
+/// keeping the account to `sessions.max` sessions as the PHP package's
+/// `Sessions::register()` does: past that, whichever has gone unused
+/// longest ends, announced with the reason `session_limit`. Two sign ins at
+/// once take turns under the owner's lock, so neither counts the sessions
+/// without the other's.
+///
+/// A revocation that fails takes the whole sign in with it: the new record
+/// is taken back before the lock goes ([`withdraw`]), so it doesn't count
+/// toward the limit, and the sessions ended before the failure stay ended
+/// and are announced, as the PHP package does on a registry that announces
+/// straight away.
 pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
     let account = started.account;
 
-    holding(account, || insert(started)).await
+    holding(account, || async {
+        let (max, idle, now) = (started.max, started.idle, started.now);
+        let id = insert(started).await?;
+
+        if let Some(max) = max
+            && let Err(error) = keep_to(account, &id, max, idle, now).await
+        {
+            // A failure here is left to the one already being returned.
+            let _ = withdraw(&id).await;
+
+            return Err(error);
+        }
+
+        Ok(id)
+    })
+    .await
+}
+
+/// End the owner's sessions past the `max` most recently used, leaving
+/// `kept` (the one just started) and any someone is impersonating the user
+/// in, for `session_limit`. One that has idled out is over already, so it
+/// goes first. They're ended by ID, as the PHP package orders them.
+async fn keep_to(
+    account: &Account,
+    kept: &str,
+    max: u32,
+    idle: Idle,
+    now: i64,
+) -> laravel::Result<u64> {
+    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
+    let keep = usize::try_from(max.saturating_sub(1)).unwrap_or(usize::MAX);
+
+    end_while_found(
+        || async {
+            let mut others = db::query!(
+                "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at,
+                    last_activity_at, expires_at, revoked_at, replaced_by, remembered, origin,
+                    impersonator_id, impersonator_type, impersonator_session
+                FROM keyring_sessions
+                WHERE user_type = {user_type} AND user_id = {user_id}
+                    AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
+                    AND impersonator_id IS NULL AND id != {kept}"
+            )
+            .use_write_connection()
+            .select_as::<Record>()
+            .await?;
+
+            others.sort_by(|a, b| {
+                a.idled_out(now, idle)
+                    .cmp(&b.idled_out(now, idle))
+                    .then(b.last_activity_at.cmp(&a.last_activity_at))
+            });
+
+            let mut past: Vec<String> = others
+                .into_iter()
+                .skip(keep)
+                .map(|record| record.id)
+                .collect();
+            past.sort_unstable();
+
+            Ok(past)
+        },
+        EndReason::SessionLimit,
+        now,
+    )
+    .await
 }
 
 async fn insert(started: Started<'_>) -> laravel::Result<String> {
@@ -250,6 +330,7 @@ async fn insert(started: Started<'_>) -> laravel::Result<String> {
         now,
         expires_at,
         remembered,
+        ..
     } = started;
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
@@ -371,6 +452,9 @@ pub(crate) enum EndReason {
     /// The device it was on was signed out from the "this wasn't me" link.
     DeviceReported,
     DeviceLimit,
+    /// It went unused longest when a sign in took the account past
+    /// `sessions.max`.
+    SessionLimit,
     Idle,
     Expired,
     OtherUser,
@@ -408,6 +492,7 @@ impl EndReason {
             Self::DeviceRevoked => "device_revoked",
             Self::DeviceReported => "device_reported",
             Self::DeviceLimit => "device_limit",
+            Self::SessionLimit => "session_limit",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
@@ -1194,6 +1279,9 @@ pub fn describe_user_agent(user_agent: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod limit_tests;
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1286,6 +1374,8 @@ mod tests {
             now,
             expires_at: now + 3_600,
             remembered: false,
+            max: None,
+            idle: Idle::flat(7_200),
         })
         .await
     }

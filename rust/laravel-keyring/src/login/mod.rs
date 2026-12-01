@@ -620,6 +620,8 @@ where
             now,
             expires_at: now.saturating_add(absolute),
             remembered: ticked.remember,
+            max: config.sessions.max,
+            idle: sessions::Idle::of(config),
         })
         .await?;
 

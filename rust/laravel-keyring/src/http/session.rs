@@ -896,6 +896,8 @@ where
         now,
         expires_at: now.saturating_add(absolute),
         remembered: false,
+        max: config.sessions.max,
+        idle: sessions::Idle::of(config),
     })
     .await?;
 
