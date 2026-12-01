@@ -38,6 +38,20 @@ impl Sweep {
             console.warn(problem);
         }
 
+        // Only the database driver can find what timed out; any other
+        // announces each session as it ends.
+        if !matches!(
+            crate::registry::current()?,
+            crate::registry::Registry::Database(_)
+        ) {
+            console.info(format!(
+                "The [{}] session registry driver has nothing to sweep. Its sessions are announced as they end.",
+                config.sessions.driver
+            ));
+
+            return Ok(SUCCESS);
+        }
+
         let limit = limit(&config);
         let swept = crate::announce::sweep(limit, Idle::of(&config)).await?;
 

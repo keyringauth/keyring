@@ -471,18 +471,9 @@ impl Signal for InactiveAccount {
 
             // One of the user's own sessions used since: an impersonated one
             // is someone else using the account.
-            let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
-            let in_use = db::query!(
-                "SELECT COUNT(*) FROM keyring_sessions
-                WHERE user_type = {user_type} AND user_id = {user_id}
-                    AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
-                    AND impersonator_id IS NULL AND last_activity_at > {quiet_since}"
-            )
-            .scalar::<i64>()
-            .await?
-            .unwrap_or(0);
+            let in_use = crate::sessions::used_since(account, now, quiet_since).await?;
 
-            if in_use > 0 {
+            if in_use {
                 return Ok(None);
             }
 

@@ -1437,6 +1437,30 @@ pub struct Limits {
 /// How long a signed-in session lasts in Keyring's registry.
 #[derive(Debug, Clone)]
 pub struct Sessions {
+    /// Where the registry keeps its records, as the PHP package's
+    /// `sessions.driver`: `"database"`, the default, a table
+    /// ([`DatabaseSessionRegistry`](crate::registry::DatabaseSessionRegistry));
+    /// `"cache"`, a cache store
+    /// ([`CacheSessionRegistry`](crate::registry::CacheSessionRegistry)); or
+    /// the name of one of the application's own, given to
+    /// [`extend`](Self::extend). `KEYRING_SESSION_DRIVER` sets it. Any other
+    /// name fails every request that reads the registry.
+    pub driver: String,
+    /// The database connection the `"database"` driver's table is on, by
+    /// name: `None`, the default, for the default connection.
+    pub connection: Option<String>,
+    /// The `"database"` driver's table: `keyring_sessions`. Keyring's
+    /// migrations create `keyring_sessions` on the default connection, as
+    /// the PHP package's do; a table under another name, or on another
+    /// connection, is the application's to create, with the same columns.
+    pub table: String,
+    /// The cache store the `"cache"` driver keeps its records in, by name:
+    /// `None`, the default, for the default store. Use one every server
+    /// shares that keeps what it's given: if the cache is cleared, everyone
+    /// is signed out.
+    pub store: Option<String>,
+    /// The application's own drivers, by name: see [`extend`](Self::extend).
+    pub(crate) drivers: crate::registry::Drivers,
     /// After this long unused, the session ends.
     pub idle: Duration,
     /// This long after sign in, the session ends however it's used.
@@ -1549,6 +1573,24 @@ pub struct Sessions {
     pub middleware: bool,
 }
 
+impl Sessions {
+    /// Register a session registry driver of the application's own under a
+    /// name, as the PHP package's `SessionRegistryManager::extend()`, for
+    /// [`driver`](Self::driver) to pick. One under the name of Keyring's own
+    /// (`"database"` or `"cache"`) is used in its place. Its sessions are
+    /// announced as they end, as Keyring's are. See
+    /// [`registry`](crate::registry) for writing one.
+    pub fn extend(
+        &mut self,
+        name: impl Into<String>,
+        registry: impl crate::registry::SessionRegistry,
+    ) -> &mut Self {
+        self.drivers
+            .insert(name.into(), std::sync::Arc::new(registry));
+        self
+    }
+}
+
 /// The clocks of the levels above AAL1.
 #[derive(Debug, Clone)]
 pub struct Levels {
@@ -1640,6 +1682,13 @@ impl KeyringConfig {
                 pages: Some(60),
             },
             sessions: Sessions {
+                driver: env
+                    .get::<String>("KEYRING_SESSION_DRIVER")
+                    .unwrap_or_else(|| "database".to_owned()),
+                connection: None,
+                table: "keyring_sessions".to_owned(),
+                store: None,
+                drivers: crate::registry::Drivers::default(),
                 idle: Duration::from_secs(2 * 60 * 60),
                 absolute: Duration::from_secs(30 * 24 * 60 * 60),
                 levels: Levels {

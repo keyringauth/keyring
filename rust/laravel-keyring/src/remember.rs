@@ -12,7 +12,6 @@
 //! [`AuthenticateSession`](crate::http::AuthenticateSession) does the
 //! carrying on.
 
-use laravel::db;
 use laravel::http::Request;
 use laravel::session::Session;
 
@@ -89,15 +88,9 @@ pub(crate) async fn remembered(
         return Ok(None);
     };
 
-    let guard = db::query!("SELECT guard FROM keyring_sessions WHERE id = {id}")
-        .scalar::<String>()
-        .await?;
-
-    if guard.as_deref() != Some(config.guard.as_str()) {
-        return Ok(None);
-    }
-
-    sessions::find(&id).await
+    Ok(sessions::find(&id)
+        .await?
+        .filter(|record| record.guard == config.guard))
 }
 
 /// Keep the browser's cookie in step with its session at the end of a

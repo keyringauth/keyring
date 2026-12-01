@@ -17,12 +17,14 @@ use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::cache::{self, LockTimeout};
 use laravel::crypt::Encrypter;
+#[cfg(test)]
 use laravel::db;
 use laravel::session::Session;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::account::Account;
+use crate::registry::{self, ErasedRegistry, PartialRevocation, Registry, SessionChanges};
 
 /// The session key that holds the ID of the browser's record. The PHP
 /// package's `Sessions::KEY`.
@@ -48,63 +50,25 @@ pub(crate) struct Started<'a> {
     pub idle: Idle,
 }
 
-/// A record, as the session middleware and the sessions list read it.
-#[derive(Debug, Clone, db::FromRow)]
-pub(crate) struct Record {
-    pub id: String,
-    pub user_id: String,
-    pub user_type: String,
-    pub device_id: Option<String>,
-    pub ip: Option<String>,
-    pub user_agent: Option<String>,
-    pub authenticated_at: i64,
-    pub last_activity_at: i64,
-    pub expires_at: i64,
-    pub revoked_at: Option<i64>,
-    pub replaced_by: Option<String>,
-    pub remembered: bool,
-    pub origin: Option<String>,
-    /// Who is signed in to it as its user, when someone is impersonating
-    /// them: their ID, their `connection:table`, and the record of their own
-    /// session, parked meanwhile. That's a record ID too, so it never leaves
-    /// the server either.
-    pub impersonator_id: Option<String>,
-    pub impersonator_type: Option<String>,
-    pub impersonator_session: Option<String>,
-}
+/// A record, as the session middleware and the sessions list read it: the
+/// registry's [`SessionRecord`].
+pub(crate) use crate::registry::SessionRecord as Record;
 
 impl Record {
-    /// The ID of the record this session started on, which every record it
-    /// moves to keeps. The first record names none: its own ID is the origin.
-    pub fn origin(&self) -> &str {
-        self.origin.as_deref().unwrap_or(&self.id)
-    }
-
-    pub fn belongs_to(&self, account: &Account) -> bool {
+    pub(crate) fn belongs_to(&self, account: &Account) -> bool {
         self.user_id == account.session_user_id() && self.user_type == account.session_kind
-    }
-
-    /// Whether someone else is signed in to it as its user.
-    pub fn is_impersonated(&self) -> bool {
-        self.impersonator_id.is_some()
-    }
-
-    /// Whether it can still be carried on, as the PHP package's
-    /// `isActive()`: not ended, not moved on, and not past its end.
-    pub fn is_active(&self, now: i64) -> bool {
-        self.revoked_at.is_none() && self.replaced_by.is_none() && self.expires_at > now
     }
 
     /// Whether the record has gone unused for longer than it may by `now`:
     /// `idle`'s limit for it, the remembered one's when "remember me" was
     /// ticked.
-    pub fn idled_out(&self, now: i64, idle: Idle) -> bool {
+    pub(crate) fn idled_out(&self, now: i64, idle: Idle) -> bool {
         now - self.last_activity_at > idle.limit(self.remembered)
     }
 
     /// Whether it ended by timing out, as the PHP package's `timedOut()`
     /// asks: revoked once it had expired, or had gone unused too long.
-    pub fn timed_out(&self, idle: Idle) -> bool {
+    pub(crate) fn timed_out(&self, idle: Idle) -> bool {
         self.revoked_at.is_some_and(|revoked_at| {
             self.expires_at <= revoked_at || self.idled_out(revoked_at, idle)
         })
@@ -249,13 +213,14 @@ where
 /// straight away.
 pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
     let account = started.account;
+    let registry = registry::current()?;
 
     holding(account, || async {
         let (max, idle, now) = (started.max, started.idle, started.now);
-        let id = insert(started).await?;
+        let id = insert(&registry, started).await?;
 
         if let Some(max) = max
-            && let Err(error) = keep_to(account, &id, max, idle, now).await
+            && let Err(error) = keep_to(&registry, account, &id, max, idle, now).await
         {
             // A failure here is left to the one already being returned.
             let _ = withdraw(&id).await;
@@ -273,29 +238,28 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
 /// in, for `session_limit`. One that has idled out is over already, so it
 /// goes first. They're ended by ID, as the PHP package orders them.
 async fn keep_to(
+    registry: &Registry,
     account: &Account,
     kept: &str,
     max: u32,
     idle: Idle,
     now: i64,
 ) -> laravel::Result<u64> {
-    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
+    let owner = account.session_owner();
     let keep = usize::try_from(max.saturating_sub(1)).unwrap_or(usize::MAX);
 
     end_while_found(
+        registry,
         || async {
-            let mut others = db::query!(
-                "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at,
-                    last_activity_at, expires_at, revoked_at, replaced_by, remembered, origin,
-                    impersonator_id, impersonator_type, impersonator_session
-                FROM keyring_sessions
-                WHERE user_type = {user_type} AND user_id = {user_id}
-                    AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
-                    AND impersonator_id IS NULL AND id != {kept}"
-            )
-            .use_write_connection()
-            .select_as::<Record>()
-            .await?;
+            let mut others = match registry {
+                Registry::Database(database) => database.counted(&owner, kept, now).await?,
+                Registry::Other(other) => other
+                    .for_user(&owner, now)
+                    .await?
+                    .into_iter()
+                    .filter(|record| !record.is_impersonated() && record.id != kept)
+                    .collect(),
+            };
 
             others.sort_by(|a, b| {
                 a.idled_out(now, idle)
@@ -318,8 +282,7 @@ async fn keep_to(
     .await
 }
 
-async fn insert(started: Started<'_>) -> laravel::Result<String> {
-    let id = new_id();
+async fn insert(registry: &Registry, started: Started<'_>) -> laravel::Result<String> {
     let Started {
         account,
         guard,
@@ -332,19 +295,40 @@ async fn insert(started: Started<'_>) -> laravel::Result<String> {
         remembered,
         ..
     } = started;
-    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
+    let owner = account.session_owner();
+    let record = Record {
+        id: new_id(),
+        user_id: owner.user_id,
+        user_type: owner.user_type,
+        guard: guard.to_owned(),
+        device_id,
+        assurance,
+        ip,
+        user_agent,
+        authenticated_at: now,
+        last_activity_at: now,
+        expires_at,
+        revoked_at: None,
+        replaced_by: None,
+        replaced_at: None,
+        remembered,
+        origin: None,
+        impersonator_id: None,
+        impersonator_type: None,
+        impersonator_session: None,
+    };
 
-    db::query!(
-        "INSERT INTO keyring_sessions
-            (id, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
-                last_activity_at, expires_at, remembered)
-        VALUES ({id}, {user_id}, {user_type}, {guard}, {device_id}, {assurance}, {ip}, {user_agent},
-            {now}, {now}, {expires_at}, {remembered})"
-    )
-    .insert()
-    .await?;
+    save_new(registry, &record).await?;
 
-    Ok(id)
+    Ok(record.id)
+}
+
+/// Store a record that's new.
+async fn save_new(registry: &Registry, record: &Record) -> laravel::Result<()> {
+    match registry {
+        Registry::Database(database) => database.insert(record).await,
+        Registry::Other(other) => other.save(record).await,
+    }
 }
 
 /// Record the session someone signs in to as `user`, as the PHP package's
@@ -363,25 +347,34 @@ pub(crate) async fn start_impersonation(
     until: i64,
     absolute: i64,
 ) -> laravel::Result<(String, i64)> {
-    let id = new_id();
-    let (user_id, user_type) = (&user.session_user_id(), &user.session_kind);
-    let (impersonator_id, impersonator_type) =
-        (&impersonator.session_user_id(), &impersonator.session_kind);
+    let owner = user.session_owner();
+    let by = impersonator.session_owner();
     let expires_at = now.saturating_add(absolute).min(until);
-    let (assurance, remembered) = (0_u8, false);
+    let record = Record {
+        id: new_id(),
+        user_id: owner.user_id,
+        user_type: owner.user_type,
+        guard: guard.to_owned(),
+        device_id: None,
+        assurance: 0,
+        ip: None,
+        user_agent: None,
+        authenticated_at: now,
+        last_activity_at: now,
+        expires_at,
+        revoked_at: None,
+        replaced_by: None,
+        replaced_at: None,
+        remembered: false,
+        origin: None,
+        impersonator_id: Some(by.user_id),
+        impersonator_type: Some(by.user_type),
+        impersonator_session: Some(parked.to_owned()),
+    };
 
-    db::query!(
-        "INSERT INTO keyring_sessions
-            (id, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
-                last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
-                impersonator_session)
-        VALUES ({id}, {user_id}, {user_type}, {guard}, NULL, {assurance}, NULL, NULL, {now}, {now},
-            {expires_at}, {remembered}, {impersonator_id}, {impersonator_type}, {parked})"
-    )
-    .insert()
-    .await?;
+    save_new(&registry::current()?, &record).await?;
 
-    Ok((id, expires_at))
+    Ok((record.id, expires_at))
 }
 
 /// End every impersonation that hasn't ended and parked this record, as
@@ -390,16 +383,17 @@ pub(crate) async fn start_impersonation(
 /// copy from before it started, or one a request sent alongside wrote back)
 /// can't tell from its own data. Whoever holds it goes back on their next
 /// request, as when the user ends it from their list.
+///
+/// Only the database driver can look records up by the session they
+/// parked, so on any other driver this finds none, as the PHP package has
+/// no such guard on any driver.
 pub(crate) async fn end_parked_by(parked: &str, now: i64) -> laravel::Result<usize> {
-    let running = db::query!(
-        "SELECT id FROM keyring_sessions
-        WHERE impersonator_session = {parked} AND revoked_at IS NULL AND replaced_by IS NULL
-            AND expires_at > {now}"
-    )
-    .select_as::<(String,)>()
-    .await?;
+    let Registry::Database(database) = registry::current()? else {
+        return Ok(0);
+    };
+    let running = database.parked_by(parked, now).await?;
 
-    for (id,) in &running {
+    for id in &running {
         end(id, EndReason::Revoked, now).await?;
     }
 
@@ -407,40 +401,54 @@ pub(crate) async fn end_parked_by(parked: &str, now: i64) -> laravel::Result<usi
 }
 
 /// Take back a record nobody used, as the PHP package's `withdraw()`: an
-/// impersonation whose start couldn't be logged or handed over.
+/// impersonation whose start couldn't be logged or handed over. The
+/// database driver deletes it; any other revokes it, unannounced, as the
+/// PHP package does.
 pub(crate) async fn withdraw(id: &str) -> laravel::Result<()> {
-    db::query!("DELETE FROM keyring_sessions WHERE id = {id}")
-        .delete()
-        .await?;
+    match registry::current()? {
+        Registry::Database(database) => database.delete(id).await,
+        Registry::Other(other) => other
+            .revoke(id, EndReason::Revoked, crate::login::unix_now())
+            .await
+            .map(drop),
+    }
+}
 
-    Ok(())
+/// Change some of a record's fields, and only those.
+async fn change(id: &str, changes: SessionChanges) -> laravel::Result<()> {
+    match registry::current()? {
+        Registry::Database(database) => database.change(id, &changes).await,
+        Registry::Other(other) => other.update(id, &changes).await,
+    }
 }
 
 /// Note the level the session is at, for the sessions list, whichever way
 /// it went: coming back from an impersonation lowers it.
 pub(crate) async fn set_assurance(id: &str, assurance: u8) -> laravel::Result<()> {
-    db::query!("UPDATE keyring_sessions SET assurance = {assurance} WHERE id = {id}")
-        .update()
-        .await?;
-
-    Ok(())
+    change(
+        id,
+        SessionChanges {
+            assurance: Some(assurance),
+            ..SessionChanges::default()
+        },
+    )
+    .await
 }
 
 /// The record with this ID, whatever its state.
 pub(crate) async fn find(id: &str) -> laravel::Result<Option<Record>> {
-    db::query!(
-        "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
-            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id,
-            impersonator_type, impersonator_session
-        FROM keyring_sessions WHERE id = {id}"
-    )
-    .select_one_as::<Record>()
-    .await
+    match registry::current()? {
+        Registry::Database(database) => database.find(id).await,
+        Registry::Other(other) => other.find(id).await,
+    }
 }
 
-/// Why a record ended, as the PHP package's `SessionEndReason` stores it.
+/// Why a session ended, as the PHP package's `SessionEndReason` stores it
+/// and [`RegisteredSessionEnded`](crate::events::RegisteredSessionEnded)
+/// says it. Exported as `SessionEndReason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EndReason {
+#[non_exhaustive]
+pub enum EndReason {
     /// Ended without a more particular reason, as the session middleware ends
     /// one it finds unusable, or a sign in whose session couldn't be saved.
     Revoked,
@@ -520,18 +528,26 @@ impl EndReason {
 /// ([`RegisteredSessionEnded`](crate::events::RegisteredSessionEnded)),
 /// unless it was replaced.
 pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
-    let (reason_was, reason) = (reason, reason.as_str());
+    let ended = match registry::current()? {
+        Registry::Database(database) => {
+            let ended = database.end(id, reason, now).await?;
 
-    let ended = db::query!(
-        "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-        WHERE id = {id} AND revoked_at IS NULL"
-    )
-    .update()
-    .await?;
+            if ended > 0 {
+                crate::announce::revoked(vec![crate::announce::Revoked::new(id, reason, now)])
+                    .await;
+            }
 
-    if ended > 0 {
-        crate::announce::revoked(vec![crate::announce::Revoked::new(id, reason_was, now)]).await;
-    }
+            ended
+        }
+        Registry::Other(other) => match other.revoke(id, reason, now).await? {
+            Some(record) => {
+                crate::announce::revoked(vec![crate::announce::Revoked::of(record, reason, now)])
+                    .await;
+                1
+            }
+            None => 0,
+        },
+    };
 
     Ok(ended)
 }
@@ -554,16 +570,31 @@ const ROUNDS: usize = 64;
 /// row lock.
 ///
 /// One statement a record, as each says whether it ended that record:
-/// laravel-rust has no `RETURNING` on every database. What was ended is
-/// announced even when a later statement fails, then the failure is
-/// returned. Returns how many ended.
-async fn end_while_found<F, Fut>(find: F, reason: EndReason, now: i64) -> laravel::Result<u64>
+/// laravel-rust has no `RETURNING` on every database. On a driver other
+/// than the database, each is revoked through the registry, which says the
+/// same. What was ended is announced even when a later statement fails,
+/// then the failure is returned. Returns how many ended.
+async fn end_while_found<F, Fut>(
+    registry: &Registry,
+    find: F,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64>
 where
     F: Fn() -> Fut,
     Fut: Future<Output = laravel::Result<Vec<String>>>,
 {
     let mut ended = Vec::new();
-    let result = end_rounds(&find, reason, now, &mut ended).await;
+    let result = end_rounds(registry, &find, reason, now, &mut ended).await;
+
+    announce_ended(ended, result).await
+}
+
+/// Announce what a call ended, and return how many, or its failure.
+async fn announce_ended(
+    ended: Vec<crate::announce::Revoked>,
+    result: laravel::Result<()>,
+) -> laravel::Result<u64> {
     let count = u64::try_from(ended.len()).unwrap_or(u64::MAX);
     crate::announce::revoked(ended).await;
 
@@ -571,6 +602,7 @@ where
 }
 
 async fn end_rounds<F, Fut>(
+    registry: &Registry,
     find: &F,
     reason: EndReason,
     now: i64,
@@ -580,8 +612,6 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = laravel::Result<Vec<String>>>,
 {
-    let stored = reason.as_str();
-
     for _ in 0..ROUNDS {
         let ids = find().await?;
 
@@ -596,15 +626,17 @@ where
             #[cfg(test)]
             crate::announce::faults::check()?;
 
-            if db::query!(
-                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {stored}
-                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
-            )
-            .update()
-            .await?
-                > 0
-            {
-                ended.push(crate::announce::Revoked::new(id, reason, now));
+            match registry {
+                Registry::Database(database) => {
+                    if database.end_open(&id, reason, now).await? > 0 {
+                        ended.push(crate::announce::Revoked::new(id, reason, now));
+                    }
+                }
+                Registry::Other(other) => {
+                    if let Some(record) = other.revoke(&id, reason, now).await? {
+                        ended.push(crate::announce::Revoked::of(record, reason, now));
+                    }
+                }
             }
         }
     }
@@ -612,18 +644,39 @@ where
     Ok(())
 }
 
-/// The IDs of the rows a query found.
-fn ids(rows: &[db::AnyRow]) -> laravel::Result<Vec<String>> {
-    rows.iter().map(|row| row.try_get::<String>("id")).collect()
+/// Announce what a bulk revocation through the registry revoked, as the PHP
+/// package's `revokeMany()`, including when it failed part way. Then the
+/// failure itself is returned.
+async fn announce_revocation(
+    revocation: Result<Vec<Record>, PartialRevocation>,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<u64> {
+    let (revoked, result) = match revocation {
+        Ok(revoked) => (revoked, Ok(())),
+        Err(PartialRevocation { revoked, error }) => (revoked, Err(error)),
+    };
+
+    announce_ended(
+        revoked
+            .into_iter()
+            .map(|record| crate::announce::Revoked::of(record, reason, now))
+            .collect(),
+        result,
+    )
+    .await
 }
 
 /// Note that the session was used at `now`.
 pub(crate) async fn touch(id: &str, now: i64) -> laravel::Result<()> {
-    db::query!("UPDATE keyring_sessions SET last_activity_at = {now} WHERE id = {id}")
-        .update()
-        .await?;
-
-    Ok(())
+    change(
+        id,
+        SessionChanges {
+            last_activity_at: Some(now),
+            ..SessionChanges::default()
+        },
+    )
+    .await
 }
 
 /// The owner's records that can still be carried on, most recently active
@@ -634,24 +687,33 @@ pub(crate) async fn active(
     now: i64,
     idle: Idle,
 ) -> laravel::Result<Vec<Record>> {
-    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
+    let owner = account.session_owner();
 
-    let records = db::query!(
-        "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
-            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id,
-            impersonator_type, impersonator_session
-        FROM keyring_sessions
-        WHERE user_type = {user_type} AND user_id = {user_id}
-            AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
-        ORDER BY last_activity_at DESC"
-    )
-    .select_as::<Record>()
-    .await?;
+    let records = match registry::current()? {
+        Registry::Database(database) => database.active(&owner, now).await?,
+        Registry::Other(other) => other.for_user(&owner, now).await?,
+    };
 
     Ok(records
         .into_iter()
         .filter(|record| !record.idled_out(now, idle))
         .collect())
+}
+
+/// Whether one of the owner's own sessions, not one someone is
+/// impersonating them in, that can still be carried on was used after
+/// `since`.
+pub(crate) async fn used_since(account: &Account, now: i64, since: i64) -> laravel::Result<bool> {
+    let owner = account.session_owner();
+
+    match registry::current()? {
+        Registry::Database(database) => database.used_since(&owner, now, since).await,
+        Registry::Other(other) => Ok(other
+            .for_user(&owner, now)
+            .await?
+            .iter()
+            .any(|record| !record.is_impersonated() && record.last_activity_at > since)),
+    }
 }
 
 /// The owner's session with this handle, if it's one that can still be
@@ -749,27 +811,25 @@ pub(crate) async fn revoke_others(
     reason: EndReason,
     now: i64,
 ) -> laravel::Result<u64> {
-    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
-    let except = except.unwrap_or("");
+    let owner = account.session_owner();
+    let registry = registry::current()?;
 
-    holding(account, || {
-        end_while_found(
-            || async {
-                let found = db::query!(
-                    "SELECT id FROM keyring_sessions
-                    WHERE user_type = {user_type} AND user_id = {user_id}
-                        AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}
-                    ORDER BY id"
+    holding(account, || async {
+        match &registry {
+            Registry::Database(database) => {
+                let except = except.unwrap_or("");
+
+                end_while_found(&registry, || database.open_ids(&owner, except), reason, now).await
+            }
+            Registry::Other(other) => {
+                announce_revocation(
+                    other.revoke_all(&owner, except, reason, now).await,
+                    reason,
+                    now,
                 )
-                .use_write_connection()
-                .select()
-                .await?;
-
-                ids(&found)
-            },
-            reason,
-            now,
-        )
+                .await
+            }
+        }
     })
     .await
 }
@@ -786,27 +846,35 @@ pub(crate) async fn end_on_devices(
         return Ok(0);
     }
 
-    let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
+    let owner = account.session_owner();
+    let registry = registry::current()?;
 
-    holding(account, || {
-        end_while_found(
-            || async {
-                let found = db::query!(
-                    "SELECT id FROM keyring_sessions
-                    WHERE user_type = {user_type} AND user_id = {user_id}
-                        AND device_id IN ({...devices})
-                        AND revoked_at IS NULL AND replaced_by IS NULL
-                    ORDER BY id"
+    holding(account, || async {
+        match &registry {
+            Registry::Database(database) => {
+                end_while_found(
+                    &registry,
+                    || database.open_ids_on(&owner, devices),
+                    reason,
+                    now,
                 )
-                .use_write_connection()
-                .select()
-                .await?;
+                .await
+            }
+            Registry::Other(other) => {
+                let mut ended = 0;
 
-                ids(&found)
-            },
-            reason,
-            now,
-        )
+                for device in devices {
+                    ended += announce_revocation(
+                        other.revoke_device(&owner, device, reason, now).await,
+                        reason,
+                        now,
+                    )
+                    .await?;
+                }
+
+                Ok(ended)
+            }
+        }
     })
     .await
 }
@@ -814,13 +882,23 @@ pub(crate) async fn end_on_devices(
 /// Record the level a confirm reached, for the sessions list. A level only
 /// goes up.
 pub(crate) async fn elevate(id: &str, assurance: u8) -> laravel::Result<()> {
-    db::query!(
-        "UPDATE keyring_sessions SET assurance = {assurance} WHERE id = {id} AND assurance < {assurance}"
-    )
-    .update()
-    .await?;
-
-    Ok(())
+    match registry::current()? {
+        Registry::Database(database) => database.elevate(id, assurance).await,
+        Registry::Other(other) => match other.find(id).await? {
+            Some(record) if record.assurance < assurance => {
+                other
+                    .update(
+                        id,
+                        &SessionChanges {
+                            assurance: Some(assurance),
+                            ..SessionChanges::default()
+                        },
+                    )
+                    .await
+            }
+            _ => Ok(()),
+        },
+    }
 }
 
 /// Give the session a new ID and move its record to a new one, so a copy of
@@ -891,11 +969,15 @@ pub(crate) async fn note_seen(
     ip: Option<&str>,
     user_agent: Option<&str>,
 ) -> laravel::Result<()> {
-    db::query!("UPDATE keyring_sessions SET ip = {ip}, user_agent = {user_agent} WHERE id = {id}")
-        .update()
-        .await?;
-
-    Ok(())
+    change(
+        id,
+        SessionChanges {
+            ip: Some(ip.map(str::to_owned)),
+            user_agent: Some(user_agent.map(str::to_owned)),
+            ..SessionChanges::default()
+        },
+    )
+    .await
 }
 
 /// How long a note that a risk step-up made a record lasts, as the PHP
@@ -931,33 +1013,24 @@ pub(crate) async fn reregister_quietly(
     let _ = cache::put(&stepped_up_key(&new), true, STEPPED_UP_FOR).await;
 
     let id = &record.id;
+    let registry = registry::current()?;
     let moved = holding(account, || async {
-        db::transaction(async |_| {
-            let replaced = db::query!(
-                "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}, revoked_at = {now}
-                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
-            )
-            .update()
-            .await?;
-
-            if replaced == 1 {
-                db::query!(
-                    "INSERT INTO keyring_sessions
-                        (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
-                            authenticated_at, last_activity_at, expires_at, remembered,
-                            impersonator_id, impersonator_type, impersonator_session)
-                    SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance,
-                        {ip}, {user_agent}, authenticated_at, last_activity_at, expires_at, remembered,
-                        impersonator_id, impersonator_type, impersonator_session
-                    FROM keyring_sessions WHERE id = {id}"
-                )
-                .insert()
-                .await?;
+        match &registry {
+            Registry::Database(database) => {
+                database
+                    .move_to(id, &new, now, Some((ip, user_agent)))
+                    .await
             }
-
-            Ok(replaced == 1)
-        })
-        .await
+            Registry::Other(other) => {
+                replace_with(other.as_ref(), id, now, true, |successor| Record {
+                    id: new.clone(),
+                    ip: ip.map(str::to_owned),
+                    user_agent: user_agent.map(str::to_owned),
+                    ..successor
+                })
+                .await
+            }
+        }
     })
     .await?;
 
@@ -1031,32 +1104,16 @@ async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
 async fn move_record(id: &str, now: i64) -> laravel::Result<Moved> {
     let new = new_id();
 
-    let moved = db::transaction(async |_| {
-        let replaced = db::query!(
-            "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}, revoked_at = {now}
-            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
-        )
-        .update()
-        .await?;
-
-        if replaced == 1 {
-            db::query!(
-                "INSERT INTO keyring_sessions
-                    (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
-                        authenticated_at, last_activity_at, expires_at, remembered,
-                        impersonator_id, impersonator_type, impersonator_session)
-                SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance,
-                    ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
-                    impersonator_id, impersonator_type, impersonator_session
-                FROM keyring_sessions WHERE id = {id}"
-            )
-            .insert()
-            .await?;
+    let moved = match registry::current()? {
+        Registry::Database(database) => database.move_to(id, &new, now, None).await?,
+        Registry::Other(other) => {
+            replace_with(other.as_ref(), id, now, true, |successor| Record {
+                id: new.clone(),
+                ..successor
+            })
+            .await?
         }
-
-        Ok(replaced == 1)
-    })
-    .await?;
+    };
 
     if moved {
         return Ok(Moved::To(new));
@@ -1098,39 +1155,64 @@ pub(crate) async fn resume(
     now: i64,
 ) -> laravel::Result<Option<String>> {
     let id = record.id.clone();
-    let remembered = true;
+    let registry = registry::current()?;
 
     holding(account, || async move {
         let new = new_id();
 
-        let moved = db::transaction(async |_| {
-            let replaced = db::query!(
-                "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}
-                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
-            )
-            .update()
-            .await?;
-
-            if replaced == 1 {
-                db::query!(
-                    "INSERT INTO keyring_sessions
-                        (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
-                            authenticated_at, last_activity_at, expires_at, remembered)
-                    SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, 0,
-                        {ip}, {user_agent}, authenticated_at, {now}, expires_at, {remembered}
-                    FROM keyring_sessions WHERE id = {id}"
-                )
-                .insert()
-                .await?;
+        let moved = match &registry {
+            Registry::Database(database) => {
+                database
+                    .resume(&id, &new, ip.as_deref(), user_agent.as_deref(), now)
+                    .await?
             }
-
-            Ok(replaced == 1)
-        })
-        .await?;
+            Registry::Other(other) => {
+                replace_with(other.as_ref(), &id, now, false, |successor| Record {
+                    id: new.clone(),
+                    assurance: 0,
+                    ip,
+                    user_agent,
+                    last_activity_at: now,
+                    remembered: true,
+                    impersonator_id: None,
+                    impersonator_type: None,
+                    impersonator_session: None,
+                    ..successor
+                })
+                .await?
+            }
+        };
 
         Ok(moved.then_some(new))
     })
     .await
+}
+
+/// Move a record to a new one through the registry, as the PHP package's
+/// `swapRecord()` and `resume()` do: a copy of it as it's stored now, which
+/// keeps the session's handle, changed by `make`, replaces it, and with
+/// `revoke`, ends it. Returns whether it moved: `false` when there's no
+/// such record, or it had ended or moved on already.
+async fn replace_with(
+    registry: &dyn ErasedRegistry,
+    id: &str,
+    now: i64,
+    revoke: bool,
+    make: impl FnOnce(Record) -> Record,
+) -> laravel::Result<bool> {
+    let Some(record) = registry.find(id).await? else {
+        return Ok(false);
+    };
+    let origin = record.origin().to_owned();
+    let successor = make(Record {
+        origin: Some(origin),
+        revoked_at: None,
+        replaced_by: None,
+        replaced_at: None,
+        ..record
+    });
+
+    registry.replace(id, &successor, revoke, now).await
 }
 
 /// The record a request may join when the cookie it came with was used up
@@ -1149,11 +1231,9 @@ pub(crate) async fn overlapped(
     let Some(next) = &replaced.replaced_by else {
         return Ok(None);
     };
-    let id = &replaced.id;
-    let replaced_at = db::query!("SELECT replaced_at FROM keyring_sessions WHERE id = {id}")
-        .scalar::<Option<i64>>()
+    let replaced_at = find(&replaced.id)
         .await?
-        .flatten()
+        .and_then(|record| record.replaced_at)
         .unwrap_or_default();
 
     if now - replaced_at >= grace {
@@ -1194,11 +1274,14 @@ pub(crate) async fn end_latest(
 /// Point a record at the device it's on, as "remember me" moves a session
 /// to the browser it came back on.
 pub(crate) async fn move_to_device(id: &str, device: Option<&str>) -> laravel::Result<()> {
-    db::query!("UPDATE keyring_sessions SET device_id = {device} WHERE id = {id}")
-        .update()
-        .await?;
-
-    Ok(())
+    change(
+        id,
+        SessionChanges {
+            device_id: Some(device.map(str::to_owned)),
+            ..SessionChanges::default()
+        },
+    )
+    .await
 }
 
 /// A user agent as a name people recognise, as the PHP package's
@@ -1825,7 +1908,9 @@ mod tests {
             id: new_id(),
             user_id: "1".into(),
             user_type: "sqlite:users".into(),
+            guard: "web".into(),
             device_id: None,
+            assurance: 0,
             ip: None,
             user_agent: None,
             authenticated_at: 0,
@@ -1833,6 +1918,7 @@ mod tests {
             expires_at: 10_000,
             revoked_at: None,
             replaced_by: None,
+            replaced_at: None,
             remembered: false,
             origin: None,
             impersonator_id: None,
