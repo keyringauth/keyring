@@ -1,9 +1,10 @@
 //! What always happens around a new password, whatever the application's
 //! action does to validate and save it, as the PHP package's
 //! `PasswordChanges`: whoever knew the old one shouldn't keep what they did
-//! with it. Outstanding reset links stop working, a hold waiting for a new
-//! password is lifted, devices stop being trusted, the account's sign-in
-//! limits start over, and other sessions are signed out.
+//! with it. Outstanding reset links stop working, an email change waiting
+//! for confirmation is cancelled, a hold waiting for a new password is
+//! lifted, devices stop being trusted, the account's sign-in limits start
+//! over, and other sessions are signed out.
 //!
 //! And the holds themselves, [`require_password_change`] and the rest, as
 //! the PHP package's `Keyring::requirePasswordChange()`.
@@ -177,8 +178,8 @@ pub(crate) struct Change<'a> {
 /// `current` was checked against: a reset or another change that finished
 /// since stored a different one, and this is refused.
 ///
-/// Once the password has changed, its reset links are forgotten, a hold is
-/// lifted, the user's devices stop being trusted, the account's sign-in
+/// Once the password has changed, its reset links are forgotten, an email
+/// change waiting for confirmation is cancelled, a hold is lifted, the user's devices stop being trusted, the account's sign-in
 /// limits start over, every other session ends (`password_changed`), and
 /// this one is signed in again under the new password and moves to a new ID
 /// and record. The other sessions end whatever `sign_out_others` says:
@@ -260,7 +261,8 @@ where
             return Err(invalid("current_password", WRONG_CURRENT));
         }
 
-        actions.update(&stored, input).await?;
+        // A flow that may change the password and nothing else.
+        crate::protection::changing(Some(&["password"]), actions.update(&stored, input)).await?;
 
         // Under the same lock as the password, so the two go together: a
         // first password set from a session isn't established until it's
@@ -364,6 +366,7 @@ async fn changed_over<P>(
     // it: the reset links it could have asked for, the devices it trusted,
     // and the sessions it signed in.
     forget_links(saved, failures).await;
+    failures.note(crate::email_changes::cancel_holding(account, &config()).await);
     failures.note(holds::lift(account, Some(after.before)).await);
     failures.note(devices::distrust(account, None).await);
     failures.note(crate::login::clear_account(saved).await);
@@ -499,7 +502,8 @@ where
         let before = hash_of(&stored);
         let held = holds::held_password(&account).await?;
 
-        let wrote = actions.reset(&stored, input).await;
+        let wrote =
+            crate::protection::changing(Some(&["password"]), actions.reset(&stored, input)).await;
         let after = users.find(&user.auth_id()).await.ok().flatten();
 
         // The link is used up once the password is saved, whatever followed.
@@ -570,9 +574,9 @@ where
 
 /// What a reset takes away once the password is saved, as the PHP
 /// package's `signOutAfterReset()`: the accounts at identity providers
-/// linked to it, then every session, then the links once more, for one
-/// added while the first look ran. Pending email changes aren't ported, so
-/// there are none to cancel.
+/// linked to it, then every session (which cancels an email change waiting
+/// for confirmation), then the links once more, for one added while the
+/// first look ran.
 async fn sign_out_after_reset<P>(
     users: &P,
     saved: &P::User,

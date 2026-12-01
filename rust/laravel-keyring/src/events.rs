@@ -40,9 +40,8 @@
 //!
 //! Every event the PHP package dispatches has a type here except those of
 //! features that aren't ported and whose payload is a model of their own:
-//! `EmailChangeRequested`, `EmailChanged`, `EmailChangeReverted` (a pending
-//! change) and `VerificationRefused` (the steps of a pipeline). Types for
-//! features that aren't ported yet are defined for
+//! `VerificationRefused` (the steps of a pipeline). Types for features
+//! that aren't ported yet are defined for
 //! the slices that port them, and nothing dispatches them so far: the crate
 //! README says which.
 
@@ -571,11 +570,83 @@ pub struct RiskAssessed<U> {
     pub checkpoint: crate::risk::Checkpoint,
 }
 
-/// Protected attributes were changed without their flows. Protected changes
-/// aren't ported, so nothing dispatches it yet.
+/// Protected attributes were changed outside Keyring's flows, with
+/// [`protection::without_protection`](crate::protection::without_protection):
+/// the escape hatch around the email and password flows. It carries who
+/// made the change, which the PHP package's listener reads from the guard.
 #[derive(Debug, Clone)]
-pub struct ProtectionBypassed {
+pub struct ProtectionBypassed<U> {
+    /// Whoever is signed in and made the change, if anyone is: not the user
+    /// being changed.
+    pub user: Option<U>,
     pub reason: Option<String>,
+}
+
+/// An email change, as the PHP package's `PendingChange` model is: without
+/// its tokens, which never leave the server. It holds both addresses, so
+/// keep it out of logs.
+#[derive(Clone)]
+pub struct EmailChange {
+    /// Its ID, a lowercase ULID, as the emailed links name it.
+    pub id: String,
+    /// The new address.
+    pub value: String,
+    /// The address it replaced.
+    pub previous_value: Option<String>,
+    /// When the new address confirmed, in seconds since the epoch.
+    pub confirmed_at: Option<i64>,
+    /// When the current address confirmed, when it had to.
+    pub current_confirmed_at: Option<i64>,
+    /// Whether the current address has to confirm too.
+    pub needs_current_confirmation: bool,
+    pub applied_at: Option<i64>,
+    pub reverted_at: Option<i64>,
+    pub cancelled_at: Option<i64>,
+    pub expires_at: i64,
+    /// Until when the old address can undo it, once it applied.
+    pub revertable_until: Option<i64>,
+    pub created_at: Option<i64>,
+}
+
+// By hand, so the addresses never reach a log through `{:?}`, as the PHP
+// package hides them from serialisation.
+impl std::fmt::Debug for EmailChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EmailChange")
+            .field("id", &self.id)
+            .field("confirmed_at", &self.confirmed_at)
+            .field("current_confirmed_at", &self.current_confirmed_at)
+            .field("applied_at", &self.applied_at)
+            .field("reverted_at", &self.reverted_at)
+            .field("cancelled_at", &self.cancelled_at)
+            .field("expires_at", &self.expires_at)
+            .field("revertable_until", &self.revertable_until)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A change of email address was asked for, and its emails sent.
+#[derive(Clone)]
+pub struct EmailChangeRequested<U> {
+    pub user: U,
+    pub change: EmailChange,
+}
+
+/// An email change applied: both addresses that had to confirm did.
+#[derive(Clone)]
+pub struct EmailChanged<U> {
+    /// The user, with the new address.
+    pub user: U,
+    pub change: EmailChange,
+}
+
+/// The old address undid an email change ("this wasn't me").
+#[derive(Clone)]
+pub struct EmailChangeReverted<U> {
+    /// The user, with the address put back.
+    pub user: U,
+    pub change: EmailChange,
 }
 
 /// A signed-in user asked for something that isn't theirs, or that doesn't
@@ -608,8 +679,11 @@ pub struct RateLimited<U> {
 }
 
 /// An emailed link was refused: a reset link's token (`password_reset`,
-/// `token`), or a verification link's signature (`verification.verify` or
-/// `verification.verify.store`, `signature` or `expired`).
+/// `token`), a verification link's signature (`verification.verify` or
+/// `verification.verify.store`, `signature` or `expired`), or an email
+/// change's link (`email_change_confirm` or `email_change_revert`: `token`
+/// for a wrong one, `ended` for the right one to a change that's over, and
+/// `unknown` for a change that doesn't exist).
 #[derive(Clone)]
 pub struct LinkRefused<U> {
     pub link: String,

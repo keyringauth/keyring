@@ -195,7 +195,25 @@ impl Assessed {
 /// answer is carried out. `None` refuses the sign in as a wrong answer
 /// would, without saying it failed (`FactorFailed`), as the PHP package's
 /// pipeline fails it after the proof.
+///
+/// Its work is on the heap: inside a sign in's own future, the signals'
+/// would make that too large for a thread's stack.
 pub(crate) async fn assess_risk<P>(
+    request: &Request,
+    config: &KeyringConfig,
+    user: &P::User,
+    proof: &Proof,
+    device: Option<&str>,
+    session: &Session,
+) -> laravel::Result<Option<Assessed>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    Box::pin(assessed::<P>(request, config, user, proof, device, session)).await
+}
+
+async fn assessed<P>(
     request: &Request,
     config: &KeyringConfig,
     user: &P::User,

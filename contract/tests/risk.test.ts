@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { signedIn, signInWithPassword } from '../src/flows'
-import { createUser, type LoggedEvent, mailTo, securityLog, type User } from '../src/hooks'
+import { createUser, type LoggedEvent, mailTo, securityLog, type SentMail, type User } from '../src/hooks'
 
 // Risk signals, with a locator that reads Cloudflare's location headers.
 // The contract app runs each built-in signal only for a request whose
@@ -24,6 +24,45 @@ async function riskEntries(user: User): Promise<LoggedEvent[]> {
 
 function signIn(browser: Browser, user: User, headers: Record<string, string> = {}) {
   return browser.post('/login', { email: user.email, password: user.password }, headers)
+}
+
+/** The email with this subject sent to an address, waiting for it. */
+async function mailed(email: string, subject: string): Promise<SentMail> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const found = (await mailTo(email)).find(sent => sent.subject === subject)
+
+    if (found !== undefined) {
+      return found
+    }
+
+    await Bun.sleep(50)
+  }
+
+  throw new Error(`No email "${subject}" arrived at ${email}.`)
+}
+
+/** The first link in an email whose path starts with `path` and holds `part`. */
+function linkIn(mail: SentMail, path: string, part: string): string {
+  const body = `${mail.text ?? ''}\n${mail.html ?? ''}`
+
+  for (const match of body.matchAll(/https?:\/\/[^\s"'<>)\]]+/g)) {
+    const url = new URL(match[0].replaceAll('&amp;', '&'))
+
+    if (url.pathname.startsWith(path) && url.pathname.includes(part)) {
+      return url.pathname
+    }
+  }
+
+  throw new Error(`No ${path} link in "${mail.subject}".`)
+}
+
+/** Open an emailed email change link's page, and press its button. */
+async function press(browser: Browser, link: string) {
+  const page = await browser.get(link)
+
+  expect(page.status).toBe(200)
+
+  return await browser.post(page.body.props.url, { token: page.body.props.token })
 }
 
 describe('locations', () => {
@@ -176,6 +215,37 @@ describe('risk at sign in', () => {
     expect(entry).toMatchObject({
       type: 'risk_step_up',
       meta: { checkpoint: 'login', score: 30, reasons: ['The first sign in for 91 days.'] },
+    })
+  })
+
+  test('a new address in the last week asks for more', async () => {
+    const user = await createUser()
+    const here = new Browser()
+    await signInWithPassword(here, user)
+    const email = `changed-${crypto.randomUUID()}@example.test`
+
+    // Both addresses confirm, which applies the change.
+    expect((await here.post('/user/email', { email })).status).toBe(200)
+    const fromNew = linkIn(await mailed(email, 'Confirm your new email address'), '/email-changes/', '/confirm/')
+    const fromCurrent = linkIn(await mailed(user.email, 'Your email address is being changed'), '/email-changes/', '/confirm/')
+    expect((await press(new Browser(), fromNew)).status).toBe(200)
+    expect((await press(here, fromCurrent)).body.status).toBe('email-changed')
+
+    // 15 and 25: medium, with only a password to give.
+    const changed = { ...user, email }
+    const answer = await signIn(new Browser(), changed, { [SIGNALS]: 'recently_changed_recovery,new_device' })
+
+    expect(answer.status).toBe(200)
+
+    const [entry] = await riskEntries(changed)
+
+    expect(entry).toMatchObject({
+      type: 'risk_step_up',
+      meta: {
+        checkpoint: 'login',
+        score: 40,
+        reasons: ['Signing in from a new device.', 'The email address changed recently.'],
+      },
     })
   })
 

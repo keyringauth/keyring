@@ -503,26 +503,84 @@ where
         rate::hit(&key, config.limits.notices_per).await?;
     }
 
-    let visitor = security_log::visitor().await;
-    let at = laravel::now();
-
-    let notice = SecurityNotice {
-        kind,
-        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
-        at: at.timestamp(),
-        device: describe_device(visitor.user_agent.as_deref()).map(|device| clean(&device)),
-        ip: visitor.ip,
-        name: with.name.map(|name| clean(&name)),
-        remaining: with.remaining,
-        reasons: with.reasons.map(|reasons| clean(&reasons)),
-        url: with.url,
-        contact: config.support_contact.clone(),
-    };
+    let notice = notice(kind, with, true, &config).await;
 
     // laravel-rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
     // reported, and the request carries on, as it would in PHP.
     if let Err(error) = laravel::notification::to(user).queue(notice).await {
+        laravel::report(error);
+    }
+
+    Ok(())
+}
+
+/// The notice, with when, and the device and IP address of the request it
+/// happened in unless `describe_request` is off.
+async fn notice(
+    kind: NoticeKind,
+    with: With,
+    describe_request: bool,
+    config: &KeyringConfig,
+) -> SecurityNotice {
+    let visitor = security_log::visitor().await;
+    let at = laravel::now();
+    let (device, ip) = if describe_request {
+        (
+            describe_device(visitor.user_agent.as_deref()).map(|device| clean(&device)),
+            visitor.ip,
+        )
+    } else {
+        (None, None)
+    };
+
+    SecurityNotice {
+        kind,
+        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
+        at: at.timestamp(),
+        device,
+        ip,
+        name: with.name.map(|name| clean(&name)),
+        remaining: with.remaining,
+        reasons: with.reasons.map(|reasons| clean(&reasons)),
+        url: with.url,
+        contact: config.support_contact.clone(),
+    }
+}
+
+/// Send a notice to a bare address rather than a user, as the PHP package
+/// sends one to `Notification::route('mail', ...)`: the old address an
+/// email change replaced, say. Counted against the address, lowercased.
+async fn send_to_address(
+    address: &str,
+    kind: NoticeKind,
+    describe_request: bool,
+) -> laravel::Result<()> {
+    let config = config();
+
+    if !config.notifications.enabled(kind) || address.is_empty() {
+        return Ok(());
+    }
+
+    let recipient = format!("mail:{}", address.to_lowercase());
+
+    if crate::emails::notifying(kind.key(), &recipient, &config)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+
+    let notice = notice(kind, With::default(), describe_request, &config).await;
+    let message = match config.notifications.mail_using {
+        Some(build) => build(&notice),
+        None => notice.message(),
+    };
+
+    if let Err(error) = laravel::mail::to(laravel::mail::Address::new(address))
+        .queue(message)
+        .await
+    {
         laravel::report(error);
     }
 
@@ -565,7 +623,54 @@ where
         .listen(recovery_codes_generated::<U>)
         .listen(risk_assessed::<U>)
         .listen(clone_suspected::<U>)
-        .listen(account_locked::<U>);
+        .listen(account_locked::<U>)
+        .listen(email_changed::<U>)
+        .listen(email_change_reverted::<U>);
+}
+
+/// The user now has the new address, and the old one gets its own copy.
+async fn email_changed<U>(event: Event<events::EmailChanged<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::EmailChanged,
+        With::default(),
+        false,
+    )
+    .await?;
+
+    match &event.change.previous_value {
+        Some(previous) => send_to_address(previous, NoticeKind::EmailChanged, true).await,
+        None => Ok(()),
+    }
+}
+
+/// Only a change that applied ever gave the new address the account, so
+/// there's nothing to tell it otherwise. That address may be whoever took
+/// the account, so its copy leaves out the owner's device and IP address.
+async fn email_change_reverted<U>(
+    event: Event<events::EmailChangeReverted<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::EmailChangeReverted,
+        With::default(),
+        false,
+    )
+    .await?;
+
+    if event.change.applied_at.is_some() {
+        send_to_address(&event.change.value, NoticeKind::EmailChangeReverted, false).await?;
+    }
+
+    Ok(())
 }
 
 /// With the "this wasn't me" button, the device's signed report link.

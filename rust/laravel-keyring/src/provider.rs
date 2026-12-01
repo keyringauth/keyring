@@ -8,7 +8,7 @@ use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::actions::{
-    Actions, AuthorizesImpersonation, CreatesNewUsers, Emails, ResetsUserPasswords,
+    Actions, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails, ResetsUserPasswords,
     UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
@@ -129,6 +129,16 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Email changes' action, for `features.email_changes`: the PHP
+    /// package's `Keyring::validateEmailChangesUsing()`, with the user's
+    /// address and saving a new one, which the PHP package does on the
+    /// model itself.
+    #[must_use]
+    pub fn change_emails_using(mut self, action: impl ChangesEmails<P::User>) -> Self {
+        self.actions.set_email_changes(action);
+        self
+    }
+
     /// Who may sign in as whom, for `features.impersonation`, as the PHP
     /// package's `Keyring::allowImpersonationWhen()`: a closure given the
     /// impersonator and the user, or an [`AuthorizesImpersonation`]. Until
@@ -175,6 +185,9 @@ where
             .map(|factor| factor.settings.clone())
             .collect();
         config.set(keyring);
+        // How the user's address is read where nothing can wait for the
+        // container, such as a pending login's check that it hasn't changed.
+        config.set(crate::actions::AddressOf::of(self.actions.clone()));
     }
 
     // A setting that can't work stops the application at startup, as the PHP

@@ -6,8 +6,9 @@
 //! It's stored as JSON encrypted with the application key, even where the
 //! session already is, so a session store that leaks doesn't give away what
 //! a sign in has proved. It lasts `pending_logins` (ten minutes) from the
-//! password, and ends early when the user is gone, their password changed,
-//! or an authenticator it proved was taken off the account.
+//! password, and ends early when the user is gone, their password or
+//! address changed, or an authenticator it proved was taken off the
+//! account.
 
 use std::collections::BTreeMap;
 
@@ -100,8 +101,8 @@ pub(crate) struct Attempt {
     /// second factor would give, as far as the user can give it.
     #[serde(default)]
     pub step_up: bool,
-    /// Stands in for the user's password hash, so a password changed since
-    /// ends the sign in. Taken from the user the password check returned,
+    /// Stands in for the user's password hash and address, so a password
+    /// or address changed since ends the sign in. Taken from the user the password check returned,
     /// after any rehash.
     credentials: String,
 }
@@ -218,12 +219,17 @@ fn requirement<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Requirement
 }
 
 /// What stands in for the user's credentials: a SHA-256 of their password
-/// hash. The PHP package adds the email address, which laravel-rust's
-/// `Authenticatable` doesn't give, and email changes aren't ported.
+/// hash and their address, as the PHP package's `AttemptStore` takes it.
+/// The address is the one the email changes action reads, or the one the
+/// user type verifies; a user type with neither has none Keyring can read,
+/// and only the password counts.
 fn credentials<U: Authenticatable>(user: &U) -> String {
     let hash = user.auth_password().map_or("", |hash| hash.as_str());
+    let address = crate::actions::address_now(user)
+        .map(|address| crate::login::normalise_username(&address))
+        .unwrap_or_default();
 
-    hex::encode(Sha256::digest(format!("{hash}|").as_bytes()))
+    hex::encode(Sha256::digest(format!("{hash}|{address}").as_bytes()))
 }
 
 /// Keep the attempt in the session under its purpose's key, replacing any
@@ -245,8 +251,8 @@ pub(crate) fn forget_for(session: &Session, purpose: Purpose) {
 
 /// The attempt for `purpose` in the session and its user, unless it can't
 /// be read back (the key changed, or it isn't Keyring's), it expired, it
-/// started under another guard, its user is gone, their password changed
-/// since, or an authenticator it proved is no longer on the account. A
+/// started under another guard, its user is gone, their password or
+/// address changed since, or an authenticator it proved is no longer on the account. A
 /// confirm also has to be the signed-in user's (`signed_in`, their ID). One
 /// that doesn't stand is forgotten.
 pub(crate) async fn current_for<P>(

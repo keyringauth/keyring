@@ -25,7 +25,7 @@ use laravel::Application;
 use laravel_keyring::sso::SsoProvider;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
-use crate::actions::{CreateNewUser, ResetUserPassword, UpdateUserPassword};
+use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::clock::{APP, MoveClock};
 use crate::users::{User, Users};
 use laravel::config::mail::MailerConfig;
@@ -68,6 +68,7 @@ fn main() -> ExitCode {
                     .create_users_using(CreateNewUser)
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
+                    .change_emails_using(ChangeEmail)
                     .verify_emails()
                     // As the PHP app: someone whose name starts with "Admin"
                     // may sign in as anyone whose name doesn't.
@@ -91,6 +92,7 @@ fn main() -> ExitCode {
             keyring.features.email_verification = true;
             keyring.features.update_passwords = true;
             keyring.features.manage_authenticators = true;
+            keyring.features.email_changes = true;
             keyring.features.devices = true;
             keyring.features.impersonation = true;
             // The forms' limit on one address, out of the way for the same

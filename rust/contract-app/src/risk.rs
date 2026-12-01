@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use laravel_keyring::risk::signals::{
     CredentialStuffing, ImpossibleTravel, InactiveAccount, NewCountry, NewDevice,
-    RepeatedFactorFailures, SessionFingerprintChanged, SuccessAfterFailures,
+    RecentlyChangedRecovery, RepeatedFactorFailures, SessionFingerprintChanged,
+    SuccessAfterFailures,
 };
 use laravel_keyring::risk::{Assessing, Assessment, Checkpoint, Signal};
 
@@ -41,10 +42,9 @@ impl Signal for OnlyWhenAsked {
 }
 
 /// Every signal that runs without the network, by the name a request asks
-/// for it with, but `recently_changed_recovery`: it reads the email changes
-/// the crate doesn't port yet, whose table this app doesn't have.
+/// for it with.
 pub fn signals() -> Vec<Arc<dyn Signal>> {
-    let signals: [(&'static str, Arc<dyn Signal>); 8] = [
+    let signals: [(&'static str, Arc<dyn Signal>); 9] = [
         ("new_device", Arc::new(NewDevice::default())),
         ("new_country", Arc::new(NewCountry::default())),
         ("impossible_travel", Arc::new(ImpossibleTravel::default())),
@@ -61,6 +61,10 @@ pub fn signals() -> Vec<Arc<dyn Signal>> {
             Arc::new(CredentialStuffing::default()),
         ),
         ("inactive_account", Arc::new(InactiveAccount::default())),
+        (
+            "recently_changed_recovery",
+            Arc::new(RecentlyChangedRecovery::default()),
+        ),
         (
             "session_fingerprint_changed",
             Arc::new(SessionFingerprintChanged::default()),

@@ -230,7 +230,6 @@ where
             auth: &auth,
             session: &session,
             request: &request,
-            queued: None,
             parked: Some(parked),
             current,
             user: Some(user.0),

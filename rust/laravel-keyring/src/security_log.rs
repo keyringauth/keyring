@@ -421,7 +421,7 @@ fn request_id(config: &KeyringConfig) -> Option<String> {
 /// within a millisecond, so the last one this process made is kept, and
 /// one made in the same millisecond (or before it, should the clock step
 /// back) is that one plus one.
-fn next_id() -> String {
+pub(crate) fn next_id() -> String {
     static LAST: Mutex<(u64, u128)> = Mutex::new((0, 0));
 
     let now = u64::try_from(
@@ -1078,7 +1078,51 @@ where
         .listen(enrollment_refused::<U>)
         .listen(authenticator_removal_refused::<U>)
         .listen(link_refused::<U>)
-        .listen(impersonation_ended::<U>);
+        .listen(impersonation_ended::<U>)
+        .listen(email_change_requested::<U>)
+        .listen(email_changed::<U>)
+        .listen(email_change_reverted::<U>)
+        .listen(protection_bypassed::<U>);
+}
+
+async fn email_change_requested<U>(event: Event<events::EmailChangeRequested<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(Entry::new("email_change_requested").user(&event.user)).await;
+}
+
+async fn email_changed<U>(event: Event<events::EmailChanged<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(Entry::new("email_changed").user(&event.user)).await;
+}
+
+async fn email_change_reverted<U>(event: Event<events::EmailChangeReverted<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(Entry::new("email_change_reverted").user(&event.user)).await;
+}
+
+/// A bypass is never left unlogged: when the entry can't be written this
+/// fails, and the dispatch with it, before the protected attributes are
+/// touched. Against whoever made the change, not the user it changed.
+async fn protection_bypassed<U>(event: Event<events::ProtectionBypassed<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let mut entry = Entry::new("protection_bypassed").meta("reason", json!(event.reason));
+    if let Some(user) = &event.user {
+        entry = entry.user(user);
+    }
+
+    record_or_fail(entry).await.map(|_| ())
 }
 
 async fn authenticated<U>(event: Event<events::Authenticated<U>>)

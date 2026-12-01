@@ -499,8 +499,7 @@ impl Signal for InactiveAccount {
 
 /// The email address changed, or was changed back, within
 /// `risk.recent_change` (7 days): recovery details that just changed
-/// shouldn't be trusted on their own. Reads the email changes the PHP
-/// package keeps in `keyring_pending_changes`.
+/// shouldn't be trusted on their own, as the email changes record it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentlyChangedRecovery {
     pub score: u32,
@@ -515,28 +514,18 @@ impl Default for RecentlyChangedRecovery {
 impl Signal for RecentlyChangedRecovery {
     fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
         Box::pin(async move {
-            let account = assessment.account;
-            let (kind, id, attribute) = (&account.kind, account.id, &assessment.config.email);
+            let changed =
+                crate::email_changes::last_changed_at(assessment.account, assessment.config)
+                    .await?;
             let window =
                 i64::try_from(assessment.config.risk.recent_change.as_secs()).unwrap_or(i64::MAX);
-            let since = crate::time::stored(
-                laravel::now()
-                    .timestamp()
-                    .checked_sub(laravel::time::SignedDuration::from_secs(window))
-                    .unwrap_or(laravel::time::Timestamp::MIN),
-            );
+            let since = laravel::now()
+                .timestamp()
+                .as_second()
+                .saturating_sub(window);
+            let changed = changed.is_some_and(|changed| changed >= since);
 
-            let changed = db::query!(
-                "SELECT COUNT(*) FROM keyring_pending_changes
-                WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                    AND attribute = {attribute} AND applied_at IS NOT NULL
-                    AND (applied_at >= {since} OR reverted_at >= {since})"
-            )
-            .scalar::<i64>()
-            .await?
-            .unwrap_or(0);
-
-            Ok((changed > 0).then(|| {
+            Ok(changed.then(|| {
                 Finding::new(
                     "recent_recovery_change",
                     self.score,

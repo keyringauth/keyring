@@ -665,20 +665,6 @@ async fn recently_changed_recovery_finds_an_email_address_changed_this_week(
     let id = user(EMAIL).await?;
     let applied = long_ago();
 
-    // The PHP package's table, which the crate's migrations don't make
-    // until email changes are ported.
-    db::query!(
-        "CREATE TABLE IF NOT EXISTS keyring_pending_changes (
-            id VARCHAR(26) PRIMARY KEY, authenticatable_type VARCHAR(255) NOT NULL,
-            authenticatable_id BIGINT NOT NULL, attribute VARCHAR(64) NOT NULL, value TEXT NOT NULL,
-            confirm_token VARCHAR(64) NOT NULL, revert_token VARCHAR(64) NOT NULL,
-            applied_at TIMESTAMP NULL, reverted_at TIMESTAMP NULL, expires_at TIMESTAMP NOT NULL,
-            created_at TIMESTAMP NULL, updated_at TIMESTAMP NULL
-        )"
-    )
-    .statement()
-    .await?;
-
     // Changed long ago: nothing.
     let kind = MORPH_CLASS;
     db::query!(
