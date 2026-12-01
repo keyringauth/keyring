@@ -476,19 +476,29 @@ async fn proved_established_second_factor(
         return Ok(false);
     }
 
-    let before =
-        stored(signed_in_at.min(unix_now() - seconds(config.email_changes.established_after)));
+    let before = signed_in_at.min(unix_now() - seconds(config.email_changes.established_after));
     let (kind, id) = (&account.kind, account.id);
 
-    let found = db::query!(
-        "SELECT COUNT(*) FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND id IN ({...ids})
-            AND created_at < {before}"
+    // Compared here rather than in SQL, so a time in any format the column
+    // holds reads as the time it is.
+    let rows = db::query!(
+        "SELECT created_at FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND id IN ({...ids})"
     )
-    .scalar::<i64>()
+    .select()
     .await?;
 
-    Ok(found.unwrap_or(0) > 0)
+    let mut found = 0;
+    for row in &rows {
+        if row
+            .try_get::<Option<Timestamp>>("created_at")?
+            .is_some_and(|created| created.as_second() < before)
+        {
+            found += 1;
+        }
+    }
+
+    Ok(found > 0)
 }
 
 /// The emails a change sends, after the answer.
@@ -1010,11 +1020,11 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let (kind, owner, since) = (&account.kind, account.id, stored(since));
+    let (kind, owner) = (&account.kind, account.id);
 
     let rows = db::query!(
-        "SELECT id, factor, name FROM keyring_authenticators
-        WHERE authenticatable_type = {kind} AND authenticatable_id = {owner} AND created_at >= {since}
+        "SELECT id, factor, name, created_at FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {owner}
         ORDER BY created_at ASC, id ASC"
     )
     .select()
@@ -1023,7 +1033,16 @@ where
     let mut removed = false;
 
     for row in &rows {
-        removed |= remove(user, row).await?;
+        // Compared here rather than in SQL, so a time in any format the
+        // column holds reads as the time it is. One with no date is passed
+        // over, as the PHP package's query passes it over.
+        let added = row
+            .try_get::<Option<Timestamp>>("created_at")?
+            .map(Timestamp::as_second);
+
+        if added.is_some_and(|added| added >= since) {
+            removed |= remove(user, row).await?;
+        }
     }
 
     let left = crate::changes::load(user, config).await?;

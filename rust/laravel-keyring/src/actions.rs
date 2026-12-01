@@ -467,7 +467,9 @@ fn missing() -> laravel::Error {
 /// How to read a user's address without waiting, for code that can't: the
 /// [`Actions::address`] of the users `U`, kept as a config section the
 /// provider sets, so it's the application's own.
-pub(crate) struct AddressOf<U>(Arc<dyn Fn(&U) -> Option<String> + Send + Sync>);
+type ReadAddress<U> = dyn Fn(&U) -> Option<String> + Send + Sync;
+
+pub(crate) struct AddressOf<U>(Arc<ReadAddress<U>>);
 
 impl<U: Authenticatable> AddressOf<U> {
     pub(crate) fn of(actions: Actions<U>) -> Self {

@@ -44,7 +44,7 @@ tokio::task_local! {
 /// changes passwords, the address (`KeyringConfig::email`) once it changes
 /// addresses, and those the application lists in `protected`.
 pub fn attributes() -> Vec<String> {
-    attributes_of(&laravel::config().section::<KeyringConfig>())
+    attributes_of(laravel::config().section::<KeyringConfig>())
 }
 
 fn attributes_of(config: &KeyringConfig) -> Vec<String> {
@@ -189,8 +189,10 @@ mod tests {
 
     #[test]
     fn the_password_and_the_address_are_protected_once_keyring_changes_them() {
-        let mut config = KeyringConfig::default();
-        config.protected = vec!["phone".to_owned(), "email".to_owned()];
+        let mut config = KeyringConfig {
+            protected: vec!["phone".to_owned(), "email".to_owned()],
+            ..KeyringConfig::default()
+        };
         assert_eq!(attributes_of(&config), ["phone", "email"]);
 
         config.features.update_passwords = true;
