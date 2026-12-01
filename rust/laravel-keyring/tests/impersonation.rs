@@ -44,6 +44,13 @@ async fn decide(token: &str) -> laravel::Result<()> {
 }
 
 fn configured(keyring: impl FnOnce(&mut laravel_keyring::KeyringConfig) + 'static) -> Application {
+    configured_with(keyring, Vec::new())
+}
+
+fn configured_with(
+    keyring: impl FnOnce(&mut laravel_keyring::KeyringConfig) + 'static,
+    envs: Vec<(&'static str, &'static str)>,
+) -> Application {
     let app = support::configure_with(
         move |config| {
             config.features.impersonation = true;
@@ -56,6 +63,7 @@ fn configured(keyring: impl FnOnce(&mut laravel_keyring::KeyringConfig) + 'stati
             route.get("/banner", banner);
         });
     })
+    .with_envs(envs)
     .create();
     app.freeze_second();
     app
@@ -75,11 +83,26 @@ async fn banner(session: Session) -> laravel::http::Json<Value> {
 
 /// An admin with an authenticator app, signed in with both.
 async fn admin(app: &Application) -> laravel::Result<Browser<'_>> {
+    signed_in_admin(app, false).await
+}
+
+/// The same, ticking "remember me" as they sign in.
+async fn remembered_admin(app: &Application) -> laravel::Result<Browser<'_>> {
+    signed_in_admin(app, true).await
+}
+
+async fn signed_in_admin(app: &Application, remember: bool) -> laravel::Result<Browser<'_>> {
     let id = user(ADMIN).await?;
     totp(id, MORPH_CLASS).await?;
 
     let mut browser = Browser::new(app, "Admin's browser");
-    browser.sign_in(ADMIN, PASSWORD).await.assert_status(202);
+    browser
+        .post(
+            "/login",
+            json!({ "email": ADMIN, "password": PASSWORD, "remember": remember }),
+        )
+        .await
+        .assert_status(202);
     browser
         .post("/login/challenge/totp", json!({ "code": code(0) }))
         .await
@@ -90,7 +113,15 @@ async fn admin(app: &Application) -> laravel::Result<Browser<'_>> {
 
 /// The admin, impersonating Taylor. Returns Taylor's ID.
 async fn impersonating<'a>(app: &'a Application) -> laravel::Result<(Browser<'a>, i64)> {
-    let mut browser = admin(app).await?;
+    start(admin(app).await?).await
+}
+
+/// The admin who ticked "remember me", impersonating Taylor.
+async fn remembered_impersonating<'a>(app: &'a Application) -> laravel::Result<(Browser<'a>, i64)> {
+    start(remembered_admin(app).await?).await
+}
+
+async fn start(mut browser: Browser<'_>) -> laravel::Result<(Browser<'_>, i64)> {
     let taylor = user(TAYLOR).await?;
 
     browser
@@ -459,6 +490,223 @@ async fn a_fresh_verification_of_the_apps_own_is_refused_while_impersonating(
         .await
         .assert_status(403)
         .assert_json_path("status", "impersonating");
+
+    Ok(())
+}
+
+/// laravel-rust's remember cookie, which a remembered admin's browser holds
+/// throughout.
+const REMEMBER_WEB: &str = "remember_web";
+
+async fn remember_token(email: &str) -> laravel::Result<Option<String>> {
+    Ok(
+        db::query!("SELECT remember_token FROM users WHERE email = {email}")
+            .scalar::<Option<String>>()
+            .await?
+            .flatten(),
+    )
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_while_impersonating_takes_back_the_remember_cookie_and_changes_no_token(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(&app).await?;
+    assert!(browser.cookie(REMEMBER_WEB).is_some());
+    let token = remember_token(ADMIN).await?;
+    assert!(token.is_some());
+
+    browser.post("/logout", json!({})).await.assert_status(204);
+
+    assert!(browser.cookie(REMEMBER_WEB).is_none());
+    assert_eq!(remember_token(ADMIN).await?, token);
+    assert_eq!(remember_token(TAYLOR).await?, None);
+    // A plain guest from here: nothing brings either account back.
+    browser
+        .get("/user/sessions")
+        .await
+        .assert_status(401)
+        .assert_json_missing_path("status");
+    assert!(!browser.signed_in().await);
+    assert_eq!(
+        logged(taylor, "impersonation_ended").await?[0]["reason"],
+        "signed_out"
+    );
+
+    Ok(())
+}
+
+// The user changing their password elsewhere: laravel-rust's guard lets the
+// user go, as it does every session from before the change, which is the
+// impersonation's session ending, so the admin goes back, as in the PHP
+// package. The guard takes laravel-rust's remember cookie back as it lets
+// the user go, which Keyring can't stop: the admin keeps their
+// `remembered_session`, which moves with their record, but not the cookie
+// that would sign them back in once their session runs out.
+#[laravel::test(app = app)]
+async fn the_user_changing_their_password_sends_the_admin_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(&app).await?;
+    let held = browser.cookie("remembered_session").map(str::to_owned);
+    let hash = laravel::hash::make("a brand new password for taylor").await?;
+    let hash = hash.as_str();
+    db::query!("UPDATE users SET password = {hash} WHERE id = {taylor}")
+        .update()
+        .await?;
+
+    assert_back(browser.get("/user/sessions").await);
+
+    let sessions = browser.get("/user/sessions").await.json()["sessions"].clone();
+    assert_eq!(sessions[0]["impersonated"], false);
+    assert_eq!(sessions[0]["remembered"], true);
+    assert_eq!(
+        logged(taylor, "impersonation_ended").await?[0],
+        json!({
+            "impersonator": id_of(ADMIN).await?.to_string(),
+            "user": taylor.to_string(),
+            "reason": "revoked",
+            "returned": true,
+            "role": "impersonated",
+        })
+    );
+    assert!(browser.cookie("remembered_session").is_some());
+    assert_ne!(
+        browser.cookie("remembered_session").map(str::to_owned),
+        held
+    );
+    // The difference from the PHP package.
+    assert!(browser.cookie(REMEMBER_WEB).is_none());
+
+    Ok(())
+}
+
+/// Sessions kept in their cookie, so a copy of one is the whole session.
+fn cookie_sessions() -> Application {
+    configured_with(|_| {}, vec![("SESSION_DRIVER", "cookie")])
+}
+
+#[laravel::test(app = cookie_sessions)]
+async fn a_copy_that_finds_it_over_after_another_request_ended_it_leaves_it_to_that_one(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(&app).await?;
+    let mut copy = Browser::new(&app, "Admin's browser");
+    for (name, value) in browser.cookies() {
+        copy.hold(&name, &value);
+    }
+
+    browser.delete("/impersonate").await.assert_ok();
+
+    // The copy still holds the impersonation, on a record that has ended.
+    let answer = copy.get("/user/sessions").await;
+    assert_signed_out(answer);
+    // Nothing of the browser's "remember me" is touched: the other
+    // request's answer is the one that counts.
+    assert!(answer.cookie("remembered_session").is_none());
+    assert!(
+        !answer
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .any(|header| header
+                .to_str()
+                .unwrap_or_default()
+                .starts_with("remembered_session"))
+    );
+    // Announced and logged once, by the stop, which went back.
+    let ended = logged(taylor, "impersonation_ended").await?;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["reason"], "stopped");
+    browser
+        .get("/user/sessions")
+        .await
+        .assert_ok()
+        .assert_json_path("sessions.0.impersonated", false);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_start_whose_record_cant_be_saved_leaves_the_admin_where_they_were(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = admin(&app).await?;
+    let taylor = user(TAYLOR).await?;
+    support::refuse_sessions(
+        "refuse_impersonation",
+        "INSERT",
+        "NEW.impersonator_id IS NOT NULL",
+    )
+    .await?;
+
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(500);
+
+    browser
+        .get("/user/sessions")
+        .await
+        .assert_ok()
+        .assert_json_path("sessions.0.impersonated", false);
+    assert!(logged(taylor, "impersonation_started").await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_start_that_cant_be_logged_takes_its_record_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = admin(&app).await?;
+    let taylor = user(TAYLOR).await?;
+    db::query!("DROP TABLE keyring_events").update().await?;
+
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_status(500);
+
+    browser
+        .get("/user/sessions")
+        .await
+        .assert_ok()
+        .assert_json_path("sessions.0.impersonated", false);
+    let left =
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE impersonator_id IS NOT NULL")
+            .scalar::<i64>()
+            .await?;
+    assert_eq!(left, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_sign_out_that_cant_end_the_admins_session_still_signs_out_and_changes_their_token(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(&app).await?;
+    let admin = id_of(ADMIN).await?.to_string();
+    let token = remember_token(ADMIN).await?;
+    support::refuse_sessions(
+        "keep_admins_session",
+        "UPDATE",
+        &format!("NEW.user_id = '{admin}' AND NEW.revoked_at IS NOT NULL"),
+    )
+    .await?;
+
+    browser.post("/logout", json!({})).await.assert_status(500);
+
+    support::accept_sessions("keep_admins_session").await?;
+    // Signed out all the same, and the cookies that could bring the admin
+    // back to the session that's still open no longer can.
+    assert!(!browser.signed_in().await);
+    assert_ne!(remember_token(ADMIN).await?, token);
+    // Announced once, as it signed out.
+    let ended = logged(taylor, "impersonation_ended").await?;
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["reason"], "signed_out");
 
     Ok(())
 }
