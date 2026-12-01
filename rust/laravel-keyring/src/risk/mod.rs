@@ -701,6 +701,26 @@ where
     Ok(action)
 }
 
+/// Whether the user is under a risk lock, as the PHP package's
+/// `RiskLocks::locked()`: what
+/// [`ENSURE_NOT_RISK_LOCKED`](crate::pipeline::ENSURE_NOT_RISK_LOCKED)
+/// refuses a sign in for, and what a step that dangerously replaces it
+/// looks at.
+///
+/// # Errors
+///
+/// When the user's ID isn't an integer Keyring can store, or the cache
+/// fails.
+pub async fn is_locked<U>(user: &U) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+
+    locked(&Account::of(user, &config)?).await
+}
+
 /// Let a user who's been locked out try again without resetting their
 /// password, from a support tool say, as the PHP package's
 /// `Keyring::unlock($user)`: lifts their risk lock, and clears the limits
