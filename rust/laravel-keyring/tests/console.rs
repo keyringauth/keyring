@@ -281,6 +281,64 @@ async fn the_sweep_leaves_what_one_run_cant_take_for_the_next(
     Ok(())
 }
 
+/// Whether the lock on each announced session's owner was free when its
+/// announcement went out, in the order they went.
+static LOCK_FREE: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+
+/// Tries the owner's lock, as Keyring names it, while the announcement is
+/// out: a listener that ends one of the owner's sessions would need it.
+async fn lock_checking_listener(event: Event<RegisteredSessionEnded>) -> laravel::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let key = format!(
+        "keyring:sessions:{}",
+        hex::encode(Sha256::digest(format!(
+            "{}|{}",
+            event.user_type, event.user_id
+        )))
+    );
+    let free = laravel::cache::lock(&key, Duration::from_secs(1))?
+        .get(|| async { Ok(()) })
+        .await?
+        .is_some();
+
+    LOCK_FREE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(free);
+
+    Ok(())
+}
+
+fn checking_the_lock() -> Application {
+    let app = support::configure(|_| {})
+        .with_events(|events, _| {
+            events.listen(lock_checking_listener);
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = checking_the_lock)]
+async fn a_listener_runs_once_the_owners_lock_is_let_go(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut first = signed_in(&app, EMAIL).await;
+    signed_in(&app, EMAIL).await;
+    signed_in(&app, EMAIL).await;
+
+    // Signing out everywhere else ends both under the owner's lock.
+    first.delete("/user/sessions").await.assert_ok();
+
+    let free = LOCK_FREE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert_eq!(free, [true, true]);
+
+    Ok(())
+}
+
 // Signing out.
 
 #[laravel::test(app = app)]
@@ -389,7 +447,10 @@ async fn signing_one_user_out_ends_their_sessions_and_no_one_elses(
     app.command("keyring:sign-out Taylor@Example.test")
         .await
         .assert_successful()
-        .assert_error_output_contains(&format!("Signed out {EMAIL} (ID {id}): 2 sessions ended."));
+        .assert_error_output_contains(&format!("Signed out {EMAIL} (ID {id}): 2 sessions ended."))
+        // The tests' cache is the memory store, which another process
+        // doesn't share.
+        .assert_error_output_contains("The default cache store is this process's alone");
 
     assert!(!theirs.signed_in().await);
     assert!(others.signed_in().await);
@@ -610,6 +671,110 @@ async fn pruning_keeps_an_ended_session_until_it_is_announced(
     app.command("keyring:prune")
         .await
         .assert_error_output_contains("Pruned 1 ended sessions.");
+
+    Ok(())
+}
+
+/// A session record, as `keyring_sessions` holds it: ending `expires_in`
+/// seconds from now (negative for the past), revoked a minute ago for
+/// `reason` and announced when `reason` is given, moved on to another when
+/// `replaced`, and carried on from another when `carried_on`.
+async fn session_record(
+    id: &str,
+    expires_in: i64,
+    reason: Option<&str>,
+    replaced: bool,
+    carried_on: bool,
+) -> laravel::Result<()> {
+    let now = now();
+    let expires_at = now + expires_in;
+    let revoked_at = (reason.is_some() || replaced).then_some(now - 60);
+    let announced_at = reason.map(|_| now - 60);
+    let replaced_by = replaced.then_some("successor");
+    let origin = carried_on.then_some("first");
+    let started = now - 40 * 86_400;
+    let user_type = support::session_user_type();
+
+    db::query!(
+        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, authenticated_at,
+            last_activity_at, expires_at, revoked_at, end_reason, announced_at, replaced_by,
+            origin)
+        VALUES ({id}, '1', {user_type}, 'web', {started}, {started}, {expires_at}, {revoked_at},
+            {reason}, {announced_at}, {replaced_by}, {origin})"
+    )
+    .insert()
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn pruning_keeps_each_record_as_long_as_the_php_package_does(
+    app: Application,
+) -> laravel::Result<()> {
+    let day = 86_400;
+
+    // Kept: one "remember me" carried on to, until it expires; one that
+    // timed out, until a day past its expiry; one never ended, until a day
+    // past its expiry; and one that moved on, until it expires.
+    session_record("carried-on-open", 100, Some("logged_out"), false, true).await?;
+    session_record("idle-recent", -100, Some("idle"), false, false).await?;
+    session_record("expired-recent", -100, Some("expired"), false, false).await?;
+    session_record("open-recent", -100, None, false, false).await?;
+    session_record("replaced-open", 100, None, true, false).await?;
+    // Pruned: each of those once its time is up.
+    session_record("carried-on-expired", -1, Some("logged_out"), false, true).await?;
+    session_record("idle-old", -day - 1, Some("idle"), false, false).await?;
+    session_record("open-old", -day - 1, None, false, false).await?;
+    session_record("replaced-expired", -1, None, true, false).await?;
+
+    // A sign-in change still inside established_after, and an email change
+    // that ended inside keep_ended_for.
+    let id = user(EMAIL).await?;
+    let recent = laravel::time::tz::Offset::UTC
+        .to_datetime(laravel::time::Timestamp::from_second(now() - day).unwrap());
+    db::query!(
+        "INSERT INTO keyring_sign_in_changes (id, authenticatable_type, authenticatable_id,
+            changed_at, password_set_at, created_at, updated_at)
+        VALUES ('01recent000000000000000000', {MORPH_CLASS}, {id}, {recent}, {recent}, {recent},
+            {recent})"
+    )
+    .insert()
+    .await?;
+    db::query!(
+        "INSERT INTO keyring_pending_changes (id, authenticatable_type, authenticatable_id,
+            attribute, value, confirm_token, revert_token, expires_at, cancelled_at, created_at,
+            updated_at)
+        VALUES ('01recent000000000000000000', {MORPH_CLASS}, {id}, 'email', 'encrypted', 'c',
+            'r', {recent}, {recent}, {recent}, {recent})"
+    )
+    .insert()
+    .await?;
+
+    app.command("keyring:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Pruned 4 ended sessions.")
+        .assert_error_output_contains("No prunable [keyring_sign_in_changes] records found.")
+        .assert_error_output_contains("No prunable [keyring_pending_changes] records found.");
+
+    let mut left: Vec<String> = db::query!("SELECT id FROM keyring_sessions")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get("id"))
+        .collect::<laravel::Result<_>>()?;
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "carried-on-open",
+            "expired-recent",
+            "idle-recent",
+            "open-recent",
+            "replaced-open"
+        ]
+    );
 
     Ok(())
 }
@@ -854,6 +1019,55 @@ async fn a_user_with_sign_in_methods_already_keeps_them(app: Application) -> lar
             "Skipped user {id}: they already have sign-in methods in Keyring, so Fortify's are left out"
         ));
     assert_eq!(factors(id).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn passkeys_left_behind_fail_the_import(app: Application) -> laravel::Result<()> {
+    let id = fortify_user(EMAIL, true, None).await?;
+    db::query!("CREATE TABLE passkeys (id INTEGER PRIMARY KEY, name TEXT)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO passkeys (id, name) VALUES (1, 'Phone')")
+        .insert()
+        .await?;
+
+    app.command("keyring:import fortify")
+        .await
+        .assert_exit_code(1)
+        .assert_error_output_contains(
+            "Failed laravel/passkeys' passkeys: this crate doesn't import them",
+        );
+
+    // The authenticator app came across all the same.
+    assert_eq!(factors(id).await?.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn importing_reads_the_providers_table_unless_told_otherwise(
+    app: Application,
+) -> laravel::Result<()> {
+    fortify_user(EMAIL, true, None).await?;
+
+    app.command("keyring:import fortify --dry-run")
+        .await
+        .assert_successful()
+        .assert_error_output_contains(&format!(
+            "Importing from [users]: each authenticator is filed under [{MORPH_CLASS}]"
+        ))
+        .assert_error_output_missing("isn't the provider's table");
+
+    app.command("keyring:import fortify --dry-run --table=users")
+        .await
+        .assert_successful()
+        .assert_error_output_missing("isn't the provider's table");
+
+    app.command("keyring:import fortify --dry-run --table=accounts")
+        .await
+        .assert_error_output_contains("[accounts] isn't the provider's table ([users])");
 
     Ok(())
 }
