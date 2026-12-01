@@ -58,6 +58,7 @@ mod provider;
 pub mod security_log;
 mod sessions;
 mod signed;
+pub mod sso;
 mod step_up;
 #[cfg(test)]
 mod test_support;

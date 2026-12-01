@@ -12,6 +12,7 @@ mod passwords;
 mod register;
 mod session;
 mod sessions;
+mod sso;
 mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
@@ -54,6 +55,10 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
     (Method::PUT, "/user/password"),
+    (Method::GET, "/auth/{provider}/redirect"),
+    (Method::GET, "/auth/{provider}/callback"),
+    (Method::GET, "/confirm/sso/redirect"),
+    (Method::POST, "/user/authenticators/sso"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
@@ -106,7 +111,23 @@ where
                 if features.update_passwords {
                     route.put("/user/password", passwords::change::<P>);
                 }
+
+                // Linking an account at an identity provider, the one
+                // sign-in method that can be added so far: the PHP package's
+                // `/user/authenticators/{factor}` for `sso`.
+                if features.sso {
+                    route.post("/user/authenticators/sso", sso::store::<P>);
+                }
             });
+
+        // Signing in with an identity provider, confirming a step-up with
+        // one, and the callback it sends the user back to. Each answers
+        // `404` for a provider that isn't configured.
+        if features.sso {
+            route.get("/auth/{provider}/redirect", sso::redirect::<P>);
+            route.get("/auth/{provider}/callback", sso::callback::<P>);
+            route.get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>);
+        }
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
         route
@@ -220,6 +241,9 @@ fn status_message(session: &Session) -> Option<String> {
         "password-reset" => "Your password has been reset. Please sign in.",
         "password-updated" => "Your password has been changed.",
         "registered" => "Your account has been created. You can sign in once it's ready.",
+        "sso-cancelled" => "Signing in was cancelled.",
+        "authenticator-added" => "Sign-in method added.",
+        "authenticator-updated" => "Sign-in method updated.",
         "registration-received" => {
             "Thanks for registering. We've emailed that address with what to do next."
         }
@@ -336,14 +360,15 @@ async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel:
         return Ok(home(&config).into_response());
     }
 
-    // Single sign-on isn't ported, so there are no providers to offer.
+    // The identity providers to offer buttons for, once single sign-on is
+    // on.
     Ok(page(
         "login",
         json!({
             "canResetPassword": config.features.reset_passwords,
             "canRegister": config.features.registration,
             "status": status_message(&session),
-            "providers": [],
+            "providers": crate::sso::buttons(&config),
         }),
     ))
 }
@@ -554,6 +579,10 @@ mod tests {
                 "/confirm/{factor}/send",
                 "/user/sessions",
                 "/user/password",
+                "/auth/{provider}/redirect",
+                "/auth/{provider}/callback",
+                "/confirm/sso/redirect",
+                "/user/authenticators/sso",
             ]
         );
         assert!(!uris.contains(&"/logout"));

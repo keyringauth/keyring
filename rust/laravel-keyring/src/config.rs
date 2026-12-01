@@ -105,6 +105,9 @@ pub struct KeyringConfig {
     /// PHP package's `password_change_except` (which names routes). A
     /// trailing `*` matches any path that starts with what comes before it.
     pub password_change_except: Vec<String>,
+    /// Single sign-on's identity providers, the PHP package's `sso`
+    /// section, for `features.sso`.
+    pub sso: crate::sso::SsoConfig,
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -134,6 +137,11 @@ pub struct Features {
     /// [`UpdatesUserPasswords`](crate::UpdatesUserPasswords):
     /// `Features::updatePasswords()`.
     pub update_passwords: bool,
+    /// Signing in with an identity provider from `sso.providers`, linking
+    /// an account there and confirming a step-up through it: the PHP
+    /// package's `SingleSignOn` factor. Its routes are there once a
+    /// provider is configured too.
+    pub sso: bool,
 }
 
 /// How registration answers, as the PHP package's `registration` section.
@@ -476,6 +484,7 @@ impl KeyringConfig {
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,
             password_change_except: Vec::new(),
+            sso: crate::sso::SsoConfig::default(),
         }
     }
 

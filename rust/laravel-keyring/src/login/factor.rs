@@ -14,6 +14,8 @@ pub enum Factor {
     Totp,
     Recovery,
     Passkey,
+    /// An account at an identity provider the user linked: single sign-on.
+    Sso,
     /// A factor this crate doesn't know yet, kept by its key so a row
     /// written by another implementation isn't lost.
     Other(String),
@@ -26,6 +28,7 @@ impl Factor {
             Self::Totp => "totp",
             Self::Recovery => "recovery",
             Self::Passkey => "passkey",
+            Self::Sso => "sso",
             Self::Other(key) => key,
         }
     }
@@ -36,6 +39,7 @@ impl Factor {
             "totp" => Self::Totp,
             "recovery" => Self::Recovery,
             "passkey" => Self::Passkey,
+            "sso" => Self::Sso,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -44,14 +48,16 @@ impl Factor {
     /// coming second. Its rate limits are then the account's sign-in limits:
     /// `lock_after` holds it, and a password reset clears it.
     pub fn starts_sign_in(&self) -> bool {
-        matches!(self, Self::Password | Self::Passkey)
+        matches!(self, Self::Password | Self::Passkey | Self::Sso)
     }
 
     /// Whether the challenge step can check this factor's proof. A factor
     /// this crate doesn't know never can, so it's never offered on the
-    /// challenge page.
+    /// challenge page. Nor is single sign-on, whose proof only comes with
+    /// the provider's callback, though a confirm can send the user back to
+    /// a link's provider.
     pub fn answers_challenges(&self) -> bool {
-        !matches!(self, Self::Other(_))
+        !matches!(self, Self::Other(_) | Self::Sso)
     }
 
     /// Whether this factor sends a code before it's asked for one, as an
@@ -67,17 +73,30 @@ impl Factor {
             Self::Passkey => 100,
             Self::Totp => 60,
             Self::Password => 40,
+            Self::Sso => 30,
             Self::Recovery => 0,
             Self::Other(_) => 50,
         }
     }
 
     /// The form field a refusal of this factor's proof is reported on.
+    /// Single sign-on's is the username, the login page's own field: see
+    /// [`Factor::field`].
     pub fn error_key(&self) -> &'static str {
         match self {
             Self::Password => "password",
             Self::Passkey => "credential",
             _ => "code",
+        }
+    }
+
+    /// The field a refusal of this factor's proof is reported on, with the
+    /// username's name for single sign-on, as the PHP package's
+    /// `SingleSignOn::errorKey()`.
+    pub(crate) fn field<'a>(&self, username: &'a str) -> &'a str {
+        match self {
+            Self::Sso => username,
+            other => other.error_key(),
         }
     }
 
@@ -126,16 +145,50 @@ pub struct Proof {
     /// with [`Proof::proved_now`].
     #[serde(default)]
     pub at: i64,
+    /// When the user really proved it, for a factor that hears of one
+    /// earlier than `at`: an identity provider's `auth_time`, as the PHP
+    /// package's `Verification::$authenticatedAt`. `Some(0)`
+    /// ([`Proof::UNKNOWN`]) when the factor should have heard and didn't,
+    /// so it never counts as recent. `None` when it's `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authenticated_at: Option<i64>,
+    /// What an identity provider said, with `amr` and `acr`, about how the
+    /// user signed in there: its claim, kept for an application that
+    /// reports it on, which counts toward nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_amr: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_acr: Option<String>,
 }
 
 impl Proof {
+    /// The `authenticated_at` of a proof whose factor should have heard
+    /// when the user proved it and didn't, as the PHP package's
+    /// `Verification::UNKNOWN`.
+    pub const UNKNOWN: i64 = 0;
+
     pub fn new(factor: Factor) -> Self {
         Self {
             factor,
             authenticator: None,
             user_verified: false,
             at: 0,
+            authenticated_at: None,
+            provider_amr: Vec::new(),
+            provider_acr: None,
         }
+    }
+
+    /// When the user last proved it: `authenticated_at`, unless that's
+    /// later than when it was checked. [`Proof::UNKNOWN`] when that's
+    /// unknown. A fresh verification goes by this.
+    pub fn proved_at(&self) -> i64 {
+        self.at.min(self.authenticated_at.unwrap_or(self.at))
+    }
+
+    /// [`Proof::proved_at`], or `None` when it's unknown.
+    pub fn proved_at_if_known(&self) -> Option<i64> {
+        Some(self.proved_at()).filter(|at| *at != Self::UNKNOWN)
     }
 
     /// The proof, stamped as proved at this moment.
@@ -185,6 +238,8 @@ impl Proof {
             Factor::Totp | Factor::Recovery => &[Category::Possession],
             Factor::Passkey if self.user_verified => &[Category::Possession, Category::Inherence],
             Factor::Passkey => &[Category::Possession],
+            // It stands in for the password, so it's the same kind of proof.
+            Factor::Sso => &[Category::Knowledge],
             Factor::Other(_) => &[],
         }
     }
@@ -291,7 +346,7 @@ mod tests {
 
     #[test]
     fn keys_round_trip() {
-        for key in ["password", "totp", "recovery", "passkey", "sms"] {
+        for key in ["password", "totp", "recovery", "passkey", "sso", "sms"] {
             assert_eq!(Factor::from_key(key).key(), key);
         }
     }

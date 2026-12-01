@@ -227,14 +227,33 @@ fn default_of<'a>(options: &[&'a Authenticator]) -> Option<&'a Authenticator> {
 
 /// What a factor's page needs to answer it. A passkey gets new options for
 /// any of the user's passkeys to sign, kept in the attempt to check the
-/// answer against, as the PHP package's `WebAuthn::challenge()`. The other
-/// ported factors have nothing, which PHP writes as an empty array.
+/// answer against, as the PHP package's `WebAuthn::challenge()`. A single
+/// sign-on link on the confirm page gets its provider and the URL that
+/// sends the user there, as `SingleSignOn::challenge()`. The other ported
+/// factors have nothing, which PHP writes as an empty array.
 fn challenge_for(
     chosen: &Authenticator,
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
 ) -> laravel::Result<Value> {
+    if chosen.factor == Factor::Sso {
+        let provider = chosen.link_provider().unwrap_or_default();
+        let label = crate::sso::provider(config, provider)?
+            .ok_or_else(|| laravel::abort(404))?
+            .label();
+
+        return Ok(json!({
+            "provider": provider,
+            "label": label,
+            "url": format!(
+                "{}?authenticator={}",
+                laravel::url::to(super::sso::CONFIRM_REDIRECT),
+                chosen.id
+            ),
+        }));
+    }
+
     if chosen.factor != Factor::Passkey {
         return Ok(json!([]));
     }
@@ -311,36 +330,91 @@ where
     };
 
     let factor = registered(request)?;
+    let input: Map<String, Value> = request.parse()?;
+    let aimed = input.get("authenticator").and_then(Value::as_str);
+
+    check_answer(
+        &mut attempt,
+        &user,
+        &factor,
+        aimed,
+        &input,
+        None,
+        auth,
+        session,
+        request,
+        &config,
+        false,
+    )
+    .await
+}
+
+/// Check an answer for the attempt in progress, and answer as the
+/// challenge step does: signed in, or confirmed, when it's enough, the next
+/// page when it isn't, and the refusal otherwise, on the factor's field.
+/// `identity` is what an identity provider's callback vouched for, for a
+/// single sign-on link confirming a step-up. A callback a browser followed
+/// back from the provider (`redirects`) is answered with a redirect, to the
+/// page the JSON answer would name, with any errors flashed.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn check_answer<U>(
+    attempt: &mut Attempt,
+    user: &U,
+    factor: &Factor,
+    aimed: Option<&str>,
+    input: &Map<String, Value>,
+    identity: Option<&crate::sso::Identity>,
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    config: &KeyringConfig,
+    redirects: bool,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let purpose = attempt.purpose;
+    let field = factor.field(&config.username);
+    let back = laravel::url::to(page_url(purpose));
+    let refused_with = |error: laravel::Error| -> laravel::Result<Response> {
+        match error.downcast_ref::<InvalidInput>() {
+            Some(errors) if redirects => Ok(Redirect::to(back.clone())
+                .with_errors(errors)
+                .into_response()),
+            _ => Err(error),
+        }
+    };
     let authenticators =
-        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+        authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
 
     // One Keyring can't check would be skipped: refused, as at the password.
     if authenticators
         .iter()
         .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
     {
-        return Err(login::unavailable(factor.error_key()));
+        return Err(login::unavailable(field));
     }
 
-    let input: Map<String, Value> = request.parse()?;
     let timebox = Timebox::start(config.timebox);
-    let account = Account::of(&user, &config)?;
-    let device = crate::devices::token(request, &config);
+    let account = Account::of(user, config)?;
+    let device = crate::devices::token(request, config);
     let known = login::known_browser(device.as_deref(), Some(&account)).await?;
 
     let answered = challenge::answer(
-        &mut attempt,
+        attempt,
         &authenticators,
         Answer {
-            user: &user,
-            factor: &factor,
-            aimed: input.get("authenticator").and_then(Value::as_str),
-            input: &input,
+            user,
+            factor,
+            aimed,
+            input,
             ip: request.ip(),
             encrypter: request.encrypter()?,
             known,
+            identity,
         },
-        &config,
+        config,
     )
     .await;
 
@@ -354,11 +428,15 @@ where
                         auth,
                         session,
                         request,
-                        &config,
-                        &user,
+                        config,
+                        user,
                         &attempt.verifications,
                     )
                     .await?;
+
+                    if redirects {
+                        return Ok(home(config).into_response());
+                    }
 
                     Ok(Json(json!({
                         "status": "authenticated",
@@ -370,7 +448,11 @@ where
                 Purpose::Confirm => {
                     // No alerts: a confirm signs nobody in.
                     let redirect =
-                        step_up::confirmed(session, request, &config, &user, &attempt).await?;
+                        step_up::confirmed(session, request, config, user, attempt).await?;
+
+                    if redirects {
+                        return Ok(Redirect::to(redirect).into_response());
+                    }
 
                     Ok(Json(json!({
                         "status": "authenticated",
@@ -381,17 +463,21 @@ where
             }
         }
         Ok(Answered::Challenge) => {
-            attempts::save(session, &attempt)?;
+            attempts::save(session, attempt)?;
             // A factor was just proved, so whoever planted or copied the old
             // session ID mustn't share the progress.
             session.regenerate()?;
+
+            if redirects {
+                return Ok(Redirect::to(back).into_response());
+            }
 
             Ok(challenged(purpose))
         }
         Ok(Answered::Failed) => {
             // Keep what the failure changed, like a code running out of
             // guesses.
-            attempts::save(session, &attempt)?;
+            attempts::save(session, attempt)?;
             timebox.wait().await;
 
             let message = if attempt.exhausted {
@@ -400,17 +486,21 @@ where
                 INVALID
             };
 
-            Err(InvalidInput::new().with(factor.error_key(), message).into())
+            refused_with(InvalidInput::new().with(field, message).into())
         }
         Ok(Answered::Refused(refusal)) => {
             timebox.wait().await;
 
-            Err(refused(factor.error_key(), &refusal))
+            if redirects {
+                return refused_with(InvalidInput::new().with(field, refusal.message()).into());
+            }
+
+            Err(refused(field, &refusal))
         }
         Err(error) => {
             timebox.wait().await;
 
-            Err(error)
+            refused_with(error)
         }
     }
 }
@@ -541,8 +631,9 @@ where
     let authenticators =
         authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
     let options = attempt.options(&authenticators, config);
-    let field =
-        default_of(&options).map_or(config.username.as_str(), |next| next.factor.error_key());
+    let field = default_of(&options).map_or(config.username.as_str(), |next| {
+        next.factor.field(&config.username)
+    });
 
     Ok(start_again(Purpose::Confirm, field, message))
 }

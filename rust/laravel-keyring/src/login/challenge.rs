@@ -70,6 +70,10 @@ pub(crate) struct Answer<'a, U> {
     /// Whether the browser is one the account has signed in from, which
     /// counts apart under the rate limits.
     pub known: bool,
+    /// Who an identity provider's callback vouched for, for a single
+    /// sign-on link confirming a step-up. Its proof comes with the
+    /// callback, never in the input.
+    pub identity: Option<&'a crate::sso::Identity>,
 }
 
 /// Check an answer for the attempt, under the factor's rate limits, and
@@ -93,6 +97,7 @@ where
         ip,
         encrypter,
         known,
+        identity,
     } = answer;
 
     attempt.determine_requirement(authenticators, config);
@@ -137,18 +142,67 @@ where
     // answer is checked and said once the failure is counted.
     let cloned: std::sync::Mutex<Option<events::Authenticator>> = std::sync::Mutex::default();
 
+    let user_id = attempt.user_id;
+    // A proof by an authenticator, or by the factor itself for one with no
+    // row of its own, like the password.
+    let proof_by = |authenticator: &Authenticator, user_verified: bool| Proof {
+        user_verified,
+        ..if authenticator.is_virtual() {
+            Proof::new(authenticator.factor.clone())
+        } else {
+            Proof::by(authenticator.factor.clone(), authenticator.id.clone())
+        }
+    };
+
     let outcome = throttle::run(
         limits,
         &config.limits,
         factor,
         async || {
+            // Who the provider vouched for, which has to be the link's
+            // account, from a confirm started for this user and this link,
+            // as the PHP package's `SingleSignOn::verify()` checks. It has no
+            // rules: there's nothing in the input to check.
+            if *factor == Factor::Sso {
+                let (Some(identity), Some(authenticator)) = (identity, authenticator) else {
+                    return Ok(None);
+                };
+                let credential = crate::sso::credential_id(&identity.issuer, &identity.subject);
+
+                if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
+                    return Ok(None);
+                }
+
+                let proof = if purpose == super::Purpose::Confirm {
+                    if !crate::sso::flow::confirmed_by(config, identity, user_id, authenticator) {
+                        return Ok(None);
+                    }
+
+                    crate::sso::flow::proved_by_confirm(config, authenticator, identity)
+                } else {
+                    crate::sso::flow::proved_by(config, authenticator, identity)
+                };
+
+                crate::sso::flow::bring_up_to_date(config, authenticator, identity, true).await?;
+
+                events::dispatch(events::ProviderIdentityAccepted {
+                    user: user.clone(),
+                    authenticator: events::Authenticator::from(authenticator),
+                    identity: identity.clone(),
+                    purpose: events::Purpose::from(purpose).key().to_owned(),
+                })
+                .await?;
+
+                return Ok(Some((authenticator, proof)));
+            }
+
             if *factor == Factor::Passkey {
                 let checked =
                     passkey(attempt, authenticator, authenticators, input, config).await?;
 
                 return Ok(match checked {
                     Some((answered, Checked::Right(asserted))) => {
-                        Some((answered, asserted.user_verified))
+                        Some((answered, proof_by(answered, asserted.user_verified)))
                     }
                     Some((answered, Checked::Cloned)) => {
                         *cloned
@@ -192,10 +246,10 @@ where
                     None => false,
                 },
                 // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey | Factor::Other(_) => false,
+                Factor::Passkey | Factor::Sso | Factor::Other(_) => false,
             };
 
-            Ok(right.then_some((authenticator, false)))
+            Ok(right.then(|| (authenticator, proof_by(authenticator, false))))
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.
@@ -238,7 +292,7 @@ where
     )
     .await?;
 
-    let (authenticator, user_verified) = match outcome {
+    let (authenticator, proof) = match outcome {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Answered::Failed),
         Throttled::LockedOut(retry_after) => {
@@ -250,15 +304,6 @@ where
         }
     };
 
-    let proof = if authenticator.is_virtual() {
-        Proof::new(authenticator.factor.clone())
-    } else {
-        Proof::by(authenticator.factor.clone(), authenticator.id.clone())
-    };
-    let proof = Proof {
-        user_verified,
-        ..proof
-    };
     attempt.record(proof.clone());
 
     events::dispatch(events::FactorVerified {
@@ -385,7 +430,12 @@ mod tests {
     fn options<'a>(proved: &[Proof], keyring: &'a [Authenticator]) -> Vec<&'a Authenticator> {
         let config = KeyringConfig::default();
 
-        Requirement::sign_in(keyring, &config).options(proved, keyring, &config)
+        Requirement::sign_in(keyring, &config).options(
+            proved,
+            keyring,
+            &config,
+            crate::login::Purpose::Login,
+        )
     }
 
     fn authenticator(id: &str, factor: Factor, secret: Option<&str>) -> Authenticator {
