@@ -114,6 +114,26 @@ where
         .await
 }
 
+/// Whether the user may add a sign-in method, as the PHP package's
+/// `Keyring::allowsEnrollment()`: the application's
+/// [`allow_enrollment_when()`](crate::KeyringServiceProvider::allow_enrollment_when)
+/// when it gave one, or else Keyring's own rule (a user type that derives
+/// `MustVerifyEmail` has verified its address).
+///
+/// # Errors
+///
+/// The application's gate's error, or, with registration on and nothing to
+/// prove addresses, an error saying what to change, as the PHP package's
+/// `EmailVerificationRequired`.
+pub async fn allows_enrollment<U>(user: &U) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+
+    allowed(user, &config).await
+}
+
 /// Forget every enrollment in progress, as a new sign in does: they were
 /// begun by whoever was signed in before.
 pub(crate) fn forget_all(session: &Session) {

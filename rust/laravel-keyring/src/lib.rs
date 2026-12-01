@@ -108,6 +108,7 @@ pub use self::email_changes::{
     address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,
 };
 pub use self::emails::link_root;
+pub use self::enrollment::allows_enrollment;
 pub use self::events::Verification;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;

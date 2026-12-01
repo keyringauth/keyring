@@ -426,6 +426,19 @@ async fn the_application_can_say_who_may_enroll(app: Application) -> laravel::Re
         .await
         .assert_status(403);
 
+    // Asked from the application's own code, as `Keyring::allowsEnrollment()`.
+    use laravel::auth::UserProvider;
+    let taylor = support::Users
+        .find_for_login(EMAIL)
+        .await?
+        .expect("the user");
+    let abigail = support::Users
+        .find_for_login("abigail@example.test")
+        .await?
+        .expect("the user");
+    assert!(laravel_keyring::allows_enrollment(&taylor).await?);
+    assert!(!laravel_keyring::allows_enrollment(&abigail).await?);
+
     Ok(())
 }
 
