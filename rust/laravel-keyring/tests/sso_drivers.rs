@@ -503,7 +503,7 @@ async fn a_new_account_is_linked_as_keyrings_own_links_are(
     let id = signed_up_through(&mut browser, "acme", "new-user").await?;
 
     let row = db::query!(
-        "SELECT factor, name, credential_id, meta, confirmed_at FROM keyring_authenticators
+        "SELECT factor, name, credential_id, meta FROM keyring_authenticators
         WHERE authenticatable_id = {id}"
     )
     .select_one()
@@ -515,10 +515,16 @@ async fn a_new_account_is_linked_as_keyrings_own_links_are(
         row.try_get::<String>("credential_id")?,
         sso::credential_id(ISSUER, "new-user")
     );
-    let meta: Value = serde_json::from_str(&row.try_get::<String>("meta")?)?;
+    let meta: Value = row.try_get("meta")?;
     assert_eq!(meta["provider"], "acme");
     assert_eq!(meta["subject"], "new-user");
-    assert!(row.try_get::<Option<String>>("confirmed_at")?.is_some());
+    let confirmed = db::query!(
+        "SELECT COUNT(*) FROM keyring_authenticators
+        WHERE authenticatable_id = {id} AND confirmed_at IS NOT NULL"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(confirmed, Some(1));
 
     // The same account again, for another new user, is refused.
     let url = away(&mut browser, "/sign-up/acme").await;

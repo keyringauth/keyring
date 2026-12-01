@@ -232,13 +232,12 @@ async fn reasons(id: i64, kind: &str) -> laravel::Result<Vec<Value>> {
         "SELECT meta FROM keyring_events WHERE authenticatable_id = {id} AND type = {kind}
         ORDER BY id"
     )
-    .select_as::<(String,)>()
+    .select()
     .await?;
 
-    Ok(rows
-        .into_iter()
-        .map(|(meta,)| serde_json::from_str::<Value>(&meta).unwrap()["reason"].clone())
-        .collect())
+    rows.iter()
+        .map(|row| Ok(row.try_get::<Value>("meta")?["reason"].clone()))
+        .collect()
 }
 
 #[laravel::test(app = app)]
