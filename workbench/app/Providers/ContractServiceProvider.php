@@ -44,6 +44,7 @@ use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
 use Workbench\App\Factors\TextMessage;
+use Workbench\App\Http\Controllers\SignUpController;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
@@ -186,8 +187,9 @@ class ContractServiceProvider extends ServiceProvider
         Keyring::describeDevicesUsing(fn (string $userAgent) => str_contains($userAgent, 'KeyringContractApp/') ? 'Contract App' : UserAgent::describe($userAgent));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
-        // Laravel app, which testbench's skeleton keeps.
-        $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path()]);
+        // Laravel app, which testbench's skeleton keeps, with a password a
+        // user who signed up with a provider can do without.
+        $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path(), dirname(__DIR__, 2).'/database/migrations']);
 
         $this->app->make(Kernel::class)->prependMiddleware(MoveClock::class);
 
@@ -220,6 +222,13 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+        });
+
+        // Signing up with the contract provider from routes of the app's
+        // own, which sign people in with Keyring::attempt() and SignIn::as().
+        Route::middleware('web')->group(function () {
+            Route::get('/contract/sign-up', [SignUpController::class, 'start']);
+            Route::get('/contract/sign-up/callback', [SignUpController::class, 'callback']);
         });
 
         // Routes of the app's own behind the assurance middleware, for the

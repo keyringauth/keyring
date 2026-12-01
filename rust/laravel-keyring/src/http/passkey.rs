@@ -66,15 +66,31 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let config = config();
-
     if auth.check().await? {
-        return Ok(home(&config).into_response());
+        return Ok(home(&config()).into_response());
     }
+
+    sign_in_with_passkey(&auth, &*users, &session, &request).await
+}
+
+/// A sign in with the passkey's answer the request sent: `POST
+/// /login/passkey`, and [`crate::sign_in::attempt()`] for a route of the
+/// application's own.
+pub(crate) async fn sign_in_with_passkey<P>(
+    auth: &Auth<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
 
     // A sign in that was half done in this browser is over, as the PHP
     // package's `attempt()` forgets it before it starts another.
-    attempts::forget(&session);
+    attempts::forget(session);
 
     let input: Map<String, Value> = request.parse()?;
     let ticked = login::Ticked::from_input(&input);
@@ -111,7 +127,7 @@ where
                 // anyone is looked up: an answer from a key nobody has does the
                 // same work as one from a key someone does, and spends the
                 // options all the same.
-                let options = passkeys::pull_login_options(&session, unix_now()).await?;
+                let options = passkeys::pull_login_options(session, unix_now()).await?;
 
                 let Some(answer) = answer else {
                     return Ok(None);
@@ -124,7 +140,7 @@ where
                 };
                 // Someone who may not sign in here, as an unverified address
                 // where registration hides who has an account, is nobody.
-                if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
+                if !crate::verification::allows_sign_in(&user, Some(session)).await? {
                     return Ok(None);
                 }
                 *identified.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -170,13 +186,13 @@ where
                 // A risk lock, risk denying it, or a step of the
                 // application's own refuses it now, as after a password.
                 let Some(passed) = login::after_first_factor::<P>(
-                    &request,
+                    request,
                     &config,
                     &user,
                     &proof,
                     ticked.remember,
                     &authenticators,
-                    &session,
+                    session,
                 )
                 .await?
                 else {
@@ -265,18 +281,18 @@ where
     match login::Outcome::of(user, vec![proof], passed) {
         login::Outcome::Authenticated { user, proved } => {
             let alerts =
-                login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
+                login::complete(auth, session, request, &config, &user, &proved, ticked).await?;
 
-            super::authenticated(&request, &config, Some(alerts), false)
+            super::authenticated(request, &config, Some(alerts), false)
         }
         login::Outcome::Challenge {
             user,
             proved,
             passed,
         } => {
-            super::challenge::begin(&session, &config, &user, proved, ticked, &passed)?;
+            super::challenge::begin(session, &config, &user, proved, ticked, &passed)?;
 
-            super::challenge::challenged(&request, login::Purpose::Login)
+            super::challenge::challenged(request, login::Purpose::Login)
         }
         login::Outcome::Refused(refusal) => Err(refused(factor.error_key(), &refusal)),
     }

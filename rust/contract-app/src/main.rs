@@ -19,6 +19,7 @@ mod mail;
 mod pages;
 mod policies;
 mod risk;
+mod sign_up;
 mod texts;
 mod users;
 
@@ -213,6 +214,9 @@ fn main() -> ExitCode {
             // PHP app has them.
             routing.web(policies::routes);
             routing.web(pages::routes);
+            // Signing up with the contract provider from routes of the app's
+            // own, as the PHP app has them.
+            routing.web(sign_up::routes);
             // Pages of the app's own behind `RequireEnrollment`, as the PHP
             // app has them behind keyring.enrolled: one that needs a second
             // factor, and one that needs a phishing-resistant one.

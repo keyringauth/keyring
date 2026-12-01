@@ -208,7 +208,7 @@ fn requirement<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Requirement
 /// The address is the one the email changes action reads, or the one the
 /// user type verifies; a user type with neither has none Keyring can read,
 /// and only the password counts.
-fn credentials<U: Authenticatable>(user: &U) -> String {
+pub(crate) fn credentials<U: Authenticatable>(user: &U) -> String {
     let hash = user.auth_password().map_or("", |hash| hash.as_str());
     let address = crate::actions::address_now(user)
         .map(|address| crate::login::normalise_username(&address))
@@ -302,21 +302,22 @@ where
             .ct_eq(credentials(&user).as_bytes()),
     );
 
-    if !same || !keeps_its_authenticators(&attempt, config).await? {
+    if !same || !keeps_its_authenticators(&attempt.verifications, attempt.user_id, config).await? {
         return Ok(None);
     }
 
     Ok(Some((attempt, user)))
 }
 
-/// Whether every authenticator the attempt has proved is still on
-/// the account: one taken off since counts for nothing.
-async fn keeps_its_authenticators(
-    attempt: &Attempt,
+/// Whether every authenticator in `proved` is still on the account of the
+/// user with the ID `user`, as the PHP package's `keepsItsAuthenticators()`:
+/// one taken off since counts for nothing.
+pub(crate) async fn keeps_its_authenticators(
+    proved: &[Proof],
+    user: i64,
     config: &KeyringConfig,
 ) -> laravel::Result<bool> {
-    let ids: Vec<&str> = attempt
-        .verifications
+    let ids: Vec<&str> = proved
         .iter()
         .filter_map(|proof| proof.authenticator.as_deref())
         .collect();
@@ -325,7 +326,7 @@ async fn keeps_its_authenticators(
         return Ok(true);
     }
 
-    let (kind, user) = (&config.authenticatable_type, attempt.user_id);
+    let kind = &config.authenticatable_type;
     let found = db::query!(
         "SELECT COUNT(DISTINCT id) FROM keyring_authenticators
         WHERE authenticatable_type = {kind} AND authenticatable_id = {user}

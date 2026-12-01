@@ -39,10 +39,12 @@ pub use self::enrolled::RequireEnrollment;
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
+pub(crate) use self::impersonation::IMPERSONATING;
 pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub(crate) use self::impersonation::step_up_to_start;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
+pub(crate) use self::passkey::sign_in_with_passkey;
 pub use self::respond::{
     KeyringResponse, MissingPage, pull_intended, result, status_message, wants_json,
 };
@@ -50,6 +52,7 @@ pub(crate) use self::respond::{previous_url, respond};
 pub use self::session::AuthenticateSession;
 pub(crate) use self::session::{reused, say};
 pub(crate) use self::sessions::{contested, sign_out_everywhere};
+pub(crate) use self::sso::sign_in_with_identity;
 use crate::config::KeyringConfig;
 use crate::login::{self, Credentials, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
@@ -474,7 +477,7 @@ fn looks_like_an_address(value: &str) -> bool {
 
 /// Where a signed-in browser is sent from a guest route: `home`, as an
 /// absolute URL.
-fn home(config: &KeyringConfig) -> Redirect {
+pub(crate) fn home(config: &KeyringConfig) -> Redirect {
     Redirect::to(laravel::url::to(&config.home))
 }
 
@@ -515,27 +518,43 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let config = config();
-
     if auth.check().await? {
-        return Ok(home(&config).into_response());
+        return Ok(home(&config()).into_response());
     }
 
-    let (username, password, ticked) = credentials_from(&request, &config)?;
+    sign_in_with_password(&auth, &*users, &session, &request).await
+}
+
+/// A password sign in from the username and password the request sent:
+/// `POST /login`, and [`crate::sign_in::attempt()`] for a route of the
+/// application's own. Signed in, on to the challenge, or the refusal as an
+/// error, as the PHP package's pipeline answers.
+pub(crate) async fn sign_in_with_password<P>(
+    auth: &Auth<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let (username, password, ticked) = credentials_from(request, &config)?;
     let timebox = Timebox::start(config.timebox);
     let mut credentials = Credentials::new(&username, &password);
     credentials.remember = ticked.remember;
-    let device = crate::devices::token(&request, &config);
+    let device = crate::devices::token(request, &config);
 
     let outcome = match login::attempt(
-        &auth,
-        &*users,
+        auth,
+        users,
         &config,
         &credentials,
-        &request,
+        request,
         request.ip(),
         device.as_deref(),
-        &session,
+        session,
     )
     .await
     {
@@ -552,11 +571,11 @@ where
     match outcome {
         Outcome::Authenticated { user, proved } => {
             // A sign in that was half done in this browser is over.
-            attempts::forget(&session);
+            attempts::forget(session);
             let alerts =
-                login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
+                login::complete(auth, session, request, &config, &user, &proved, ticked).await?;
 
-            authenticated(&request, &config, Some(alerts), false)
+            authenticated(request, &config, Some(alerts), false)
         }
         // The policy asks for more: a pending login, which the challenge
         // page carries on. It replaces one already in this browser.
@@ -565,9 +584,9 @@ where
             proved,
             passed,
         } => {
-            challenge::begin(&session, &config, &user, proved, ticked, &passed)?;
+            challenge::begin(session, &config, &user, proved, ticked, &passed)?;
 
-            challenge::challenged(&request, login::Purpose::Login)
+            challenge::challenged(request, login::Purpose::Login)
         }
         Outcome::Refused(refusal) => {
             timebox.wait().await;
@@ -617,7 +636,7 @@ fn credentials_from(
 
 /// A refusal as its answer: the message on the field, with the refusal's
 /// status.
-fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
+pub(crate) fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
     let errors = InvalidInput::new().with(field, refusal.message());
 
     invalid(refusal.status(), errors)

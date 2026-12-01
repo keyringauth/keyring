@@ -440,15 +440,46 @@ where
         }
     };
 
+    // "Remember me", as the redirect was asked for it, which the PHP
+    // package merges into the callback's request.
+    let remember = identity.request.data.get("remember") == Some(&Value::Bool(true));
+
+    // A failed sign in came from the provider, so it goes to the login page
+    // rather than back, as the PHP package's callback catches it.
+    match sign_in_with_identity::<P>(auth, users, session, request, &identity, remember).await? {
+        Ok(response) => Ok(response),
+        Err(refused) => refusal(request, "/login", &config.username, &refused),
+    }
+}
+
+/// Sign in whoever linked the account an identity names, as the login form
+/// would: under the address's limit, with the policy asking for a second
+/// factor where the account has one. Keyring's callback, and
+/// [`crate::sign_in::attempt()`] with an identity `sso::complete()` brought
+/// back to a route of the application's own: the PHP package's
+/// `Keyring::attempt()` for the `sso` factor. Signed in or on to the
+/// challenge as the answer, and a refusal for the caller to answer.
+pub(crate) async fn sign_in_with_identity<P>(
+    auth: &Auth<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+    identity: &sso::Identity,
+    remember: bool,
+) -> laravel::Result<Result<Response, Refusal>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = &config();
+    let factor = Factor::Sso;
+
     // A sign in that was half done in this browser is over, as the PHP
     // package's `attempt()` forgets it before it starts another.
     attempts::forget(session);
 
     let timebox = Timebox::start(config.timebox);
     let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
-    // "Remember me", as the redirect was asked for it, which the PHP
-    // package merges into the callback's request.
-    let remember = identity.request.data.get("remember") == Some(&Value::Bool(true));
 
     let outcome = async {
         events::dispatch(events::Attempting {
@@ -469,7 +500,7 @@ where
                 // Who linked the account, when they can be signed in here.
                 // One nobody linked signs nobody in, and is answered like a
                 // wrong password.
-                let Some(link) = flow::linked(&identity).await? else {
+                let Some(link) = flow::linked(identity).await? else {
                     return Ok(None);
                 };
 
@@ -485,8 +516,8 @@ where
                     return Ok(None);
                 }
 
-                let proof = flow::proved_by(config, &link.authenticator, &identity);
-                flow::bring_up_to_date(config, &link.authenticator, &identity, true).await?;
+                let proof = flow::proved_by(config, &link.authenticator, identity);
+                flow::bring_up_to_date(config, &link.authenticator, identity, true).await?;
                 let authenticator = events::Authenticator::from(&link.authenticator);
 
                 // Accepted as the provider's proof is, before the rest of
@@ -568,17 +599,12 @@ where
         Ok(Throttled::Failed) => {
             timebox.wait().await;
 
-            return refusal(request, "/login", &config.username, &Refusal::Credentials);
+            return Ok(Err(Refusal::Credentials));
         }
         Ok(Throttled::LockedOut(retry_after)) => {
             timebox.wait().await;
 
-            return refusal(
-                request,
-                "/login",
-                &config.username,
-                &Refusal::locked_out_of(&factor, retry_after, config),
-            );
+            return Ok(Err(Refusal::locked_out_of(&factor, retry_after, config)));
         }
         Err(error) => {
             timebox.wait().await;
@@ -589,7 +615,7 @@ where
 
     let proved = vec![proof];
 
-    // Trusting the device is only ever ticked on the challenge page: the
+    // Trusting the device is only ever ticked on the challenge page: a
     // callback has nothing to tick, and a provider alone never proves two
     // factors to earn it.
     let ticked = login::Ticked {
@@ -600,12 +626,12 @@ where
     if !passed.requirement().is_met_by(&proved) {
         challenge::begin(session, config, &user, proved, ticked, &passed)?;
 
-        return challenge::challenged(request, Purpose::Login);
+        return challenge::challenged(request, Purpose::Login).map(Ok);
     }
 
     let alerts = login::complete(auth, session, request, config, &user, &proved, ticked).await?;
 
-    super::authenticated(request, config, Some(alerts), false)
+    super::authenticated(request, config, Some(alerts), false).map(Ok)
 }
 
 /// Confirm the step-up the request was started for with the link it was

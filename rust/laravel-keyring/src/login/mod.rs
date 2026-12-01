@@ -636,12 +636,34 @@ where
             sessions::end(&previous, EndReason::SignedInAgain, now).await?;
         }
 
-        laravel::Result::Ok(device)
+        // A password reset or change, an email change or its undo, or a
+        // sign-in method taken off the account signs out the sessions
+        // registered by then. This one was still being checked, and is only
+        // registered now, so it's looked at again, as the PHP package's
+        // `SignIn::complete()` does: with the new password or address saved,
+        // or a method this sign in proved gone, it ends here.
+        let ended = changed_meanwhile(user).await?
+            || !attempts::keeps_its_authenticators(proved, account.id, config).await?;
+
+        laravel::Result::Ok((device, account, ended))
     }
     .await;
 
     let device = match signed_in {
-        Ok(device) => device,
+        Ok((_, account, true)) => {
+            // The change stopped trusting every device before this one was
+            // recorded, so whatever trust it was just given goes too. Signed
+            // out whatever happens to that.
+            let distrusted = devices::distrust(&account, None).await;
+            let signed_out = sign_out(auth, session, EndReason::LoggedOut).await;
+            distrusted?;
+            signed_out?;
+
+            return Err(laravel::validation::InvalidInput::new()
+                .with(&config.username, Refusal::Credentials.message())
+                .into());
+        }
+        Ok((device, _, false)) => device,
         Err(error) => {
             // Whatever failed may fail again as the record is ended, and the
             // browser is signed out all the same.
@@ -703,6 +725,28 @@ where
     }
 
     Ok(alerts)
+}
+
+/// Whether the user is gone, or their password or address is no longer the
+/// one this request loaded and checked, as the PHP package's
+/// `SignIn::changedMeanwhile()`. Read after the session is registered: if
+/// they're still the same, a change hasn't saved yet, and its sign-out will
+/// find this session.
+async fn changed_meanwhile<U>(user: &U) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    use subtle::ConstantTimeEq;
+
+    let accounts = crate::impersonation::accounts::<U>().await?;
+    let Some(now) = accounts.find(&user.auth_id().to_i64()?.to_string()).await? else {
+        return Ok(true);
+    };
+
+    let (before, after) = (attempts::credentials(user), attempts::credentials(&now));
+
+    Ok(!bool::from(before.as_bytes().ct_eq(after.as_bytes())))
 }
 
 /// Whether the sign in may mark the device trusted, as the PHP package's
