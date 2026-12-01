@@ -33,6 +33,10 @@ port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrc
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
 export KEYRING_CONTRACT_URL=http://localhost:$port
+# The fake identity provider the suite serves (contract/src/idp.ts), which
+# the app is configured to sign in with.
+idp_port=$(php -r '$s = stream_socket_server("tcp://127.0.0.1:0"); echo substr(strrchr(stream_socket_get_name($s, false), ":"), 1);')
+export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
 
 touch "$KEYRING_CONTRACT_DATABASE"
 php workbench/artisan migrate --force --no-interaction >"$log" 2>&1 || { cat "$log"; exit 1; }
