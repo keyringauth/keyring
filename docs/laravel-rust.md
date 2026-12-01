@@ -108,18 +108,56 @@ laravel::Application::configure()
 Registration, password resets, changing the password and email verification start off, where the PHP package's config turns them on, since each runs code of yours. Give the provider your actions, as `Keyring::createUsersUsing()` and the rest do, and turn the features on:
 
 ```rust
-use laravel_keyring::{CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider};
+use laravel::auth::UserProvider;
+use laravel::db;
+use laravel::validation::InvalidInput;
+use laravel_keyring::{
+    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, ResetsUserPasswords,
+    UpdatesUserPasswords,
+};
 
-struct CreateNewUser;
+struct Accounts;
 
-impl CreatesNewUsers<User> for CreateNewUser {
+impl Accounts {
+    /// The new password, once it passes your rules.
+    fn password(input: &Input) -> laravel::Result<String> {
+        let password = input["password"].as_str().unwrap_or_default();
+
+        if password.chars().count() < 15 || input["password_confirmation"].as_str() != Some(password) {
+            return Err(InvalidInput::new().with("password", "Choose a longer password, and type it twice.").into());
+        }
+
+        Ok(password.to_owned())
+    }
+}
+
+impl CreatesNewUsers<User> for Accounts {
     async fn validate(&self, input: Input) -> laravel::Result<Input> {
-        // Check the form, failing with InvalidInput, and return what create() needs.
+        Self::password(&input)?;
+
         Ok(input)
     }
 
     async fn create(&self, input: Input) -> laravel::Result<User> {
-        // Insert the user, with their password hashed.
+        let email = input["email"].as_str().unwrap_or_default();
+        let hash = laravel::hash::make(Self::password(&input)?).await?;
+        let hash = hash.as_str();
+
+        db::query!("INSERT INTO users (email, password) VALUES ({email}, {hash})").insert().await?;
+
+        Users.find_for_login(email).await?.ok_or_else(|| laravel::Error::msg("the user wasn't saved"))
+    }
+}
+
+impl ResetsUserPasswords<User> for Accounts {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        Users.update_password(user, &laravel::hash::make(Self::password(&input)?).await?).await
+    }
+}
+
+impl UpdatesUserPasswords<User> for Accounts {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        Users.update_password(user, &laravel::hash::make(Self::password(&input)?).await?).await
     }
 }
 
@@ -127,11 +165,14 @@ laravel::Application::configure()
     .with_providers(|providers| {
         providers.add(
             KeyringServiceProvider::<Users>::new()
-                .create_users_using(CreateNewUser)
-                .reset_user_passwords_using(ResetUserPassword)
-                .update_user_passwords_using(UpdateUserPassword)
+                .create_users_using(Accounts)
+                .reset_user_passwords_using(Accounts)
+                .update_user_passwords_using(Accounts)
                 .verify_emails(),
         );
+    })
+    .with_services(|app| {
+        app.singleton(|_| async { Ok(Users) });
     })
     .with_auth(|auth, _| {
         auth.session::<Users>();
@@ -145,6 +186,8 @@ laravel::Application::configure()
         keyring.features.update_passwords = true;
     });
 ```
+
+`User` and `Users` are your user and provider, as above, with `User` deriving `MustVerifyEmail` and `Users` implementing `mark_email_as_verified()`.
 
 `ResetsUserPasswords::reset()` and `UpdatesUserPasswords::update()` validate the new password and save its hash with your provider's `update_password()`. Keyring checks the current password itself, refuses one bcrypt would cut short, and does everything around the save, as the PHP package does. The PHP package's `PasswordRules` aren't ported, so your actions bring their own rules.
 
@@ -255,9 +298,10 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`. See [Registration, Resets and Password Changes](#registration-resets-and-password-changes). |
 | `email` | `email` | The field registration and resets read the address from. |
 | `registration.reveal_taken` | `false` | Say when an address is taken, and sign new users in straight away. |
+| `registration.verified_before_sign_in` | `true` | Keep a user whose address isn't verified from signing in, but from the browser that followed their link, as the PHP package does while its registration hides who has an account. Match the PHP side when the two share users. |
 | `passwords.expire`, `passwords.throttle` | One hour, one minute | How long a reset link works, and how soon another can be sent, as Laravel's broker. |
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
-| `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. |
+| `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`, as it's set. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
 | `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes, a minute, per signed-in user and per address, and `keyring-pages` on the verification link's page. |
 
@@ -320,8 +364,9 @@ laravel::Application::configure()
   ```
 
   It also starts the account's minute counts and locks over. It leaves the limits on addresses, on the names typed and on second factors.
-- **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says. The browser that changed it carries on.
-- **Taken addresses.** Registration counts an address as taken when your provider's `find_for_login()` finds an account with it, or the insert breaks a unique index. The PHP package also counts a soft-deleted account, and an address held for its previous owner during an email change.
+- **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says, and their records end as `password_changed`. The browser that changed it carries on.
+- **Taken addresses.** Registration counts an address as taken when your `CreatesNewUsers::taken()` says so, or by default when your provider's `find_for_login()` finds an account with it, and when the insert breaks a unique index. The PHP package also counts a soft-deleted account, and an address held for its previous owner during an email change: answer those in `taken()`.
+- **Pending email changes.** Email changes aren't ported, so a reset or a change cancels none.
 - **Remember me.** A browser signed in by laravel-rust's remember cookie has no Keyring record, so it's signed out.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
