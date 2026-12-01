@@ -151,9 +151,6 @@ class TestHooksController
     }
 
     /**
-     * The user the request's "email" names, or a 404.
-     */
-    /**
      * The user's rows in keyring_events, oldest first, as the table holds
      * them: the times as they're stored, so a test sees the format the other
      * implementation reads. A read, so a 200.
@@ -183,6 +180,9 @@ class TestHooksController
         return new JsonResponse(['events' => $events]);
     }
 
+    /**
+     * The user the request's "email" names, or a 404.
+     */
     protected function owner(Request $request): User
     {
         $email = $request->validate(['email' => ['required', 'string']])['email'];
