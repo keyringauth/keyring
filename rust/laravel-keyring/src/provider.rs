@@ -299,6 +299,7 @@ where
                 "Keyring: KeyringConfig::factors.recovery_codes.count is 0. A set needs at least one code.",
             ));
         }
+        crate::login::key_factors::check_settings(&config)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
 
@@ -375,6 +376,8 @@ where
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
         let config = app.config().section::<KeyringConfig>().clone();
+        // Its further WebAuthn factors, known by their keys as the others.
+        crate::login::key_factors::register(&config);
         let routed = config.clone();
         app.routing()
             .web(move |route| crate::http::routes::<P>(route, &routed));

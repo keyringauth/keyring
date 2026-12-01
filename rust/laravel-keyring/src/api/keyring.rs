@@ -36,10 +36,16 @@ pub fn registered_factors() -> Vec<String> {
         Factor::Recovery,
         Factor::Passkey,
         Factor::SecurityKey,
-        Factor::EmailCode,
-        Factor::Sso,
     ]
     .into_iter()
+    .chain(
+        config
+            .webauthn
+            .keys
+            .iter()
+            .map(|keys| Factor::Key(keys.key.clone())),
+    )
+    .chain([Factor::EmailCode, Factor::Sso])
     .chain(
         config
             .code_factors

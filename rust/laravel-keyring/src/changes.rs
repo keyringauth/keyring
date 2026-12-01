@@ -1287,12 +1287,15 @@ where
         })
         .collect();
 
-    let mut candidates = vec![
-        Factor::Passkey,
-        Factor::SecurityKey,
-        Factor::Totp,
-        Factor::EmailCode,
-    ];
+    let mut candidates = vec![Factor::Passkey, Factor::SecurityKey];
+    candidates.extend(
+        config
+            .webauthn
+            .keys
+            .iter()
+            .map(|keys| Factor::Key(keys.key.clone())),
+    );
+    candidates.extend([Factor::Totp, Factor::EmailCode]);
     candidates.extend(
         config
             .code_factors

@@ -984,6 +984,14 @@ pub struct WebAuthn {
     /// second factor that never signs in alone, under the `security-key`
     /// factor. `None`, as it starts, leaves the factor out.
     pub security_keys: Option<KeyProfile>,
+    /// More WebAuthn factors that only come second, each under a key of its
+    /// own, as the PHP package's `WebAuthn::securityKeys()->as('staff-key')`:
+    /// a second kind of key with its own rules, say. Each is enrolled at
+    /// `/user/authenticators/{key}` and answered on the challenge and confirm
+    /// pages as security keys are. A key that isn't lowercase letters,
+    /// digits and dashes, or that another factor has, stops the application
+    /// booting. None to start.
+    pub keys: Vec<KeyFactor>,
     /// The root certificates a key's attestation has to chain to, for a
     /// factor that asks for attestation: PEM certificates, trusted for
     /// every model, as the PHP package's `ConfiguredRoots`. Unused once
@@ -1061,6 +1069,40 @@ pub struct KeyProfile {
     pub aaguids: Option<Vec<String>>,
 }
 
+/// A WebAuthn factor of [`WebAuthn::keys`], under its own key.
+///
+/// ```no_run
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::config::{KeyFactor, KeyProfile};
+///
+/// laravel::Application::configure().with_config(|config, _| {
+///     config.section_mut::<laravel_keyring::KeyringConfig>().webauthn.keys.push(KeyFactor::new(
+///         "staff-key",
+///         KeyProfile {
+///             require_attestation: true,
+///             ..KeyProfile::security_keys()
+///         },
+///     ));
+/// })
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct KeyFactor {
+    /// Its key, as the routes and `keyring_authenticators.factor` have it.
+    pub key: String,
+    /// How it asks for keys.
+    pub profile: KeyProfile,
+}
+
+impl KeyFactor {
+    pub fn new(key: impl Into<String>, profile: KeyProfile) -> Self {
+        Self {
+            key: key.into(),
+            profile,
+        }
+    }
+}
+
 impl KeyProfile {
     /// Security keys as `WebAuthn::securityKeys()` sets them up.
     pub fn security_keys() -> Self {
@@ -1086,6 +1128,9 @@ impl KeyringConfig {
             crate::login::Factor::Recovery => self.factors.recovery_codes.is_some(),
             crate::login::Factor::Passkey => self.factors.passkeys,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
+            crate::login::Factor::Key(key) => {
+                self.webauthn.keys.iter().any(|keys| &keys.key == key)
+            }
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
             crate::login::Factor::Code(key) => self
                 .code_factors
@@ -1273,6 +1318,11 @@ impl WebAuthn {
                 aaguids: self.aaguids.clone(),
             }),
             crate::login::Factor::SecurityKey => self.security_keys.clone(),
+            crate::login::Factor::Key(key) => self
+                .keys
+                .iter()
+                .find(|keys| &keys.key == key)
+                .map(|keys| keys.profile.clone()),
             _ => None,
         }
     }
@@ -1551,6 +1601,7 @@ impl KeyringConfig {
                 require_attestation: false,
                 aaguids: None,
                 security_keys: None,
+                keys: Vec::new(),
                 attestation_roots: Vec::new(),
                 trusts: None,
                 algorithms: vec!["ES256".to_owned()],

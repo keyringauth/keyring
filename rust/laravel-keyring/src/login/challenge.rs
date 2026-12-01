@@ -349,6 +349,7 @@ where
                 // Checked above, or never offered: see `answers_challenges()`.
                 Factor::Passkey
                 | Factor::SecurityKey
+                | Factor::Key(_)
                 | Factor::Sso
                 | Factor::Primary(_)
                 | Factor::Other(_) => false,

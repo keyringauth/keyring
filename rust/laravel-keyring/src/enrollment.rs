@@ -159,6 +159,7 @@ pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
                 | Factor::Recovery
                 | Factor::Passkey
                 | Factor::SecurityKey
+                | Factor::Key(_)
                 | Factor::EmailCode
                 | Factor::Code(_)
         )
@@ -290,7 +291,7 @@ where
                 state,
             })
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             let profile = config
                 .webauthn
                 .profile(factor)
@@ -395,7 +396,7 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
                 }
             }
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             crate::login::challenge::credential(input)?;
         }
         _ => {}
@@ -543,7 +544,7 @@ pub(crate) async fn confirm(
                 ..Adding::new(Factor::Recovery, "Recovery codes")
             }))
         }
-        Factor::Passkey | Factor::SecurityKey => {
+        Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => {
             confirm_key(factor, enrollment, input, session, config).await
         }
         Factor::EmailCode | Factor::Code(_) => {

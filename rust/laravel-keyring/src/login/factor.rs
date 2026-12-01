@@ -17,6 +17,10 @@ pub enum Factor {
     /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
     /// second factor only, registered when `webauthn.security_keys` is set.
     SecurityKey,
+    /// Another WebAuthn factor that only comes second, under a key of its
+    /// own, as the PHP package's `WebAuthn::securityKeys()->as('backup-key')`:
+    /// one of [`webauthn.keys`](crate::config::WebAuthn::keys).
+    Key(String),
     /// A code emailed to the user's address, the PHP package's
     /// `EmailCode`: a step at sign in, never a factor, registered when
     /// `email_codes` is set.
@@ -48,7 +52,7 @@ impl Factor {
             Self::SecurityKey => "security-key",
             Self::EmailCode => "email-code",
             Self::Sso => "sso",
-            Self::Code(key) | Self::Primary(key) | Self::Other(key) => key,
+            Self::Code(key) | Self::Primary(key) | Self::Key(key) | Self::Other(key) => key,
         }
     }
 
@@ -65,6 +69,7 @@ impl Factor {
             "sso" => Self::Sso,
             other if crate::codes::is_registered(other) => Self::Code(other.to_owned()),
             other if crate::primary::is_registered(other) => Self::Primary(other.to_owned()),
+            other if super::key_factors::is_registered(other) => Self::Key(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
     }
@@ -127,7 +132,7 @@ impl Factor {
     /// with a credential, bound to the site it was made for, and so phishing
     /// resistant, as the PHP package's `WebAuthn::phishingResistant()` says.
     pub fn is_key(&self) -> bool {
-        matches!(self, Self::Passkey | Self::SecurityKey)
+        matches!(self, Self::Passkey | Self::SecurityKey | Self::Key(_))
     }
 
     /// Whether a user may have more than one, as the PHP package's
@@ -168,7 +173,7 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
-            Self::SecurityKey => 90,
+            Self::SecurityKey | Self::Key(_) => 90,
             Self::Totp => 60,
             Self::Password => 40,
             Self::EmailCode | Self::Code(_) | Self::Sso => 30,
@@ -184,7 +189,7 @@ impl Factor {
     pub fn error_key(&self) -> &'static str {
         match self {
             Self::Password => "password",
-            Self::Passkey | Self::SecurityKey => "credential",
+            Self::Passkey | Self::SecurityKey | Self::Key(_) => "credential",
             Self::Primary(key) => {
                 crate::primary::traits(key).map_or("code", |traits| traits.error_key)
             }
@@ -430,10 +435,10 @@ impl Proof {
         match &self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],
-            Factor::Passkey | Factor::SecurityKey if self.user_verified => {
+            Factor::Passkey | Factor::SecurityKey | Factor::Key(_) if self.user_verified => {
                 &[Category::Possession, Category::Inherence]
             }
-            Factor::Passkey | Factor::SecurityKey => &[Category::Possession],
+            Factor::Passkey | Factor::SecurityKey | Factor::Key(_) => &[Category::Possession],
             // It stands in for the password, so it's the same kind of proof.
             Factor::Sso => &[Category::Knowledge],
             // Proof that the inbox can be read, not of something the user
