@@ -1,14 +1,18 @@
 //! The contract app's users: a `users` table, as a new Laravel app has, and
 //! the provider laravel-rust's session guard finds them with.
 
-use laravel::auth::{Authenticatable, UserProvider};
+use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
 use laravel::db;
 use laravel::hash::PasswordHash;
 
-#[derive(Clone, db::FromRow)]
+// The PHP contract app's user implements MustVerifyEmail too. `verified`
+// is whether `email_verified_at` is set, which is all it asks.
+#[derive(Clone, db::FromRow, MustVerifyEmail)]
 pub struct User {
     pub id: i64,
     pub email: String,
+    #[auth(email_verified_at)]
+    pub verified: bool,
     pub password: Option<PasswordHash>,
     pub remember_token: Option<String>,
 }
@@ -43,16 +47,22 @@ impl UserProvider for Users {
     type User = User;
 
     async fn find(&self, id: &i64) -> laravel::Result<Option<User>> {
-        db::query!("SELECT id, email, password, remember_token FROM users WHERE id = {id}")
-            .select_one_as()
-            .await
+        db::query!(
+            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            FROM users WHERE id = {id}"
+        )
+        .select_one_as()
+        .await
     }
 
     // Addresses are stored lowercased, and Keyring lowercases what's typed.
     async fn find_for_login(&self, email: &str) -> laravel::Result<Option<User>> {
-        db::query!("SELECT id, email, password, remember_token FROM users WHERE email = {email}")
-            .select_one_as()
-            .await
+        db::query!(
+            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            FROM users WHERE email = {email}"
+        )
+        .select_one_as()
+        .await
     }
 
     async fn update_password(&self, user: &User, password: &PasswordHash) -> laravel::Result<()> {
@@ -69,6 +79,17 @@ impl UserProvider for Users {
         db::query!("UPDATE users SET remember_token = {token} WHERE id = {id}")
             .update()
             .await?;
+
+        Ok(())
+    }
+
+    async fn mark_email_as_verified(&self, user: &User) -> laravel::Result<()> {
+        let (id, now) = (user.id, crate::hooks::stored_now());
+        db::query!(
+            "UPDATE users SET email_verified_at = {now}, updated_at = {now} WHERE id = {id}"
+        )
+        .update()
+        .await?;
 
         Ok(())
     }

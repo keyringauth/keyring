@@ -44,30 +44,40 @@
 //! See the crate's README for what's ported so far.
 
 mod account;
+pub mod actions;
 mod assurance;
 mod changes;
 pub mod config;
 mod devices;
+mod emails;
 mod enrollment;
 pub mod events;
 pub mod http;
 mod login;
 pub mod notifications;
+mod passwords;
 mod provider;
 pub mod security_log;
 mod sessions;
+mod signed;
 mod step_up;
 #[cfg(test)]
 mod test_support;
 mod time;
 mod timebox;
 mod user;
+mod verification;
 
+pub use self::actions::{CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords};
 pub use self::config::KeyringConfig;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
 pub use self::login::Requirement;
 pub use self::login::clear_account;
+pub use self::passwords::{
+    cancel_password_change, password_change_reason, require_password_change,
+    requires_password_change,
+};
 pub use self::provider::KeyringServiceProvider;
 pub use self::user::IntegerId;

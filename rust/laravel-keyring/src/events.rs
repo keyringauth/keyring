@@ -350,9 +350,10 @@ pub struct SessionsRevoked<U> {
 #[derive(Clone)]
 pub struct SessionEnded<U> {
     pub user: U,
-    /// `revoked`, `expired`, `idle` or `other_user` so far. The PHP
-    /// package's `reused`, `risk` and `not_allowed` come with features that
-    /// aren't ported.
+    /// `revoked`, `expired`, `idle`, `other_user` or `not_allowed` (an
+    /// address that isn't verified, where registration hides who has an
+    /// account). The PHP package's `reused` and `risk` come with features
+    /// that aren't ported.
     pub reason: String,
 }
 
@@ -488,22 +489,22 @@ pub struct EnrollmentRefused<U> {
     pub reason: String,
 }
 
-/// The user changed their password. Password changes aren't ported, so
-/// nothing dispatches it yet.
+/// The user changed their password, with `PUT /user/password`.
 #[derive(Clone)]
 pub struct PasswordChanged<U> {
     pub user: U,
 }
 
-/// The password was reset from a reset link. Password resets aren't ported,
-/// so nothing dispatches it yet.
+/// The password was reset from a reset link. laravel-rust has no
+/// `PasswordReset` of Laravel's own to dispatch beside it.
 #[derive(Clone)]
 pub struct PasswordReset<U> {
     pub user: U,
 }
 
-/// A user was held until they choose a new password. Password holds aren't
-/// ported, so nothing dispatches it yet.
+/// A user was held until they choose a new password, with
+/// [`require_password_change`](crate::require_password_change), or a lifted
+/// hold was put back in force by a reset to the password it was placed over.
 #[derive(Clone)]
 pub struct PasswordChangeRequired<U> {
     pub user: U,
@@ -522,9 +523,9 @@ pub struct ProtectionBypassed {
 #[derive(Clone)]
 pub struct AccessRefused<U> {
     pub user: U,
-    /// What was asked for: `session` so far. The PHP package's
-    /// `authenticator`, `device` and `email_verification` come with
-    /// features that aren't ported.
+    /// What was asked for: `session`, or `email_verification` for a
+    /// verification link that's someone else's. The PHP package's
+    /// `authenticator` and `device` come with features that aren't ported.
     pub resource: String,
     /// The ID the request sent, whatever it was: for a session, its handle.
     pub id: String,
@@ -532,8 +533,9 @@ pub struct AccessRefused<U> {
 
 /// A rate limiter on one of Keyring's routes refused a request, outside
 /// the sign-in limits (which have [`Lockout`]): `keyring-login-options` on
-/// passkey options, and `keyring-session-changes` on signing out everywhere
-/// else, so far.
+/// passkey options, `keyring-session-changes` on signing out everywhere
+/// else and changing the password, `keyring` on the form routes, and
+/// `keyring-pages` on the email verification link's page.
 #[derive(Clone)]
 pub struct RateLimited<U> {
     /// Whoever is signed in, if anyone is.
@@ -545,8 +547,9 @@ pub struct RateLimited<U> {
     pub retry_after: u64,
 }
 
-/// An emailed link was refused. Emailed links aren't ported, so nothing
-/// dispatches it yet.
+/// An emailed link was refused: a reset link's token (`password_reset`,
+/// `token`), or a verification link's signature (`verification.verify` or
+/// `verification.verify.store`, `signature` or `expired`).
 #[derive(Clone)]
 pub struct LinkRefused<U> {
     pub link: String,

@@ -124,6 +124,79 @@ async fn every_time_keyring_writes_is_stored_as_the_php_package_stores_it(
     Ok(())
 }
 
+fn accounts() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.features.reset_passwords = true;
+        keyring.features.update_passwords = true;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = accounts)]
+async fn password_holds_and_reset_links_are_stored_as_the_php_package_stores_them(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::auth::UserProvider;
+
+    if database::driver() == Driver::MySql {
+        return Ok(());
+    }
+
+    user(EMAIL).await?;
+    let held = support::Users
+        .find_for_login(EMAIL)
+        .await?
+        .expect("the user");
+    laravel_keyring::require_password_change(&held, None).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser
+        .put(
+            "/user/password",
+            json!({
+                "current_password": PASSWORD,
+                "password": "saffron kettle orbit meadow",
+                "password_confirmation": "saffron kettle orbit meadow",
+            }),
+        )
+        .await
+        .assert_ok();
+
+    let holds = db::query!(
+        "SELECT CAST(created_at AS TEXT) AS a, CAST(updated_at AS TEXT) AS b,
+            CAST(lifted_at AS TEXT) AS c
+        FROM keyring_password_holds"
+    )
+    .select()
+    .await?;
+    let lifted = times(&holds)?;
+    assert_eq!(lifted.len(), 3, "a lifted hold: {lifted:?}");
+    assert_as_php_stores(&lifted);
+
+    Browser::new(&app, "Browser 2")
+        .post("/forgot-password", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+
+    // The link is made after the answer.
+    let mut links = Vec::new();
+    for _ in 0..100 {
+        links = db::query!("SELECT CAST(created_at AS TEXT) AS a FROM password_reset_tokens")
+            .select()
+            .await?;
+        if !links.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_as_php_stores(&times(&links)?);
+
+    Ok(())
+}
+
 fn app() -> Application {
     let app = support::app();
     app.freeze_second();

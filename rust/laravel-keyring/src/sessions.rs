@@ -131,7 +131,7 @@ const WAIT_FOR: Duration = Duration::from_secs(10);
 /// that every server shares. Every change commits before the lock goes.
 ///
 /// The changes never nest, so one never waits on a lock it holds itself.
-async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
+pub(crate) async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
@@ -217,6 +217,11 @@ pub(crate) enum EndReason {
     /// Two requests holding one record each tried to move it, and nothing
     /// says which is the owner's: neither carries on.
     Contested,
+    PasswordChanged,
+    PasswordReset,
+    /// The application, or a hidden registration's unverified address, no
+    /// longer lets the user sign in.
+    NotAllowed,
 }
 
 impl EndReason {
@@ -231,6 +236,9 @@ impl EndReason {
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
             Self::Contested => "contested",
+            Self::PasswordChanged => "password_changed",
+            Self::PasswordReset => "password_reset",
+            Self::NotAllowed => "not_allowed",
         }
     }
 }
@@ -368,16 +376,17 @@ pub(crate) async fn revoke(
     .await
 }
 
-/// End every one of the owner's sessions but `except`, for signing out
-/// everywhere else. Returns how many ended.
+/// End every one of the owner's sessions but `except`, for `reason`:
+/// signing out everywhere else, or a new password. Returns how many ended.
 pub(crate) async fn revoke_others(
     account: &Account,
     except: Option<&str>,
+    reason: EndReason,
     now: i64,
 ) -> laravel::Result<u64> {
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
     let except = except.unwrap_or("");
-    let reason = EndReason::SignedOutEverywhere.as_str();
+    let reason = reason.as_str();
 
     holding(account, || async {
         #[cfg(test)]
@@ -778,7 +787,10 @@ mod tests {
         let other = started_for(&owner, now).await?;
         let pause = Pause::default();
 
-        let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
+        let signing_out = PAUSE.scope(
+            pause.clone(),
+            revoke_others(&owner, Some(&kept), EndReason::SignedOutEverywhere, now),
+        );
         let moving = async {
             pause.reached.notified().await;
 
@@ -815,7 +827,10 @@ mod tests {
         let other = started_for(&owner, now).await?;
         let pause = Pause::default();
 
-        let signing_out = PAUSE.scope(pause.clone(), revoke_others(&owner, Some(&kept), now));
+        let signing_out = PAUSE.scope(
+            pause.clone(),
+            revoke_others(&owner, Some(&kept), EndReason::SignedOutEverywhere, now),
+        );
         // Moved past the owner's lock, on a connection of its own, and
         // committed before signing out goes on.
         let moving = async {
@@ -905,7 +920,7 @@ mod tests {
             hold.held().await;
             let signing_out = async {
                 hold.waiting(1).await;
-                revoke_others(&owner, Some(&kept), now).await
+                revoke_others(&owner, Some(&kept), EndReason::SignedOutEverywhere, now).await
             };
             let release = async {
                 hold.waiting(1).await;

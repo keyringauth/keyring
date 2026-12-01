@@ -116,10 +116,25 @@ where
         // request has loaded the user, which is why the provider puts it at
         // the end of the `web` group and the README says to keep it there.
         let before = session.id();
+        // Read first: a guard that lets the user go empties the session.
+        let recorded = session.get::<String>(sessions::KEY);
         let user = auth.user().await?;
         let recalled = user.is_some() && session.id() != before;
 
         let Some(user) = user else {
+            // A session Keyring recorded whose user the guard let go of:
+            // laravel-rust's guard signs out every session made before the
+            // password changed, by a fingerprint of its hash, without
+            // Keyring. The browser is told it was signed out, as the PHP
+            // package tells one whose record ended, and the record ends.
+            if let Some(id) = recorded {
+                sessions::end(&id, EndReason::Revoked, unix_now()).await?;
+                session.forget(sessions::KEY);
+                crate::assurance::flush(&session);
+
+                return Ok(signed_out(&request));
+            }
+
             let visit = Visit::of(&request);
             let response = next.run(request).await;
 
@@ -135,6 +150,13 @@ where
         };
 
         let account = Account::of(&user, &config)?;
+
+        // Someone Keyring no longer lets sign in, as an address that isn't
+        // verified where registration hides who has an account, isn't left
+        // signed in, whatever kept them so, as the PHP package's `keepOut()`.
+        if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
+            return sign_out(&auth, &session, &request, &user, EndReason::NotAllowed).await;
+        }
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
             if recalled {

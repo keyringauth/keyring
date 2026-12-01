@@ -28,11 +28,10 @@
 //! cap up for the owner. One count for all of an account's known browsers,
 //! not one each, as the PHP package keeps it.
 //!
-//! Signing in clears an account's counts. Password resets aren't ported, so
-//! an application's own reset or support flow clears the rest with
-//! [`clear_account`], as the PHP package's reset calls
-//! `Throttle::clearAccount()`: until then, a password the failures in a row
-//! got refused stays refused.
+//! Signing in clears an account's counts. A password reset or change clears
+//! the rest with [`clear_account`], as the PHP package's calls
+//! `Throttle::clearAccount()`, and so can a support flow: until then, a
+//! password the failures in a row got refused stays refused.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -437,9 +436,9 @@ pub(crate) async fn cleared(account: &str) -> laravel::Result<String> {
 /// browsers and everyone else's, and the failures in a row on the factors
 /// that can start a sign in (the password and passkeys), with whatever
 /// they had got refused. A password refused for too many failures in a row,
-/// or held by `lock_after`, stays refused until this is called, so call it
-/// from the application's own password reset, or from a support tool once
-/// the owner has proved who they are some other way. Nothing here checks
+/// or held by `lock_after`, stays refused until this is called. Keyring's
+/// password reset and change call it; call it from a support tool once the
+/// owner has proved who they are some other way, say. Nothing here checks
 /// who asked.
 ///
 /// What it leaves, as the PHP package does: the counts under the names
@@ -455,7 +454,7 @@ pub(crate) async fn cleared(account: &str) -> laravel::Result<String> {
 /// ```no_run
 /// # async fn reset<U>(user: &U) -> laravel::Result<()>
 /// # where U: laravel::auth::Authenticatable, U::Id: laravel_keyring::IntegerId {
-/// // Once the application's own reset has set the new password.
+/// // Once a support tool has seen the owner prove who they are.
 /// laravel_keyring::clear_account(user).await?;
 /// # Ok(()) }
 /// ```

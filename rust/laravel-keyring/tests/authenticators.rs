@@ -1722,3 +1722,44 @@ async fn a_listener_that_fails_after_the_save_still_moves_the_session_on(
 
     Ok(())
 }
+
+fn not_managing() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.features.manage_authenticators = false;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = not_managing)]
+async fn the_routes_are_only_there_once_they_are_turned_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    browser
+        .post("/user/authenticators/totp", json!({ "password": PASSWORD }))
+        .await
+        .assert_not_found();
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({ "name": "Phone" }),
+    )
+    .await
+    .assert_not_found();
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{app_id}"),
+        json!({}),
+    )
+    .await
+    .assert_not_found();
+
+    Ok(())
+}

@@ -1,0 +1,318 @@
+//! The application's own code that Keyring's flows run, as the PHP
+//! package's action contracts: creating a user, resetting a password and
+//! changing one. Each validates the form and saves; Keyring does everything
+//! around it.
+//!
+//! Give them to [`KeyringServiceProvider`](crate::KeyringServiceProvider),
+//! as the PHP package's `Keyring::createUsersUsing()` and the rest:
+//!
+//! ```no_run
+//! # use laravel_keyring::{CreatesNewUsers, Input, KeyringServiceProvider};
+//! # #[derive(Clone)] struct User;
+//! # impl laravel::auth::Authenticatable for User {
+//! #     type Id = i64;
+//! #     fn auth_id(&self) -> i64 { 1 }
+//! #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+//! #     fn remember_token(&self) -> Option<&str> { None }
+//! # }
+//! # impl laravel::notification::ReceivesMail for User {
+//! #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+//! # }
+//! # struct Users;
+//! # impl laravel::auth::UserProvider for Users {
+//! #     type User = User;
+//! #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+//! #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+//! # }
+//! struct CreateNewUser;
+//!
+//! impl CreatesNewUsers<User> for CreateNewUser {
+//!     async fn validate(&self, input: Input) -> laravel::Result<Input> {
+//!         // Check the name, address and password, and return what create() needs.
+//!         Ok(input)
+//!     }
+//!
+//!     async fn create(&self, input: Input) -> laravel::Result<User> {
+//!         // Insert the user, with the password hashed.
+//!         # let _ = input;
+//!         Ok(User)
+//!     }
+//! }
+//!
+//! laravel::Application::configure().with_providers(|providers| {
+//!     providers.add(KeyringServiceProvider::<Users>::new().create_users_using(CreateNewUser));
+//! });
+//! ```
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
+use serde_json::{Map, Value};
+
+/// A form as the actions get it: the request's JSON fields, with the
+/// password fields as Keyring hashes and checks them.
+pub type Input = Map<String, Value>;
+
+type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
+
+/// Your registration, as the PHP package's `CreatesNewUsers`.
+pub trait CreatesNewUsers<U>: Send + Sync + 'static {
+    /// Validate a registration and return what [`create`](Self::create)
+    /// needs, failing with laravel-rust's `InvalidInput` for a form that
+    /// isn't right. Don't check here whether the address is taken: Keyring
+    /// does, after this has passed, and by default answers the same way
+    /// either way, so nobody can use the form to find out who has an
+    /// account. Keyring reads the address from what this returns, under the
+    /// `email` field.
+    fn validate(&self, input: Input) -> impl Future<Output = laravel::Result<Input>> + Send;
+
+    /// Create the user from what [`validate`](Self::validate) returned,
+    /// with their password hashed. Keyring only calls this for an address
+    /// nobody has.
+    fn create(&self, input: Input) -> impl Future<Output = laravel::Result<U>> + Send;
+}
+
+/// Your password reset, as the PHP package's `ResetsUserPasswords`.
+pub trait ResetsUserPasswords<U>: Send + Sync + 'static {
+    /// Validate and save a new password from a reset link, with the user
+    /// provider's `update_password`, or fail with `InvalidInput`. Keyring
+    /// then signs out every session and lifts the account's sign-in locks.
+    fn reset(&self, user: &U, input: Input) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// Your password change, as the PHP package's `UpdatesUserPasswords`.
+pub trait UpdatesUserPasswords<U>: Send + Sync + 'static {
+    /// Validate and save a new password the signed-in user chose, with the
+    /// user provider's `update_password`, or fail with `InvalidInput`.
+    /// Keyring has already checked their current password, when they have
+    /// one, and afterwards signs out their other sessions (unless they asked
+    /// not to).
+    fn update(&self, user: &U, input: Input) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+trait ErasedCreate<U>: Send + Sync {
+    fn validate(&self, input: Input) -> Boxed<'_, Input>;
+    fn create(&self, input: Input) -> Boxed<'_, U>;
+}
+
+impl<U: 'static, T: CreatesNewUsers<U>> ErasedCreate<U> for T {
+    fn validate(&self, input: Input) -> Boxed<'_, Input> {
+        Box::pin(CreatesNewUsers::validate(self, input))
+    }
+
+    fn create(&self, input: Input) -> Boxed<'_, U> {
+        Box::pin(CreatesNewUsers::create(self, input))
+    }
+}
+
+trait ErasedReset<U>: Send + Sync {
+    fn reset<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, ()>;
+}
+
+impl<U: Sync + 'static, T: ResetsUserPasswords<U>> ErasedReset<U> for T {
+    fn reset<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, ()> {
+        Box::pin(ResetsUserPasswords::reset(self, user, input))
+    }
+}
+
+trait ErasedUpdate<U>: Send + Sync {
+    fn update<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, ()>;
+}
+
+impl<U: Sync + 'static, T: UpdatesUserPasswords<U>> ErasedUpdate<U> for T {
+    fn update<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, ()> {
+        Box::pin(UpdatesUserPasswords::update(self, user, input))
+    }
+}
+
+/// What Keyring knows of a user type that verifies its email address:
+/// laravel-rust's `MustVerifyEmail`, and its provider's
+/// `mark_email_as_verified`.
+pub(crate) struct Emails<U> {
+    address: fn(&U) -> String,
+    verified: fn(&U) -> bool,
+    #[allow(clippy::type_complexity)]
+    mark: Arc<dyn Fn(U) -> Boxed<'static, ()> + Send + Sync>,
+}
+
+impl<U> Clone for Emails<U> {
+    fn clone(&self) -> Self {
+        Self {
+            address: self.address,
+            verified: self.verified,
+            mark: Arc::clone(&self.mark),
+        }
+    }
+}
+
+impl<U> Emails<U> {
+    /// For the users `P` finds, whose type derives `MustVerifyEmail`.
+    pub(crate) fn of<P>() -> Self
+    where
+        P: UserProvider<User = U>,
+        U: MustVerifyEmail,
+    {
+        Self {
+            address: |user| user.email_for_verification().to_owned(),
+            verified: MustVerifyEmail::has_verified_email,
+            mark: Arc::new(|user: U| {
+                Box::pin(async move {
+                    let users = laravel::container::resolve::<P>().await?;
+
+                    users.mark_email_as_verified(&user).await
+                })
+            }),
+        }
+    }
+
+    /// The address verification links go to, and are tied to.
+    pub(crate) fn address(&self, user: &U) -> String {
+        (self.address)(user)
+    }
+
+    pub(crate) fn verified(&self, user: &U) -> bool {
+        (self.verified)(user)
+    }
+
+    /// Record that the user verified their address, with the provider.
+    pub(crate) async fn mark_verified(&self, user: U) -> laravel::Result<()> {
+        (self.mark)(user).await
+    }
+}
+
+/// The application's actions for the users `U`, kept in the container.
+pub(crate) struct Actions<U> {
+    create: Option<Arc<dyn ErasedCreate<U>>>,
+    reset: Option<Arc<dyn ErasedReset<U>>>,
+    update: Option<Arc<dyn ErasedUpdate<U>>>,
+    emails: Option<Emails<U>>,
+}
+
+impl<U> Clone for Actions<U> {
+    fn clone(&self) -> Self {
+        Self {
+            create: self.create.clone(),
+            reset: self.reset.clone(),
+            update: self.update.clone(),
+            emails: self.emails.clone(),
+        }
+    }
+}
+
+impl<U> Default for Actions<U> {
+    fn default() -> Self {
+        Self {
+            create: None,
+            reset: None,
+            update: None,
+            emails: None,
+        }
+    }
+}
+
+impl<U: Authenticatable> Actions<U> {
+    pub(crate) fn set_create(&mut self, action: impl CreatesNewUsers<U>) {
+        self.create = Some(Arc::new(action));
+    }
+
+    pub(crate) fn set_reset(&mut self, action: impl ResetsUserPasswords<U>) {
+        self.reset = Some(Arc::new(action));
+    }
+
+    pub(crate) fn set_update(&mut self, action: impl UpdatesUserPasswords<U>) {
+        self.update = Some(Arc::new(action));
+    }
+
+    pub(crate) fn set_emails(&mut self, emails: Emails<U>) {
+        self.emails = Some(emails);
+    }
+
+    pub(crate) fn emails(&self) -> Option<&Emails<U>> {
+        self.emails.as_ref()
+    }
+
+    /// Which of the features that are on have nothing to run, as a message
+    /// that says what to add, for the provider to stop the application
+    /// booting with.
+    pub(crate) fn check(&self, config: &crate::KeyringConfig) -> laravel::Result<()> {
+        let features = &config.features;
+        let missing = [
+            (
+                features.registration && self.create.is_none(),
+                "registration is on, so give KeyringServiceProvider a `CreatesNewUsers` with `create_users_using()`",
+            ),
+            (
+                features.reset_passwords && self.reset.is_none(),
+                "password resets are on, so give KeyringServiceProvider a `ResetsUserPasswords` with `reset_user_passwords_using()`",
+            ),
+            (
+                features.update_passwords && self.update.is_none(),
+                "password changes are on, so give KeyringServiceProvider an `UpdatesUserPasswords` with `update_user_passwords_using()`",
+            ),
+            (
+                features.email_verification && self.emails.is_none(),
+                "email verification is on, so derive `MustVerifyEmail` for the user type and call `verify_emails()` on KeyringServiceProvider",
+            ),
+            // As the PHP package's `EmailVerificationRequired`: anyone could
+            // register someone else's address, and a hidden registration
+            // only signs new users in once they've verified it.
+            (
+                config.hides_registered_addresses() && !features.email_verification,
+                "registration answers the same whether or not an address has an account, which needs email verification: turn on `features.email_verification`, or `registration.reveal_taken` to say when an address is taken",
+            ),
+        ];
+
+        match missing.iter().find(|(missing, _)| *missing) {
+            Some((_, message)) => Err(laravel::Error::msg(format!("Keyring: {message}"))),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) async fn validate_registration(&self, input: Input) -> laravel::Result<Input> {
+        self.create
+            .as_ref()
+            .ok_or_else(missing)?
+            .validate(input)
+            .await
+    }
+
+    pub(crate) async fn create(&self, input: Input) -> laravel::Result<U> {
+        self.create
+            .as_ref()
+            .ok_or_else(missing)?
+            .create(input)
+            .await
+    }
+
+    pub(crate) async fn reset(&self, user: &U, input: Input) -> laravel::Result<()> {
+        self.reset
+            .as_ref()
+            .ok_or_else(missing)?
+            .reset(user, input)
+            .await
+    }
+
+    pub(crate) async fn update(&self, user: &U, input: Input) -> laravel::Result<()> {
+        self.update
+            .as_ref()
+            .ok_or_else(missing)?
+            .update(user, input)
+            .await
+    }
+}
+
+fn missing() -> laravel::Error {
+    laravel::Error::msg(
+        "Keyring: the action for this feature wasn't given to KeyringServiceProvider",
+    )
+}
+
+/// The actions for the users `U`, as the provider registered them.
+pub(crate) async fn of<U: Authenticatable>()
+-> laravel::Result<laravel::container::Inject<Actions<U>>> {
+    laravel::container::resolve::<Actions<U>>().await
+}

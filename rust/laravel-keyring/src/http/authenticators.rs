@@ -417,8 +417,15 @@ where
         let current = session.get::<String>(sessions::KEY);
 
         Some(
-            super::sessions::sign_out_everywhere(users, user, &account, current.as_deref(), now)
-                .await,
+            super::sessions::sign_out_everywhere(
+                users,
+                user,
+                &account,
+                current.as_deref(),
+                crate::sessions::EndReason::SignedOutEverywhere,
+                now,
+            )
+            .await,
         )
     } else {
         None

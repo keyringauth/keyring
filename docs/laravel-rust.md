@@ -5,6 +5,7 @@
 - [What's Supported](#whats-supported)
 - [Installing It](#installing-it)
 - [Registering It](#registering-it)
+    - [Registration, Resets and Password Changes](#registration-resets-and-password-changes)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
@@ -38,29 +39,34 @@ Compared with the PHP package:
 | Recovery codes | Yes | Signing in with one, the challenge page's `remaining` and `replace`, and making a new set. |
 | Passkeys | Yes, ES256 and RS256 keys | Signing in alone, or as a second factor, and adding one. EdDSA isn't, as [the caveats](#caveats) say. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
-| Managing authenticators | Yes | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
+| Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
 | Sessions and devices | Yes | Listing sessions, ending one or every other one, and the `known_device` cookie. The devices pages and trusted devices aren't ported. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`. A closure per user isn't ported. |
 | Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
-| Security emails | Yes, for what's ported | `new_device`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed` and `recovery_codes_generated`, queued through laravel-rust's notifications. |
+| Security emails | Yes, for what's ported | `new_device`, `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed` and `recovery_codes_generated`, queued through laravel-rust's notifications. |
+| Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
+| Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
+| Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
+| Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
+| Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
 
 Not yet:
 
-- Registration, password resets and email codes.
+- Email codes.
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
-- Changing the password or the email address.
+- Changing the email address.
 - Single sign-on.
 - Impersonation.
 - Risk signals.
-- The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout` and `PasswordReset` events, which laravel-rust doesn't have.
+- The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - Remember me and trusted devices.
 - Console commands, `keyring:prune` among them. The provider adds migrations, routes, middleware and its own event listeners, and nothing else.
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
-Keyring's pages (`login`, `challenge` and `confirm`) answer JSON, and so do its errors. The crate has no Blade or Inertia pages.
+Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email` and `email-verification`) answer JSON, and so do its errors. The crate has no Blade or Inertia pages.
 
 ## Installing It
 
@@ -100,6 +106,55 @@ laravel::Application::configure()
 
 `Users` is your own provider. The `with_config` lines only need changing when the defaults don't match what the PHP side writes. A user's ID must be an integer, as the [caveats](#caveats) say.
 
+### Registration, Resets and Password Changes
+
+Registration, password resets, changing the password and email verification start off, where the PHP package's config turns them on, since each runs code of yours. Give the provider your actions, as `Keyring::createUsersUsing()` and the rest do, and turn the features on:
+
+```rust
+use laravel_keyring::{CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider};
+
+struct CreateNewUser;
+
+impl CreatesNewUsers<User> for CreateNewUser {
+    async fn validate(&self, input: Input) -> laravel::Result<Input> {
+        // Check the form, failing with InvalidInput, and return what create() needs.
+        Ok(input)
+    }
+
+    async fn create(&self, input: Input) -> laravel::Result<User> {
+        // Insert the user, with their password hashed.
+    }
+}
+
+laravel::Application::configure()
+    .with_providers(|providers| {
+        providers.add(
+            KeyringServiceProvider::<Users>::new()
+                .create_users_using(CreateNewUser)
+                .reset_user_passwords_using(ResetUserPassword)
+                .update_user_passwords_using(UpdateUserPassword)
+                .verify_emails(),
+        );
+    })
+    .with_auth(|auth, _| {
+        auth.session::<Users>();
+        laravel_keyring::http::verification_page::<User>(auth);
+    })
+    .with_config(|config, _| {
+        let keyring = config.section_mut::<KeyringConfig>();
+        keyring.features.registration = true;
+        keyring.features.reset_passwords = true;
+        keyring.features.email_verification = true;
+        keyring.features.update_passwords = true;
+    });
+```
+
+`ResetsUserPasswords::reset()` and `UpdatesUserPasswords::update()` validate the new password and save its hash with your provider's `update_password()`. Keyring checks the current password itself, refuses one bcrypt would cut short, and does everything around the save, as the PHP package does. The PHP package's `PasswordRules` aren't ported, so your actions bring their own rules.
+
+`verify_emails()` is for a user type that derives laravel-rust's `MustVerifyEmail`, with a provider that implements `mark_email_as_verified()`. laravel-rust asks such an application to mark its verification page, which a service provider can't do, so `verification_page()` marks Keyring's in `with_auth`. A feature that's on without what it needs stops the application booting, and so does registration that hides who has an account (the default) without email verification.
+
+Reset links are kept in the `password_reset_tokens` table a new Laravel app has, which your migrations create, as a Laravel app's do: `email` (primary), `token` and `created_at`.
+
 The provider adds Keyring's migrations, routes and middleware, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection.
 
 ### The Two User Types
@@ -115,7 +170,7 @@ When the two share a database, set both to what the PHP side writes. A sign in w
 
 ### Middleware
 
-In the `web` group, the provider puts `BlockSession` and `EndUnsavedSignIns` just ahead of `StartSession`, and `AuthenticateSession` at the end. Keyring's routes are in the `web` group, so they get the session, cookies and CSRF check.
+In the `web` group, the provider puts `BlockSession` and `EndUnsavedSignIns` just ahead of `StartSession`, and `AuthenticateSession` and `RequirePasswordChange` at the end. Keyring's routes are in the `web` group, so they get the session, cookies and CSRF check.
 
 If your application replaces `StartSession` with a session middleware of its own, the provider has nothing to replace, so it doesn't add the first two. Add `BlockSession` and `EndUnsavedSignIns` yourself, in the `web` group, just ahead of your session middleware. `AuthenticateSession` is still added at the end.
 
@@ -177,7 +232,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `authenticatable_type` | `App\Models\User` | See [The Two User Types](#the-two-user-types). |
 | `session_user_type` | `DB_CONNECTION:users` | See [The Two User Types](#the-two-user-types). |
 | `timebox` | 500 ms | The least time a refused sign in takes, so the response doesn't reveal whether an account exists. |
-| `limits` | As the PHP package | `per_account` 5, `per_ip` 20, `consecutive` 100, `consecutive_elsewhere` 80, `longest_lock` one day, `longest_ip_lock` 15 minutes, `lock_after` off, `login_options` 60, `session_changes` 6, `session_changes_per_user` 30, `forms` 6. |
+| `limits` | As the PHP package | `per_account` 5, `per_ip` 20, `consecutive` 100, `consecutive_elsewhere` 80, `longest_lock` one day, `longest_ip_lock` 15 minutes, `lock_after` off, `login_options` 60, `session_changes` 6, `session_changes_per_user` 30. |
 | `sessions` | 2 hours idle, 30 days absolute | Idle and absolute timeouts, as the PHP package's `sessions` has them. |
 | `sessions.levels` | AAL2 1 hour idle and 24 hours absolute, AAL3 15 minutes and 12 hours | Each level's own clock. |
 | `sessions.end_on_lapse` | `false` | Whether a session ends once the level it signed in at lapses. |
@@ -211,6 +266,14 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
 | `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`. `None` keeps the address. Rate limits always use the real one. |
+| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, and `manage_authenticators`, the `/user/authenticators` routes. |
+| `email` | `email` | The field registration and resets read the address from. |
+| `registration.reveal_taken` | `false` | Say when an address is taken, and sign new users in straight away. |
+| `passwords.expire`, `passwords.throttle` | One hour, one minute | How long a reset link works, and how soon another can be sent, as Laravel's broker. |
+| `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
+| `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. |
+| `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
+| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (confirming an authenticator, a proof's options and removing one among them), a minute, per signed-in user and per address, and `keyring-pages` on the verification link's page. |
 
 ## Routes and JSON
 
@@ -237,6 +300,16 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `POST` | `/user/authenticators/{factor}/proof-options` |
 | `PATCH` | `/user/authenticators/{authenticator}` |
 | `DELETE` | `/user/authenticators/{authenticator}` |
+| `GET`, `POST` | `/register` |
+| `GET`, `POST` | `/forgot-password` |
+| `GET` | `/reset-password/{token}` |
+| `POST` | `/reset-password` |
+| `PUT` | `/user/password` |
+| `GET` | `/email/verify` |
+| `GET`, `POST` | `/email/verify/{id}/{hash}` |
+| `POST` | `/email/verification-notification` |
+
+The last eight, and the five under `/user/authenticators` above them, are there while their feature is on.
 
 Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
 
@@ -259,19 +332,22 @@ laravel::Application::configure()
 
 ## Caveats
 
-- **Permanent locks.** Once a password has failed `consecutive` times in a row, or `lock_after` is reached, it's refused until `clear_account` is called. Password resets aren't ported, so call it from your own reset, or from a support tool once the owner has proved who they are:
+- **Permanent locks.** Once a password has failed `consecutive` times in a row, or `lock_after` is reached, it's refused until a password reset, or until `clear_account` is called, from a support tool once the owner has proved who they are, say:
 
   ```rust
   laravel_keyring::clear_account(&user).await?;
   ```
 
   It also starts the account's minute counts and locks over. It leaves the limits on addresses, on the names typed and on second factors.
+- **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says. The browser that changed it carries on.
+- **Taken addresses.** Registration counts an address as taken when your provider's `find_for_login()` finds an account with it, or the insert breaks a unique index. The PHP package also counts a soft-deleted account, and an address held for its previous owner during an email change.
 - **Remember me.** A browser signed in by laravel-rust's remember cookie has no Keyring record, so it's signed out.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
 - **Pending logins.** They end when the password changes, but not when the email address does, as the PHP package's do. The crate can't read the address.
+- **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
-- **Managing authenticators.** The routes are always on, answer JSON, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
+- **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, answer JSON, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
 - **Locks on users.** Every change to a user's sessions, or to their sign-in methods, takes a cache lock keyed on the user. The PHP package uses a row lock on the user's model.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
 - **Device cookies.** A device cookie from before the application was served over HTTPS isn't moved to the new name.

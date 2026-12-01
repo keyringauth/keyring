@@ -175,11 +175,12 @@ where
 ///
 /// Every limit is checked before any is counted, as Laravel's throttle
 /// middleware does with several.
-async fn limit_session_changes<U: Authenticatable>(
+pub(super) async fn limit_session_changes<U: Authenticatable>(
     config: &KeyringConfig,
     user: &str,
     signed_in: &U,
     session: &Session,
+    route: &str,
     now: i64,
 ) -> laravel::Result<()> {
     let per_session = config
@@ -228,7 +229,7 @@ async fn limit_session_changes<U: Authenticatable>(
             events::dispatch(events::RateLimited {
                 user: Some(signed_in.clone()),
                 limiter: "keyring-session-changes".to_owned(),
-                route: Some("keyring.sessions.destroy-others".to_owned()),
+                route: Some(route.to_owned()),
                 retry_after: super::retry_after(&refused),
             })
             .await?;
@@ -287,12 +288,21 @@ where
         ),
         &*user,
         &session,
+        "keyring.sessions.destroy-others",
         now,
     )
     .await?;
 
     let current = session.get::<String>(sessions::KEY);
-    let signed_out = sign_out_everywhere(&*users, &user, &account, current.as_deref(), now).await;
+    let signed_out = sign_out_everywhere(
+        &*users,
+        &user,
+        &account,
+        current.as_deref(),
+        EndReason::SignedOutEverywhere,
+        now,
+    )
+    .await;
     let rotated = sessions::rotate(&account, &session, now).await;
 
     let count = signed_out?;
@@ -326,12 +336,13 @@ where
 /// token and stop trusting their devices, as the PHP package's
 /// `signOutEverywhere()`. The token and the devices are seen to whether or
 /// not the revocation failed, and the revocation's failure is the one
-/// returned. Returns how many sessions ended.
-pub(super) async fn sign_out_everywhere<P>(
+/// returned. Returns how many sessions ended, which end for `reason`.
+pub(crate) async fn sign_out_everywhere<P>(
     users: &P,
     user: &P::User,
     account: &Account,
     except: Option<&str>,
+    reason: EndReason,
     now: i64,
 ) -> laravel::Result<u64>
 where
@@ -347,7 +358,7 @@ where
         None => None,
     };
 
-    let revoked = sessions::revoke_others(account, except, now).await;
+    let revoked = sessions::revoke_others(account, except, reason, now).await;
 
     // As the PHP package's `cycleRememberToken()`: only a user who has a
     // token gets a new one.
