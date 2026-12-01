@@ -1319,3 +1319,26 @@ async fn a_lock_refuses_a_sign_in_at_an_identity_provider(app: Application) -> l
 
     Ok(())
 }
+
+fn login_and_request() -> Application {
+    with(vec![
+        Arc::new(NewDevice::default()),
+        Arc::new(SessionFingerprintChanged::default()),
+    ])
+}
+
+#[laravel::test(app = login_and_request)]
+async fn the_signals_at_a_checkpoint_are_listed_in_their_order(
+    _app: Application,
+) -> laravel::Result<()> {
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let login = laravel_keyring::risk::signals_for(&config, Checkpoint::Login);
+    let request = laravel_keyring::risk::signals_for(&config, Checkpoint::Request);
+
+    assert_eq!(login.len(), 1);
+    assert_eq!(request.len(), 1);
+    assert!(Arc::ptr_eq(&login[0], &config.risk.signals[0]));
+    assert!(Arc::ptr_eq(&request[0], &config.risk.signals[1]));
+
+    Ok(())
+}

@@ -470,8 +470,9 @@ pub trait Signal: Debug + Send + Sync + 'static {
 }
 
 /// The signals that run at a checkpoint, as the PHP package's
-/// `signalsFor()`.
-pub(crate) fn signals_for(config: &KeyringConfig, checkpoint: Checkpoint) -> Vec<Arc<dyn Signal>> {
+/// `RiskEngine::signalsFor()`: those in `risk.signals` whose
+/// `checkpoints()` list it, in their order.
+pub fn signals_for(config: &KeyringConfig, checkpoint: Checkpoint) -> Vec<Arc<dyn Signal>> {
     config
         .risk
         .signals
