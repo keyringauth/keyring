@@ -5,3 +5,4 @@
 /storage/logs/*
 !/storage/logs/.gitignore
 .env
+/target

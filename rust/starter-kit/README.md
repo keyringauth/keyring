@@ -43,7 +43,8 @@ Once you're in, add a second factor in **Settings → Sign-in methods**. The nex
 
 ```text
 src/
-    main.rs          The application: Keyring's provider, features and settings
+    lib.rs           The application: Keyring's provider, features and settings
+    main.rs          Runs it
     routes.rs        The home page, the dashboard and the settings pages
     inertia.rs       The props every page gets (HandleInertiaRequests)
     users.rs         The users table and the user provider
@@ -58,6 +59,7 @@ resources/
         layouts/     The auth card, the signed-in header and the settings navigation
         components/  Buttons, inputs, and the sign-in method list and forms
         keyring/     The challenge page's factor components, and the JSON requests' errors
+tests/               The app's own routes: who reaches the dashboard and settings
 ```
 
 Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. The [frontend docs](../../docs/frontend.md) list each page's props, and [docs/laravel-rust.md](../../docs/laravel-rust.md) the crate's settings and routes.
@@ -79,23 +81,21 @@ The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()
 
 `/settings/security` is Keyring's `enrollment_url`, so a user who has to add a sign-in method before going on lands there with the `enroll-first` status, and the page says so. Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once any recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/policies.md#carrying-on-afterwards) describes.
 
-Requiring a second factor from everyone (the PHP package's `keyring.enrolled` middleware) isn't in the Rust crate yet. The page already reads the PHP package's status and props for it, so it works once the crate has it.
+To require a second factor from everyone, append the crate's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, as [Requiring a Second Factor](../../docs/laravel-rust.md#requiring-a-second-factor) shows. A page visit is then sent here with `enroll-first`, and the page's JSON requests that get its `403` `{ "status": "enroll-first", "redirect" }` come here too.
 
 ### Factors
 
-`src/main.rs` turns on security keys and emailed codes next to the passkeys, authenticator apps and recovery codes Keyring always has. Remove either line to leave that factor out. The challenge page finds a component for each factor in `resources/js/keyring/factors.tsx`: add a line there when you add one of your own.
+`src/lib.rs` turns on security keys and emailed codes next to the passkeys, authenticator apps and recovery codes Keyring always has. Remove either line to leave that factor out. The challenge page finds a component for each factor in `resources/js/keyring/factors.tsx`: add a line there when you add one of your own.
 
-## Using the Published Packages
+## Copying It Out
 
-Inside this repository, the starter kit uses the crate and the browser package from their directories here. Once it's copied out, point both somewhere else.
+Inside this repository, the starter kit uses the crate and the browser package from their directories here, and builds as part of the `rust/` workspace. Copied anywhere else, it's a package of its own: Cargo makes a `Cargo.lock` on the first build, which you commit. To start from the versions this repository tests, copy `rust/Cargo.lock` in first. Then point both packages somewhere else.
 
 **The crate.** `laravel-keyring` isn't on crates.io yet, so depend on the repository instead of the path in `Cargo.toml`, pinned to a commit:
 
 ```toml
 laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>", features = ["inertia"] }
 ```
-
-Then remove the starter kit's line from the repository's `rust/Cargo.toml` workspace, or give your copy a `[workspace]` of its own.
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
 
@@ -105,12 +105,23 @@ Then remove the starter kit's line from the repository's `rust/Cargo.toml` works
 
 The `dedupe` list in `vite.config.ts` only matters for the local copy, which brings its own `node_modules`. It's harmless to keep.
 
+## Going to Production
+
+- **Build it.** `bun run build` for the assets in `public/build`, and `cargo build --release` for the server. Run the server from the app's directory, or set `APP_BASE_PATH` to it, so it finds `public/`, `resources/views` and `.env`.
+- **The environment.** `APP_ENV=production` and `APP_DEBUG=false`: debug pages show the request and its errors to whoever gets them. Generate a new `APP_KEY` for production and keep it: Keyring encrypts pending sign ins and authenticator apps' secrets with it, and keys recovery codes and sent codes with it.
+- **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys and security keys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
+- **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
+- **The schedule.** Keyring schedules `keyring:prune` every day, to delete old devices, ended sessions, email changes and security log entries, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./target/release/app schedule:run`.
+- **Behind a proxy or load balancer,** list it with laravel-rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [Running on More Than One Server](../../docs/laravel-rust.md#running-on-more-than-one-server) says.
+- **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
+
 ## Checks
 
 ```bash
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
+cargo test             # tests/: guests, unverified users and fresh verification on the app's routes
 ```
 
-In this repository, `bin/ci js` builds and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.
+In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.
