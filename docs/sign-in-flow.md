@@ -169,7 +169,7 @@ Once an attempt reaches a factor's guess limit (five by default), verifying fail
 
 ### Sending Codes
 
-Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), counted across sign-ins, step-ups and enrollments. Each browser the account has signed in from gets three of its own, as does a signed-in request from any other, so sign-ins started from unknown browsers can't use up the owner's ([Rate Limiting](security.md#rate-limiting)). A fourth request gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
+Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), in each of three buckets: sign-ins from browsers that never signed in to the account, sign-ins from browsers that did, and step-ups and enrollments. So sign-ins started from unknown browsers can't use up the owner's, and the account is sent at most nine per factor in that time ([Rate Limiting](security.md#rate-limiting)). A fourth request in a bucket gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
 
 ## Finishing the Login
 

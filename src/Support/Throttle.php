@@ -394,28 +394,32 @@ class Throttle
      * Count a code about to be sent, and refuse it when its bucket has been
      * sent its limit for the factor (three every ten minutes, unless the
      * limits.codes options say otherwise). Counted per account, not per sign
-     * in, so starting again doesn't buy more, and sign ins, step-ups and
-     * enrollments share the count.
+     * in, so starting again doesn't buy more.
      *
-     * Each browser the account has signed in from has a bucket of its own,
-     * found by the request's device cookie, as the factor limits tell
-     * known browsers from the rest. Otherwise someone who knows the
-     * password but can't read the inbox could start sign ins of their own
-     * and use up the codes, and the owner couldn't be sent one to finish
-     * theirs. A signed-in request ($signedIn: a step-up or an enrollment)
-     * from any other browser has a bucket of its own too: whoever sends it
-     * has signed in already. Everyone else shares one bucket per account,
-     * so the inbox is sent no more from browsers nobody has signed in from
-     * than it was. Each known browser's bucket is its own rather than one
-     * shared: a device row is only made by signing in, so whoever has many
-     * has signed in as the account many times.
+     * An account has three buckets for each factor, so it's sent at most
+     * three times the limit in each period, however many browsers ask:
+     *
+     * - Sign ins from browsers that can't show they ever signed in to the
+     *   account share one.
+     * - Sign ins from browsers that can share another (|known): a device of
+     *   the account's, known since its browsers were last forgotten
+     *   (knownBrowser()), or with devices off, the proof a finished sign in
+     *   gave the browser (DeviceManager::signedInBefore()). Someone who
+     *   knows the password but can't read the inbox has neither, so their
+     *   sign ins can use up the first bucket and never this one, and the
+     *   owner can still be sent a code to finish signing in. It's one
+     *   bucket for them all rather than one each: whoever can sign in can
+     *   make as many devices as they like.
+     * - Signed-in requests ($signedIn: step-ups and enrollments) share the
+     *   third, whichever browser they come from. They have signed in
+     *   already, and an enrollment's codes go wherever it says.
      *
      * Counted first, then refused past the limit, so two requests at once
      * can't both find room for the last code.
      *
      * Give it the user: an account is its model and its ID, and two user
      * models can have the same IDs. A bare ID counts under the ID alone,
-     * with no browser of its own.
+     * and without the request a sign in counts in the first bucket.
      *
      * The key is hashed so it stays short whatever the factor is called and
      * however long the account's ID is: see key().
@@ -425,13 +429,10 @@ class Throttle
     public function sending(string $factor, (Authenticatable&Model)|int|string $user, ?Request $request = null, bool $signedIn = false): void
     {
         $account = $user instanceof Model ? $this->accountOf($user) : (string) $user;
-        $device = $user instanceof Model && $request !== null
-            ? $this->knownDevice($request, $user, (int) $this->mark('known-since', $account))
-            : null;
 
         $bucket = match (true) {
-            $device !== null => '|device:'.$device->getKey(),
             $signedIn => '|signed-in',
+            $user instanceof Model && $request !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) => '|known',
             default => '',
         };
 
@@ -440,6 +441,18 @@ class Throttle
         if ($this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per'))) > (int) config('keyring.limits.codes')) {
             throw static::exception('code', $this->limiter->availableIn($key));
         }
+    }
+
+    /**
+     * Whether the browser can show it finished a sign in to the user since
+     * their browsers were last forgotten: a known device, or with devices
+     * off, the proof a sign in gave it.
+     */
+    protected function signedInBefore(Request $request, Authenticatable&Model $user, int $since): bool
+    {
+        return Features::enabled(Features::devices())
+            ? $this->knownBrowser($request, $user, $since)
+            : $this->devices->signedInBefore($request, $user, $since);
     }
 
     /**
@@ -499,6 +512,15 @@ class Throttle
      * kinds of account with the same ID don't share a count.
      */
     protected function accountOf(Authenticatable&Model $user): string
+    {
+        return static::account($user);
+    }
+
+    /**
+     * How a user is named in rate limits, and in the proof of a sign in a
+     * browser is given with devices off (DeviceManager::signedInBefore()).
+     */
+    public static function account(Authenticatable&Model $user): string
     {
         return 'user:'.$user->getMorphClass().':'.$user->getAuthIdentifier();
     }
@@ -586,18 +608,9 @@ class Throttle
      */
     protected function knownBrowser(Request $request, (Authenticatable&Model)|null $user, int $since): bool
     {
-        return $this->knownDevice($request, $user, $since) !== null;
-    }
-
-    /**
-     * The user's device for the request's browser, when it has signed in
-     * since their browsers were last forgotten: what knownBrowser() asks.
-     */
-    protected function knownDevice(Request $request, (Authenticatable&Model)|null $user, int $since): ?Device
-    {
         $devices = $this->devices->forBrowser($request);
 
-        return $user === null ? null : $devices->first(
+        return $user !== null && $devices->contains(
             fn (Device $device) => $device->authenticatable()->is($user) && ($since === 0 || $device->last_seen_at?->getTimestamp() > $since),
         );
     }

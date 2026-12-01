@@ -4,6 +4,31 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## From 0.4 to 0.5
+
+### Sign-In Steps Sent to an Address of Their Own
+
+A code factor of your own whose `categories()` return `[Category::Address]`, such as one that texts a number given at enrollment, is now guarded as a factor is, because whoever adds one chooses where its codes go. This reverses what 0.4 said of steps like an emailed code for these factors. `EmailCode` itself is unchanged. A subclass of `EmailCode` is treated like your own factor, since it may send its codes somewhere else.
+
+- On an account with an established password and no established second factor, beginning one at `POST /user/authenticators/{factor}` now needs `password`, as a first second factor does. A frontend that offers such a factor should send it. Without it the answer is a `422` on `password`, and `EnrollmentRefused` is dispatched with the reason `password`.
+- Your own code that calls `AuthenticatorChanges::add()` for one on such an account gets `PasswordRequired`, and nothing is saved, unless you pass `passwordConfirmed: true`. `needsPassword()` now answers `true` for it there.
+- One added in the 7 days before you upgrade (`authenticator_changes.established_after`) is no longer established, so the account is frozen until then. One added without the password being checked isn't asked for at sign-in until it's 7 days old.
+- While the account is frozen, an established one can't be removed, renamed or replaced, and removing or replacing one starts the freeze again.
+
+See [Writing a Code Factor](docs/factors.md#writing-a-code-factor).
+
+### How `limits.codes` Is Counted
+
+`limits.codes` (three every 10 minutes) used to be one count per factor and account, shared by sign-ins, step-ups and enrollments. Someone who knew the password but couldn't read the inbox could use it up, and the owner couldn't be sent a code to finish signing in. Each factor and account now has three counts of `limits.codes`, so an account can be sent up to three times as many codes as before:
+
+- Sign-ins from browsers that can't show they signed in to the account before, which is the count that was there, under the same key.
+- Sign-ins from browsers that can: one of the account's devices, or with devices off, the new `known_browser` cookie a finished sign-in gives the browser, encrypted with the app's key. Either counts only if it signed in after the account's browsers were last forgotten, as a password reset, a password change or a sign-out everywhere does.
+- Step-ups and enrollments, from any browser.
+
+If a firewall or proxy of yours lists the cookies it lets through, add `known_browser` (`__Host-known_browser` over HTTPS). See [Rate Limiting](docs/security.md#rate-limiting).
+
+`Throttle::sending()` takes two new optional arguments, the request and whether the user is signed in, and now counts a send before checking it. A subclass that overrides `sending()` with the old signature no longer loads: add the arguments. With devices on, `Throttle::knownBrowser()` now also decides which count a sign-in's code goes in, so an override of it applies to sends too.
+
 ## From 0.3 to 0.4
 
 ### Published Config

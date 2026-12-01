@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
@@ -18,6 +19,7 @@ use Keyring\Factors\Factor;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
+use Keyring\Features;
 use Keyring\Login\Attempt;
 use Keyring\Login\Requirement;
 use Keyring\Login\Verification;
@@ -406,41 +408,117 @@ function useUpCodesElsewhere(): void
     test()->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
 }
 
-it('keeps codes for each browser the owner has signed in from, whatever sign ins elsewhere have used up', function () {
+/**
+ * Sign in with the password alone, before the account asks for anything
+ * more, and sign out again: the browser keeps what the sign in gave it.
+ * Returns the proof a sign in gives with devices off.
+ */
+function finishSignInWithoutDevices(): string
+{
+    $proof = test()->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+        ->assertRedirect('/dashboard')
+        ->getCookie('known_browser')
+        ->getValue();
+    test()->post('/logout');
+    test()->flushSession();
+
+    return $proof;
+}
+
+function withoutDevices(): void
+{
+    withFeatures(array_values(array_diff(config('keyring.features'), [Features::devices()])));
+}
+
+it('gives every browser the owner has signed in from one bucket of codes, apart from everyone else\'s', function () {
     emailAuthenticator($this->user);
     knownBrowserOf($this->user, $phone = str_repeat('a', 40));
     knownBrowserOf($this->user, $laptop = str_repeat('b', 40));
 
     useUpCodesElsewhere();
 
-    // Each known browser has three of its own, and no more.
     foreach (range(1, 3) as $send) {
         $this->withCookie('known_device', $phone)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
         $this->withCookie('known_device', $phone)->post(route('keyring.login.send', 'email-code'))->assertSessionHasNoErrors();
     }
 
-    $this->withCookie('known_device', $phone)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
-
-    $this->withCookie('known_device', $laptop)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
-    $this->withCookie('known_device', $laptop)->post(route('keyring.login.send', 'email-code'))->assertSessionHasNoErrors();
-    $this->withCookie('known_device', $laptop)->post(route('keyring.login.verify', 'email-code'), ['code' => sentCode($this->user)])
+    $this->withCookie('known_device', $phone)->post(route('keyring.login.verify', 'email-code'), ['code' => sentCode($this->user)])
         ->assertRedirect('/dashboard');
 
-    Notification::assertSentToTimes($this->user, VerificationCode::class, 7);
+    // One bucket for them all: whoever can sign in can make more devices.
+    $this->post('/logout');
+    $this->flushSession();
+    $this->withCookie('known_device', $laptop)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->withCookie('known_device', $laptop)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
+
+    Notification::assertSentToTimes($this->user, VerificationCode::class, 6);
 });
 
-it('counts a browser whose device cookie is someone else\'s, or forgotten, with everyone else', function () {
+it('counts a device cookie that\'s someone else\'s, forgotten or signed out with everyone else', function () {
     emailAuthenticator($this->user);
     knownBrowserOf(taylor(['email' => 'abigail@example.com']), $theirs = str_repeat('a', 40));
     knownBrowserOf($this->user, $forgotten = str_repeat('b', 40));
+    knownBrowserOf($this->user, $revoked = str_repeat('c', 40))->forceFill(['revoked_at' => now()])->save();
     app(Throttle::class)->forgetBrowsers($this->user);
+    knownBrowserOf($this->user, $revoked2 = str_repeat('d', 40))->forceFill(['revoked_at' => now(), 'last_seen_at' => now()->addSecond()])->save();
 
     useUpCodesElsewhere();
 
-    foreach ([$theirs, $forgotten] as $token) {
+    foreach ([$theirs, $forgotten, $revoked, $revoked2] as $token) {
         $this->withCookie('known_device', $token)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
         $this->withCookie('known_device', $token)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
     }
+});
+
+describe('with devices off', function () {
+    beforeEach(fn () => withoutDevices());
+
+    it('gives a browser that finished a sign in the known bucket, one shared by them all', function () {
+        $first = finishSignInWithoutDevices();
+        $second = finishSignInWithoutDevices();
+        emailAuthenticator($this->user);
+
+        useUpCodesElsewhere();
+
+        foreach (range(1, 3) as $send) {
+            $this->withCookie('known_browser', $first)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+            $this->withCookie('known_browser', $first)->post(route('keyring.login.send', 'email-code'))->assertSessionHasNoErrors();
+        }
+
+        $this->withCookie('known_browser', $first)->post(route('keyring.login.verify', 'email-code'), ['code' => sentCode($this->user)])
+            ->assertRedirect('/dashboard');
+
+        $this->post('/logout');
+        $this->flushSession();
+        $this->withCookie('known_browser', $second)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+        $this->withCookie('known_browser', $second)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
+    });
+
+    it('takes a sign in\'s proof only for its own account, from before its browsers were forgotten, and never a made-up one', function () {
+        taylor(['email' => 'abigail@example.com']);
+        $theirs = $this->post('/login', ['email' => 'abigail@example.com', 'password' => 'password'])->getCookie('known_browser')->getValue();
+        $this->post('/logout');
+        $this->flushSession();
+        $forgotten = finishSignInWithoutDevices();
+        $this->travel(1)->second();
+        app(Throttle::class)->forgetBrowsers($this->user);
+        $this->travel(1)->second();
+        $made = Crypt::encryptString('{"account":"user:someone","at":1}');
+        emailAuthenticator($this->user);
+
+        useUpCodesElsewhere();
+
+        foreach ([$theirs, $forgotten, $made, 'not encrypted'] as $proof) {
+            $this->withCookie('known_browser', $proof)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+            $this->withCookie('known_browser', $proof)->post(route('keyring.login.send', 'email-code'))->assertSessionHasErrors('code');
+        }
+    });
+
+    it('gives nothing to a sign in that hasn\'t finished', function () {
+        emailAuthenticator($this->user);
+
+        expect($this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->getCookie('known_browser'))->toBeNull();
+    });
 });
 
 it('keeps codes for a step-up, which is signed in already, whatever sign ins elsewhere have used up', function () {
@@ -451,6 +529,25 @@ it('keeps codes for a step-up, which is signed in already, whatever sign ins els
     $this->actingAs($this->user)->withAssurance(Assurance::AAL1)->freshAt(now()->subHour());
     $this->post(route('keyring.authenticators.store', 'totp'))->assertRedirect(route('keyring.confirm.challenge'));
     $this->post(route('keyring.confirm.send', 'email-code'))->assertSessionHasNoErrors();
+});
+
+it('counts every enrollment\'s codes in one bucket, whichever browser asks, apart from sign ins', function () {
+    knownBrowserOf($this->user, $phone = str_repeat('a', 40));
+    $this->actingAs($this->user)->withAssurance(Assurance::AAL1);
+
+    foreach (range(1, 3) as $send) {
+        $this->postJson(route('keyring.authenticators.store', 'email-code'))->assertOk();
+    }
+
+    $this->withCookie('known_device', $phone)->postJson(route('keyring.authenticators.store', 'email-code'))->assertTooManyRequests();
+    Notification::assertSentToTimes($this->user, VerificationCode::class, 3);
+
+    // Sign ins have their own.
+    emailAuthenticator($this->user);
+    Auth::logout();
+    $this->flushSession();
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->post(route('keyring.login.send', 'email-code'))->assertSessionHasNoErrors();
 });
 
 it('counts the code it refuses, so sends at once never get past the limit', function () {

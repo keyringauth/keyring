@@ -769,35 +769,50 @@ async fn check(
     Ok((false, guesses))
 }
 
-/// Which of an account's buckets of codes a send counts in, as the PHP
-/// package's `Throttle::sending()` picks one: a browser the account has
-/// signed in from has its own, by its device's ID; a signed-in request (a
-/// step-up or an enrollment) from any other has one; and everyone else
-/// shares one.
+/// Which of an account's three buckets of codes a send counts in, as the
+/// PHP package's `Throttle::sending()` picks one, so the account is sent at
+/// most three times `limits.codes` in each period however many browsers
+/// ask: signed-in requests (`signed_in`: step-ups and enrollments) share
+/// `|signed-in`, whichever browser they come from; sign ins from a browser
+/// that can show it finished a sign in to the account since its browsers
+/// were last forgotten share `|known`; and every other sign in shares the
+/// account's own. The proof is a known device, or with devices off, the
+/// cookie a finished sign in gave the browser
+/// ([`devices::signed_in_before`](crate::devices::signed_in_before)).
+/// Someone who knows the password but can't read the inbox has neither, so
+/// their sign ins can't use up the owner's codes. It's one `|known` bucket
+/// rather than one for each browser: whoever can sign in can make as many
+/// devices as they like.
 pub(crate) async fn send_bucket(
-    device: Option<&str>,
+    request: &laravel::http::Request,
+    config: &KeyringConfig,
     account: &Account,
     signed_in: bool,
-) -> laravel::Result<String> {
-    Ok(
-        match crate::login::known_device(device, Some(account)).await? {
-            Some(device) => format!("|device:{device}"),
-            None if signed_in => "|signed-in".to_owned(),
-            None => String::new(),
-        },
-    )
+) -> laravel::Result<&'static str> {
+    if signed_in {
+        return Ok("|signed-in");
+    }
+
+    let known = if config.features.devices {
+        crate::login::known_browser(
+            crate::devices::token(request, config).as_deref(),
+            Some(account),
+        )
+        .await?
+    } else {
+        let since = crate::login::throttle::known_since(&account.key()).await?;
+
+        crate::devices::signed_in_before(request, account, since)
+    };
+
+    Ok(if known { "|known" } else { "" })
 }
 
 /// Count a code about to be sent, and refuse it when its bucket
 /// ([`send_bucket`]) has been sent `limits.codes` for the factor in
 /// `limits.codes_per`, as the PHP package's `Throttle::sending()`: a `429`
 /// on `code`. Counted per account, not per sign in, so starting again
-/// doesn't buy more, and sign ins, step-ups and enrollments share the
-/// count. Browsers the account has signed in from each count apart, so
-/// someone who knows the password but can't read the inbox can't use up
-/// the owner's codes from sign ins of their own; everyone else shares one
-/// bucket, so the inbox is sent no more from browsers nobody has signed in
-/// from than it was.
+/// doesn't buy more.
 pub(crate) async fn sending(
     factor: &Factor,
     account: &Account,

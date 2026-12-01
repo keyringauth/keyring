@@ -187,13 +187,18 @@ describe('signing in with an emailed code', () => {
     expect((await later.post('/login/challenge/email-code/send')).status).toBe(200)
   })
 
-  test('sign ins from browsers nobody has signed in from can\'t use up the codes of the owner\'s own browser', async () => {
-    // A browser the owner signed in from before codes were asked for: it
+  test('sign ins from browsers nobody has signed in from can\'t use up the codes of the owner\'s own, which share one bucket', async () => {
+    // Browsers the owner signed in from before codes were asked for: each
     // keeps its device cookie when it signs out.
     const user = await createUser()
-    const owner = new Browser()
-    await signInWithPassword(owner, user)
-    expect((await owner.post('/logout')).status).toBe(204)
+    const phone = new Browser()
+    const laptop = new Browser()
+
+    for (const browser of [phone, laptop]) {
+      await signInWithPassword(browser, user)
+      expect((await browser.post('/logout')).status).toBe(204)
+    }
+
     await addEmailCode(user)
 
     // Someone with the password but not the inbox uses up the account's
@@ -210,12 +215,21 @@ describe('signing in with an emailed code', () => {
 
     expect((await stranger.post('/login/challenge/email-code/send')).status).toBe(429)
 
-    // The owner's browser has three of its own, and finishes signing in.
-    await passwordStep(owner, user)
-    const code = await sendCode(owner, user, '/login/challenge/email-code', 4)
+    // The owner's browsers have three between them, and finish signing in.
+    await passwordStep(phone, user)
 
-    expect((await owner.post('/login/challenge/email-code', { code })).status).toBe(200)
-    expect(await signedIn(owner)).toBe(true)
+    for (let send = 1; send <= 2; send++) {
+      expect((await phone.post('/login/challenge/email-code/send')).status).toBe(200)
+    }
+
+    await passwordStep(laptop, user)
+    const code = await sendCode(laptop, user, '/login/challenge/email-code', 6)
+
+    expect((await laptop.post('/login/challenge/email-code', { code })).status).toBe(200)
+    expect(await signedIn(laptop)).toBe(true)
+
+    // One bucket, not one each: whoever can sign in can make more browsers known.
+    expect((await phone.post('/login/challenge/email-code/send')).status).toBe(429)
   })
 
   test('asking for a code without a pending sign in is a 422 naming the login page', async () => {

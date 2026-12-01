@@ -256,13 +256,8 @@ where
     if factor.sends_codes() {
         crate::codes::sender::<P::User>(&factor, &config).await?;
         let account = Account::of(&user, &config)?;
-        let bucket = crate::codes::send_bucket(
-            crate::devices::token(&request, &config).as_deref(),
-            &account,
-            true,
-        )
-        .await?;
-        crate::codes::sending(&factor, &account, &bucket, &config).await?;
+        let bucket = crate::codes::send_bucket(&request, &config, &account, true).await?;
+        crate::codes::sending(&factor, &account, bucket, &config).await?;
     }
 
     let id = laravel::str::random(40);

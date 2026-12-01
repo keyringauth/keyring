@@ -421,7 +421,7 @@ Keyring follows these OWASP cheat sheets: Authentication, Session Management, Mu
 | Authentication | Registration doesn't say an ID is in use | Met by default | Until you set `registration.reveal_taken`. |
 | Authentication | Throttle logins per account, with growing lockouts | Met by default | The numbers are options. |
 | Authentication | A CAPTCHA after failed attempts | Yours | See [Bot Checks](security.md#bot-checks). |
-| Session Management | Session ID names that aren't descriptive | Met by default | Keyring's cookies are `known_device` and `remembered_session`. Laravel's session cookie is yours to name. |
+| Session Management | Session ID names that aren't descriptive | Met by default | Keyring's cookies are `known_device`, `remembered_session` and `known_browser`. Laravel's session cookie is yours to name. |
 | Session Management | Store only a hash of a session token | Deviates | The registry keeps its IDs as they are. See [Storage](security.md#storage) for why one alone signs nobody in. That holds while Laravel encrypts cookies, as the `web` group does. Don't list Keyring's cookies under `encryptCookies(except:)`. |
 | Session Management | Idle and absolute timeouts on the server | Met by default | `sessions.idle => null` removes Keyring's idle limit. |
 | Session Management | `no-store` on sensitive responses, `Clear-Site-Data` at sign out | Met by default | On Keyring's routes, through `keyring.middleware`. |

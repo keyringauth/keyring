@@ -13,6 +13,7 @@
 use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
 use laravel::http::{Request, header};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -135,20 +136,17 @@ pub(crate) async fn find(
         .map(|found| found.id))
 }
 
-/// The owner's device for this browser, by its ID, when it's one they have
-/// signed in from since their browsers were last forgotten (`since`, in
-/// seconds, 0 for never), as the PHP package's `Throttle::knownDevice()`:
-/// whether it's known, as `knownBrowser()` asks, and which it is.
-pub(crate) async fn known_device(
+/// Whether the browser is one the owner has signed in from since their
+/// browsers were last forgotten (`since`, in seconds, 0 for never), as the
+/// PHP package's `Throttle::knownBrowser()` asks.
+pub(crate) async fn known(
     token: Option<&str>,
     account: &Account,
     since: i64,
-) -> laravel::Result<Option<String>> {
+) -> laravel::Result<bool> {
     let since = (since > 0).then_some(since);
 
-    Ok(find_since(token, account, since)
-        .await?
-        .map(|found| found.id))
+    Ok(find_since(token, account, since).await?.is_some())
 }
 
 /// Whether the owner's device for this browser is one they trust, as the
@@ -205,6 +203,10 @@ pub(crate) async fn sign_in(
     proved: Proved,
 ) -> laravel::Result<Option<SignedIn>> {
     if !config.features.devices {
+        if proved.anything {
+            remember_browser(request, config, account)?;
+        }
+
         return Ok(None);
     }
 
@@ -358,6 +360,63 @@ fn queue_cookie(
         token,
         config.devices.cookie_lifetime,
     );
+}
+
+/// The cookie's name without a prefix that, with devices off, says the
+/// browser finished a sign in to an account, as the PHP package's
+/// `DeviceManager::browserCookie()` names it.
+const BROWSER_COOKIE: &str = "known_browser";
+
+/// What the browser is given as a sign in to an account finishes, with
+/// devices off: the account and when, encrypted with the application's key,
+/// as the PHP package's `DeviceManager::rememberBrowser()` makes it.
+#[derive(Debug, Serialize, Deserialize)]
+struct SignedInProof {
+    account: String,
+    at: i64,
+}
+
+/// Give the browser proof that it finished a sign in to the account, now,
+/// where there's no device to say so: see [`signed_in_before`]. It lasts as
+/// long as a device cookie does.
+fn remember_browser(
+    request: &Request,
+    config: &KeyringConfig,
+    account: &Account,
+) -> laravel::Result<()> {
+    let proof = serde_json::to_string(&SignedInProof {
+        account: account.key(),
+        at: crate::login::unix_now(),
+    })?;
+
+    cookies::queue(
+        &cookies::queued(request)?,
+        &cookies::Sent::of(request),
+        &cookies::name(None, BROWSER_COOKIE),
+        laravel::crypt::encrypt_string(&proof)?,
+        config.devices.cookie_lifetime,
+    );
+
+    Ok(())
+}
+
+/// Whether the browser holds the proof, given it as a sign in to the account
+/// finished, that it signed in to them after their browsers were last
+/// forgotten (`since`, in seconds, 0 for never), as the PHP package's
+/// `DeviceManager::signedInBefore()`. It's encrypted with the application's
+/// key and names the account, so it can't be made or moved to another, and
+/// only a sign in that got past every step the account asks for is given
+/// one. For the rate limits, while devices are off: with them on, a known
+/// device is the proof.
+pub(crate) fn signed_in_before(request: &Request, account: &Account, since: i64) -> bool {
+    let name = cookies::name(None, BROWSER_COOKIE);
+
+    request
+        .cookie(&name)
+        .or_else(|| cookies::earlier(request, &name))
+        .and_then(|value| laravel::crypt::decrypt_string(&value).ok())
+        .and_then(|proof| serde_json::from_str::<SignedInProof>(&proof).ok())
+        .is_some_and(|proof| proof.account == account.key() && (since == 0 || proof.at > since))
 }
 
 /// Whether the account already has `devices.limit` devices, or more.

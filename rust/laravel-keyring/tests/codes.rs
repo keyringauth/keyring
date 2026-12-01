@@ -13,6 +13,7 @@ use laravel::Application;
 use laravel::cache;
 use laravel::db;
 use laravel::mail::Message;
+use laravel::testing::prelude::*;
 use laravel_keyring::KeyringServiceProvider;
 use laravel_keyring::codes::{CodeFactor, Input, NewAuthenticator, Recipient, SendsCodes};
 use laravel_keyring::config::EmailCodes;
@@ -989,32 +990,48 @@ async fn use_up_codes_elsewhere(app: &Application) {
     }
 }
 
-#[laravel::test(app = emailed)]
-async fn the_owners_known_browser_has_codes_of_its_own(app: Application) -> laravel::Result<()> {
+/// Emailed codes on and devices off, with the clock stopped at the start of
+/// a second.
+fn emailed_without_devices() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_extra_step());
+        keyring.features.devices = false;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// A browser that signed in to the account with the password, before it
+/// asked for anything more, and signed out: it keeps what the sign in gave
+/// it.
+async fn signed_in_before<'a>(app: &'a Application, name: &str) -> Browser<'a> {
+    let mut browser = Browser::new(app, name);
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+    browser
+}
+
+/// The browsers the owner signed in from share one bucket of codes, apart
+/// from everyone else's: the owner finishes signing in once strangers have
+/// used theirs up, and a second browser of theirs finds the bucket spent.
+async fn owners_browsers_share_one_bucket(app: &Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let mail = laravel::mail::fake();
-
-    // A browser the owner signed in from before codes were asked for.
-    let mut owner = Browser::new(&app, "Owner");
-    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
-    owner.post("/logout", json!({})).await.assert_no_content();
+    let mut phone = signed_in_before(app, "Phone").await;
+    let mut laptop = signed_in_before(app, "Laptop").await;
     email_code(id).await?;
 
-    use_up_codes_elsewhere(&app).await;
+    use_up_codes_elsewhere(app).await;
 
-    // The owner's browser has three of its own, and no more.
-    owner.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    phone.sign_in(EMAIL, PASSWORD).await.assert_status(202);
     for _ in 0..3 {
-        owner
+        phone
             .post("/login/challenge/email-code/send", json!({}))
             .await
             .assert_ok();
     }
-    owner
-        .post("/login/challenge/email-code/send", json!({}))
-        .await
-        .assert_status(429);
-    owner
+    phone
         .post(
             "/login/challenge/email-code",
             json!({ "code": emailed_codes(&mail).last().unwrap() }),
@@ -1022,7 +1039,124 @@ async fn the_owners_known_browser_has_codes_of_its_own(app: Application) -> lara
         .await
         .assert_ok();
 
+    // One bucket for them all: whoever can sign in can make more browsers
+    // known.
+    laptop.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    laptop
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_status(429);
+
     assert_eq!(emailed_codes(&mail).len(), 6);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn the_owners_known_browsers_share_codes_of_their_own(
+    app: Application,
+) -> laravel::Result<()> {
+    owners_browsers_share_one_bucket(&app).await
+}
+
+#[laravel::test(app = emailed_without_devices)]
+async fn without_devices_browsers_that_finished_a_sign_in_share_codes_of_their_own(
+    app: Application,
+) -> laravel::Result<()> {
+    owners_browsers_share_one_bucket(&app).await
+}
+
+#[laravel::test(app = emailed_without_devices)]
+async fn without_devices_a_sign_ins_proof_cant_be_made_or_moved(
+    app: Application,
+) -> laravel::Result<()> {
+    user("abigail@example.test").await?;
+    let id = user(EMAIL).await?;
+    let _mail = laravel::mail::fake();
+
+    let mut theirs = Browser::new(&app, "Theirs");
+    theirs
+        .sign_in("abigail@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    let proof = theirs
+        .cookie("known_browser")
+        .expect("a finished sign in gives the browser its proof")
+        .to_owned();
+    // A sign in that hasn't finished gives nothing.
+    let mut waiting = Browser::new(&app, "Waiting");
+    email_code(id).await?;
+    waiting.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    assert!(waiting.cookie("known_browser").is_none());
+
+    use_up_codes_elsewhere(&app).await;
+
+    let made = laravel::crypt::encrypt_string(r#"{"account":"user:someone","at":1}"#)?;
+    for (number, value) in [proof, made, "not encrypted".to_owned()]
+        .into_iter()
+        .enumerate()
+    {
+        let mut browser = Browser::new(&app, &format!("Holder {number}"));
+        browser.hold("known_browser", &value);
+        browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+        browser
+            .post("/login/challenge/email-code/send", json!({}))
+            .await
+            .assert_status(429);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn a_signed_out_devices_cookie_counts_with_everyone_else(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let _mail = laravel::mail::fake();
+    let mut owner = signed_in_before(&app, "Owner").await;
+    let now = laravel::now();
+    db::query!("UPDATE keyring_devices SET revoked_at = {now}")
+        .update()
+        .await?;
+    email_code(id).await?;
+
+    use_up_codes_elsewhere(&app).await;
+
+    owner.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    owner
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn enrollments_share_one_bucket_apart_from_sign_ins(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let _mail = laravel::mail::fake();
+    let mut owner = Browser::new(&app, "Owner");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    for _ in 0..3 {
+        owner
+            .post("/user/authenticators/email-code", json!({}))
+            .await
+            .assert_ok();
+    }
+    owner
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_status(429);
+
+    // Another signed-in browser of the account's shares it.
+    let mut other = Browser::new(&app, "Other");
+    other.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    other
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_status(429);
 
     Ok(())
 }
@@ -1085,6 +1219,77 @@ async fn a_step_up_has_codes_of_its_own(app: Application) -> laravel::Result<()>
         .post("/confirm/email-code/send", json!({}))
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = lettering)]
+async fn an_established_step_to_an_address_of_its_own_is_frozen_like_a_factor(
+    app: Application,
+) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550112";
+    let id = user(EMAIL).await?;
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let secret = laravel::crypt::encrypt_string(NUMBER)?;
+    let added = laravel::now().timestamp() - Duration::from_secs(8 * 24 * 60 * 60);
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'letter', 'Letter', {secret}, {added}, {added},
+            {added})"
+    )
+    .insert()
+    .await?;
+
+    // Signed in with the password and a letter: as fresh as can be.
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/letter/send", json!({}))
+        .await
+        .assert_ok();
+    let code = sent_to(NUMBER)[0].code.clone();
+    browser
+        .post("/login/challenge/letter", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    // Something established was just taken off the account.
+    let (change, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_sign_in_changes (id, authenticatable_type, authenticatable_id,
+            changed_at, password_set_at, created_at, updated_at)
+        VALUES ({change}, {MORPH_CLASS}, {id}, {now}, NULL, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let removed = browser.delete(&format!("/user/authenticators/{row}")).await;
+    removed.assert_unprocessable();
+    assert_eq!(removed.json()["frozen"]["reason"], "recent-change");
+
+    let renamed = browser
+        .send(
+            app.patch(format!("/user/authenticators/{row}"))
+                .json(json!({ "name": "Their phone" })),
+        )
+        .await;
+    renamed.assert_unprocessable();
+    assert_eq!(renamed.json()["frozen"]["reason"], "recent-change");
+
+    let replaced = browser
+        .post(
+            "/user/authenticators/letter",
+            json!({ "phone": "+15555550113", "password": PASSWORD }),
+        )
+        .await;
+    replaced.assert_unprocessable();
+    assert_eq!(replaced.json()["frozen"]["reason"], "recent-change");
+    assert!(sent_to("+15555550113").is_empty());
 
     Ok(())
 }

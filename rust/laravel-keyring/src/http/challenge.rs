@@ -672,16 +672,17 @@ where
     // code kept.
     let sender = crate::codes::sender::<P::User>(&factor, &config).await?;
 
-    // A step-up is signed in already, so it doesn't share the codes of
-    // browsers nobody has signed in from.
+    // A step-up is signed in already, so it counts with enrollments, apart
+    // from sign ins.
     let account = Account::of(&user, &config)?;
     let bucket = crate::codes::send_bucket(
-        crate::devices::token(request, &config).as_deref(),
+        request,
+        &config,
         &account,
         attempt.purpose == Purpose::Confirm,
     )
     .await?;
-    crate::codes::sending(&factor, &account, &bucket, &config).await?;
+    crate::codes::sending(&factor, &account, bucket, &config).await?;
 
     let sent = crate::codes::send(
         &user,
