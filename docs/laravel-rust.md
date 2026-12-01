@@ -6,6 +6,7 @@
 - [Installing It](#installing-it)
 - [Registering It](#registering-it)
     - [Registration, Resets and Password Changes](#registration-resets-and-password-changes)
+    - [Email Changes](#email-changes)
     - [Email Codes and Code Factors of Your Own](#email-codes-and-code-factors-of-your-own)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
@@ -48,17 +49,18 @@ Compared with the PHP package:
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`. A closure per user isn't ported. |
 | Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
-| Security emails | Yes, for what's ported | `new_device`, `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed` and `recovery_codes_generated`, queued through laravel-rust's notifications. |
+| Security emails | Yes, for what's ported | `new_device`, `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed` and `email_change_reverted`, queued through laravel-rust's notifications. |
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
 | Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
+| Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
+| Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
 
 Not yet:
 
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
-- Changing the email address.
 - Single sign-on.
 - Impersonation.
 - Risk signals.
@@ -68,7 +70,7 @@ Not yet:
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
-Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email` and `email-verification`) answer JSON, and so do its errors. The crate has no Blade or Inertia pages.
+Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification` and `email-change`) answer JSON, and so do its errors. The crate has no Blade or Inertia pages.
 
 ## Installing It
 
@@ -201,6 +203,60 @@ laravel::Application::configure()
 Reset links are kept in the `password_reset_tokens` table a new Laravel app has, which your migrations create, as a Laravel app's do: `email` (primary), `token` and `created_at`.
 
 The provider adds Keyring's migrations, routes and middleware, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection.
+
+### Email Changes
+
+Changing the email address starts off, as the PHP package's config starts `Features::emailChanges()`. It runs code of yours that the PHP package does on the model itself: reading the user's address and saving a new one. Give the provider a `ChangesEmails`, as `Keyring::validateEmailChangesUsing()` takes a `ValidatesEmailChanges`, and turn the feature on:
+
+```rust
+use laravel::db;
+use laravel_keyring::{ChangesEmails, Input, KeyringConfig, KeyringServiceProvider};
+
+struct ChangeEmail;
+
+impl ChangesEmails<User> for ChangeEmail {
+    async fn validate(&self, _user: &User, input: Input) -> laravel::Result<String> {
+        // Check the address and return it, lowercased. Don't check whether
+        // it's taken: Keyring does, without telling anyone.
+        let email = input.get("email").and_then(|email| email.as_str()).unwrap_or_default();
+
+        Ok(email.trim().to_lowercase())
+    }
+
+    fn email(&self, user: &User) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, user: &User, email: &str, verified: bool) -> laravel::Result<()> {
+        // Keyring calls this inside its flow, so the guard lets it through.
+        laravel_keyring::protection::guard(&["email"])?;
+        let id = user.id;
+
+        if verified {
+            let now = laravel::now();
+            db::query!("UPDATE users SET email = {email}, email_verified_at = {now} WHERE id = {id}")
+                .update()
+                .await?;
+        } else {
+            db::query!("UPDATE users SET email = {email} WHERE id = {id}").update().await?;
+        }
+
+        Ok(())
+    }
+}
+
+laravel::Application::configure()
+    .with_providers(|providers| {
+        providers.add(KeyringServiceProvider::<Users>::new().change_emails_using(ChangeEmail));
+    })
+    .with_config(|config, _| {
+        config.section_mut::<KeyringConfig>().features.email_changes = true;
+    });
+```
+
+`update()` is called with `verified` true when a new address has just confirmed, so mark it verified, and false when an undo puts the old address back. `taken()` answers whether another account has an address, for one your provider's `find_for_login()` doesn't find, such as a soft-deleted account's. The flow, its emails, its links and the reserved address are the PHP package's, as [Changing the Email Address](protected-changes.md#changing-the-email-address) describes, and changes are kept in the same `keyring_pending_changes` rows, so a change either side asked for confirms and undoes on the other. `pending_email_change()`, `cancel_email_changes()`, `email_last_changed_at()` and `address_reserved()` are the PHP package's `EmailChanges` and `ReservedAddresses` methods. Check `address_reserved()` in your own code that creates users or changes addresses, as the PHP package's `UnreservedAddress` rule does.
+
+With `update_passwords` or `email_changes` on, the password or the address is [protected](protected-changes.md#protected-attributes), with whatever you list in `protected`. laravel-rust has no model events, so call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users: it fails outside Keyring's flows for a protected one. Keyring runs your password and email actions inside its flows, which let them through. For admin tooling, `protection::without_protection(Some(&admin), Some("Support ticket 42"), async { ... })` lets a change through, logged as `protection_bypassed` against the admin first.
 
 ### Email Codes and Code Factors of Your Own
 
@@ -360,7 +416,9 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
 | `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`. `None` keeps the address. Rate limits always use the real one. |
-| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, and `manage_authenticators`, the `/user/authenticators` routes. |
+| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, `email_changes`, as [Email Changes](#email-changes) says, and `manage_authenticators`, the `/user/authenticators` routes. |
+| `email_changes` | 24 hours, 7 days, 7 days, `true`, 30 days | `confirmable_for`, `revertable_for`, `established_after`, `sign_out_others` and `keep_ended_for`, as the PHP package's `email_changes`. Nothing prunes ended changes yet. |
+| `protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `protection::guard()`. |
 | `email` | `email` | The field registration and resets read the address from. |
 | `registration.reveal_taken` | `false` | Say when an address is taken, and sign new users in straight away. |
 | `registration.verified_before_sign_in` | `true` | Keep a user whose address isn't verified from signing in, but from the browser that followed their link, as the PHP package does while its registration hides who has an account. Match the PHP side when the two share users. |
@@ -368,7 +426,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`, as it's set. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
-| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (confirming an authenticator, a proof's options and removing one among them), a minute, per signed-in user and per address, and `keyring-pages` on the verification link's page. |
+| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (confirming an authenticator, a proof's options and removing one, and asking for, confirming and undoing an email change, among them), a minute, per signed-in user and per address, and `keyring-pages` on the pages emailed links open. |
 
 ## Routes and JSON
 
@@ -403,8 +461,11 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `GET` | `/email/verify` |
 | `GET`, `POST` | `/email/verify/{id}/{hash}` |
 | `POST` | `/email/verification-notification` |
+| `GET`, `POST`, `DELETE` | `/user/email` |
+| `GET` | `/email-changes/{change}/confirm/{token}`, `/email-changes/{change}/revert/{token}` |
+| `POST` | `/email-changes/{change}/confirm`, `/email-changes/{change}/revert` |
 
-The last eight, and the five under `/user/authenticators` above them, are there while their feature is on.
+The routes from `/register` on, and the five under `/user/authenticators`, are there while their feature is on.
 
 Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
 
@@ -435,12 +496,14 @@ laravel::Application::configure()
 
   It also starts the account's minute counts and locks over. It leaves the limits on addresses, on the names typed and on second factors.
 - **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says, and their records end as `password_changed`. The browser that changed it carries on.
-- **Taken addresses.** Registration counts an address as taken when your `CreatesNewUsers::taken()` says so, or by default when your provider's `find_for_login()` finds an account with it, and when the insert breaks a unique index. The PHP package also counts a soft-deleted account, and an address held for its previous owner during an email change: answer those in `taken()`.
-- **Pending email changes.** Email changes aren't ported, so a reset or a change cancels none.
+- **Taken addresses.** Registration counts an address as taken when your `CreatesNewUsers::taken()` says so, or by default when your provider's `find_for_login()` finds an account with it, when it's held for its previous owner during an email change, and when the insert breaks a unique index. The PHP package also counts a soft-deleted account: answer that in `taken()`, and in `ChangesEmails::taken()` for email changes.
+- **Protected attributes.** laravel-rust has no model events, so nothing checks every save of a user as the PHP package's `HasKeyring` does: call `protection::guard()` where you save users. A reserved address is checked where you call `address_reserved()`, by registration and by email changes, rather than on every save.
+- **Reserved lookalikes.** A reserved address is found in any spelling a database collation would take for it, as the PHP package folds it, for Latin, Greek and Cyrillic letters, punctuation and characters that don't show. A character of another script is kept as it is, where the PHP package transliterates it, so such an address only matches itself.
+- **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address. They can't be replaced one by one, as `Keyring::notifications()` does.
 - **Remember me.** A browser signed in by laravel-rust's remember cookie has no Keyring record, so it's signed out.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
-- **Pending logins.** They end when the password changes, but not when the email address does, as the PHP package's do. The crate can't read the address.
+- **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
 - **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, answer JSON, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
