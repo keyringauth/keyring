@@ -38,8 +38,10 @@ Against any other server, start it yourself and point the suite at it:
 
 ```bash
 cd contract
-KEYRING_CONTRACT_URL=http://localhost:8765 bun test
+KEYRING_CONTRACT_URL=http://localhost:8765 bun test --timeout=30000
 ```
+
+Give every test 30 seconds with `--timeout=30000`, as `bin/run-php`, `bin/run-rust` and `bun run test` do: a test that takes bun's default five seconds or more under load would otherwise time out and carry on into the next test, its requests still running, and with the [clock header](#the-clock-header) moving the Rust app's one clock, a request of the next test can run at the earlier one's time. `setDefaultTimeout()` in the preload only reaches the first file bun runs.
 
 `bun run typecheck` checks the suite's TypeScript.
 
