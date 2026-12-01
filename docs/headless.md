@@ -33,7 +33,7 @@ The browser signs in with Laravel's session cookie, as Sanctum's single-page app
 - A page route answers with the page's name and props, so your frontend can [render the page](#pages-as-json) itself.
 - Whenever an answer sends the browser to one of Keyring's pages, it [names that page](#where-each-answer-goes), so your frontend can go to its own page of that name.
 
-The examples use Nuxt, but any frontend that can send cookies works the same way. The configuration below is for the PHP package. The [Rust crate](laravel-rust.md) answers the same JSON, configured in Rust rather than `config/keyring.php`, and its pages always answer JSON, so it has no page settings to make.
+The examples use Nuxt, but any frontend that can send cookies works the same way. The configuration below is for the PHP package. The [Rust crate](laravel-rust.md) answers the same JSON, configured in Rust rather than `config/keyring.php`, where `pages.enabled = false` is the same as `'pages' => false`.
 
 ## Choosing a Layout
 

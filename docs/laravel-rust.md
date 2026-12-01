@@ -15,6 +15,7 @@
     - [Events](#events)
 - [Settings](#settings)
 - [Routes and JSON](#routes-and-json)
+    - [Pages and Redirects](#pages-and-redirects)
 - [Running on More Than One Server](#running-on-more-than-one-server)
 - [Caveats](#caveats)
 
@@ -37,6 +38,8 @@ Compared with the PHP package:
 | Area | In `laravel-keyring` | Notes |
 |---|---|---|
 | Password sign in | Yes | `GET /login`, `POST /login` and `POST /logout`. |
+| Pages | Yes | JSON for a JSON client, and for any other request the page as an Inertia component (with the `inertia` feature and laravel-rust's Inertia middleware) or a view, `pages.enabled` (`keyring.pages`), `pages.page()` and `pages.render_using()` (`Keyring::page()`). See [Pages and Redirects](#pages-and-redirects). |
+| Responses | Yes | Statuses, redirects and errors flashed for a browser, as the PHP package's response contracts, and `responses.respond_with()` for your own (`Keyring::respondWith()`). `http::result()` is `Keyring::result()`. |
 | Throttling | Yes | The sign-in limits, the second factor limits and the session changes limiter. `clear_account()` starts an account's limits over. |
 | Authenticator apps | Yes | Signing in with a code, and adding one, SHA-1 only. |
 | Recovery codes | Yes | Signing in with one, the challenge page's `remaining` and `replace`, and making a new set. |
@@ -65,7 +68,7 @@ Compared with the PHP package:
 
 Not yet:
 
-- The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
+- The enrollment page (`keyring.enrolled`; `enrollment_url` is where `enroll-first` sends a browser), and `Keyring::allowEnrollmentWhen()`.
 - Changing the email address.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
@@ -73,7 +76,7 @@ Not yet:
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
-Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification` and `email-change`) answer JSON, and so do its errors. The crate has no Blade or Inertia pages.
+Keyring's pages answer a JSON client with their name and props, and render for any other request, as [Pages and Redirects](#pages-and-redirects) describes.
 
 ## Installing It
 
@@ -86,6 +89,8 @@ laravel-keyring = { path = "path/to/keyring/rust/laravel-keyring" }
 ```
 
 The crate needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver, so the application picks one: `database-postgres`, `database-mysql` or `database-sqlite`.
+
+For an Inertia frontend, turn on the crate's `inertia` feature (`features = ["inertia"]`), which turns on laravel-rust's, and add laravel-rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. Without it they're views.
 
 ## Registering It
 
@@ -593,6 +598,9 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `passwords.expire`, `passwords.throttle` | One hour, one minute | How long a reset link works, and how soon another can be sent, as Laravel's broker. |
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`, as it's set. |
+| `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`, as it's set. |
+| `pages.enabled` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`. |
+| `pages`, `responses` | Keyring's | `pages.page()`, `pages.render_using()` and `responses.respond_with()`. See [Pages and Redirects](#pages-and-redirects). |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
 | `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (beginning and confirming an authenticator, a proof's options and removing one, and asking for, confirming and undoing an email change, among them), a minute, per signed-in user and per address, and `keyring-pages` on the pages emailed links open. |
 
@@ -643,7 +651,38 @@ The routes are at the root of the application, with no prefix, and answer the JS
 
 The eight before single sign-on's three, the five under `/user/authenticators`, the device routes and the email change routes are there while their feature is on. Single sign-on's are there while `features.sso` is on and a provider is configured, and answer `404` for a provider that isn't; linking is `POST /user/authenticators/sso`. The two impersonation routes are there while `features.impersonation` is on.
 
-Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. So do the redirect to an identity provider and its callback, which a browser follows back from the provider: to `home`, the challenge page or the page a confirm was for, or back with the errors flashed. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
+A JSON client gets the JSON the contract describes. Any other request gets what the PHP package gives it, as [Pages and Redirects](#pages-and-redirects) describes. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package.
+
+### Pages and Redirects
+
+A request wants JSON when it expects JSON and isn't an Inertia visit (`X-Inertia`), as the PHP package's `ChoosesFormat` decides. Any other request:
+
+- For one of Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification`, `email-change`, `device-report`) gets the Inertia component `auth/{page}` with the page's props, when the request ran laravel-rust's Inertia middleware and the crate's `inertia` feature is on. Otherwise it gets the view of the same name with dots (`auth.login`), given the props as its data, and a `MissingPage` error naming the view and its props when there's none.
+- After an action, is redirected where the JSON answer's `redirect` names, or back, with `status` flashed, and any data that came with it (a secret being set up, new recovery codes) flashed encrypted, which `laravel_keyring::http::result(&session, Some("enrollment.secret"))` reads.
+- Signing in or verifying the address goes on to `url.intended` when it's on this site, or `home`. A challenge goes to its page, a step-up to the confirm page and back where it was asked for, signing out to `/`, and a session that ended to `/login` with `signed-out`. A user who has to set up another sign-in method or change their password goes to `enrollment_url` or `password_change_url` with the status, or gets a `403` without one.
+- A refusal goes back with its errors on their fields and the input (passwords left out), whatever status a JSON client gets for it, a lockout's `429` included.
+
+```rust
+laravel::Application::configure().with_config(|config, _| {
+    let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+
+    // A component of your own for a page (or a view: `Auth.SignIn`).
+    keyring.pages.page("login", "Auth/SignIn");
+    // Your own answer for a page, for JSON requests too.
+    keyring.pages.render_using("challenge", |_request, props| {
+        Ok(laravel::http::IntoResponse::into_response(laravel::view::view("auth.challenge", props)))
+    });
+    // Your own answer for some of Keyring's responses, `None` for the rest.
+    keyring.responses.respond_with(|request, response| match response {
+        laravel_keyring::http::KeyringResponse::Logout if !laravel_keyring::http::wants_json(request) => {
+            Some(laravel::http::IntoResponse::into_response(laravel::http::Redirect::to("/goodbye")))
+        }
+        _ => None,
+    });
+});
+```
+
+With every page in a frontend laravel-rust doesn't serve, turn `pages.enabled` off: anything but a JSON request for a page is then a `404`. A page given with `render_using()` still answers.
 
 The `@keyringjs/keyring` package should work with the crate unchanged, since it sends the same requests the suite does (see [`contract/src/browser.ts`](../contract/src/browser.ts)). The suite simulates those requests rather than running the package, so check the package against your application as well.
 
@@ -686,8 +725,9 @@ laravel::Application::configure()
 - **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
-- **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, answer JSON, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
+- **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
 - **Locks on users.** Every change to a user's sessions, password or sign-in methods takes one cache lock keyed on the user. The PHP package uses a row lock on the user's model.
+- **Pages.** Keyring renders through Inertia only with the crate's `inertia` feature, for a request that ran laravel-rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. A component that doesn't exist isn't checked for. A refused sign in or step-up is laravel-rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with `Errors::render`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
 - **Devices.** They start off, as in the PHP package's config. The locator is an `Arc` in `devices.locator`, not a class the container builds. Trust does nothing until `devices.trusted_policy` says what a trusted device is asked.
 - **User IDs.** They're integers. Each application has one user type.

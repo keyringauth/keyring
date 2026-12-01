@@ -73,6 +73,7 @@ The Rust contract app reads the same three, which `bin/run-rust` sets with larav
 - It keeps a cookie jar of its own and sends it back on every request. Cookies a response expires (`Max-Age=0`, an `Expires` in the past, or an empty value) are dropped.
 - Before anything but a `GET`, it sends the `XSRF-TOKEN` cookie's value, URL-decoded, as the `X-XSRF-TOKEN` header. A browser with no `XSRF-TOKEN` cookie yet first loads `GET /login`, as a frontend's first page would.
 - Redirects aren't followed, so a test sees them.
+- `visit()` is a page visit instead, as a browser without JavaScript makes one: `Accept: text/html,application/xhtml+xml`, no `X-Requested-With`, a form's fields as `application/x-www-form-urlencoded`, and the XSRF token as the header. `inertia()` is an Inertia visit: `X-Inertia: true`, asking for HTML as an `XMLHttpRequest`, with a JSON body.
 - Each browser sends a `User-Agent` of its own (`KeyringContract/1.0 (Browser 7)`, numbered in the order they're made), so two browsers are two devices.
 
 `src/idp.ts` is the [fake identity provider](#the-fake-identity-provider).
@@ -84,7 +85,8 @@ The Rust contract app reads the same three, which `bin/run-rust` sets with larav
 A contract app serves the implementation over HTTP, bound to `127.0.0.1`, configured as follows, with the [test hooks](#test-hooks) and [clock header](#the-clock-header) added. The PHP one is `workbench/`: `workbench/bootstrap.php` creates it in testbench's Laravel skeleton, and `workbench/app/Providers/ContractServiceProvider.php` sets it up like `tests/TestCase.php` does.
 
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
-- Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props.
+- Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props, and an Inertia visit its page object.
+- Inertia's middleware in the `web` group, sharing nothing but the errors a form flashed (laravel-rust also shares the page's `head`, which the suite leaves out). The PHP app registers Inertia's service provider and a `HandleInertiaRequests` of its own; the Rust app turns on the crate's `inertia` feature. Neither has a root view, so a page visit that isn't Inertia's isn't covered.
 - Every feature on, registration and email changes among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones (the Rust app's email change action lowercases the address and checks its shape, as the PHP stub's `ValidateEmailChange` does). Their password rules differ between the two apps (the PHP app's are `PasswordRules::for()`, the Rust app's only ask for 15 to 128 characters, confirmed), so the suite's new passwords are long passphrases both take, and its refused one is five characters.
 - The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery`, `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses) and `sso` (single sign-on).
 - One identity provider, named `contract` and labelled `Contract`: an OpenID Connect provider (the `oidc` driver) at the issuer in `KEYRING_CONTRACT_IDP`, with the client ID `keyring-contract` and the secret `contract-secret`, and its default freshness (`reauthenticate`). Its issuer is on `127.0.0.1`, which both implementations let use plain HTTP and fetch from.
@@ -436,6 +438,18 @@ Someone whose name starts with `Admin` may impersonate anyone whose name doesn't
 - An admin who ticked "remember me" keeps their `remembered_session` cookie through the start, and gets a new one naming their session's new record on the way back, still listed `remembered`.
 - After `impersonation.lifetime` (an hour), the next request is a `409` `impersonation-ended`, back as the admin (`reason` `expired`). The user ending the session from their own list does the same (`revoked`), and so does the user changing their password from their own browser (`PUT /user/password`). The admin's own session ended meanwhile, by signing out everywhere else elsewhere: the `signed-out` `401` instead, signed out (`impersonator_session_ended`, `returned` `false`).
 - `POST /logout` while impersonating: `204`, signed out, and the admin's own session has ended too. Logged as `impersonation_ended` with `signed_out` on both accounts, and `signed_out` on the user's without an address.
+
+### Pages and answers for a browser (`pages.test.ts`)
+
+A page visit, a form posted without JSON, or an Inertia visit, which the suite reads through the page object an Inertia visit gets:
+
+- An Inertia visit to `/login`: `200` with `X-Inertia: true`, the component `auth/login`, the `url` `/login`, and the props a JSON client gets, with `errors` `{}`.
+- A form posted without JSON with a wrong password, and an Inertia form the same: a `302` back to the `Referer` (`/login`), and the next Inertia visit to `/login` has the error in `errors.email`.
+- A lockout (a sixth try): a `302` back with the error on `email`, where a JSON client gets a `429`.
+- `POST /forgot-password`: a `302` back, and the page's `status` prop is the message.
+- A sign in: a `302` to where a JSON client's `redirect` says. One that needs another factor: a `302` to `/login/challenge`, whose page is `auth/challenge`. A wrong code from an Inertia visit with no `Referer` goes back to the challenge page, which noted itself as the page to go back to, with the error on `code`, and a right one goes on, signed in.
+- A stale verification at `DELETE /user/sessions` from a page visit: a `302` to `/confirm` (`auth/confirm`), and once confirmed from an Inertia visit, a `302` back to the page the `Referer` named.
+- `POST /logout`: a `302` to the site's root, with `Clear-Site-Data: "cache", "storage"`.
 
 ### Logout (`logout.test.ts`)
 
