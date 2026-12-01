@@ -106,7 +106,15 @@ js() {
         step bun install --frozen-lockfile &&
         step bun audit &&
         step bun run typecheck &&
-        step bun test --randomize --coverage
+        step bun test --randomize --coverage &&
+        step bun run build
+    ) &&
+    (
+        cd rust/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run types &&
+        step bun run build
     )
 }
 
@@ -127,7 +135,9 @@ rust() {
         cd rust &&
         step cargo fmt --check &&
         step cargo clippy --all-targets --locked -- -D warnings &&
-        step cargo test --locked
+        step cargo test --locked &&
+        step cargo check -p laravel-keyring --all-targets --locked &&
+        step cargo check -p laravel-keyring --all-targets --features inertia --locked
     ) &&
     (cd contract && step bun install --frozen-lockfile) &&
     step contract/bin/run-rust --randomize

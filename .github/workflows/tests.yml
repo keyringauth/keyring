@@ -150,6 +150,17 @@ jobs:
       - run: bun audit
       - run: bun run typecheck
       - run: bun test --randomize --coverage
+      # The Rust starter kit's frontend, against this package as built here.
+      # The Rust job builds its backend with the rest of the workspace.
+      - run: bun run build
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun audit
+        working-directory: rust/starter-kit
+      - run: bun run types
+        working-directory: rust/starter-kit
+      - run: bun run build
+        working-directory: rust/starter-kit
 
   # The HTTP contract in contract/: the package served over HTTP by the
   # contract app in workbench/, and checked from outside, as a frontend
@@ -202,6 +213,11 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: rust
       - run: cargo test --locked
+        working-directory: rust
+      # The starter kit builds laravel-rust with MiniJinja, which the
+      # workspace's builds above then share. The crate on its own, as an
+      # application without it gets it, with and without Inertia.
+      - run: cargo check -p laravel-keyring --all-targets --locked && cargo check -p laravel-keyring --all-targets --features inertia --locked
         working-directory: rust
       - run: bun install --frozen-lockfile
         working-directory: contract

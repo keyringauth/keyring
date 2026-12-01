@@ -1226,6 +1226,107 @@ where
     }
 }
 
+/// What a settings page needs to show the user's sign-in methods, from
+/// [`sign_in_methods`]. It serializes with camelCase keys, as a page's
+/// props.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInMethods {
+    /// The user's authenticators, the password left out, each as the
+    /// authenticator routes present it (`factor`, `id`, `name`,
+    /// `createdAt`, `lastUsedAt`, and `remaining`, `replace`, `hint`,
+    /// `provider` or `email` for the factors that have them), with
+    /// `isDefault`, and `frozen`: whether the freeze holds it just now.
+    pub authenticators: Vec<Value>,
+    /// The keys of the factors the user can add, such as `totp` and
+    /// `passkey`. Recovery codes only once the account has a factor they
+    /// can stand in for.
+    pub enrollable: Vec<String>,
+    /// The keys of those that take the current password to add, sent as
+    /// `password` when beginning.
+    pub password_to_add: Vec<String>,
+    /// Why the account's established sign-in methods can't be removed,
+    /// replaced or renamed just now (`reason`, `until` as ISO 8601, and
+    /// `message`), or `None` when they can.
+    pub frozen: Option<Value>,
+    /// Whether the account has a second factor: recovery codes and emailed
+    /// codes don't count.
+    pub has_second_factor: bool,
+}
+
+/// The user's sign-in methods as a settings page shows them, the PHP
+/// package's `$user->keyring->all()` with each factor's `present()`, the
+/// enrollable factors, which take the password, and the freeze, as
+/// `AuthenticatorChanges` decides them.
+pub async fn sign_in_methods<U>(user: &U) -> laravel::Result<SignInMethods>
+where
+    U: Authenticatable + laravel::notification::ReceivesMail,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = Account::of(user, &config)?;
+    let all = load(user, &config).await?;
+    let freeze = frozen(&account, &all, &config).await?;
+
+    let address = user.mail_address();
+    let email = address.as_ref().map(laravel::mail::Address::email);
+
+    let authenticators = all
+        .iter()
+        .filter(|authenticator| !authenticator.is_virtual())
+        .map(|authenticator| {
+            let mut presented = authenticator.present_managed(email);
+            presented["isDefault"] = json!(authenticator.is_default);
+            presented["frozen"] = json!(freeze.is_some() && counted_on(authenticator, &config));
+            presented
+        })
+        .collect();
+
+    let mut candidates = vec![
+        Factor::Passkey,
+        Factor::SecurityKey,
+        Factor::Totp,
+        Factor::EmailCode,
+    ];
+    candidates.extend(
+        config
+            .code_factors
+            .iter()
+            .map(|settings| Factor::Code(settings.key.clone())),
+    );
+    candidates.extend([Factor::Recovery, Factor::Sso]);
+
+    let enrollable: Vec<Factor> = candidates
+        .into_iter()
+        .filter(|factor| crate::enrollment::enrollable(factor, &config))
+        // Recovery codes stand in for a factor, so they're only offered to
+        // an account with one, as the PHP package's `hasFactorToRecover()`:
+        // confirming them alone is refused.
+        .filter(|factor| *factor != Factor::Recovery || keyring::has_factor_to_recover(&all))
+        .collect();
+
+    Ok(SignInMethods {
+        authenticators,
+        password_to_add: enrollable
+            .iter()
+            .filter(|factor| needs_password(&all, factor, &config))
+            .map(|factor| factor.key().to_owned())
+            .collect(),
+        enrollable: enrollable
+            .iter()
+            .map(|factor| factor.key().to_owned())
+            .collect(),
+        frozen: freeze.map(|freeze| {
+            json!({
+                "reason": freeze.reason,
+                "until": crate::http::iso8601(freeze.until),
+                "message": freeze.message(),
+            })
+        }),
+        has_second_factor: keyring::has_second_factor(&all, &config),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

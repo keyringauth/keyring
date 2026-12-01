@@ -1944,3 +1944,114 @@ async fn the_routes_are_only_there_once_they_are_turned_on(
 
     Ok(())
 }
+
+/// With every factor a settings page could offer: security keys and
+/// emailed codes beside the built-in ones.
+fn with_every_factor() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile::security_keys());
+        keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The settings page's view of the user, loaded afresh.
+async fn sign_in_methods(id: i64) -> laravel::Result<Value> {
+    use laravel::auth::UserProvider;
+
+    let found = support::Users.find(&id).await?.expect("the user");
+
+    Ok(serde_json::to_value(
+        laravel_keyring::sign_in_methods(&found).await?,
+    )?)
+}
+
+#[laravel::test(app = with_every_factor)]
+async fn a_settings_page_gets_the_sign_in_methods_what_can_be_added_and_the_freeze(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+
+    // A password alone: nothing to list, nothing frozen, and a first
+    // second factor takes the password. Recovery codes aren't offered:
+    // there's no factor for them to stand in for.
+    let methods = sign_in_methods(id).await?;
+    assert_eq!(methods["authenticators"], json!([]));
+    assert_eq!(
+        methods["enrollable"],
+        json!(["passkey", "security-key", "totp", "email-code"])
+    );
+    assert_eq!(
+        methods["passwordToAdd"],
+        json!(["passkey", "security-key", "totp"])
+    );
+    assert_eq!(methods["frozen"], Value::Null);
+    assert_eq!(methods["hasSecondFactor"], json!(false));
+
+    // An emailed code isn't a factor: still nothing to recover. Its hint
+    // masks the address.
+    let email_code = laravel::str::ulid().to_string().to_lowercase();
+    let now = laravel::now();
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                created_at, updated_at)
+        VALUES ({email_code}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    let methods = sign_in_methods(id).await?;
+    let hint = methods["authenticators"][0]["hint"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(methods["authenticators"][0]["factor"], json!("email-code"));
+    assert_eq!(hint, "t•••@example.test");
+    assert!(
+        !methods["enrollable"]
+            .as_array()
+            .is_some_and(|factors| factors.contains(&json!("recovery")))
+    );
+    assert_eq!(methods["hasSecondFactor"], json!(false));
+
+    // An authenticator app the account has had a while: recovery codes
+    // are offered, a new factor no longer takes the password, and nothing
+    // is frozen.
+    let established = totp(id, MORPH_CLASS).await?;
+    added_days_ago(id, 30).await?;
+
+    let methods = sign_in_methods(id).await?;
+    assert_eq!(
+        methods["enrollable"],
+        json!(["passkey", "security-key", "totp", "email-code", "recovery"])
+    );
+    assert_eq!(methods["passwordToAdd"], json!([]));
+    assert_eq!(methods["frozen"], Value::Null);
+    assert_eq!(methods["hasSecondFactor"], json!(true));
+
+    // A new one freezes the account: the established app is held, the new
+    // one and the emailed code (not a factor) aren't.
+    let added = totp(id, MORPH_CLASS).await?;
+    let methods = sign_in_methods(id).await?;
+    let find = |row: &str| {
+        methods["authenticators"]
+            .as_array()
+            .and_then(|all| all.iter().find(|one| one["id"] == json!(row)))
+            .cloned()
+            .expect("listed")
+    };
+
+    assert_eq!(methods["authenticators"].as_array().map(Vec::len), Some(3));
+    assert_eq!(find(&established)["frozen"], json!(true));
+    assert_eq!(find(&added)["frozen"], json!(false));
+    assert_eq!(find(&added)["isDefault"], json!(false));
+    assert!(find(&added)["createdAt"].is_string());
+    assert_eq!(find(&email_code)["frozen"], json!(false));
+    assert_eq!(methods["frozen"]["reason"], json!("new-authenticator"));
+    assert!(methods["frozen"]["until"].is_string());
+    assert!(methods["frozen"]["message"].is_string());
+
+    Ok(())
+}
