@@ -53,6 +53,43 @@ use crate::sessions::EndReason;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
+/// Keyring's own routes the PHP package names `login`, `login.store`,
+/// `register`, `register.store` and `password.*`: the pages for a guest,
+/// which the enrollment middleware doesn't let through, by their handlers'
+/// paths under `laravel_keyring::http`.
+const GUEST_HANDLERS: [&str; 8] = [
+    "create",
+    "store",
+    "register::create",
+    "register::store",
+    "passwords::create",
+    "passwords::store",
+    "passwords::edit",
+    "passwords::update",
+];
+
+/// Which of Keyring's routes the request matched, as its handler's path
+/// under `laravel_keyring::http` (such as `sessions::index`), or `None` for
+/// an application's own route, or none. Only a route Keyring registered,
+/// for a feature that's on, has one of Keyring's handlers, as only a route
+/// the PHP package registered has its name. Read from the matched route, so
+/// it's there for middleware in the `web` group and on routes, not global
+/// middleware.
+pub(crate) fn keyrings_route(request: &Request) -> Option<&str> {
+    let handler = request.current_route()?.handler();
+    let path = handler.split('<').next().unwrap_or(handler);
+
+    path.strip_prefix("laravel_keyring::http::")
+}
+
+/// Whether the request is one of Keyring's routes a user who still has to
+/// enroll needs, as the PHP package's `RequireEnrollment::$except` names
+/// them (`keyring.*`, `logout`, `verification.*` and
+/// `user-password.update`): every one of Keyring's routes but a guest's.
+pub(crate) fn needed_to_enroll(request: &Request) -> bool {
+    keyrings_route(request).is_some_and(|handler| !GUEST_HANDLERS.contains(&handler))
+}
+
 /// Save where the request was going for a user sent to enroll, as the PHP
 /// package's `Detours::remember()` with `Detours::ENROLLMENT`: see
 /// [`step_up::enroll_first`](crate::step_up::enroll_first).

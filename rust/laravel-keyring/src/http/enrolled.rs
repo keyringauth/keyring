@@ -4,12 +4,12 @@
 use std::marker::PhantomData;
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Middleware, Next, Request, Response};
 use laravel::session::Session;
 
 use super::config;
 use super::detours::matches_pattern;
-use super::respond::path_of;
+use super::respond::{path_of, request_path};
 use crate::config::KeyringConfig;
 use crate::login::{Requirement, authenticators, keyring};
 use crate::user::IntegerId;
@@ -181,30 +181,15 @@ where
 /// The routes users still need, as the PHP package's `$except` names them:
 /// Keyring's own (`keyring.*`: enrolling, confirming, devices, sessions,
 /// email changes, single sign-on and impersonation), `logout`,
-/// `verification.*` and `user-password.update`, matched by path. The
-/// `enrollment_url` page is always let through too, so it can't send them
-/// round in a loop, and so are the application's own `enrollment_except`.
+/// `verification.*` and `user-password.update`, known by the route the
+/// request matched, so only one Keyring registered, for a feature that's
+/// on. The `enrollment_url` page is always let through too, so it can't send
+/// them round in a loop, and so are the application's own
+/// `enrollment_except`.
 fn excepted(request: &Request, config: &KeyringConfig) -> bool {
-    let path = request.path();
-    let method = request.method();
-    let under = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}/"));
+    let path = request_path(request);
 
-    let keyrings = path.starts_with("/login/")
-        || under("/confirm")
-        || under("/user/authenticators")
-        || under("/user/sessions")
-        || under("/user/devices")
-        || under("/user/email")
-        || (method == Method::PUT && path == "/user/password")
-        || under("/email-changes")
-        || (path.starts_with("/devices/") && path.ends_with("/report"))
-        || under("/impersonate")
-        || is_sso(path, config)
-        || (method == Method::POST && path == "/logout")
-        || under("/email/verify")
-        || (method == Method::POST && path == "/email/verification-notification");
-
-    keyrings
+    super::needed_to_enroll(request)
         || config
             .enrollment_url
             .as_deref()
@@ -212,24 +197,5 @@ fn excepted(request: &Request, config: &KeyringConfig) -> bool {
         || config
             .enrollment_except
             .iter()
-            .any(|except| matches_pattern(except, path))
-}
-
-/// Whether the path is single sign-on's own, for a provider that's
-/// configured: an application's route of the same shape isn't.
-fn is_sso(path: &str, config: &KeyringConfig) -> bool {
-    crate::sso::enabled(config)
-        && path
-            .strip_prefix("/auth/")
-            .and_then(|rest| {
-                rest.strip_suffix("/callback")
-                    .or_else(|| rest.strip_suffix("/redirect"))
-            })
-            .is_some_and(|name| {
-                config
-                    .sso
-                    .providers
-                    .iter()
-                    .any(|provider| provider.name == name)
-            })
+            .any(|except| matches_pattern(&path_of(except), &path))
 }

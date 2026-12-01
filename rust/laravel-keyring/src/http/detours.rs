@@ -98,7 +98,10 @@ where
 
     let url = match url {
         Some(url) => url,
-        None if is_keyrings_own(request.path()) => return Ok(()),
+        // Keyring's own pages, and the ones its emailed links open, as the
+        // PHP package's `$own` names every one of its routes: none is a
+        // place to come back to, and a link's page holds its token.
+        None if super::keyrings_route(request).is_some() => return Ok(()),
         None => request.full_url(),
     };
 
@@ -136,10 +139,13 @@ where
     U::Id: IntegerId,
 {
     // Pulled as it is, so something that isn't a saved page goes too.
-    let Some(saved) = session
-        .pull::<Value>(key)
-        .and_then(|saved| serde_json::from_value::<Detour>(saved).ok())
-    else {
+    let Some(raw) = session.pull::<Value>(key) else {
+        return Ok(None);
+    };
+    // Whether it was saved with a requirement at all: one that's there but
+    // `null` is refused, as one that can't be read is.
+    let required = raw.get("requirement").is_some();
+    let Ok(saved) = serde_json::from_value::<Detour>(raw) else {
         return Ok(None);
     };
 
@@ -152,8 +158,12 @@ where
         return Ok(None);
     }
 
-    let Some(requirement) = &saved.requirement else {
+    if !required {
         return Ok(Some(saved.url));
+    }
+
+    let Some(requirement) = &saved.requirement else {
+        return Ok(None);
     };
 
     let Ok(requirement) = serde_json::from_value::<Requirement>(requirement.clone()) else {
@@ -218,33 +228,6 @@ fn is_prefetch(request: &Request) -> bool {
     }) || request
         .header("sec-purpose")
         .is_some_and(|purpose| purpose.to_ascii_lowercase().starts_with("prefetch"))
-}
-
-/// Keyring's own pages, and the ones its emailed links open, as the PHP
-/// package's `$own` names their routes: none is a place to come back to.
-/// Pages opened from emailed links hold the link's token in their URL.
-fn is_keyrings_own(path: &str) -> bool {
-    [
-        "/login",
-        "/register",
-        "/forgot-password",
-        "/reset-password",
-        "/email/verify",
-        "/email/verification-notification",
-        "/email-changes",
-        "/devices",
-        "/logout",
-        "/confirm",
-        "/auth",
-        "/impersonate",
-        "/user/sessions",
-        "/user/password",
-        "/user/authenticators",
-        "/user/devices",
-        "/user/email",
-    ]
-    .iter()
-    .any(|own| path == *own || path.starts_with(&format!("{own}/")))
 }
 
 /// Whether a URL is the page this detour sends users to, matched by path,
@@ -340,14 +323,5 @@ mod tests {
         assert_eq!(raw_url_decode("/settings/%73ecurity"), "/settings/security");
         assert_eq!(raw_url_decode("/100%"), "/100%");
         assert_eq!(raw_url_decode("/a%2"), "/a%2");
-    }
-
-    #[test]
-    fn keyrings_own_pages_are_no_place_to_come_back_to() {
-        assert!(is_keyrings_own("/login"));
-        assert!(is_keyrings_own("/confirm/totp"));
-        assert!(is_keyrings_own("/email-changes/1/confirm/abc"));
-        assert!(!is_keyrings_own("/dashboard"));
-        assert!(!is_keyrings_own("/login-help"));
     }
 }

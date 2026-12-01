@@ -6,7 +6,7 @@
 use std::marker::PhantomData;
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Middleware, Next, Request, Response};
 use laravel::session::Session;
 
 use super::config;
@@ -165,20 +165,20 @@ where
 }
 
 /// The routes a held user still needs, as the PHP package's `$except`:
-/// `user-password.update`, `keyring.confirm.*`, `logout` and
-/// `verification.*`, the page they're sent to for every method, and the
+/// `user-password.update`, `keyring.confirm.*`, `keyring.sso.confirm`, `logout` and
+/// `verification.*`, known by the route the request matched, so only ones
+/// Keyring registered; the page they're sent to for every method, and the
 /// application's own `password_change_except`.
 fn excepted(request: &Request, config: &KeyringConfig) -> bool {
-    let path = request.path();
-    let method = request.method();
+    let path = request_path(request);
 
-    let keyrings = (method == Method::PUT && path == "/user/password")
-        || path == "/confirm"
-        || path.starts_with("/confirm/")
-        || (method == Method::POST && path == "/logout")
-        || path == "/email/verify"
-        || path.starts_with("/email/verify/")
-        || (method == Method::POST && path == "/email/verification-notification");
+    let keyrings = super::keyrings_route(request).is_some_and(|handler| {
+        handler == "passwords::change"
+            || handler == "destroy"
+            || handler.starts_with("challenge::confirm_")
+            || handler == "sso::reauthenticate"
+            || handler.starts_with("verification::")
+    });
 
     keyrings
         || config
@@ -190,11 +190,11 @@ fn excepted(request: &Request, config: &KeyringConfig) -> bool {
             .iter()
             .any(|except| match except.strip_suffix('*') {
                 Some(prefix) => path.starts_with(prefix),
-                None => path == except,
+                None => path == path_of(except),
             })
 }
 
-use super::respond::path_of;
+use super::respond::{path_of, request_path};
 
 /// The PHP package's `PasswordChangeRequiredResponse`: a JSON request is a
 /// `403` naming `password_change_url` as the setting has it, and a page
