@@ -545,6 +545,17 @@ fn vouched_for(
             )
             .is_err()
         {
+            // The config's were read as the application booted. One of the
+            // application's that isn't a certificate is a mistake worth
+            // hearing about, not a root to skip.
+            if config.webauthn.trusts.is_some() {
+                laravel::report(laravel::Error::msg(format!(
+                    "Keyring: a root certificate the application's TrustsAuthenticators gave \
+                     for the model {} isn't a certificate, so its keys are refused.",
+                    data.aaguid.hyphenated()
+                )));
+            }
+
             return false;
         }
     }

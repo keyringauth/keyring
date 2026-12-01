@@ -1406,6 +1406,94 @@ async fn each_models_attestation_chains_to_the_roots_trusted_for_it(
     Ok(())
 }
 
+/// The same roots for every model, whatever it is: what a test's
+/// `TrustsAuthenticators` gives.
+#[derive(Debug)]
+struct SameRoots(Vec<String>);
+
+impl laravel_keyring::config::TrustsAuthenticators for SameRoots {
+    fn roots(&self, _aaguid: &str) -> Vec<String> {
+        self.0.clone()
+    }
+}
+
+fn trusting(roots: Vec<String>) -> Application {
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile {
+            require_attestation: true,
+            ..laravel_keyring::config::KeyProfile::security_keys()
+        });
+        // Every model's roots, which the application's own replace.
+        keyring.webauthn.attestation_roots = vec![support::attestation::ROOT.to_owned()];
+        keyring.webauthn.trusts = Some(std::sync::Arc::new(SameRoots(roots)));
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The maker's root as a PEM certificate, with someone else's beside it.
+fn trusting_pem_roots() -> Application {
+    trusting(vec![format!(
+        "{}\n{}",
+        support::attestation::OTHER_ROOT,
+        support::attestation::ROOT
+    )])
+}
+
+/// No roots at all: no model is trusted.
+fn trusting_nothing() -> Application {
+    trusting(Vec::new())
+}
+
+/// Base64 that isn't a certificate.
+fn trusting_a_root_that_isnt_one() -> Application {
+    trusting(vec!["AQID".to_owned()])
+}
+
+async fn add_attested_key(app: &Application) -> u16 {
+    let mut browser = signed_in(app).await;
+    let options = security_key_options(&mut browser).await;
+
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .status()
+        .as_u16()
+}
+
+#[laravel::test(app = trusting_pem_roots)]
+async fn a_pem_root_trusted_for_the_model_vouches_for_it(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 200);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_nothing)]
+async fn a_model_with_no_roots_isnt_trusted_whatever_attestation_roots_says(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 422);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_a_root_that_isnt_one)]
+async fn a_root_that_isnt_a_certificate_refuses_the_key(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    assert_eq!(add_attested_key(&app).await, 422);
+
+    Ok(())
+}
+
 // A fido-u2f statement signs the credential, not the flags or the AAGUID
 // beside it. A U2F key sets none of them, so a registration that has one
 // says more than its maker vouched for, and would be trusted for it.
