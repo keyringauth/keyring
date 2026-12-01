@@ -952,8 +952,15 @@ pub struct WebAuthn {
     /// factor. `None`, as it starts, leaves the factor out.
     pub security_keys: Option<KeyProfile>,
     /// The root certificates a key's attestation has to chain to, for a
-    /// factor that asks for attestation: PEM certificates.
+    /// factor that asks for attestation: PEM certificates, trusted for
+    /// every model, as the PHP package's `ConfiguredRoots`. Unused once
+    /// `trusts` is set.
     pub attestation_roots: Vec<String>,
+    /// Whose attestation to believe, model by model, in place of
+    /// `attestation_roots`, as binding the PHP package's
+    /// `TrustsAuthenticators`: from a FIDO Metadata Service blob kept up to
+    /// date, say. `None` trusts `attestation_roots` for every model.
+    pub trusts: Option<std::sync::Arc<dyn TrustsAuthenticators>>,
     /// The signatures keys may use, in order of preference: `ES256` and
     /// `RS256`. The PHP package's default also lists `EdDSA`, which this
     /// crate can't check, so it's left out of what browsers are offered
@@ -962,6 +969,48 @@ pub struct WebAuthn {
     pub algorithms: Vec<String>,
     /// The shortest RSA key RS256 takes, in bits: never under 2048.
     pub minimum_rsa_bits: usize,
+}
+
+/// Says whose attestation to believe, as the PHP package's
+/// `TrustsAuthenticators`: the roots each model's attestation may chain
+/// to, so trusting several makers doesn't let one certify another's
+/// AAGUID. Give one to `webauthn.trusts`.
+///
+/// ```no_run
+/// use std::sync::Arc;
+/// use laravel_keyring::config::TrustsAuthenticators;
+///
+/// #[derive(Debug)]
+/// struct ModelRoots;
+///
+/// impl TrustsAuthenticators for ModelRoots {
+///     fn roots(&self, aaguid: &str) -> Vec<String> {
+///         match aaguid {
+///             "2fc0579f-8113-47ea-b116-bb5a8db9202a" => {
+///                 std::fs::read_to_string("storage/attestation/yubico-fido-root-ca.pem")
+///                     .into_iter()
+///                     .collect()
+///             }
+///             _ => Vec::new(),
+///         }
+///     }
+/// }
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config.section_mut::<laravel_keyring::KeyringConfig>().webauthn.trusts =
+///         Some(Arc::new(ModelRoots));
+/// })
+/// # }
+/// ```
+pub trait TrustsAuthenticators: std::fmt::Debug + Send + Sync + 'static {
+    /// The root certificates a model's attestation may chain to, by its
+    /// AAGUID in lowercase with dashes: each a PEM certificate (or several),
+    /// or the bare base64 a metadata statement lists in
+    /// `attestationRootCertificates`. None when the model isn't trusted, or
+    /// no longer is, which refuses it. Keys that only speak U2F have no
+    /// AAGUID and ask with all zeros.
+    fn roots(&self, aaguid: &str) -> Vec<String>;
 }
 
 /// How a WebAuthn factor other than passkeys asks for keys: the PHP
@@ -1313,6 +1362,7 @@ impl KeyringConfig {
                 aaguids: None,
                 security_keys: None,
                 attestation_roots: Vec::new(),
+                trusts: None,
                 algorithms: vec!["ES256".to_owned()],
                 minimum_rsa_bits: 2048,
             },

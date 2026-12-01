@@ -1315,6 +1315,97 @@ async fn an_older_key_that_attests_as_fido_u2f_is_added(app: Application) -> lar
     Ok(())
 }
 
+/// Roots trusted model by model, as a `TrustsAuthenticators` of the
+/// application's own: the made-up maker's root for its model, as the bare
+/// base64 a metadata statement lists, and someone else's for keys with no
+/// AAGUID, which that maker's U2F keys are.
+#[derive(Debug)]
+struct ModelRoots;
+
+/// The AAGUIDs `ModelRoots` was asked about.
+static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+impl laravel_keyring::config::TrustsAuthenticators for ModelRoots {
+    fn roots(&self, aaguid: &str) -> Vec<String> {
+        ASKED.lock().unwrap().push(aaguid.to_owned());
+
+        match aaguid {
+            support::attestation::AAGUID => vec![
+                support::attestation::ROOT
+                    .lines()
+                    .filter(|line| !line.starts_with("-----"))
+                    .collect(),
+            ],
+            "00000000-0000-0000-0000-000000000000" => {
+                vec![support::attestation::OTHER_ROOT.to_owned()]
+            }
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn trusting_each_model() -> Application {
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile {
+            require_attestation: true,
+            ..laravel_keyring::config::KeyProfile::security_keys()
+        });
+        // Every model's roots, which the application's own replace.
+        keyring.webauthn.attestation_roots = vec![support::attestation::ROOT.to_owned()];
+        keyring.webauthn.trusts = Some(std::sync::Arc::new(ModelRoots));
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = trusting_each_model)]
+async fn each_models_attestation_chains_to_the_roots_trusted_for_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // Its model's root vouches for it.
+    let options = security_key_options(&mut browser).await;
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .assert_ok();
+    assert!(
+        ASKED
+            .lock()
+            .unwrap()
+            .contains(&support::attestation::AAGUID.to_owned())
+    );
+
+    // The same maker's U2F key has no AAGUID, and the roots trusted for
+    // that are someone else's, so the maker's root in attestation_roots
+    // doesn't vouch for it.
+    let options = security_key_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.user_verified = false;
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": key.attest_packed(&options, &Maker::u2f()) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+    assert!(
+        ASKED
+            .lock()
+            .unwrap()
+            .contains(&"00000000-0000-0000-0000-000000000000".to_owned())
+    );
+
+    Ok(())
+}
+
 // A fido-u2f statement signs the credential, not the flags or the AAGUID
 // beside it. A U2F key sets none of them, so a registration that has one
 // says more than its maker vouched for, and would be trusted for it.

@@ -9,9 +9,10 @@
 //! and the PHP package do it: an answer from inside another page's frame is
 //! refused, a factor that doesn't ask for attestation only reads `none`, and
 //! one that does only takes `packed` and `fido-u2f` statements whose
-//! certificates chain to one of `webauthn.attestation_roots`, for a model it
-//! lists, and whose flags they sign. The key is stored as web-auth/webauthn-lib
-//! stores a `CredentialRecord`, so the PHP side signs in with it too.
+//! certificates chain to one of `webauthn.attestation_roots` (or the roots
+//! `webauthn.trusts` gives for the key's model), for a model it lists, and
+//! whose flags they sign. The key is stored as web-auth/webauthn-lib stores
+//! a `CredentialRecord`, so the PHP side signs in with it too.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
@@ -528,9 +529,13 @@ fn vouched_for(
         return false;
     }
 
+    let Some(trusted) = roots_for(config, data.aaguid) else {
+        return false;
+    };
+
     let mut roots = AttestationCaListBuilder::new();
 
-    for root in &config.webauthn.attestation_roots {
+    for root in &trusted {
         if roots
             .insert_device_pem(
                 root.as_bytes(),
@@ -555,6 +560,73 @@ fn vouched_for(
 
     webauthn_rs_core::attestation::verify_attestation_ca_chain(&made.attestation.data, &roots, now)
         .is_ok_and(|root| root.is_some())
+}
+
+/// The roots the application trusts for a model, as PEM certificates, one
+/// to each: `webauthn.attestation_roots` for every model, or what the
+/// application's [`TrustsAuthenticators`](crate::config::TrustsAuthenticators)
+/// gives for this one, as the PHP package's `Attestation::roots()` asks
+/// it. `None` for a root of the application's that's neither a PEM
+/// certificate nor base64 DER, which is reported, and refuses the key.
+fn roots_for(config: &KeyringConfig, aaguid: uuid::Uuid) -> Option<Vec<String>> {
+    let Some(trusts) = &config.webauthn.trusts else {
+        return Some(config.webauthn.attestation_roots.clone());
+    };
+
+    let mut roots = Vec::new();
+
+    for root in trusts.roots(&aaguid.hyphenated().to_string()) {
+        let Some(certificates) = pem_certificates(&root) else {
+            laravel::report(laravel::Error::msg(format!(
+                "Keyring: a root certificate the application's TrustsAuthenticators gave for \
+                 the model {aaguid} is neither a PEM certificate nor base64 DER, so its keys \
+                 are refused."
+            )));
+            return None;
+        };
+
+        roots.extend(certificates);
+    }
+
+    Some(roots)
+}
+
+/// Every certificate in a root as the PHP package's `TrustsAuthenticators`
+/// gives one: PEM blocks, or the bare base64 a metadata statement lists,
+/// each as a PEM certificate of its own. `None` for anything else.
+fn pem_certificates(root: &str) -> Option<Vec<String>> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+
+    if root.contains("-----BEGIN") {
+        let mut certificates = Vec::new();
+        let mut rest = root;
+
+        while let Some(start) = rest.find(BEGIN) {
+            let end = rest[start..].find(END)? + start + END.len();
+            certificates.push(rest[start..end].to_owned());
+            rest = &rest[end..];
+        }
+
+        return (!certificates.is_empty()).then_some(certificates);
+    }
+
+    let compact: String = root.split_whitespace().collect();
+    let der = STANDARD.decode(compact.as_bytes()).ok()?;
+
+    if der.is_empty() {
+        return None;
+    }
+
+    let encoded = STANDARD.encode(der);
+    let lines = encoded
+        .as_bytes()
+        .chunks(64)
+        .map(|line| String::from_utf8_lossy(line).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Some(vec![format!("{BEGIN}\n{lines}\n{END}\n")])
 }
 
 /// The attestation object, as far as this module reads it itself.
@@ -676,6 +748,26 @@ fn decode(value: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trusted_root_is_pem_or_the_bare_base64_a_metadata_statement_lists() {
+        let pem = "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----";
+
+        assert_eq!(pem_certificates(pem), Some(vec![pem.to_owned()]));
+        assert_eq!(
+            pem_certificates(&format!("{pem}\n{pem}\n")).map(|found| found.len()),
+            Some(2)
+        );
+        assert_eq!(
+            pem_certificates("AQID"),
+            Some(vec![
+                "-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n".to_owned()
+            ])
+        );
+        assert_eq!(pem_certificates("not a certificate"), None);
+        assert_eq!(pem_certificates("-----BEGIN PRIVATE KEY-----"), None);
+        assert_eq!(pem_certificates(""), None);
+    }
 
     #[test]
     fn an_rsa_keys_length_is_counted_from_its_first_bit() {
