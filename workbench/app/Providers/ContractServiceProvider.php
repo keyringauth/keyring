@@ -231,6 +231,16 @@ class ContractServiceProvider extends ServiceProvider
             Route::get('/contract/sign-up/callback', [SignUpController::class, 'callback']);
         });
 
+        // Signing out from a route of the app's own, past Keyring, with
+        // Auth::logout() as an app's own sign-out would.
+        Route::middleware('web')->post('/contract/logout', function (Request $request) {
+            Auth::guard(config('keyring.guard'))->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            return response()->noContent();
+        });
+
         // Routes of the app's own behind the assurance middleware, for the
         // policy tests.
         Route::middleware('web')->group(function () {

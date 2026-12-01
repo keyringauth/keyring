@@ -110,6 +110,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused.
 - Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`.
 - Two routes of the app's own in the web group that sign people up with the `contract` provider, as [Signing Up With a Provider](../docs/sso.md#signing-up-with-a-provider) does it. `GET /contract/sign-up` answers `200` `{ "url" }`, sending the browser to the provider with the purpose `sign-up`, the callback below as `redirect_uri`, and whether `?remember` was given (read as Laravel's `boolean()` reads it) kept with the request. `GET /contract/sign-up/callback` takes the identity back. One someone linked already signs in through Keyring's pipeline with that "remember me" (`Keyring::attempt()`, `sign_in::attempt()`), answering as Keyring's own callback would. Anyone else gets a new account with the provider's address, verified, no password and the provider's account linked, signed in with that "remember me" and the link proved now (`SignIn::as()`, `sign_in::as_user()`), and the route answers `200` `{ "status": "signed-up", "user" }`. The PHP app's are `Workbench\App\Http\Controllers\SignUpController`, with a migration in `workbench/database/migrations` that lets a user have no password, the Rust app's `rust/contract-app/src/sign_up.rs`.
+- A route of the app's own in the web group that signs the browser out past Keyring: `POST /contract/logout` calls the framework's sign-out (`Auth::logout()`, then invalidates the session and its CSRF token as a Laravel app's sign-out does; laravel-rust's `auth.logout()` does both itself) and answers `204`. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/sign_out.rs`.
 
 ## Test Hooks
 
@@ -530,6 +531,11 @@ The contract app's [policy closure, pipeline step and routes](#what-a-contract-a
 
 - `POST /logout`: `204`, no body. The browser is signed out, on a new session, and a copy of its old cookies is signed out too. Other browsers stay signed in.
 - A guest: `401` `{ "message" }`.
+
+### The app's own sign-out (`own-sign-out.test.ts`)
+
+- `POST /contract/logout`, which signs out past Keyring: `204`, the browser signed out, and its session's record ended as `logged_out`, so another browser's sessions list no longer shows it. Nothing is logged: `signed_out` is Keyring's own sign-out's.
+- The same while impersonating: the user's impersonated session ends as `logged_out`, the admin's own parked one as `impersonation_ended`, and `impersonation_ended` with `signed_out` is logged on both accounts.
 
 ## Details an Implementation Must Match
 
