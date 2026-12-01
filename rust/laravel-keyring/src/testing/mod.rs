@@ -26,8 +26,11 @@
 //!   signed responses, and [`VirtualManufacturer`] makes keys that attest.
 //! - [`FakeIdentityProvider`] stands in for an identity provider, with
 //!   really signed ID tokens.
+//! - [`KeyringConformance`] checks the application's own setup still keeps
+//!   Keyring's guarantees.
 
 pub(crate) mod acting;
+mod conformance;
 pub(crate) mod factory;
 pub(crate) mod fake;
 pub(crate) mod idp;
@@ -38,6 +41,7 @@ mod x509;
 pub use self::acting::{
     InteractsWithKeyring, Proofs, SessionErrors, totp_code, totp_code_for_secret,
 };
+pub use self::conformance::{Check, ConformanceReport, KeyringConformance, Outcome};
 pub use self::factory::{AuthenticatorFactory, RECOVERY_CODES, TestAuthenticator};
 pub use self::fake::{KeyringFake, fake};
 pub use self::idp::{FakeIdentityProvider, SigningAlgorithm};
