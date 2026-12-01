@@ -7,7 +7,7 @@ use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel::session::Session;
 
-use super::{config, signed_out};
+use super::{config, session_ended};
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::cookies::{self, QueuedCookies};
@@ -214,7 +214,7 @@ where
                 remember::bind(&session, false);
                 crate::assurance::flush(&session);
 
-                return signed_out(&request, EndReason::Revoked.as_str());
+                return session_ended(&request, EndReason::Revoked.as_str());
             }
 
             let visit = Visit::of(&request);
@@ -842,7 +842,7 @@ async fn sign_out<U: Authenticatable>(
     })
     .await?;
 
-    signed_out(request, reason.as_str())
+    session_ended(request, reason.as_str())
 }
 
 /// What a record keeps of the request that started it, read before the

@@ -652,7 +652,7 @@ impl Signal for BreachedPassword {
 
 /// Whether Have I Been Pwned lists the password at least once, as Laravel's
 /// `NotPwnedVerifier` asks with a threshold of 0, padding included.
-async fn pwned(password: &str, timeout: Duration) -> bool {
+pub(crate) async fn pwned(password: &str, timeout: Duration) -> bool {
     let hash = hex::encode_upper(Sha1::digest(password.as_bytes()));
     let (prefix, suffix) = hash.split_at(5);
 

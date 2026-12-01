@@ -16,6 +16,7 @@ mod actions;
 mod clock;
 mod hooks;
 mod mail;
+mod pages;
 mod policies;
 mod risk;
 mod texts;
@@ -121,6 +122,9 @@ fn main() -> ExitCode {
             keyring.limits.guest_forms = Some(10_000);
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
+            // A page that also serves guests, as the PHP app lists its
+            // `contract.welcome` and `contract.docs.*` routes.
+            keyring.sessions.continue_as_guest = vec!["/welcome".to_owned(), "/docs/*".to_owned()];
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
@@ -185,6 +189,7 @@ fn main() -> ExitCode {
             // The app's own routes behind the assurance middleware, as the
             // PHP app has them.
             routing.web(policies::routes);
+            routing.web(pages::routes);
         })
         .create();
 

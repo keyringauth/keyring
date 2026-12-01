@@ -488,14 +488,32 @@ pub struct Passwords {
     /// How soon after a link is sent another can be, as
     /// `auth.passwords.users.throttle`: a minute.
     pub throttle: Duration,
-    /// The fewest characters a password needs beside a second factor, as
-    /// the PHP package's `passwords.min_with_mfa`. Nothing reads it: the PHP
-    /// package uses it only in `PasswordRules`, which isn't ported.
+    /// The fewest characters a new password needs beside a second factor,
+    /// as the PHP package's `passwords.min_with_mfa`: eight.
+    /// [`PasswordRules`](crate::PasswordRules) asks for it once the user
+    /// has one. Under eight stops the application booting.
     pub min_with_mfa: usize,
     /// The fewest characters a password needs on its own, as
-    /// `passwords.min_without_mfa`: removing the last second factor asks for
-    /// the password, and refuses one shorter than this.
+    /// `passwords.min_without_mfa`: 15. [`PasswordRules`](crate::PasswordRules)
+    /// asks for it at registration and while the user has no second factor,
+    /// and removing the last second factor refuses a password shorter than
+    /// this. Under eight stops the application booting.
     pub min_without_mfa: usize,
+    /// The most characters a new password may have, as `passwords.max`:
+    /// 128. Under bcrypt, 72 bytes come first.
+    pub max: usize,
+    /// Whether [`PasswordRules`](crate::PasswordRules) asks Have I Been
+    /// Pwned whether a new password is in a breach, as
+    /// `passwords.uncompromised`. `None`, as it starts, asks in production
+    /// (`APP_ENV=production`).
+    pub uncompromised: Option<bool>,
+    /// Whether a new password Have I Been Pwned couldn't be asked about is
+    /// refused, as `passwords.refuse_unchecked`, rather than let through, as
+    /// Laravel's check lets it. Only with the breach check on.
+    pub refuse_unchecked: bool,
+    /// Words to do with the application that a new password mustn't be made
+    /// of, besides its `app.name`, as `passwords.context`.
+    pub context: Vec<String>,
 }
 
 impl KeyringConfig {
@@ -971,6 +989,26 @@ pub struct Sessions {
     /// other requests, sent with the one that used its cookie, join the same
     /// session: 10 seconds.
     pub remember_grace: Duration,
+    /// Pages that also serve guests, as the PHP package's
+    /// `sessions.continue_as_guest`: a `GET` page visit (not a JSON request)
+    /// to one of these paths whose session ended is redirected back to the
+    /// URL it asked for, with the `signed-out` status flashed, so it's asked
+    /// for again as a guest, rather than sent to log in. Paths, where the PHP
+    /// package's option names routes: a trailing `*` matches any path that
+    /// starts with what comes before it, as `password_change_except` does.
+    /// An empty entry leaves the whole list out, as the PHP package ignores
+    /// a list with anything but non-empty names in it. Empty, as it starts,
+    /// for none.
+    pub continue_as_guest: Vec<String>,
+    /// Routes of the application's own that take the session lock, as
+    /// Laravel's `->block()` on a route: a method and the route's URI as it
+    /// was registered, such as `(Method::POST, "/admin/users/{user}/impersonate")`.
+    /// [`BlockSession`](crate::http::BlockSession) takes the lock ahead of
+    /// `StartSession` for these as for Keyring's own, so two requests with
+    /// one session ID run one after the other. Put a route that calls
+    /// [`impersonation::impersonate()`](crate::impersonation::impersonate)
+    /// here. Empty, as it starts.
+    pub block: Vec<(laravel::http::Method, String)>,
     /// How often `keyring:sweep` runs, as the PHP package's
     /// `sessions.sweep_every`: it ends sessions that timed out with no
     /// request to end them, and announces again any ended session whose
@@ -1089,6 +1127,8 @@ impl KeyringConfig {
                 remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
                 remember_cookie: None,
                 remember_grace: Duration::from_secs(10),
+                continue_as_guest: Vec::new(),
+                block: Vec::new(),
                 sweep_every: None,
                 sweep_limit: 1000,
             },
@@ -1176,6 +1216,10 @@ impl KeyringConfig {
                 throttle: Duration::from_secs(60),
                 min_with_mfa: 8,
                 min_without_mfa: 15,
+                max: 128,
+                uncompromised: None,
+                refuse_unchecked: false,
+                context: Vec::new(),
             },
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,

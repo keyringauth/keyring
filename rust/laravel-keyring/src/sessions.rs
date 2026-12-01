@@ -303,6 +303,28 @@ pub(crate) async fn start_impersonation(
     Ok((id, expires_at))
 }
 
+/// End every impersonation that hasn't ended and parked this record, as
+/// `revoked`, and say how many there were: a start from the record finds
+/// one already running from it, which a session that hasn't seen it yet (a
+/// copy from before it started, or one a request sent alongside wrote back)
+/// can't tell from its own data. Whoever holds it goes back on their next
+/// request, as when the user ends it from their list.
+pub(crate) async fn end_parked_by(parked: &str, now: i64) -> laravel::Result<usize> {
+    let running = db::query!(
+        "SELECT id FROM keyring_sessions
+        WHERE impersonator_session = {parked} AND revoked_at IS NULL AND replaced_by IS NULL
+            AND expires_at > {now}"
+    )
+    .select_as::<(String,)>()
+    .await?;
+
+    for (id,) in &running {
+        end(id, EndReason::Revoked, now).await?;
+    }
+
+    Ok(running.len())
+}
+
 /// Take back a record nobody used, as the PHP package's `withdraw()`: an
 /// impersonation whose start couldn't be logged or handed over.
 pub(crate) async fn withdraw(id: &str) -> laravel::Result<()> {

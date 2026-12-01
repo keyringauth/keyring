@@ -106,32 +106,54 @@ where
             return Ok(next.run(request).await);
         };
 
-        if config.impersonation.requires_aal2
-            && let Some(response) = crate::step_up::unless_reached::<P>(
-                &request,
-                &session,
-                &config,
-                &user,
-                2,
-                crate::Requirement::aal2(),
-            )
-            .await?
-        {
+        if let Some(response) = step_up_to_start::<P>(&request, &session, &config, &user).await? {
             return Ok(response);
-        }
-
-        if let Some(window) = config.impersonation.fresh_for {
-            let since = unix_now() - i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
-
-            if let Some(response) =
-                crate::step_up::unless_fresh::<P>(&request, &session, &config, &user, since).await?
-            {
-                return Ok(response);
-            }
         }
 
         Ok(next.run(request).await)
     }
+}
+
+/// What starting asks of the impersonator's session before it may, as
+/// `impersonation.requires_aal2` and `impersonation.fresh_for` have it: the
+/// step-up's answer (a `423` naming the confirm page, or `enroll-first`),
+/// or `None` when it's met. Keyring's route asks it as middleware, and
+/// [`impersonate()`](crate::impersonation::impersonate) asks it itself.
+pub(crate) async fn step_up_to_start<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    if config.impersonation.requires_aal2
+        && let Some(response) = crate::step_up::unless_reached::<P>(
+            request,
+            session,
+            config,
+            user,
+            2,
+            crate::Requirement::aal2(),
+        )
+        .await?
+    {
+        return Ok(Some(response));
+    }
+
+    if let Some(window) = config.impersonation.fresh_for {
+        let since = unix_now() - i64::try_from(window.as_secs()).unwrap_or(i64::MAX);
+
+        if let Some(response) =
+            crate::step_up::unless_fresh::<P>(request, session, config, user, since).await?
+        {
+            return Ok(Some(response));
+        }
+    }
+
+    Ok(None)
 }
 
 /// `POST /impersonate/{user}`: sign in as the user with this ID, as the
@@ -293,14 +315,14 @@ fn answer(
 /// user's, so they're sent to `return_url` with the `impersonation-ended`
 /// status, and a JSON client gets a `409` saying so. With nobody to go back
 /// to, the browser was signed out, and is answered as any session that
-/// ended.
+/// ended, a page that also serves guests included.
 pub(super) fn ended(
     request: &Request,
     session: &Session,
     reason: ImpersonationEndReason,
 ) -> laravel::Result<Response> {
     if !impersonation::returns(reason) {
-        return super::signed_out(request, reason.key());
+        return super::session_ended(request, reason.key());
     }
 
     let config = config();

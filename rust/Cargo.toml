@@ -50,3 +50,6 @@ ed25519-dalek = { version = "=3.0.0", default-features = false }
 tracing = "0.1"
 # Passwords in Unicode's NFC form, as the PHP package's PasswordRules puts them.
 unicode-normalization = "0.1"
+# PasswordRules reads letters and digits as the PHP package's patterns do
+# (\p{L}, \p{N}), with the version laravel-rust already builds.
+regex = "1"
