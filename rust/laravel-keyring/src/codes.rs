@@ -279,6 +279,18 @@ impl Settings {
             )));
         }
 
+        // Every answer would go uncounted for the account.
+        if self
+            .limits
+            .is_some_and(|limits| limits.per_account == Limit::Off)
+        {
+            return Err(laravel::Error::msg(format!(
+                "The [{}] factor turns its per_account limit off. Give it a number, or leave it \
+                 to the config's.",
+                self.key
+            )));
+        }
+
         Ok(())
     }
 }
@@ -387,11 +399,12 @@ impl<U: Sync + 'static> CodeFactor<U> {
     }
 
     /// Rate limits of its own on the answers to it, in place of `limits`'
-    /// `per_ip`, `per_account`, `consecutive` and `consecutive_elsewhere`,
-    /// as a PHP `CodeFactor` subclass's own `limits()`: a factor whose codes
-    /// cost money to send may want fewer, say. They count under its own
-    /// key, as every factor's do. Limits on sending (`limits.codes`) and on
-    /// wrong guesses (`max_guesses`) are apart from these.
+    /// `per_ip`, `per_account`, `consecutive` and `consecutive_elsewhere`
+    /// where it gives one, as a PHP `CodeFactor` subclass's own `limits()`:
+    /// a factor whose codes cost money to send may want fewer, say. Those it
+    /// leaves as [`Limit::Inherit`] are the config's. They count under its
+    /// own key, as every factor's do. Limits on sending (`limits.codes`) and
+    /// on wrong guesses (`max_guesses`) are apart from these.
     #[must_use]
     pub fn limits(mut self, limits: FactorLimits) -> Self {
         self.settings.limits = Some(limits);
@@ -458,26 +471,61 @@ impl Settings {
     }
 }
 
+/// One of a code factor's own [`FactorLimits`]: the config's, a number of
+/// its own, or none at all, which has to be asked for by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Limit {
+    /// The [`Limits`](crate::config::Limits) field of the same name, as
+    /// every other factor has it.
+    #[default]
+    Inherit,
+    /// This many.
+    At(u32),
+    /// No limit at all. `per_account` can't be off, which stops the
+    /// application booting.
+    Off,
+}
+
+impl Limit {
+    fn over(self, inherited: Option<u32>) -> Option<u32> {
+        match self {
+            Self::Inherit => inherited,
+            Self::At(limit) => Some(limit),
+            Self::Off => None,
+        }
+    }
+}
+
 /// A code factor's own rate limits on the answers to it, for
 /// [`CodeFactor::limits`]: each in place of the [`Limits`](crate::config::Limits)
-/// field of the same name, for this factor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// field of the same name, for this factor, and the config's where it's
+/// left as [`Limit::Inherit`].
+///
+/// ```
+/// use laravel_keyring::codes::{FactorLimits, Limit};
+///
+/// // Three answers a minute for an account, the config's for the rest.
+/// let limits = FactorLimits {
+///     per_account: Limit::At(3),
+///     ..FactorLimits::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FactorLimits {
-    /// Answers a minute from one IP address. `None` for no limit.
-    pub per_ip: Option<u32>,
-    /// Answers a minute for one account.
-    pub per_account: u32,
+    /// Answers a minute from one IP address.
+    pub per_ip: Limit,
+    /// Answers a minute for one account. It can't be [`Limit::Off`].
+    pub per_account: Limit,
     /// Wrong answers in a row on one authenticator, however slowly they
-    /// come, after which it's refused until it's set up again. `None` for
-    /// no cap.
-    pub consecutive: Option<u32>,
+    /// come, after which it's refused until it's set up again.
+    pub consecutive: Limit,
     /// How many of those browsers the account hasn't signed in from may
-    /// make. `None` lets them make all of them.
-    pub consecutive_elsewhere: Option<u32>,
+    /// make.
+    pub consecutive_elsewhere: Limit,
 }
 
 /// The rate limits a factor's answers count under: a code factor's own,
-/// where it has them, in place of `limits`' fields of the same names.
+/// where it has them, over `limits`' fields of the same names.
 pub(crate) fn limits_for<'a>(
     factor: &Factor,
     config: &'a KeyringConfig,
@@ -492,13 +540,21 @@ pub(crate) fn limits_for<'a>(
     };
 
     match own {
-        Some(own) => std::borrow::Cow::Owned(crate::config::Limits {
-            per_ip: own.per_ip,
-            per_account: own.per_account,
-            consecutive: own.consecutive,
-            consecutive_elsewhere: own.consecutive_elsewhere,
-            ..config.limits.clone()
-        }),
+        Some(own) => {
+            let limits = &config.limits;
+
+            std::borrow::Cow::Owned(crate::config::Limits {
+                per_ip: own.per_ip.over(limits.per_ip),
+                // Refused as the application boots when it's off.
+                per_account: own
+                    .per_account
+                    .over(Some(limits.per_account))
+                    .unwrap_or(limits.per_account),
+                consecutive: own.consecutive.over(limits.consecutive),
+                consecutive_elsewhere: own.consecutive_elsewhere.over(limits.consecutive_elsewhere),
+                ..limits.clone()
+            })
+        }
         None => std::borrow::Cow::Borrowed(&config.limits),
     }
 }
@@ -570,9 +626,9 @@ pub(crate) fn register(settings: &Settings) -> laravel::Result<()> {
         Ok(())
     } else {
         Err(laravel::Error::msg(format!(
-            "The code factor [{}] is registered twice in this process, as something the user has \
-             and as an address, or as one per user and as many. A code factor's key is the \
-             process's, so give each its own.",
+            "The code factor [{}] is registered twice in this process, proving different \
+             categories, or as one per user and as many. A code factor's key is the process's, \
+             so give each its own.",
             settings.key
         )))
     }
@@ -1371,6 +1427,68 @@ mod tests {
                 categories: Categories::of([Category::Possession]),
                 multiple: true
             })
+        );
+    }
+
+    #[test]
+    fn a_factor_that_proves_possession_and_an_address_is_both() {
+        let settings = Settings {
+            key: "unit-mixed".into(),
+            default_name: "Phone".into(),
+            length: 8,
+            ttl: MAX_TTL,
+            max_guesses: 5,
+            categories: Categories::of([Category::Address, Category::Possession]),
+            limits: None,
+            multiple: true,
+        };
+        assert!(register(&settings).is_ok());
+
+        let factor = Factor::from_key("unit-mixed");
+        let proof = crate::login::Proof::by(factor.clone(), "phone");
+
+        // Its codes go where whoever added it said, so it's guarded as a
+        // step to an address of its own is.
+        assert!(factor.brings_its_own_address());
+        // And it's something the user has: a password beside it is AAL2.
+        assert!(proof.authenticates());
+        assert_eq!(
+            crate::login::assurance(&[crate::login::Proof::new(Factor::Password), proof]),
+            2
+        );
+    }
+
+    #[test]
+    fn a_code_factors_own_limits_are_over_the_configs() {
+        let mut config = KeyringConfig::default();
+        config.code_factors.push(Settings {
+            key: "unit-limited".into(),
+            default_name: "Phone".into(),
+            length: 8,
+            ttl: MAX_TTL,
+            max_guesses: 5,
+            categories: Categories::of([Category::Possession]),
+            limits: Some(FactorLimits {
+                per_account: Limit::At(2),
+                consecutive_elsewhere: Limit::Off,
+                ..FactorLimits::default()
+            }),
+            multiple: true,
+        });
+
+        let own = limits_for(&Factor::Code("unit-limited".into()), &config);
+        assert_eq!(own.per_account, 2);
+        assert_eq!(own.consecutive_elsewhere, None);
+        // Left to the config's.
+        assert_eq!(own.per_ip, config.limits.per_ip);
+        assert_eq!(own.consecutive, config.limits.consecutive);
+
+        // Every other factor keeps the config's.
+        let others = limits_for(&Factor::Totp, &config);
+        assert_eq!(others.per_account, config.limits.per_account);
+        assert_eq!(
+            others.consecutive_elsewhere,
+            config.limits.consecutive_elsewhere
         );
     }
 
