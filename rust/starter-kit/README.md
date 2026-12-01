@@ -37,7 +37,7 @@ Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`.
 
 Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/sign-in-flow.md#registration) explain why.
 
-Once you're in, add a second factor in **Settings → Sign-in methods**. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
+Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
 ## How It's Structured
 
@@ -48,7 +48,7 @@ src/
     routes.rs        The home page, the dashboard and the settings pages
     inertia.rs       The props every page gets (HandleInertiaRequests)
     users.rs         The users table and the user provider
-    actions.rs       The account actions Keyring calls: registering, passwords, email changes
+    actions.rs       The account actions Keyring calls: registering, passwords (with PasswordRules), email changes
 database/migrations/ The users, sessions, cache and password reset tables
 resources/
     views/app.html   The root view, which loads Vite's entry point and the page
@@ -79,9 +79,9 @@ The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()
 
 ### Requiring a Second Factor
 
-`/settings/security` is Keyring's `enrollment_url`, so a user who has to add a sign-in method before going on lands there with the `enroll-first` status, and the page says so. Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once any recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/policies.md#carrying-on-afterwards) describes.
+Every user needs a second factor: a passkey, a security key or an authenticator app. Recovery codes and emailed codes don't count. `src/lib.rs` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `enrollment_url`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
 
-To require a second factor from everyone, append the crate's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, as [Requiring a Second Factor](../../docs/laravel-rust.md#requiring-a-second-factor) shows. A page visit is then sent here with `enroll-first`, and the page's JSON requests that get its `403` `{ "status": "enroll-first", "redirect" }` come here too.
+It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own installer suggests it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one (`Requirement::aal2().if_enrolled()`), and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/laravel-rust.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
 
 ### Factors
 
@@ -121,7 +121,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
 cargo clippy --all-targets -- -D warnings
-cargo test             # tests/: guests, unverified users and fresh verification on the app's routes
+cargo test             # tests/: guests, unverified users, the second factor and fresh verification on the app's routes
 ```
 
 In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.

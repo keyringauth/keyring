@@ -17,13 +17,27 @@ pub mod routes;
 pub mod users;
 
 use laravel::Application;
+use laravel::config::Section;
 use laravel::foundation::ApplicationBuilder;
 use laravel_keyring::config::{EmailCodes, KeyProfile};
+use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::inertia::HandleInertiaRequests;
 use crate::users::{User, Users};
+
+/// The starter kit's own settings, read from the environment.
+#[derive(Debug, Clone, PartialEq, Eq, Section)]
+pub struct StarterKit {
+    /// Whether every user has to set up a second factor (a passkey, a
+    /// security key or an authenticator app) before they can use the app,
+    /// as the PHP package's `keyring.enrolled` middleware asks:
+    /// `REQUIRE_SECOND_FACTOR`, on unless it's `false`. Until they have one,
+    /// every page sends them to the sign-in methods page.
+    #[env("REQUIRE_SECOND_FACTOR", default = true)]
+    pub require_second_factor: bool,
+}
 
 /// The application, configured.
 pub fn app() -> ApplicationBuilder {
@@ -46,7 +60,9 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
                     .verify_emails(),
             );
         })
-        .with_config(|config, _| {
+        .with_config(|config, env| {
+            config.set(StarterKit::from_env(env));
+
             let keyring = config.section_mut::<KeyringConfig>();
 
             keyring.features.registration = true;
@@ -81,9 +97,20 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
             laravel_keyring::http::verification_page::<User>(auth);
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            let require_second_factor = config.section::<StarterKit>().require_second_factor;
+
             middleware.web(|web| {
                 web.append(laravel::inertia::middleware(HandleInertiaRequests));
+
+                // A second factor for everyone (OWASP ASVS 5.0.0, 6.3.3): a
+                // user without one is sent to `enrollment_url`, the sign-in
+                // methods page, and back where they were going once they've
+                // added one. Keyring's own routes, signing out, verifying the
+                // address and that page are let through.
+                if require_second_factor {
+                    web.append(RequireEnrollment::<Users>::new());
+                }
             });
         })
         .with_routing(|routing, _| {

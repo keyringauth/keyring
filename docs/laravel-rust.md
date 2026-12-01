@@ -101,7 +101,7 @@ The crate needs laravel-rust's `database` feature, and laravel-rust refuses that
 
 For an Inertia frontend, turn on the crate's `inertia` feature (`features = ["inertia"]`), which turns on laravel-rust's, and add laravel-rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. Without it they're views.
 
-To start a new application, copy the [starter kit](../rust/starter-kit/README.md) in `rust/starter-kit`: Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders and settings pages for the email address, the password, sign-in methods, and sessions and devices. Its README says how to point it at the published browser package and at this repository once it's copied out.
+To start a new application, copy the [starter kit](../rust/starter-kit/README.md) in `rust/starter-kit`: Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, and sessions and devices, and a second factor required of everyone (`REQUIRE_SECOND_FACTOR=false` turns that off). Its README says how to point it at the published browser package and at this repository once it's copied out.
 
 ## Registering It
 
