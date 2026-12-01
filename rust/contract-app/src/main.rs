@@ -21,7 +21,7 @@ use std::process::ExitCode;
 use laravel::Application;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
-use crate::actions::{CreateNewUser, ResetUserPassword, UpdateUserPassword};
+use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::clock::{APP, MoveClock};
 use crate::users::{User, Users};
 use laravel::config::mail::MailerConfig;
@@ -60,6 +60,7 @@ fn main() -> ExitCode {
                     .create_users_using(CreateNewUser)
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
+                    .change_emails_using(ChangeEmail)
                     .verify_emails(),
             );
         })
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
             keyring.features.email_verification = true;
             keyring.features.update_passwords = true;
             keyring.features.manage_authenticators = true;
+            keyring.features.email_changes = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
