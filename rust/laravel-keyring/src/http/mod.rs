@@ -1,6 +1,7 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
 //! `contract/` describes, and the middleware they run under.
 
+mod authenticators;
 mod challenge;
 mod forms;
 mod fresh;
@@ -53,6 +54,10 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::POST, "/user/authenticators/{factor}"),
+    (Method::POST, "/user/authenticators/{factor}/confirm"),
+    (Method::PATCH, "/user/authenticators/{factor}"),
+    (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
 ];
 
@@ -102,6 +107,28 @@ where
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+                // Adding, renaming and removing authenticators, the PHP
+                // package's `keyring.authenticators.*` routes, with
+                // `Features::manageAuthenticators()`. Renaming and removing
+                // name the authenticator where enrolling names the factor:
+                // laravel-rust's router takes one parameter name there, so
+                // both are `{factor}`.
+                if features.manage_authenticators {
+                    route.post("/user/authenticators/{factor}", authenticators::store::<P>);
+                    route.post(
+                        "/user/authenticators/{factor}/confirm",
+                        authenticators::confirm::<P>,
+                    );
+                    route.post(
+                        "/user/authenticators/{factor}/proof-options",
+                        authenticators::proof_options::<P>,
+                    );
+                    route.patch("/user/authenticators/{factor}", authenticators::update::<P>);
+                    route.delete(
+                        "/user/authenticators/{factor}",
+                        authenticators::destroy::<P>,
+                    );
+                }
 
                 if features.update_passwords {
                     route.put("/user/password", passwords::change::<P>);
@@ -472,7 +499,7 @@ fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
 }
 
 /// A time from the table as ISO 8601, as the PHP package answers them.
-fn iso8601(seconds: i64) -> Option<String> {
+pub(crate) fn iso8601(seconds: i64) -> Option<String> {
     laravel::time::Timestamp::from_second(seconds)
         .ok()
         .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())
@@ -537,6 +564,10 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}/confirm",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}",
                 "/user/password",
             ]
         );

@@ -14,6 +14,9 @@ pub enum Factor {
     Totp,
     Recovery,
     Passkey,
+    /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
+    /// second factor only, registered when `webauthn.security_keys` is set.
+    SecurityKey,
     /// A factor this crate doesn't know yet, kept by its key so a row
     /// written by another implementation isn't lost.
     Other(String),
@@ -26,6 +29,7 @@ impl Factor {
             Self::Totp => "totp",
             Self::Recovery => "recovery",
             Self::Passkey => "passkey",
+            Self::SecurityKey => "security-key",
             Self::Other(key) => key,
         }
     }
@@ -36,6 +40,7 @@ impl Factor {
             "totp" => Self::Totp,
             "recovery" => Self::Recovery,
             "passkey" => Self::Passkey,
+            "security-key" => Self::SecurityKey,
             other => Self::Other(other.to_owned()),
         }
     }
@@ -54,6 +59,20 @@ impl Factor {
         !matches!(self, Self::Other(_))
     }
 
+    /// Whether it's a WebAuthn key, a passkey or a security key: answered
+    /// with a credential, bound to the site it was made for, and so phishing
+    /// resistant, as the PHP package's `WebAuthn::phishingResistant()` says.
+    pub fn is_key(&self) -> bool {
+        matches!(self, Self::Passkey | Self::SecurityKey)
+    }
+
+    /// Whether a user may have more than one, as the PHP package's
+    /// `multiple()`: confirming a new set of recovery codes replaces the
+    /// old.
+    pub fn multiple(&self) -> bool {
+        !matches!(self, Self::Recovery)
+    }
+
     /// Whether this factor sends a code before it's asked for one, as an
     /// emailed code does. None that's ported yet.
     pub fn sends_codes(&self) -> bool {
@@ -65,6 +84,7 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
+            Self::SecurityKey => 90,
             Self::Totp => 60,
             Self::Password => 40,
             Self::Recovery => 0,
@@ -76,7 +96,7 @@ impl Factor {
     pub fn error_key(&self) -> &'static str {
         match self {
             Self::Password => "password",
-            Self::Passkey => "credential",
+            Self::Passkey | Self::SecurityKey => "credential",
             _ => "code",
         }
     }
@@ -126,15 +146,31 @@ pub struct Proof {
     /// with [`Proof::proved_now`].
     #[serde(default)]
     pub at: i64,
+    /// Whether it can't be phished: a WebAuthn key, whose answer the
+    /// browser binds to the site.
+    #[serde(default)]
+    pub phishing_resistant: bool,
+    /// Whether the key can't leave its device: it said it isn't eligible
+    /// for backup, as the PHP package's `WebAuthn::deviceBound()` reads it.
+    #[serde(default)]
+    pub device_bound: bool,
+    /// Whether the key's maker vouched for it when it was added: its
+    /// attestation chained to a root the application trusts, and its factor
+    /// still asks for that.
+    #[serde(default)]
+    pub attested: bool,
 }
 
 impl Proof {
     pub fn new(factor: Factor) -> Self {
         Self {
+            phishing_resistant: factor.is_key(),
             factor,
             authenticator: None,
             user_verified: false,
             at: 0,
+            device_bound: false,
+            attested: false,
         }
     }
 
@@ -183,40 +219,27 @@ impl Proof {
         match self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],
-            Factor::Passkey if self.user_verified => &[Category::Possession, Category::Inherence],
-            Factor::Passkey => &[Category::Possession],
+            Factor::Passkey | Factor::SecurityKey if self.user_verified => {
+                &[Category::Possession, Category::Inherence]
+            }
+            Factor::Passkey | Factor::SecurityKey => &[Category::Possession],
             Factor::Other(_) => &[],
         }
     }
 }
 
 /// The assurance level a sign in that proved these reaches, as the PHP
-/// package's `Assurance::of()` works it out: AAL2 for two kinds of factor,
-/// one of them something the user has (a passkey that verified the user is
-/// both at once), and AAL1 for anything less that proved something.
-///
-/// Never AAL3: that takes a key whose attestation was checked when it was
-/// added, and enrollment isn't ported, so no key here was.
+/// package's `Assurance::of()` works it out, by the same requirements a
+/// step-up asks: AAL3 for a key that can't leave its device, whose maker
+/// vouched for it, beside its own user verification or a password; AAL2 for
+/// two kinds of factor, one of them something the user has (a passkey that
+/// verified the user is both at once); and AAL1 for anything less that
+/// proved something.
 pub fn assurance(proved: &[Proof]) -> u8 {
-    let proves = |category: Category| {
-        proved
-            .iter()
-            .any(|proof| proof.categories().contains(&category))
-    };
-    let kinds = [
-        Category::Knowledge,
-        Category::Possession,
-        Category::Inherence,
-    ]
-    .into_iter()
-    .filter(|category| proves(*category))
-    .count();
-
-    match kinds {
-        0 => 0,
-        _ if kinds >= 2 && proves(Category::Possession) => 2,
-        _ => 1,
-    }
+    [3, 2, 1]
+        .into_iter()
+        .find(|level| super::Requirement::for_level(*level).is_met_by(proved))
+        .unwrap_or(0)
 }
 
 /// The kinds of factor these proofs cover, each once.
@@ -291,7 +314,14 @@ mod tests {
 
     #[test]
     fn keys_round_trip() {
-        for key in ["password", "totp", "recovery", "passkey", "sms"] {
+        for key in [
+            "password",
+            "totp",
+            "recovery",
+            "passkey",
+            "security-key",
+            "sms",
+        ] {
             assert_eq!(Factor::from_key(key).key(), key);
         }
     }

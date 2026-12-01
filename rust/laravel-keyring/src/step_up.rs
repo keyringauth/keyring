@@ -159,7 +159,7 @@ where
     crate::assurance::confirm(session, &attempt.verifications, attempt.added());
 
     if let Some(id) = session.get::<String>(sessions::KEY) {
-        sessions::elevate(&id, crate::assurance::level(session).await?).await?;
+        sessions::elevate(&id, crate::assurance::level(session, config).await?).await?;
 
         // The session's new record, for `EndUnsavedSignIns` to end if the
         // session it's in can't be saved.

@@ -22,7 +22,6 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::cache;
-#[cfg(feature = "testing")]
 use laravel::crypt::Encrypter;
 use laravel::db;
 use laravel::session::Session;
@@ -34,9 +33,9 @@ use url::Url;
 use webauthn_rs_core::WebauthnCore;
 use webauthn_rs_core::error::WebauthnError;
 use webauthn_rs_core::proto::{
-    AttestationFormat, AttestationMetadata, AuthenticationState, COSEAlgorithm, COSEKey,
-    Credential, ParsedAttestation, ParsedAttestationData, PublicKeyCredential,
-    RegisteredExtensions, UserVerificationPolicy,
+    AttestationFormat, AttestationMetadata, AuthenticationState, COSEKey, Credential,
+    ParsedAttestation, ParsedAttestationData, PublicKeyCredential, RegisteredExtensions,
+    UserVerificationPolicy,
 };
 
 use super::authenticators::{self, Authenticator};
@@ -49,7 +48,6 @@ pub(crate) const LOGIN_OPTIONS: &str = "keyring.webauthn.login.passkey";
 
 /// The keyed hash purpose of user handles, the PHP package's
 /// `KeyedHash::USER_HANDLES`.
-#[cfg(feature = "testing")]
 const USER_HANDLES: &str = "webauthn-user-handles";
 
 /// `navigator.credentials.get()` options, as the PHP package sends and keeps
@@ -257,7 +255,7 @@ pub(crate) async fn identify(
 
     let row = db::query!(
         "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
-            is_default, credential_id, transports
+            is_default, credential_id, transports, created_at, last_used_at, attestation
         FROM keyring_authenticators
         WHERE factor = 'passkey' AND credential_id = {id} AND confirmed_at IS NOT NULL"
     )
@@ -283,6 +281,8 @@ pub(crate) async fn identify(
 pub(crate) struct Asserted {
     /// Whether the key verified the user this time, with a PIN or biometric.
     pub user_verified: bool,
+    /// Whether the key said it may sync, so it can leave its device.
+    pub backup_eligible: bool,
 }
 
 /// How checking a passkey's answer went.
@@ -359,7 +359,7 @@ pub(crate) async fn verify(
         let mut record: Map<String, Value> =
             serde_json::from_str(stored.public_key.as_deref()?).ok()?;
         let flags = Flags::of(response)?;
-        let credential = from_record(&record, flags)?;
+        let credential = from_record(&record, flags, config)?;
 
         // The answer may name the user it's for. It has to be this key's,
         // as webauthn-lib's `CheckUserHandle` checks: webauthn-rs leaves it
@@ -408,6 +408,7 @@ pub(crate) async fn verify(
 
         checked = Checked::Right(Asserted {
             user_verified: result.user_verified(),
+            backup_eligible: flags.backup_eligible,
         });
 
         Some(stored)
@@ -467,16 +468,28 @@ impl Flags {
 /// webauthn-lib skips the check on backup eligibility for a record that
 /// never noted it, so such a record takes the answer's.
 ///
-/// Only ES256 keys are taken. The PHP package also takes EdDSA (Ed25519)
-/// by default, which webauthn-rs-core can read but not verify with, and
-/// RS256 when the app lists it.
-fn from_record(record: &Map<String, Value>, flags: Flags) -> Option<Credential> {
+/// Only a key whose algorithm the application takes now is read, as the
+/// PHP package's `Ceremonies::canVerify()`: ES256, and RS256 when
+/// `webauthn.algorithms` lists it, with a key at least `minimum_rsa_bits`
+/// long. The PHP package also takes EdDSA (Ed25519) by default, which
+/// webauthn-rs-core can read but not verify with, so it's refused here.
+fn from_record(
+    record: &Map<String, Value>,
+    flags: Flags,
+    config: &KeyringConfig,
+) -> Option<Credential> {
     let cred_id = decode(record.get("publicKeyCredentialId")?.as_str()?)?;
     let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
     let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&key).ok()?;
     let cred = COSEKey::try_from(&key).ok()?;
 
-    if cred.type_ != COSEAlgorithm::ES256 {
+    if !super::registration::algorithms(config).contains(&cred.type_) {
+        return None;
+    }
+
+    if let webauthn_rs_core::proto::COSEKeyType::RSA(rsa) = &cred.key
+        && super::registration::rsa_bits(&rsa.n) < config.webauthn.minimum_rsa_bits.max(2048)
+    {
         return None;
     }
 
@@ -510,7 +523,7 @@ fn from_record(record: &Map<String, Value>, flags: Flags) -> Option<Credential> 
 
 /// The WebAuthn checks for this relying party and its origins, or `None`
 /// when there's no origin to check against.
-fn core(config: &KeyringConfig) -> Option<WebauthnCore> {
+pub(crate) fn core(config: &KeyringConfig) -> Option<WebauthnCore> {
     let origins = origins(config);
 
     if origins.is_empty() {
@@ -681,16 +694,28 @@ impl PasskeyRecord {
         .to_string()
     }
 
-    /// The handle a new passkey of the user's is to know them by, as the
-    /// PHP package's `Ceremonies::userHandle()`: the one their oldest key
-    /// already has, so a key added after the application key changed
-    /// doesn't look like another account in their password manager, or
-    /// else a keyed hash of their type and ID, never the ID itself.
+    /// The handle a new passkey of the user's is to know them by: see
+    /// [`user_handle`].
     pub async fn user_handle(
         config: &KeyringConfig,
         encrypter: &Encrypter,
         user_id: i64,
     ) -> laravel::Result<Vec<u8>> {
+        user_handle(config, encrypter, user_id).await
+    }
+}
+
+/// The handle a new key of the user's is to know them by, as the PHP
+/// package's `Ceremonies::userHandle()`: the one their oldest key already
+/// has, so a key added after the application key changed doesn't look like
+/// another account in their password manager, or else a keyed hash of their
+/// type and ID, never the ID itself.
+pub(crate) async fn user_handle(
+    config: &KeyringConfig,
+    encrypter: &Encrypter,
+    user_id: i64,
+) -> laravel::Result<Vec<u8>> {
+    {
         let kind = config.authenticatable_type.clone();
 
         let existing = db::query!(

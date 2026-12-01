@@ -382,3 +382,50 @@ async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result
 
     Ok(())
 }
+
+#[laravel::test(app = resets)]
+async fn a_first_password_set_from_a_session_is_dated_until_a_reset(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = support::user_without_password(EMAIL).await?;
+    let mut key = support::passkey::VirtualPasskey::new();
+    key.add_to(id).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    browser
+        .put(
+            "/user/password",
+            json!({ "password": NEW_PASSWORD, "password_confirmation": NEW_PASSWORD }),
+        )
+        .await
+        .assert_ok();
+
+    // Whoever holds the session could have chosen it, so it isn't
+    // established until it's had a while.
+    let set_at = || async {
+        db::query!("SELECT password_set_at FROM keyring_sign_in_changes")
+            .scalar::<Option<laravel::time::Timestamp>>()
+            .await
+            .map(Option::flatten)
+    };
+    assert!(set_at().await?.is_some());
+
+    // A reset proves the address, and with it whoever chose the password.
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form(PASSWORD))
+        .await
+        .assert_ok();
+    assert!(set_at().await?.is_none());
+
+    Ok(())
+}

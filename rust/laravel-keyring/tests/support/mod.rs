@@ -5,6 +5,7 @@
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod attestation;
 pub mod database;
 pub mod passkey;
 
@@ -215,6 +216,8 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
             let config = config.section_mut::<KeyringConfig>();
             // Refusals answer at once: what the timebox hides isn't under test.
             config.timebox = std::time::Duration::ZERO;
+            // The authenticator routes, which start off.
+            config.features.manage_authenticators = true;
             keyring(config);
         })
         .with_services(|app| {

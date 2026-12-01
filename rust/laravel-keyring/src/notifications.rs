@@ -350,7 +350,7 @@ fn clean(value: &str) -> String {
 /// Whether the user may be told: a user type that derives laravel-rust's
 /// `MustVerifyEmail` only once the address is verified, since until then it
 /// may be anyone's.
-fn address_proven<U: Any>(user: &U) -> bool {
+pub(crate) fn address_proven<U: Any>(user: &U) -> bool {
     laravel::__inventory::iter::<laravel::auth::__VerifiedUser>
         .into_iter()
         .find(|registered| (registered.user)() == TypeId::of::<U>())

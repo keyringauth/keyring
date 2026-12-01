@@ -61,6 +61,10 @@ export class Browser {
     return this.request('POST', path, body, headers)
   }
 
+  patch(path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.request('PATCH', path, body, headers)
+  }
+
   put(path: string, body: unknown = {}, headers: Record<string, string> = {}): Promise<Answer> {
     return this.request('PUT', path, body, headers)
   }

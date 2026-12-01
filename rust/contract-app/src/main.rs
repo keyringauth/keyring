@@ -77,6 +77,7 @@ fn main() -> ExitCode {
             keyring.features.reset_passwords = true;
             keyring.features.email_verification = true;
             keyring.features.update_passwords = true;
+            keyring.features.manage_authenticators = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.

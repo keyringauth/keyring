@@ -196,3 +196,79 @@ async fn password_holds_and_reset_links_are_stored_as_the_php_package_stores_the
 
     Ok(())
 }
+
+fn app() -> Application {
+    let app = support::app();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = app)]
+async fn authenticators_added_and_changes_recorded_are_stored_as_the_php_package_stores_them(
+    app: Application,
+) -> laravel::Result<()> {
+    if database::driver() == Driver::MySql {
+        return Ok(());
+    }
+
+    // An app the account has had for a while.
+    let id = user(EMAIL).await?;
+    let app_id = totp(id, MORPH_CLASS).await?;
+    let old = laravel::time::tz::Offset::UTC.to_datetime(laravel::time::Timestamp::from_second(
+        laravel::now().timestamp().as_second() - 8 * 24 * 60 * 60,
+    )?);
+    db::query!("UPDATE keyring_authenticators SET created_at = {old} WHERE id = {app_id}")
+        .update()
+        .await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post(
+            "/login/challenge/totp",
+            serde_json::json!({ "code": code(0) }),
+        )
+        .await
+        .assert_ok();
+
+    browser
+        .post("/user/authenticators/recovery", serde_json::json!({}))
+        .await
+        .assert_ok();
+    browser
+        .post(
+            "/user/authenticators/recovery/confirm",
+            serde_json::json!({}),
+        )
+        .await
+        .assert_ok();
+
+    let added = db::query!(
+        "SELECT CAST(confirmed_at AS TEXT) AS a, CAST(created_at AS TEXT) AS b,
+            CAST(updated_at AS TEXT) AS c
+        FROM keyring_authenticators WHERE factor = 'recovery'"
+    )
+    .select()
+    .await?;
+    assert_as_php_stores(&times(&added)?);
+
+    // Removing the established app records the change.
+    browser
+        .send(
+            app.delete(format!("/user/authenticators/{app_id}"))
+                .json(serde_json::json!({ "password": PASSWORD })),
+        )
+        .await
+        .assert_ok();
+
+    let changes = db::query!(
+        "SELECT CAST(changed_at AS TEXT) AS a, CAST(created_at AS TEXT) AS b,
+            CAST(updated_at AS TEXT) AS c
+        FROM keyring_sign_in_changes"
+    )
+    .select()
+    .await?;
+    assert_as_php_stores(&times(&changes)?);
+
+    Ok(())
+}

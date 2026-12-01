@@ -41,6 +41,9 @@ pub struct VirtualPasskey {
     pub counter_stays_zero: bool,
     pub credential_type: String,
     pub id: Option<String>,
+    /// The public key a registration sends, as COSE, in place of this
+    /// key's own P-256 one: an RSA key, say. It can't sign for it.
+    pub cose_key: Option<Vec<u8>>,
 }
 
 impl VirtualPasskey {
@@ -70,6 +73,7 @@ impl VirtualPasskey {
             counter_stays_zero: false,
             credential_type: "public-key".to_owned(),
             id: None,
+            cose_key: None,
         }
     }
 
@@ -131,6 +135,136 @@ impl VirtualPasskey {
         .await
     }
 
+    /// Answer creation options, as `navigator.credentials.create()` and
+    /// `PublicKeyCredential.toJSON()` give it, with `none` attestation: the
+    /// key it makes is this one. Its user handle becomes the options'.
+    pub fn attest(&mut self, options: &Value) -> Value {
+        self.attest_as(options, None)
+    }
+
+    /// The same, with a `packed` attestation its maker signed: the
+    /// statement is signed with the attestation certificate's key, and the
+    /// key reports the AAGUID.
+    pub fn attest_packed(&mut self, options: &Value, maker: &Maker) -> Value {
+        self.attest_as(options, Some(maker))
+    }
+
+    fn attest_as(&mut self, options: &Value, maker: Option<&Maker>) -> Value {
+        use std::collections::BTreeMap;
+
+        use serde_cbor_2::Value as Cbor;
+
+        let rp_id = self.rp_id.clone().unwrap_or_else(|| {
+            options["rp"]["id"]
+                .as_str()
+                .expect("the options name the relying party")
+                .to_owned()
+        });
+        let client_data = json!({
+            "type": "webauthn.create",
+            "challenge": options["challenge"],
+            "origin": self.origin,
+            "crossOrigin": self.cross_origin,
+        })
+        .to_string();
+
+        let point = self.key.verifying_key().to_sec1_point(false);
+        let point = point.as_bytes();
+        let (x, y): ([u8; 32], [u8; 32]) = (
+            point[1..33].try_into().unwrap(),
+            point[33..65].try_into().unwrap(),
+        );
+
+        // The relying party's hash, the flags (user present, verified,
+        // attested credential data), the count, then the AAGUID, the
+        // credential ID and the public key.
+        let mut data = Sha256::digest(rp_id.as_bytes()).to_vec();
+        data.push(
+            if self.user_present { 0x01 } else { 0 }
+                | if self.user_verified { 0x04 } else { 0 }
+                | if self.backup_eligible { 0x08 } else { 0 }
+                | if self.backed_up { 0x10 } else { 0 }
+                | 0x40,
+        );
+        data.extend_from_slice(&self.counter.to_be_bytes());
+        data.extend_from_slice(&maker.map_or([0; 16], |maker| maker.aaguid));
+        data.extend_from_slice(
+            &u16::try_from(self.credential_id.len())
+                .unwrap()
+                .to_be_bytes(),
+        );
+        data.extend_from_slice(&self.credential_id);
+        data.extend_from_slice(
+            &self
+                .cose_key
+                .clone()
+                .unwrap_or_else(|| laravel_keyring::PasskeyRecord::es256_key(&x, &y)),
+        );
+
+        let mut object = BTreeMap::new();
+        match maker {
+            None => {
+                object.insert(Cbor::Text("fmt".into()), Cbor::Text("none".into()));
+                object.insert(Cbor::Text("attStmt".into()), Cbor::Map(BTreeMap::new()));
+            }
+            Some(maker) => {
+                let u2f = maker.format == "fido-u2f";
+                // A U2F statement signs 0x00, the relying party's hash, the
+                // client data's, the credential ID and the raw public key;
+                // a packed one the authenticator data and the client data's
+                // hash.
+                let mut signed = Vec::new();
+                if u2f {
+                    signed.push(0);
+                    signed.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
+                    signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                    signed.extend_from_slice(&self.credential_id);
+                    signed.push(0x04);
+                    signed.extend_from_slice(&x);
+                    signed.extend_from_slice(&y);
+                } else {
+                    signed.extend_from_slice(&data);
+                    signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                }
+                let signature: Signature = maker.key.sign(&signed);
+
+                let mut statement = BTreeMap::new();
+                if !u2f {
+                    statement.insert(Cbor::Text("alg".into()), Cbor::Integer(-7));
+                }
+                statement.insert(
+                    Cbor::Text("sig".into()),
+                    Cbor::Bytes(signature.to_der().as_bytes().to_vec()),
+                );
+                statement.insert(
+                    Cbor::Text("x5c".into()),
+                    Cbor::Array(vec![Cbor::Bytes(maker.certificate.clone())]),
+                );
+                object.insert(Cbor::Text("fmt".into()), Cbor::Text(maker.format.into()));
+                object.insert(Cbor::Text("attStmt".into()), Cbor::Map(statement));
+            }
+        }
+        object.insert(Cbor::Text("authData".into()), Cbor::Bytes(data));
+        let object = serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap();
+
+        self.user_handle = options["user"]["id"]
+            .as_str()
+            .and_then(|handle| URL_SAFE_NO_PAD.decode(handle).ok());
+
+        json!({
+            "id": URL_SAFE_NO_PAD.encode(&self.credential_id),
+            "rawId": URL_SAFE_NO_PAD.encode(&self.credential_id),
+            "type": "public-key",
+            "authenticatorAttachment": "platform",
+            "response": {
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "attestationObject": URL_SAFE_NO_PAD.encode(&object),
+                "transports": ["internal", "hybrid"],
+            },
+            "clientExtensionResults": {},
+        })
+    }
+
     /// Answer the options, as `PublicKeyCredential.toJSON()` gives it.
     pub fn assert(&mut self, options: &Value) -> Value {
         let rp_id = self.rp_id.as_deref().unwrap_or_else(|| {
@@ -189,6 +323,64 @@ impl VirtualPasskey {
             },
             "clientExtensionResults": {},
         })
+    }
+}
+
+/// An RSA public key as COSE, for RS256: the key type (RSA), the
+/// algorithm, the modulus `bits` long and the exponent 65537.
+pub fn rs256_key(bits: usize) -> Vec<u8> {
+    use std::collections::BTreeMap;
+
+    use serde_cbor_2::Value as Cbor;
+
+    let mut modulus = vec![0xc5; bits / 8];
+    modulus[0] = 0xd1;
+    *modulus.last_mut().unwrap() = 0x0b;
+
+    let mut key = BTreeMap::new();
+    key.insert(Cbor::Integer(1), Cbor::Integer(3));
+    key.insert(Cbor::Integer(3), Cbor::Integer(-257));
+    key.insert(Cbor::Integer(-1), Cbor::Bytes(modulus));
+    key.insert(Cbor::Integer(-2), Cbor::Bytes(vec![0x01, 0x00, 0x01]));
+
+    serde_cbor_2::to_vec(&Cbor::Map(key)).unwrap()
+}
+
+/// Who made a key, as its attestation shows: the attestation certificate
+/// and its key, and the model's AAGUID.
+pub struct Maker {
+    pub key: SigningKey,
+    pub certificate: Vec<u8>,
+    pub aaguid: [u8; 16],
+    /// `packed`, or `fido-u2f` for an older key.
+    pub format: &'static str,
+}
+
+impl Maker {
+    /// The made-up maker in [`super::attestation`].
+    pub fn test() -> Self {
+        use super::attestation;
+
+        Self {
+            key: SigningKey::from_slice(&hex::decode(attestation::LEAF_KEY).unwrap()).unwrap(),
+            certificate: base64::engine::general_purpose::STANDARD
+                .decode(attestation::LEAF)
+                .unwrap(),
+            aaguid: *uuid::Uuid::parse_str(attestation::AAGUID)
+                .unwrap()
+                .as_bytes(),
+            format: "packed",
+        }
+    }
+
+    /// The same maker's older keys, which attest as `fido-u2f` and have no
+    /// AAGUID.
+    pub fn u2f() -> Self {
+        Self {
+            aaguid: [0; 16],
+            format: "fido-u2f",
+            ..Self::test()
+        }
     }
 }
 

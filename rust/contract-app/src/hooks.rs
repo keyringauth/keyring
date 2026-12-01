@@ -168,7 +168,8 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (meta, is_default, now) = (r#"{"algorithm":"sha1"}"#, false, stored_now());
+    let (meta, is_default) = (r#"{"algorithm":"sha1"}"#, false);
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -205,7 +206,8 @@ async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (is_default, now) = (false, stored_now());
+    let is_default = false;
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -261,7 +263,8 @@ async fn add_passkey(request: Request) -> laravel::Result<Response> {
         .clone();
     let meta = r#"{"user_verified":true,"backup_eligible":false,"backed_up":false}"#;
     let (transports, aaguid) = (r#"["internal"]"#, "00000000-0000-0000-0000-000000000000");
-    let (is_default, now) = (false, stored_now());
+    let is_default = false;
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -428,6 +431,35 @@ async fn security_log(request: Request) -> laravel::Result<Response> {
 /// Now, as the PHP app's SQLite file stores times: `Y-m-d H:i:s` in UTC.
 pub fn stored_now() -> String {
     laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// When an authenticator the hook adds was added, as a timestamp column
+/// stores it: now, or `addedDaysAgo` days ago (0 to 3650), so a test can
+/// have one the account has had long enough to be established. Anything
+/// else there is a 422, as the PHP app's rule answers it.
+fn added_at(request: &Request) -> laravel::Result<String> {
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+
+    let days = match input.get("addedDaysAgo") {
+        None => 0,
+        Some(value) => match value.as_i64().filter(|days| (0..=3650).contains(days)) {
+            Some(days) => days,
+            None => {
+                return Err(InvalidInput::new()
+                    .with(
+                        "addedDaysAgo",
+                        "The added days ago field must be a whole number of days, 0 to 3650.",
+                    )
+                    .into());
+            }
+        },
+    };
+
+    let at = laravel::now().timestamp().as_second() - days * 24 * 60 * 60;
+
+    Ok(laravel::time::Timestamp::from_second(at)
+        .map(|at| at.strftime("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|_| stored_now()))
 }
 
 fn random_bytes<const N: usize>() -> laravel::Result<[u8; N]> {

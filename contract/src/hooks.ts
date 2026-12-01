@@ -39,14 +39,23 @@ export interface TotpSecret {
   period: number
 }
 
+/**
+ * When an authenticator a hook adds was added: now, or `addedDaysAgo`
+ * days ago, so a test can give the account one it has had long enough to
+ * be established (7 days).
+ */
+export interface Added {
+  addedDaysAgo?: number
+}
+
 /** Give the user a confirmed authenticator app. */
-export function addTotp(user: User): Promise<TotpSecret> {
-  return hook<TotpSecret>('/totp', { email: user.email })
+export function addTotp(user: User, added: Added = {}): Promise<TotpSecret> {
+  return hook<TotpSecret>('/totp', { email: user.email, ...added })
 }
 
 /** Give the user a set of recovery codes. */
-export async function addRecoveryCodes(user: User): Promise<string[]> {
-  return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email })).codes
+export async function addRecoveryCodes(user: User, added: Added = {}): Promise<string[]> {
+  return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email, ...added })).codes
 }
 
 /**
@@ -54,8 +63,8 @@ export async function addRecoveryCodes(user: User): Promise<string[]> {
  * P-256 public key (a JWK). Answers with the user handle (base64url) the
  * key sends back when it signs.
  */
-export async function addPasskey(user: User, credentialId: string, publicKey: JsonWebKey): Promise<string> {
-  return (await hook<{ userHandle: string }>('/passkeys', { email: user.email, credentialId, publicKey })).userHandle
+export async function addPasskey(user: User, credentialId: string, publicKey: JsonWebKey, added: Added = {}): Promise<string> {
+  return (await hook<{ userHandle: string }>('/passkeys', { email: user.email, credentialId, publicKey, ...added })).userHandle
 }
 
 /** One row of the security log, as `keyring_events` holds it. */

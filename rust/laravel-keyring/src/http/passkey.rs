@@ -17,7 +17,7 @@ use crate::events;
 use crate::login::authenticators;
 use crate::login::passkeys::{self, Checked};
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Proof, Refusal, attempts, unix_now};
+use crate::login::{self, Factor, Refusal, attempts, unix_now};
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
@@ -160,11 +160,8 @@ where
 
                 // Right, said where the PHP package's pipeline says it: before
                 // the steps after the proof, which may still refuse it.
-                let proof = Proof {
-                    user_verified: asserted.user_verified,
-                    ..Proof::by(Factor::Passkey, passkey.id.clone())
-                }
-                .proved_now();
+                let proof =
+                    login::keyring::verified(&passkey, Some(asserted), &config).proved_now();
 
                 events::dispatch(events::FactorVerified {
                     user: user.clone(),

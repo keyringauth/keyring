@@ -181,6 +181,21 @@ where
             return sign_out(&auth, &session, &request, &user, reason).await;
         }
 
+        // Before anything checks the level, so inactivity lapses it first.
+        crate::assurance::touch(&session, &config);
+
+        // With `sessions.end_on_lapse`, a session ends with the level it
+        // signed in at, where it would otherwise carry on at a lower one.
+        if let Some(lapse) = crate::assurance::lapse(&session, &config) {
+            let reason = if lapse == "idle" {
+                EndReason::Idle
+            } else {
+                EndReason::Expired
+            };
+
+            return sign_out(&auth, &session, &request, &user, reason).await;
+        }
+
         if now - record.last_activity_at >= 60 {
             sessions::touch(&record.id, now).await?;
         }

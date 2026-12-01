@@ -260,7 +260,16 @@ where
             return Err(invalid("current_password", WRONG_CURRENT));
         }
 
-        actions.update(&stored, input).await
+        actions.update(&stored, input).await?;
+
+        // Under the same lock as the password, so the two go together: a
+        // first password set from a session isn't established until it's
+        // had a while, as the PHP package's `datePassword()` notes.
+        if checked.is_empty() {
+            crate::changes::date_password(&account, true).await?;
+        }
+
+        Ok(())
     })
     .await;
 
@@ -529,6 +538,13 @@ where
     let held_over = matches(Some(new), held.as_deref()).await;
     let same = held_over || matches(Some(new), Some(&before)).await;
     let changed = before.is_empty() || !same;
+
+    // Whoever chose it proved the address: it's the owner's, and
+    // established, whoever set the one before it. Only noted: an account
+    // left with the date stays not established, the safer of the two.
+    if let Err(error) = crate::changes::date_password(&account, false).await {
+        laravel::report(error);
+    }
 
     let mut failures = Failures::default();
 
