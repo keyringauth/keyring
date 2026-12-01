@@ -142,17 +142,14 @@ where
     // answer is checked and said once the failure is counted.
     let cloned: std::sync::Mutex<Option<events::Authenticator>> = std::sync::Mutex::default();
 
+    // A code factor's guesses that ran out as its answer was checked: the
+    // sign in has to start again.
+    let exhausted = std::sync::atomic::AtomicBool::new(false);
+    let (attempt_id, attempt_expires_at) = (attempt.id.clone(), attempt.expires_at);
     let user_id = attempt.user_id;
-    // A proof by an authenticator, or by the factor itself for one with no
-    // row of its own, like the password.
-    let proof_by = |authenticator: &Authenticator, user_verified: bool| Proof {
-        user_verified,
-        ..if authenticator.is_virtual() {
-            Proof::new(authenticator.factor.clone())
-        } else {
-            Proof::by(authenticator.factor.clone(), authenticator.id.clone())
-        }
-    };
+    // What a single sign-on link proved, which its callback says rather
+    // than its factor.
+    let sso_proof: std::sync::Mutex<Option<Proof>> = std::sync::Mutex::default();
 
     let outcome = throttle::run(
         limits,
@@ -193,17 +190,26 @@ where
                 })
                 .await?;
 
-                return Ok(Some((authenticator, proof)));
+                *sso_proof
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof);
+
+                return Ok(Some((authenticator, None)));
             }
 
-            if *factor == Factor::Passkey {
-                let checked =
-                    passkey(attempt, authenticator, authenticators, input, config).await?;
+            if factor.is_key() {
+                let checked = key(
+                    attempt,
+                    factor,
+                    authenticator,
+                    authenticators,
+                    input,
+                    config,
+                )
+                .await?;
 
                 return Ok(match checked {
-                    Some((answered, Checked::Right(asserted))) => {
-                        Some((answered, proof_by(answered, asserted.user_verified)))
-                    }
+                    Some((answered, Checked::Right(asserted))) => Some((answered, Some(asserted))),
                     Some((answered, Checked::Cloned)) => {
                         *cloned
                             .lock()
@@ -242,14 +248,40 @@ where
                     used.is_some()
                 }
                 Factor::Password => match user.auth_password() {
-                    Some(hash) => laravel::hash::check(proof, hash.as_str()).await,
+                    Some(hash) => {
+                        let proof =
+                            crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
+
+                        laravel::hash::check(proof, hash.as_str()).await
+                    }
                     None => false,
                 },
+                Factor::EmailCode | Factor::Code(_) => {
+                    let Some(settings) = crate::codes::settings(&authenticator.factor, config)
+                    else {
+                        return Ok(None);
+                    };
+                    let (valid, out_of_guesses) = crate::codes::verify(
+                        &attempt_id,
+                        attempt_expires_at,
+                        authenticator,
+                        proof,
+                        &settings,
+                        encrypter,
+                    )
+                    .await?;
+
+                    if out_of_guesses {
+                        exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+
+                    valid
+                }
                 // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey | Factor::Sso | Factor::Other(_) => false,
+                Factor::Passkey | Factor::SecurityKey | Factor::Sso | Factor::Other(_) => false,
             };
 
-            Ok(right.then(|| (authenticator, proof_by(authenticator, false))))
+            Ok(right.then_some((authenticator, None)))
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.
@@ -292,7 +324,11 @@ where
     )
     .await?;
 
-    let (authenticator, proof) = match outcome {
+    if exhausted.load(std::sync::atomic::Ordering::Relaxed) {
+        attempt.exhausted = true;
+    }
+
+    let (authenticator, asserted) = match outcome {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Answered::Failed),
         Throttled::LockedOut(retry_after) => {
@@ -304,6 +340,11 @@ where
         }
     };
 
+    let proof = sso_proof
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| super::keyring::verified(authenticator, asserted, config));
     attempt.record(proof.clone());
 
     events::dispatch(events::FactorVerified {
@@ -329,8 +370,9 @@ where
 ///
 /// The browser may answer with any of the user's passkeys, not just the one
 /// the page showed. Returns the one that answered, and how checking it went.
-async fn passkey<'a>(
+async fn key<'a>(
     attempt: &mut Attempt,
+    factor: &Factor,
     shown: Option<&'a Authenticator>,
     authenticators: &'a [Authenticator],
     input: &Map<String, Value>,
@@ -344,7 +386,7 @@ async fn passkey<'a>(
 
     let kept = attempt
         .state
-        .remove(Factor::Passkey.key())
+        .remove(factor.key())
         .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
     let options = match kept {
         Some(kept) => passkeys::once(&kept, attempt.expires_at, super::unix_now()).await?,
@@ -359,7 +401,7 @@ async fn passkey<'a>(
         Some(shown)
     } else {
         authenticators.iter().find(|authenticator| {
-            authenticator.factor == Factor::Passkey && authenticator.credential_id == id
+            &authenticator.factor == factor && authenticator.credential_id == id
         })
     };
 
@@ -419,12 +461,114 @@ fn validated<'a>(factor: &Factor, input: &'a Map<String, Value>) -> laravel::Res
     }
 }
 
+/// One factor checked inside a request that does something else, as the
+/// PHP package's `FactorCheck`: the password that adds a first second
+/// factor or removes the last one, or the key that makes a change while the
+/// account is frozen. It runs under the factor's rate limits, and a failure
+/// counts and goes on record, as a step-up's would.
+pub(crate) struct Check<'a, U> {
+    pub user: &'a U,
+    pub factor: &'a Factor,
+    /// The authenticators that may answer, the one the factor is shown
+    /// first.
+    pub candidates: &'a [Authenticator],
+    /// What the factor reads its answer from.
+    pub input: &'a Map<String, Value>,
+    /// Where a refusal by the rate limits is reported.
+    pub field: &'a str,
+    /// A key's options, as they were kept, and when they stop being good.
+    pub options: Option<(String, i64)>,
+    pub request: &'a laravel::http::Request,
+}
+
+/// The authenticator, of the candidates, that the input proves, or `None`
+/// when it proves none of them. A refusal by the rate limits is an error on
+/// the check's field, answered as a sign in's would be.
+pub(crate) async fn check<U>(
+    check: Check<'_, U>,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let Check {
+        user,
+        factor,
+        candidates,
+        input,
+        field,
+        options,
+        request,
+    } = check;
+    let now = super::unix_now();
+
+    // One factor, and nothing it builds on: the shown candidate is the one
+    // to check, as the PHP package's check verifies it.
+    let mut attempt = Attempt::start(
+        super::Purpose::Confirm,
+        user,
+        super::Requirement::aal1(),
+        Vec::new(),
+        config,
+        now,
+    )?;
+
+    if let Some((options, expires_at)) = options {
+        attempt.state.insert(
+            factor.key().to_owned(),
+            serde_json::json!({ "options": options }),
+        );
+        attempt.expires_at = expires_at;
+    }
+
+    let account = Account::of(user, config)?;
+    let device = crate::devices::token(request, config);
+    let known = super::known_browser(device.as_deref(), Some(&account)).await?;
+
+    let answered = answer(
+        &mut attempt,
+        candidates,
+        Answer {
+            user,
+            factor,
+            aimed: candidates.first().map(|candidate| candidate.id.as_str()),
+            input,
+            ip: request.ip(),
+            encrypter: request.encrypter()?,
+            known,
+            identity: None,
+        },
+        config,
+    )
+    .await?;
+
+    match answered {
+        Answered::Complete | Answered::Challenge => {
+            let proved = attempt
+                .verifications
+                .last()
+                .map(|proof| proof.authenticator.as_deref().unwrap_or(proof.factor.key()));
+
+            Ok(candidates
+                .iter()
+                .find(|candidate| Some(candidate.id.as_str()) == proved)
+                .cloned())
+        }
+        Answered::Failed => Ok(None),
+        Answered::Refused(refusal) => Err(laravel::Error::new(
+            refusal.status(),
+            InvalidInput::new().with(field, refusal.message()),
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::login::Requirement;
+    use crate::login::{Proof, Requirement};
 
     /// What a sign in that proved `proved` is offered next.
     fn options<'a>(proved: &[Proof], keyring: &'a [Authenticator]) -> Vec<&'a Authenticator> {
@@ -448,6 +592,9 @@ mod tests {
             meta: Map::new(),
             credential_id: None,
             transports: Vec::new(),
+            created_at: None,
+            last_used_at: None,
+            attestation: None,
         }
     }
 

@@ -16,6 +16,7 @@ pub fn routes(route: &mut Router) {
     route.prefix("/_keyring-test").group(|route| {
         route.post("/users", create_user);
         route.post("/totp", add_totp);
+        route.post("/email-code", add_email_code);
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
         route.post("/security-log", security_log);
@@ -168,7 +169,8 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (meta, is_default, now) = (r#"{"algorithm":"sha1"}"#, false, stored_now());
+    let (meta, is_default) = (r#"{"algorithm":"sha1"}"#, false);
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -189,6 +191,35 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
     .with_status(StatusCode::CREATED))
 }
 
+/// `POST /_keyring-test/email-code`: an emailed code as a sign-in method,
+/// confirmed, as if the user had added it: one row with no secret, as the
+/// PHP package stores it.
+async fn add_email_code(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id,
+        Err(response) => return Ok(response),
+    };
+
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let kind = laravel::config()
+        .section::<KeyringConfig>()
+        .authenticatable_type
+        .clone();
+    let is_default = false;
+    let now = added_at(&request)?;
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, is_default,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'email-code', 'Email', {is_default}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(Response::new(Json(json!({ "id": row }))).with_status(StatusCode::CREATED))
+}
+
 /// `POST /_keyring-test/recovery-codes`: a set of recovery codes, stored as
 /// the PHP package stores them: their keyed hashes, as a JSON list
 /// encrypted with the application key.
@@ -205,7 +236,8 @@ async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (is_default, now) = (false, stored_now());
+    let is_default = false;
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -261,7 +293,8 @@ async fn add_passkey(request: Request) -> laravel::Result<Response> {
         .clone();
     let meta = r#"{"user_verified":true,"backup_eligible":false,"backed_up":false}"#;
     let (transports, aaguid) = (r#"["internal"]"#, "00000000-0000-0000-0000-000000000000");
-    let (is_default, now) = (false, stored_now());
+    let is_default = false;
+    let now = added_at(&request)?;
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -428,6 +461,35 @@ async fn security_log(request: Request) -> laravel::Result<Response> {
 /// Now, as the PHP app's SQLite file stores times: `Y-m-d H:i:s` in UTC.
 pub fn stored_now() -> String {
     laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// When an authenticator the hook adds was added, as a timestamp column
+/// stores it: now, or `addedDaysAgo` days ago (0 to 3650), so a test can
+/// have one the account has had long enough to be established. Anything
+/// else there is a 422, as the PHP app's rule answers it.
+fn added_at(request: &Request) -> laravel::Result<String> {
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+
+    let days = match input.get("addedDaysAgo") {
+        None => 0,
+        Some(value) => match value.as_i64().filter(|days| (0..=3650).contains(days)) {
+            Some(days) => days,
+            None => {
+                return Err(InvalidInput::new()
+                    .with(
+                        "addedDaysAgo",
+                        "The added days ago field must be a whole number of days, 0 to 3650.",
+                    )
+                    .into());
+            }
+        },
+    };
+
+    let at = laravel::now().timestamp().as_second() - days * 24 * 60 * 60;
+
+    Ok(laravel::time::Timestamp::from_second(at)
+        .map(|at| at.strftime("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_else(|_| stored_now()))
 }
 
 fn random_bytes<const N: usize>() -> laravel::Result<[u8; N]> {

@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
+use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\SingleSignOn;
@@ -69,6 +70,9 @@ class ContractServiceProvider extends ServiceProvider
             // would otherwise be reached by the suite as a whole. The limits
             // on one account still apply.
             'keyring.limits.per_ip' => 10000,
+            // Where a held user changes their password: a frontend's own
+            // page, which the 403 names as it's set.
+            'keyring.password_change_url' => '/settings/password',
         ]);
 
         // Where this run keeps its data and is served, which contract/bin/run-php
@@ -105,7 +109,7 @@ class ContractServiceProvider extends ServiceProvider
     {
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does.
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, SingleSignOn::class]);
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
@@ -124,6 +128,7 @@ class ContractServiceProvider extends ServiceProvider
         Route::prefix('_keyring-test')->group(function () {
             Route::post('/users', [TestHooksController::class, 'user']);
             Route::post('/totp', [TestHooksController::class, 'totp']);
+            Route::post('/email-code', [TestHooksController::class, 'emailCode']);
             Route::post('/recovery-codes', [TestHooksController::class, 'recoveryCodes']);
             Route::post('/passkeys', [TestHooksController::class, 'passkey']);
             Route::post('/security-log', [TestHooksController::class, 'securityLog']);

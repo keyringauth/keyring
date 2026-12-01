@@ -9,6 +9,7 @@
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
@@ -82,6 +83,7 @@ pub(super) async fn show<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     if auth.check().await? {
@@ -100,6 +102,7 @@ pub(super) async fn confirm_show<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     show_as::<P>(Who::User(user.0), &users, &session, &request).await
@@ -117,6 +120,7 @@ async fn show_as<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
@@ -179,7 +183,7 @@ where
     };
 
     attempt.present(&chosen.factor, &chosen.id);
-    let challenge = challenge_for(chosen, &mut attempt, &authenticators, &config)?;
+    let challenge = challenge_for(chosen, &mut attempt, &authenticators, &config).await?;
     attempts::save(session, &attempt)?;
 
     crate::events::dispatch(crate::events::FactorChallenged {
@@ -189,10 +193,12 @@ where
     })
     .await?;
 
+    let address = user.mail_address();
+    let email = address.as_ref().map(laravel::mail::Address::email);
     let alternatives: Vec<Value> = options
         .iter()
         .filter(|option| option.id != chosen.id)
-        .map(|option| option.present())
+        .map(|option| option.present(email))
         .collect();
 
     let (name, purpose_name) = match purpose {
@@ -205,7 +211,7 @@ where
         json!({
             "purpose": purpose_name,
             "factor": chosen.factor.key(),
-            "authenticator": chosen.present(),
+            "authenticator": chosen.present(email),
             // What the factor sends the page to answer with.
             "challenge": challenge,
             "alternatives": alternatives,
@@ -225,13 +231,16 @@ fn default_of<'a>(options: &[&'a Authenticator]) -> Option<&'a Authenticator> {
         .or_else(|| options.first().copied())
 }
 
-/// What a factor's page needs to answer it. A passkey gets new options for
-/// any of the user's passkeys to sign, kept in the attempt to check the
-/// answer against, as the PHP package's `WebAuthn::challenge()`. A single
+/// What a factor's page needs to answer it. A passkey or security key gets
+/// new options for any of the user's keys of that factor to sign, kept in
+/// the attempt to check the answer against, as the PHP package's
+/// `WebAuthn::challenge()`. A code factor says how many digits, and whether
+/// a code was sent and until when, as the PHP package's
+/// `CodeFactor::challenge()`: viewing the page never sends one. A single
 /// sign-on link on the confirm page gets its provider and the URL that
 /// sends the user there, as `SingleSignOn::challenge()`. The other ported
 /// factors have nothing, which PHP writes as an empty array.
-fn challenge_for(
+async fn challenge_for(
     chosen: &Authenticator,
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
@@ -248,25 +257,32 @@ fn challenge_for(
             "label": label,
             "url": format!(
                 "{}?authenticator={}",
-                laravel::url::to(super::sso::CONFIRM_REDIRECT),
+                crate::emails::link(super::sso::CONFIRM_REDIRECT),
                 chosen.id
             ),
         }));
     }
 
-    if chosen.factor != Factor::Passkey {
+    if let Some(settings) = crate::codes::settings(&chosen.factor, config) {
+        return crate::codes::challenge(&chosen.factor, &attempt.id, &settings).await;
+    }
+
+    if !chosen.factor.is_key() {
         return Ok(json!([]));
     }
 
-    let passkeys: Vec<&Authenticator> = authenticators
+    let keys: Vec<&Authenticator> = authenticators
         .iter()
-        .filter(|authenticator| authenticator.factor == Factor::Passkey)
+        .filter(|authenticator| authenticator.factor == chosen.factor)
         .collect();
-    let issued =
-        passkeys::request_options(config, &passkeys, config.webauthn.require_user_verification)?;
+    let required = config
+        .webauthn
+        .profile(&chosen.factor)
+        .is_some_and(|profile| profile.require_user_verification);
+    let issued = passkeys::request_options(config, &keys, required)?;
 
     attempt.state.insert(
-        Factor::Passkey.key().to_owned(),
+        chosen.factor.key().to_owned(),
         json!({ "options": issued.kept }),
     );
 
@@ -282,6 +298,7 @@ pub(super) async fn verify<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     if auth.check().await? {
@@ -301,6 +318,7 @@ pub(super) async fn confirm_verify<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     verify_as::<P>(Who::User(user.0), &auth, &users, &session, &request).await
@@ -318,6 +336,7 @@ async fn verify_as<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
@@ -514,6 +533,7 @@ pub(super) async fn send<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     if auth.check().await? {
@@ -532,14 +552,19 @@ pub(super) async fn confirm_send<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     send_as::<P>(Who::User(user.0), &users, &session, &request).await
 }
 
-/// Send a code for a factor that sends one. None that's ported does, so
-/// this answers as the PHP package does for a factor that can't: a `404`,
-/// once the attempt is found.
+/// Send a code for a factor that sends one, as the PHP package's
+/// `ChallengeController::send()`: apart from viewing the page, so
+/// prefetching or reloading never sends anything. Any other factor is a
+/// `404`, once the attempt is found, as is an authenticator the attempt
+/// doesn't offer. The account's `limits.codes` refuse a fourth code in ten
+/// minutes with a `429` on `code`, and an attempt out of guesses has to
+/// start again.
 async fn send_as<P>(
     who: Who<P::User>,
     users: &P,
@@ -548,12 +573,13 @@ async fn send_as<P>(
 ) -> laravel::Result<Response>
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let config = config();
     let purpose = who.purpose();
 
-    let Some((attempt, _user)) =
+    let Some((mut attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
         return expired(session, &config, &who, EXPIRED).await;
@@ -567,23 +593,66 @@ where
 
     let factor = registered(request)?;
 
-    if !factor.sends_codes() {
+    let Some(settings) = crate::codes::settings(&factor, &config) else {
         return Err(laravel::abort(404));
+    };
+
+    let authenticators =
+        authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    attempt.determine_requirement(&authenticators, &config);
+    let options = attempt.options(&authenticators, &config);
+
+    // The one the request names, the one the page showed, or the only one
+    // of the factor, as the PHP package's `authenticatorFor()`.
+    let input: Map<String, Value> = request.parse().unwrap_or_default();
+    let Aimed { authenticator } = request.query().await?;
+    let aimed = input
+        .get("authenticator")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or(authenticator);
+    let Some(chosen) = challenge::pick(
+        &options,
+        &factor,
+        aimed.as_deref().or_else(|| attempt.presented(&factor)),
+        true,
+    ) else {
+        return Err(laravel::abort(404));
+    };
+
+    crate::codes::sending(&factor, &Account::of(&user, &config)?, &config).await?;
+
+    let sent = crate::codes::send(
+        &user,
+        &attempt.id,
+        chosen,
+        &settings,
+        &config,
+        request.encrypter()?,
+    )
+    .await?;
+
+    // Sending found the attempt out of guesses, where this copy of the
+    // session didn't know it.
+    if !sent {
+        attempts::forget_for(session, purpose);
+
+        return expired(session, &config, &who, TOO_MANY_CODES).await;
     }
 
-    // A factor that sends codes keeps them by the attempt's ID, as the PHP
-    // package's `CodeFactor` does: see `Attempt::id`.
-    Err(laravel::abort_with(
-        501,
-        format!("Sending codes for {factor} isn't supported yet."),
-    ))
+    attempts::save(session, &attempt)?;
+
+    Ok(
+        Json(json!({ "status": "code-sent", "message": "We sent you a new code." }))
+            .into_response(),
+    )
 }
 
 /// The factor the route names, or a `404` for one Keyring doesn't have.
 fn registered(request: &Request) -> laravel::Result<Factor> {
     match request.route("factor").map(Factor::from_key) {
-        Some(Factor::Other(_)) | None => Err(laravel::abort(404)),
-        Some(factor) => Ok(factor),
+        Some(factor) if config().registers(&factor) => Ok(factor),
+        _ => Err(laravel::abort(404)),
     }
 }
 

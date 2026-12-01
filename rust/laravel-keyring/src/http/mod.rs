@@ -1,6 +1,7 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
 //! `contract/` describes, and the middleware they run under.
 
+mod authenticators;
 mod challenge;
 mod forms;
 mod fresh;
@@ -54,22 +55,26 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::POST, "/user/authenticators/{factor}"),
+    (Method::POST, "/user/authenticators/{factor}/confirm"),
+    (Method::PATCH, "/user/authenticators/{factor}"),
+    (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
     (Method::GET, "/auth/{provider}/redirect"),
     (Method::GET, "/auth/{provider}/callback"),
     (Method::GET, "/confirm/sso/redirect"),
-    (Method::POST, "/user/authenticators/sso"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
 /// group, which gives them the session, cookies and CSRF check.
-pub(crate) fn routes<P>(route: &mut Router, features: &crate::config::Features)
+pub(crate) fn routes<P>(route: &mut Router, config: &KeyringConfig)
 where
     P: UserProvider,
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let features = features.clone();
+    let features = config.features.clone();
+    let sso = crate::sso::enabled(config);
 
     route.middleware(SecurityHeaders).group(|route| {
         if features.registration {
@@ -107,23 +112,41 @@ where
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+                // Adding, renaming and removing authenticators, the PHP
+                // package's `keyring.authenticators.*` routes, with
+                // `Features::manageAuthenticators()`. Renaming and removing
+                // name the authenticator where enrolling names the factor:
+                // laravel-rust's router takes one parameter name there, so
+                // both are `{factor}`.
+                if features.manage_authenticators {
+                    route.post("/user/authenticators/{factor}", authenticators::store::<P>);
+                    route.post(
+                        "/user/authenticators/{factor}/confirm",
+                        authenticators::confirm::<P>,
+                    );
+                    route.post(
+                        "/user/authenticators/{factor}/proof-options",
+                        authenticators::proof_options::<P>,
+                    );
+                    route.patch("/user/authenticators/{factor}", authenticators::update::<P>);
+                    route.delete(
+                        "/user/authenticators/{factor}",
+                        authenticators::destroy::<P>,
+                    );
+                }
 
                 if features.update_passwords {
                     route.put("/user/password", passwords::change::<P>);
                 }
-
-                // Linking an account at an identity provider, the one
-                // sign-in method that can be added so far: the PHP package's
-                // `/user/authenticators/{factor}` for `sso`.
-                if features.sso {
-                    route.post("/user/authenticators/sso", sso::store::<P>);
-                }
             });
 
         // Signing in with an identity provider, confirming a step-up with
-        // one, and the callback it sends the user back to. Each answers
-        // `404` for a provider that isn't configured.
-        if features.sso {
+        // one, and the callback it sends the user back to, once single
+        // sign-on is on and a provider is configured, as the PHP package
+        // registers them. Each answers `404` for a provider that isn't.
+        // Linking is `POST /user/authenticators/sso`, with the other sign-in
+        // methods.
+        if sso {
             route.get("/auth/{provider}/redirect", sso::redirect::<P>);
             route.get("/auth/{provider}/callback", sso::callback::<P>);
             route.get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>);
@@ -213,6 +236,58 @@ fn status(status: &str, message: &str, page: Option<(&str, &str)>) -> Response {
     }
 
     Json(Value::Object(body)).into_response()
+}
+
+/// A status, as the PHP package's `StatusResponse` answers it, with data of
+/// its own: JSON naming the page it goes to when that's one of Keyring's,
+/// or for a browser that doesn't ask for JSON, a redirect there with the
+/// status flashed.
+fn answer_status(
+    request: &Request,
+    status: &str,
+    message: &str,
+    redirect: Option<String>,
+    data: serde_json::Map<String, Value>,
+) -> Response {
+    let redirect = redirect.map(|to| laravel::url::to(&to));
+
+    if !request.expects_json() {
+        let to = redirect.unwrap_or_else(|| laravel::url::to("/"));
+
+        return Redirect::to(to).with("status", status).into_response();
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert("status".into(), json!(status));
+    body.insert("message".into(), json!(message));
+
+    if let Some(page) = redirect.as_deref().and_then(page_of) {
+        body.insert("page".into(), json!(page));
+    }
+
+    if let Some(redirect) = redirect {
+        body.insert("redirect".into(), json!(redirect));
+    }
+
+    body.extend(data);
+
+    Json(Value::Object(body)).into_response()
+}
+
+/// The name of Keyring's page a URL is, as the PHP package's
+/// `StatusResponse::page()`.
+fn page_of(url: &str) -> Option<&'static str> {
+    [
+        ("/login", "login"),
+        ("/register", "register"),
+        ("/forgot-password", "forgot-password"),
+        ("/email/verify", "verify-email"),
+        (challenge::PAGE, "challenge"),
+        (crate::step_up::CONFIRM_PAGE, "confirm"),
+    ]
+    .into_iter()
+    .find(|(path, _)| laravel::url::to(path) == url)
+    .map(|(_, page)| page)
 }
 
 /// [`status`] with a `redirect` that isn't one of Keyring's pages, when
@@ -330,22 +405,6 @@ fn looks_like_an_address(value: &str) -> bool {
     }
 }
 
-/// Why bcrypt can't take a password, as the PHP package's
-/// `PasswordRules::hashable()`: it only reads the first 72 bytes, so a
-/// longer one is refused rather than cut short, and it can't hash a NUL.
-fn unhashable(password: &str) -> Option<&'static str> {
-    if password.contains('\0') {
-        Some("The password can't contain a null character.")
-    } else if password.len() > laravel::hash::MAX_PASSWORD_BYTES {
-        Some(
-            "The password is too long. It can take up 72 bytes: that's 72 plain letters, \
-            digits and symbols, and fewer with accented letters, other alphabets or emoji.",
-        )
-    } else {
-        None
-    }
-}
-
 /// Where a signed-in browser is sent from a guest route: `home`, as an
 /// absolute URL.
 fn home(config: &KeyringConfig) -> Redirect {
@@ -392,7 +451,7 @@ where
 
     let (username, password) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
-    let credentials = Credentials::new(&username, password);
+    let credentials = Credentials::new(&username, &password);
     let device = crate::devices::token(&request, &config);
 
     match login::attempt(
@@ -513,7 +572,7 @@ fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
 }
 
 /// A time from the table as ISO 8601, as the PHP package answers them.
-fn iso8601(seconds: i64) -> Option<String> {
+pub(crate) fn iso8601(seconds: i64) -> Option<String> {
     laravel::time::Timestamp::from_second(seconds)
         .ok()
         .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())
@@ -578,11 +637,14 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}/confirm",
+                "/user/authenticators/{factor}",
+                "/user/authenticators/{factor}",
                 "/user/password",
                 "/auth/{provider}/redirect",
                 "/auth/{provider}/callback",
                 "/confirm/sso/redirect",
-                "/user/authenticators/sso",
             ]
         );
         assert!(!uris.contains(&"/logout"));

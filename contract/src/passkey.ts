@@ -1,5 +1,5 @@
 import { webauthnOrigin } from './config'
-import { addPasskey, type User } from './hooks'
+import { type Added, addPasskey, type User } from './hooks'
 
 /**
  * A software passkey: a P-256 key pair that answers
@@ -22,18 +22,76 @@ export class VirtualPasskey {
     return new VirtualPasskey(crypto.getRandomValues(new Uint8Array(32)), keys)
   }
 
-  /** A new passkey, registered for the user. */
-  static async for(user: User): Promise<VirtualPasskey> {
+  /** A new passkey, registered for the user, now or `addedDaysAgo` days ago. */
+  static async for(user: User, added: Added = {}): Promise<VirtualPasskey> {
     const passkey = await VirtualPasskey.create()
     const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', passkey.keys.publicKey)
 
-    passkey.userHandle = await addPasskey(user, passkey.id, { kty, crv, x, y })
+    passkey.userHandle = await addPasskey(user, passkey.id, { kty, crv, x, y }, added)
 
     return passkey
   }
 
   get id(): string {
     return base64url(this.rawId)
+  }
+
+  /**
+   * Answer navigator.credentials.create() for these options, as a
+   * platform authenticator does with `none` attestation: the key it makes
+   * is this one, and it knows its user by the options' user ID from then
+   * on. The JSON is what PublicKeyCredential.toJSON() gives.
+   */
+  async attest(options: { challenge: string, rp: { id: string }, user: { id: string } }, origin: string = webauthnOrigin()): Promise<Record<string, any>> {
+    const clientData = new TextEncoder().encode(JSON.stringify({
+      type: 'webauthn.create',
+      challenge: options.challenge,
+      origin,
+      crossOrigin: false,
+    }))
+
+    const { x, y } = await crypto.subtle.exportKey('jwk', this.keys.publicKey)
+    // A P-256 key as COSE: its type (EC2), algorithm (ES256), curve
+    // (P-256), then x and y.
+    const publicKey = new Uint8Array([
+      0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01,
+      0x21, 0x58, 0x20, ...Buffer.from(x!, 'base64url'),
+      0x22, 0x58, 0x20, ...Buffer.from(y!, 'base64url'),
+    ])
+
+    // The relying party's hash, the flags (user present and verified, with
+    // attested credential data), the count, then the AAGUID (none), the
+    // credential ID and its public key.
+    const authData = new Uint8Array([
+      ...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(options.rp.id))),
+      0x01 | 0x04 | 0x40,
+      0, 0, 0, 0,
+      ...new Uint8Array(16),
+      this.rawId.length >> 8, this.rawId.length & 0xff,
+      ...this.rawId,
+      ...publicKey,
+    ])
+
+    const attestationObject = cbor.map([
+      [cbor.text('fmt'), cbor.text('none')],
+      [cbor.text('attStmt'), cbor.map([])],
+      [cbor.text('authData'), cbor.bytes(authData)],
+    ])
+
+    this.userHandle = options.user.id
+
+    return {
+      id: this.id,
+      rawId: this.id,
+      type: 'public-key',
+      authenticatorAttachment: 'platform',
+      response: {
+        clientDataJSON: base64url(clientData),
+        attestationObject: base64url(attestationObject),
+        transports: ['internal', 'hybrid'],
+      },
+      clientExtensionResults: {},
+    }
   }
 
   /**
@@ -73,6 +131,38 @@ export class VirtualPasskey {
       clientExtensionResults: {},
     }
   }
+}
+
+/**
+ * The little of CBOR an attestation object needs: text and byte strings,
+ * and maps of them.
+ */
+const cbor = {
+  head(major: number, length: number): number[] {
+    if (length < 24) {
+      return [(major << 5) | length]
+    }
+
+    if (length < 0x100) {
+      return [(major << 5) | 24, length]
+    }
+
+    return [(major << 5) | 25, length >> 8, length & 0xff]
+  },
+
+  text(value: string): Uint8Array {
+    const bytes = new TextEncoder().encode(value)
+
+    return new Uint8Array([...cbor.head(3, bytes.length), ...bytes])
+  },
+
+  bytes(value: Uint8Array): Uint8Array {
+    return new Uint8Array([...cbor.head(2, value.length), ...value])
+  },
+
+  map(entries: [Uint8Array, Uint8Array][]): Uint8Array {
+    return new Uint8Array([...cbor.head(5, entries.length), ...entries.flatMap(([key, value]) => [...key, ...value])])
+  },
 }
 
 export function base64url(bytes: Uint8Array): string {

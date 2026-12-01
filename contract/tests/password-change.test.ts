@@ -101,6 +101,8 @@ describe('changing the password', () => {
 
     expect(answer.status).toBe(422)
     expect(answer.body.errors.password).toEqual([expect.any(String)])
+    // Nothing changed, so nobody was signed out.
+    expect(await signedIn(browser)).toBe(true)
   })
 
   test('the new password is the app\'s action\'s to check', async () => {
@@ -144,7 +146,8 @@ describe('a password hold', () => {
 
     const held = await browser.get('/user/sessions')
     expect(held.status).toBe(403)
-    expect(held.body).toEqual({ status: 'change-password', message: expect.any(String), redirect: null })
+    // The contract apps' password_change_url, as it's set.
+    expect(held.body).toEqual({ status: 'change-password', message: expect.any(String), redirect: '/settings/password' })
 
     const changed = await browser.put('/user/password', change(user))
     expect(changed.status).toBe(200)

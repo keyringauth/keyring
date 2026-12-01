@@ -5,7 +5,6 @@
 
 use laravel::db;
 use laravel::session::Session;
-use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -136,40 +135,22 @@ fn recent_enough(auth_time: Option<i64>, request: &AuthorizationRequest, now: i6
 }
 
 /// Where a provider sends the user back to, for signing in, linking and
-/// confirming alike, so each provider has the one URL to register.
+/// confirming alike, so each provider has the one URL to register. Built
+/// from `APP_URL`, as emailed links are, never the request's host: a
+/// request with another `Host` mustn't send the provider elsewhere.
 pub(crate) fn redirect_uri(name: &str) -> String {
-    laravel::url::to(&format!("/auth/{name}/callback"))
+    crate::emails::link(&format!("/auth/{name}/callback"))
 }
 
-/// A link: an account at a provider, as one of a user's authenticators.
+/// A link: an account at a provider, as one of a user's authenticators,
+/// with whose it is.
 pub(crate) struct Link {
     pub authenticator: Authenticator,
     pub owner_type: String,
     pub owner_id: i64,
-    pub created_at: Option<Timestamp>,
-    pub last_used_at: Option<Timestamp>,
 }
 
 impl Link {
-    /// As the PHP package's `SingleSignOn::present()` gives it to the page
-    /// that linked it: the factor's own, with the provider and the address
-    /// it had for the account last time.
-    pub(crate) fn present(&self) -> Value {
-        let time = |time: &Option<Timestamp>| {
-            time.map(|time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())
-        };
-
-        json!({
-            "factor": Factor::Sso.key(),
-            "id": self.authenticator.id,
-            "name": self.authenticator.name,
-            "createdAt": time(&self.created_at),
-            "lastUsedAt": time(&self.last_used_at),
-            "provider": self.authenticator.meta.get("provider").cloned().unwrap_or(Value::Null),
-            "email": self.authenticator.meta.get("email").cloned().unwrap_or(Value::Null),
-        })
-    }
-
     pub(crate) fn belongs_to(&self, config: &KeyringConfig, user: i64) -> bool {
         self.owner_type == config.authenticatable_type && self.owner_id == user
     }
@@ -183,7 +164,7 @@ pub(crate) async fn linked(identity: &Identity) -> laravel::Result<Option<Link>>
     find(
         db::query!(
             "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
-                credential_id, transports, created_at, last_used_at
+                credential_id, transports, created_at, last_used_at, attestation
             FROM keyring_authenticators
             WHERE factor = 'sso' AND credential_id = {credential} AND confirmed_at IS NOT NULL"
         )
@@ -192,11 +173,12 @@ pub(crate) async fn linked(identity: &Identity) -> laravel::Result<Option<Link>>
     )
 }
 
-async fn by_id(id: &str) -> laravel::Result<Option<Link>> {
+/// The link as it is now, after [`bring_up_to_date`].
+pub(crate) async fn reload(id: &str) -> laravel::Result<Option<Link>> {
     find(
         db::query!(
             "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
-                credential_id, transports, created_at, last_used_at
+                credential_id, transports, created_at, last_used_at, attestation
             FROM keyring_authenticators WHERE id = {id}"
         )
         .select()
@@ -205,7 +187,40 @@ async fn by_id(id: &str) -> laravel::Result<Option<Link>> {
 }
 
 fn find(rows: Vec<db::AnyRow>) -> laravel::Result<Option<Link>> {
-    Ok(find_all(rows)?.into_iter().next())
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+
+    Ok(Some(Link {
+        authenticator: Authenticator::from_row(row)?,
+        owner_type: row.try_get("authenticatable_type")?,
+        owner_id: row.try_get("authenticatable_id")?,
+    }))
+}
+
+/// The account the provider vouched for as a new link, to save, as the PHP
+/// package's `SingleSignOn::confirmEnrollment()` makes it: named after the
+/// provider and the address, cut to 64 columns, matched on its issuer and
+/// subject, with what the provider said kept in `meta`.
+pub(crate) fn adding(identity: &Identity, label: &str) -> crate::changes::Adding {
+    let name = match &identity.email {
+        Some(email) => format!("{label} ({email})"),
+        None => label.to_owned(),
+    };
+    let mut named = Map::new();
+    named.insert("name".to_owned(), Value::String(name));
+
+    let mut meta = Map::new();
+    meta.insert("provider".to_owned(), json!(identity.provider));
+    meta.insert("issuer".to_owned(), json!(identity.issuer));
+    meta.insert("subject".to_owned(), json!(identity.subject));
+    meta.insert("email".to_owned(), json!(identity.email));
+
+    crate::changes::Adding {
+        meta,
+        credential_id: Some(super::credential_id(&identity.issuer, &identity.subject)),
+        ..crate::changes::Adding::new(Factor::Sso, crate::enrollment::name_from(&named, label))
+    }
 }
 
 /// What a sign in or a confirm with the link counts for: the strictest of
@@ -364,127 +379,6 @@ pub(crate) async fn bring_up_to_date(
     }
 
     Ok(())
-}
-
-/// Unlink every account at a provider linked to the user, one by one, so
-/// each is logged and announced as a removal, as the PHP package's
-/// `PasswordChanges::unlinkIdentityProviders()` does on a password reset:
-/// each stands in for the password, so one an intruder linked would still
-/// let them in after it. Even while single sign-on is off: a link left
-/// behind would come back with it. Their failures in a row go with them.
-pub(crate) async fn unlink_all<U>(config: &KeyringConfig, user: &U) -> laravel::Result<()>
-where
-    U: laravel::auth::Authenticatable,
-    U::Id: crate::user::IntegerId,
-{
-    use crate::user::IntegerId as _;
-
-    let (kind, id) = (&config.authenticatable_type, user.auth_id().to_i64()?);
-    let links = find_all(
-        db::query!(
-            "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
-                credential_id, transports, created_at, last_used_at
-            FROM keyring_authenticators
-            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'"
-        )
-        .select()
-        .await?,
-    )?;
-
-    for link in links {
-        let link_id = &link.authenticator.id;
-
-        db::query!("DELETE FROM keyring_authenticators WHERE id = {link_id}")
-            .delete()
-            .await?;
-        db::query!(
-            "DELETE FROM keyring_failure_counts
-            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND authenticator = {link_id}"
-        )
-        .delete()
-        .await?;
-
-        crate::events::dispatch(crate::events::AuthenticatorRemoved {
-            user: user.clone(),
-            authenticator: crate::events::Authenticator::from(&link.authenticator),
-        })
-        .await?;
-    }
-
-    Ok(())
-}
-
-fn find_all(rows: Vec<db::AnyRow>) -> laravel::Result<Vec<Link>> {
-    rows.iter()
-        .map(|row| {
-            Ok(Link {
-                authenticator: Authenticator::from_row(row)?,
-                owner_type: row.try_get("authenticatable_type")?,
-                owner_id: row.try_get("authenticatable_id")?,
-                created_at: row.try_get("created_at")?,
-                last_used_at: row.try_get("last_used_at")?,
-            })
-        })
-        .collect()
-}
-
-/// The link as it is now, after [`bring_up_to_date`].
-pub(crate) async fn reload(id: &str) -> laravel::Result<Option<Link>> {
-    by_id(id).await
-}
-
-/// Save the account the provider vouched for as a new link of the user's,
-/// confirmed, as the PHP package's `confirmEnrollment()` makes it and
-/// `AuthenticatorChanges::add()` saves it: named after the provider and the
-/// address, never the default, and marked as added without the password
-/// where adding it didn't take one.
-pub(crate) async fn create(
-    config: &KeyringConfig,
-    user: i64,
-    identity: &Identity,
-    label: &str,
-    password_confirmed: bool,
-) -> laravel::Result<Link> {
-    let name: String = match &identity.email {
-        Some(email) => format!("{label} ({email})"),
-        None => label.to_owned(),
-    }
-    .chars()
-    .take(64)
-    .collect::<String>()
-    .trim_end()
-    .to_owned();
-
-    let mut meta = Map::new();
-    meta.insert("provider".to_owned(), json!(identity.provider));
-    meta.insert("issuer".to_owned(), json!(identity.issuer));
-    meta.insert("subject".to_owned(), json!(identity.subject));
-    meta.insert("email".to_owned(), json!(identity.email));
-
-    if !password_confirmed {
-        meta.insert("added_without_password".to_owned(), Value::Bool(true));
-    }
-
-    let id = laravel::str::ulid().to_string().to_lowercase();
-    let credential = super::credential_id(&identity.issuer, &identity.subject);
-    let (kind, meta, now) = (
-        &config.authenticatable_type,
-        Value::Object(meta),
-        crate::time::now(),
-    );
-
-    db::query!(
-        "INSERT INTO keyring_authenticators
-            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, meta,
-                confirmed_at, created_at, updated_at)
-        VALUES ({id}, {kind}, {user}, 'sso', {name}, {credential}, {meta}, {now}, {now}, {now})"
-    )
-    .insert()
-    .await?;
-
-    by_id(&id)
-        .await?
-        .ok_or_else(|| laravel::Error::msg("the link that was just saved can't be found"))
 }
 
 #[cfg(test)]

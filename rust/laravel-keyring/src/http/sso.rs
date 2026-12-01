@@ -18,24 +18,21 @@
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
-use laravel::rate_limit::{self, Limit};
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
 use super::{challenge, config, forms, home, refused};
-use crate::account::Account;
+use crate::changes::{self, Refused};
 use crate::config::KeyringConfig;
+use crate::enrollment;
 use crate::events;
 use crate::login::attempts;
 use crate::login::authenticators::{self, Authenticator};
 use crate::login::throttle::{self, Throttled};
-use crate::login::{self, Factor, Proof, Purpose, Refusal, Requirement, SignInRecord, unix_now};
-use crate::sessions;
-use crate::sso::flow::{self, Link};
-use crate::sso::{
-    self, CONFIRM, Identity, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending,
-};
+use crate::login::{self, Factor, Purpose, Refusal, Requirement, SignInRecord, unix_now};
+use crate::sso::flow;
+use crate::sso::{self, CONFIRM, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending};
 use crate::step_up::CONFIRM_PAGE;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
@@ -44,22 +41,13 @@ use crate::user::IntegerId;
 pub(super) const CONFIRM_REDIRECT: &str = "/confirm/sso/redirect";
 
 const EXPIRED: &str = "Your sign in timed out. Please start again.";
-const ENROLLMENT_EXPIRED: &str = "Setting this up took too long. Please start again.";
 const VERIFY_EMAIL_FIRST: &str = "Please verify your email address before adding a sign-in method.";
-const PASSWORD_TO_ADD: &str = "Enter your password to add this sign-in method.";
-const WRONG_PASSWORD: &str = "The password is incorrect.";
-
-/// The session key an enrollment is kept under, with its factor's key, as
-/// the PHP package's `EnrollmentStore`.
-const ENROLLMENT: &str = "keyring.enrollment.sso";
-
-/// On an enrollment begun with the password, where linking takes one, as
-/// the PHP package's `AuthenticatorController::PASSWORD_CONFIRMED`.
-const PASSWORD_CONFIRMED: &str = "keyring.password_confirmed";
 
 /// `GET /auth/{provider}/redirect`: send a guest to the provider to sign
 /// in. A redirect, or the URL as JSON for a frontend that goes there itself.
-/// `?remember` is kept for the callback.
+/// `?remember` is kept for the callback, read as Laravel's `boolean()` reads
+/// it (`1`, `true`, `on` or `yes`, in any case); remember me isn't ported,
+/// so nothing reads it back yet.
 pub(super) async fn redirect<P>(
     auth: Auth<P::User>,
     session: Session,
@@ -75,7 +63,7 @@ where
         return Ok(home(&config).into_response());
     }
 
-    login_options::<P::User>(&request, &config, None, "keyring.sso.redirect").await?;
+    forms::limit_login_options::<P::User>(&request, &config, None, "keyring.sso.redirect").await?;
 
     let name = provider_name(&request);
     factor(&config, &name)?;
@@ -83,7 +71,9 @@ where
     let remember = query_of(&request)
         .get("remember")
         .and_then(Value::as_str)
-        .is_some_and(|value| ["1", "true", "on", "yes"].contains(&value));
+        .is_some_and(|value| {
+            ["1", "true", "on", "yes"].contains(&value.to_ascii_lowercase().as_str())
+        });
     let mut data = Map::new();
     data.insert("remember".to_owned(), Value::Bool(remember));
 
@@ -134,7 +124,7 @@ where
     let config = config();
     let user = user.0;
 
-    login_options(&request, &config, Some(&user), "keyring.sso.confirm").await?;
+    forms::limit_login_options(&request, &config, Some(&user), "keyring.sso.confirm").await?;
     registered(&config)?;
 
     let id = user.auth_id().to_i64()?;
@@ -293,7 +283,7 @@ where
 
             forms::limit(&config, &request, Some(&user), "keyring.sso.callback").await?;
 
-            link(&callback, &user, &pending).await
+            link(&callback, &*users, &user, &pending).await
         }
         // A confirm needs no recent verification: it's how the user gets
         // one.
@@ -302,10 +292,19 @@ where
 
             confirm(&callback, &*users, &auth, &user, &pending).await
         }
-        (Some(pending), None) if pending.purpose != LOGIN => Err(laravel::abort(401)),
+        // A link or a confirm is a signed-in user's: as Laravel's `auth`
+        // middleware, a `401` for JSON, and the login page for a browser.
+        (Some(pending), None) if pending.purpose != LOGIN => {
+            if request.expects_json() {
+                Err(laravel::abort_with(401, "Unauthenticated."))
+            } else {
+                Ok(Redirect::to(laravel::url::to("/login")).into_response())
+            }
+        }
         (_, Some(_)) => Ok(home(&config).into_response()),
         (_, None) => {
-            login_options::<P::User>(&request, &config, None, "keyring.sso.callback").await?;
+            forms::limit_login_options::<P::User>(&request, &config, None, "keyring.sso.callback")
+                .await?;
 
             sign_in::<P>(&callback, &auth, &*users).await
         }
@@ -353,7 +352,7 @@ where
             request,
             &return_to(Some(&expired.data), config),
             "provider",
-            ENROLLMENT_EXPIRED,
+            enrollment::EXPIRED,
         ),
         None if attempts::current_for(
             session,
@@ -405,7 +404,7 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(answer_status(
+                return Ok(super::answer_status(
                     request,
                     "sso-cancelled",
                     "Signing in was cancelled.",
@@ -647,7 +646,7 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(answer_status(
+                return Ok(super::answer_status(
                     request,
                     "sso-cancelled",
                     "Signing in was cancelled.",
@@ -698,16 +697,20 @@ where
 }
 
 /// Link the account the provider vouched for to the user who started the
-/// link. The same account linked to anyone else is refused without saying
-/// who, and one already linked to them is only brought up to date.
-async fn link<U>(
+/// link, as the PHP package's `SingleSignOnController::link()`: through the
+/// enrollment `POST /user/authenticators/sso` began, saved as any new
+/// sign-in method is ([`changes::add`]). The same account linked to anyone
+/// else is refused without saying who, and one already linked to them is
+/// only brought up to date.
+async fn link<P>(
     callback: &Callback<'_>,
-    user: &U,
+    users: &P,
+    user: &P::User,
     pending: &sso::AuthorizationRequest,
 ) -> laravel::Result<Response>
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
     let Callback {
         name,
@@ -717,25 +720,16 @@ where
         config,
     } = *callback;
     let back = return_to(Some(&pending.data), config);
+    let factor = Factor::Sso;
 
-    if !allows_enrollment(user).await? {
-        events::dispatch(events::EnrollmentRefused {
-            user: user.clone(),
-            factor: Factor::Sso.key().to_owned(),
-            reason: "not_allowed".to_owned(),
-        })
-        .await?;
+    if !crate::notifications::address_proven(user) {
+        changes::refuse_enrollment(user, &factor, "not_allowed").await?;
 
         return Err(laravel::abort_with(403, VERIFY_EMAIL_FIRST));
     }
 
     let refuse = async || -> laravel::Result<Response> {
-        events::dispatch(events::EnrollmentRefused {
-            user: user.clone(),
-            factor: Factor::Sso.key().to_owned(),
-            reason: "invalid".to_owned(),
-        })
-        .await?;
+        changes::refuse_enrollment(user, &factor, "invalid").await?;
 
         failed(request, &back, "provider", &sso::link_failure(config, name))
     };
@@ -755,7 +749,7 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(answer_status(
+                return Ok(super::answer_status(
                     request,
                     "sso-cancelled",
                     "Signing in was cancelled.",
@@ -768,12 +762,13 @@ where
         }
     };
 
-    let enrollment = enrollments::get(session, user, config)?;
+    let enrollment =
+        enrollment::get(session, &factor, &enrollment::owner(user, config)?).filter(|enrollment| {
+            identity.request.data_str("enrollment") == Some(enrollment.id.as_str())
+        });
 
-    let Some(enrollment) = enrollment.filter(|enrollment| {
-        identity.request.data_str("enrollment") == Some(enrollment.id.as_str())
-    }) else {
-        return failed(request, &back, "provider", ENROLLMENT_EXPIRED);
+    let Some(enrollment) = enrollment else {
+        return failed(request, &back, "provider", enrollment::EXPIRED);
     };
 
     if let Some(linked) = flow::linked(&identity).await? {
@@ -783,7 +778,7 @@ where
 
         // Already theirs: brought up to date.
         flow::bring_up_to_date(config, &linked.authenticator, &identity, false).await?;
-        enrollments::forget(session);
+        enrollment::forget(session, &factor);
         let linked = flow::reload(&linked.authenticator.id)
             .await?
             .unwrap_or(linked);
@@ -797,9 +792,12 @@ where
         .await?;
 
         let mut data = Map::new();
-        data.insert("authenticator".to_owned(), linked.present());
+        data.insert(
+            "authenticator".to_owned(),
+            linked.authenticator.present_managed(None),
+        );
 
-        return Ok(answer_status(
+        return Ok(super::answer_status(
             request,
             "authenticator-updated",
             "Sign-in method updated.",
@@ -808,8 +806,7 @@ where
         ));
     }
 
-    if enrollment.state.get("provider").and_then(Value::as_str) != Some(identity.provider.as_str())
-    {
+    if enrollment.state_str("provider") != Some(identity.provider.as_str()) {
         return Err(laravel::Error::msg(
             "The callback has the identity the enrollment was started for.",
         ));
@@ -818,66 +815,102 @@ where
     // Each enrollment adds its authenticator once. The callback's state was
     // already claimed, so only two callbacks of one link racing each other
     // get here twice.
-    if !enrollments::claim(&enrollment).await? {
-        return failed(request, &back, "provider", ENROLLMENT_EXPIRED);
+    if !enrollment::claim(&enrollment).await? {
+        return failed(request, &back, "provider", enrollment::EXPIRED);
     }
 
-    let password_confirmed = enrollment.state.get(PASSWORD_CONFIRMED) == Some(&Value::Bool(true));
     let label = sso::provider(config, &identity.provider)?
         .map_or_else(|| identity.provider.clone(), |provider| provider.label());
 
-    let added = add(session, config, user, &identity, &label, password_confirmed).await?;
+    // The password, where linking takes it, was checked when the link
+    // began, as for any other sign-in method.
+    let added = changes::add(
+        user,
+        flow::adding(&identity, &label),
+        Some(session),
+        enrollment.state_bool(super::authenticators::PROVED),
+        enrollment.state_bool(super::authenticators::PASSWORD_CONFIRMED),
+        config,
+        request.encrypter()?,
+    )
+    .await;
 
-    let link = match added {
-        Added::Saved(link) => link,
-        // Linked by someone else since: refused, as above.
-        Added::Taken => return refuse().await,
-        // The account lost its second factor since the link began without
-        // the password. Begin again, with it.
-        Added::PasswordRequired => {
-            enrollments::forget(session);
+    enrollment::forget(session, &factor);
 
-            events::dispatch(events::EnrollmentRefused {
-                user: user.clone(),
-                factor: Factor::Sso.key().to_owned(),
-                reason: "password".to_owned(),
-            })
-            .await?;
+    let added = match added {
+        Ok(added) => added.authenticator,
+        // Saved, and then something failed, an `AuthenticatorAdded`
+        // listener say: the session still moves on and counts the link,
+        // and the failure is the one returned.
+        Err(Refused::AfterSaved(saved, error)) => {
+            let proved = flow::proved_by(config, &saved, &identity);
+            let _ = super::authenticators::after_change(
+                users,
+                user,
+                session,
+                request,
+                config,
+                Some((&*saved, Some(proved))),
+                false,
+            )
+            .await;
 
-            return failed(request, &back, "password", PASSWORD_TO_ADD);
+            if let Some(record) = request.extension::<SignInRecord>() {
+                record.take();
+            }
+
+            return Err(error);
         }
+        // The account lost its established second factor since the link
+        // began without the password. Begin again, with it.
+        Err(Refused::Error(error))
+            if error
+                .downcast_ref::<InvalidInput>()
+                .is_some_and(|invalid| invalid.errors().contains_key("password")) =>
+        {
+            return failed(request, &back, "password", changes::PASSWORD_TO_ADD);
+        }
+        Err(Refused::Error(error)) => {
+            // Two links of the same account raced, and the other was saved
+            // first: the unique credential ID turned this one away.
+            if flow::linked(&identity)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|linked| !linked.belongs_to(config, id))
+            {
+                return refuse().await;
+            }
+
+            return Err(error);
+        }
+        Err(Refused::Frozen(_)) => return refuse().await,
     };
 
-    let authenticator = events::Authenticator::from(&link.authenticator);
-
-    events::dispatch(events::AuthenticatorAdded {
-        user: user.clone(),
-        authenticator: authenticator.clone(),
-    })
-    .await?;
-
-    enrollments::forget(session);
-    enrolled(
+    let proved = flow::proved_by(config, &added, &identity);
+    super::authenticators::after_change(
+        users,
+        user,
         session,
         request,
         config,
-        user,
-        flow::proved_by(config, &link.authenticator, &identity),
+        Some((&added, Some(proved))),
+        false,
     )
     .await?;
 
     events::dispatch(events::ProviderIdentityAccepted {
         user: user.clone(),
-        authenticator,
+        authenticator: events::Authenticator::from(&added),
         identity: identity.clone(),
         purpose: LINK.to_owned(),
     })
     .await?;
 
     let mut data = Map::new();
-    data.insert("authenticator".to_owned(), link.present());
+    data.insert("authenticator".to_owned(), added.present_managed(None));
 
-    Ok(answer_status(
+    Ok(super::answer_status(
         request,
         "authenticator-added",
         "Sign-in method added.",
@@ -886,177 +919,42 @@ where
     ))
 }
 
-/// How saving a new link went.
-enum Added {
-    Saved(Box<Link>),
-    Taken,
-    PasswordRequired,
-}
-
-/// Save the link, as the PHP package's `AuthenticatorChanges::add()`: under
-/// the lock on the user's sessions, only while this session's record is
-/// still active, and asking again whether it needs the password, as a
-/// factor that was there when the link began may have gone since.
-async fn add<U>(
-    session: &Session,
-    config: &KeyringConfig,
+/// Begin linking an account at a provider, for `POST
+/// /user/authenticators/sso` `{ "provider" }`, as the PHP package's
+/// `SingleSignOn::beginEnrollment()`: the enrollment's props hold the URL to
+/// send the user to, and the provider's callback confirms it, back on the
+/// page the link was started from. `id` is the enrollment's.
+pub(super) async fn begin_link<U>(
     user: &U,
-    identity: &Identity,
-    label: &str,
-    password_confirmed: bool,
-) -> laravel::Result<Added>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let account = Account::of(user, config)?;
-    let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
-    let id = user.auth_id().to_i64()?;
-
-    sessions::holding(&account, || async {
-        if let Some(record) = session.get::<String>(sessions::KEY) {
-            let now = unix_now();
-            let active = sessions::find(&record).await?.is_some_and(|record| {
-                record.revoked_at.is_none()
-                    && record.replaced_by.is_none()
-                    && record.expires_at > now
-                    && !record.idled_out(now, idle)
-                    && record.belongs_to(&account)
-            });
-
-            if !active {
-                return Err(laravel::abort(401));
-            }
-        }
-
-        if !password_confirmed && needs_password(user, config).await? {
-            return Ok(Added::PasswordRequired);
-        }
-
-        if flow::linked(identity).await?.is_some() {
-            return Ok(Added::Taken);
-        }
-
-        Ok(Added::Saved(Box::new(
-            flow::create(config, id, identity, label, password_confirmed).await?,
-        )))
-    })
-    .await
-}
-
-/// After a link is added: the browser moves to a new session ID and record,
-/// and what the provider proved is kept, as the PHP package's
-/// `SignIn::enrolled()`.
-async fn enrolled<U>(
+    id: &str,
+    input: &Map<String, Value>,
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
-    user: &U,
-    proof: Proof,
-) -> laravel::Result<()>
+) -> laravel::Result<crate::enrollment::Begun>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let account = Account::of(user, config)?;
-    let contested = sessions::rotate(&account, session, unix_now()).await?;
-    super::contested(user, contested, request.encrypter()?).await?;
-    crate::assurance::record(session, &[proof]);
-
-    if let Some(id) = session.get::<String>(sessions::KEY) {
-        sessions::elevate(&id, crate::assurance::level(session).await?).await?;
-
-        if let Some(record) = request.extension::<SignInRecord>() {
-            record.note(&id);
-        }
-    }
-
-    Ok(())
-}
-
-/// `POST /user/authenticators/sso` `{ "provider", "password" }`: begin
-/// linking an account at a provider, as the PHP package's
-/// `AuthenticatorController::store()` for the `sso` factor. It answers
-/// `enrollment-started` with the URL to send the user to, and the
-/// provider's callback finishes it. The password is needed when the account
-/// has one and no second factor, so a session alone can't link an account
-/// that signs in without it.
-pub(super) async fn store<P>(
-    user: Authenticated<P::User>,
-    session: Session,
-    request: Request,
-) -> laravel::Result<Response>
-where
-    P: UserProvider,
-    <P::User as Authenticatable>::Id: IntegerId,
-{
-    let config = config();
-    let user = user.0;
-    let factor = Factor::Sso;
-
-    if !allows_enrollment(&user).await? {
-        events::dispatch(events::EnrollmentRefused {
-            user: user.clone(),
-            factor: factor.key().to_owned(),
-            reason: "not_allowed".to_owned(),
-        })
-        .await?;
-
-        return Err(laravel::abort_with(403, VERIFY_EMAIL_FIRST));
-    }
-
-    registered(&config)?;
-
-    let input: Map<String, Value> = request.parse()?;
-    let mut errors = InvalidInput::new();
-
-    if let Some(text) = input.get("name").and_then(Value::as_str)
-        && text.contains('\0')
-    {
-        errors.add("name", "The name must be valid text.");
-    }
-
-    if input
-        .get("password")
-        .is_some_and(|password| !password.is_null() && !password.is_string())
-    {
-        errors.add("password", "The password field must be a string.");
-    }
-
-    if !errors.is_empty() {
-        return Err(errors.into());
-    }
-
-    let password_confirmed = needs_password(&user, &config).await?;
-
-    if password_confirmed {
-        confirm_password(
-            &user,
-            &config,
-            &request,
-            input.get("password").and_then(Value::as_str),
-        )
-        .await?;
-    }
-
-    // Configured after the routes were registered, there's no callback for
-    // the provider to send the user back to.
     let provider = match input.get("provider") {
         None | Some(Value::Null) => {
-            return Err(InvalidInput::new()
-                .with("provider", "The provider field is required.")
-                .into());
+            return Err(changes::invalid(
+                "provider",
+                "The provider field is required.",
+            ));
         }
         Some(Value::String(provider)) if provider.trim().is_empty() => {
-            return Err(InvalidInput::new()
-                .with("provider", "The provider field is required.")
-                .into());
+            return Err(changes::invalid(
+                "provider",
+                "The provider field is required.",
+            ));
         }
         Some(Value::String(provider)) => provider.clone(),
         Some(_) => {
-            return Err(InvalidInput::new()
-                .with("provider", "The provider field must be a string.")
-                .into());
+            return Err(changes::invalid(
+                "provider",
+                "The provider field must be a string.",
+            ));
         }
     };
 
@@ -1066,30 +964,26 @@ where
         .iter()
         .any(|configured| configured.name == provider)
     {
-        return Err(InvalidInput::new()
-            .with("provider", "The selected provider is invalid.")
-            .into());
+        return Err(changes::invalid(
+            "provider",
+            "The selected provider is invalid.",
+        ));
     }
-
-    let mut enrollment = enrollments::Enrollment::make(&provider);
 
     let mut data = Map::new();
     data.insert(
         "user".to_owned(),
         Value::String(user.auth_id().to_i64()?.to_string()),
     );
-    data.insert(
-        "enrollment".to_owned(),
-        Value::String(enrollment.id.clone()),
-    );
+    data.insert("enrollment".to_owned(), Value::String(id.to_owned()));
     data.insert(
         "return".to_owned(),
-        Value::String(crate::step_up::intended(&request, &session, &config.home)),
+        Value::String(crate::step_up::intended(request, session, &config.home)),
     );
 
     let started = flow::start(
-        &session,
-        &config,
+        session,
+        config,
         &provider,
         LINK,
         &flow::redirect_uri(&provider),
@@ -1104,149 +998,20 @@ where
         Err(error) => {
             caught(error)?;
 
-            return Err(InvalidInput::new()
-                .with("provider", sso::failure(&config, &provider))
-                .into());
+            return Err(changes::invalid(
+                "provider",
+                &sso::failure(config, &provider),
+            ));
         }
     };
 
-    enrollment
-        .state
-        .insert("keyring.freeze_skipped".to_owned(), Value::Bool(false));
-    enrollment.state.insert(
-        PASSWORD_CONFIRMED.to_owned(),
-        Value::Bool(password_confirmed),
-    );
-    enrollments::put(&session, &enrollment, &user, &config)?;
+    let mut state = Map::new();
+    state.insert("provider".to_owned(), Value::String(provider.clone()));
 
-    Ok(Json(json!({
-        "status": "enrollment-started",
-        "message": "Finish setting up your new sign-in method.",
-        "factor": factor.key(),
-        "enrollment": { "provider": provider, "url": url },
-    }))
-    .into_response())
-}
-
-/// Whether adding a factor takes the password, typed for it, as the PHP
-/// package's `AuthenticatorChanges::needsPassword()`: the account has one
-/// and no second factor. Every authenticator counts as established here.
-async fn needs_password<U>(user: &U, config: &KeyringConfig) -> laravel::Result<bool>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    if user.auth_password().is_none() {
-        return Ok(false);
-    }
-
-    let authenticators = authenticators::load(config, user.auth_id().to_i64()?, true).await?;
-    let provable: Vec<Proof> = authenticators
-        .iter()
-        .filter(|authenticator| authenticator.factor != Factor::Recovery)
-        .map(|authenticator| crate::login::requirement::would_prove(authenticator, config))
-        .collect();
-
-    Ok(!Requirement::aal2().is_met_by(&provable))
-}
-
-/// Check the password typed for linking, under the password's limits for
-/// a signed-in user, as the PHP package's `confirmPassword()`: a wrong one
-/// counts as a failed password, and goes on record as one would at a
-/// step-up.
-async fn confirm_password<U>(
-    user: &U,
-    config: &KeyringConfig,
-    request: &Request,
-    password: Option<&str>,
-) -> laravel::Result<()>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let refused_for = async |field: &str, message: &str| -> laravel::Result<()> {
-        events::dispatch(events::EnrollmentRefused {
-            user: user.clone(),
-            factor: Factor::Sso.key().to_owned(),
-            reason: "password".to_owned(),
-        })
-        .await?;
-
-        Err(InvalidInput::new().with(field, message).into())
-    };
-
-    let Some(password) = password.filter(|password| !password.is_empty()) else {
-        return refused_for("password", PASSWORD_TO_ADD).await;
-    };
-
-    let factor = Factor::Password;
-    let account = Account::of(user, config)?;
-    let cleared = throttle::cleared(&account.key()).await?;
-    let device = crate::devices::token(request, config);
-    let known = login::known_browser(device.as_deref(), Some(&account)).await?;
-    let limits = throttle::challenge_limits(
-        &config.limits,
-        &factor,
-        request.ip(),
-        &account,
-        Some(factor.key()),
-        known,
-        &cleared,
-    );
-    let authenticator = events::Authenticator {
-        id: None,
-        factor: factor.key().to_owned(),
-        name: "Password".to_owned(),
-    };
-
-    let checked = throttle::run(
-        limits,
-        &config.limits,
-        &factor,
-        async || {
-            Ok(match user.auth_password() {
-                Some(hash) => laravel::hash::check(password, hash.as_str())
-                    .await
-                    .then_some(()),
-                None => None,
-            })
-        },
-        async || {
-            events::dispatch(events::FactorFailed {
-                attempt: Some(events::Attempt::of(Purpose::Confirm, &[])),
-                user: Some(user.clone()),
-                authenticator: Some(authenticator.clone()),
-                factor: factor.key().to_owned(),
-                username: None,
-            })
-            .await
-        },
-        async || {
-            events::dispatch(events::AccountLocked {
-                user: user.clone(),
-                factor: factor.key().to_owned(),
-            })
-            .await
-        },
-    )
-    .await?;
-
-    match checked {
-        Throttled::Verified(()) => Ok(()),
-        Throttled::Failed => refused_for("password", WRONG_PASSWORD).await,
-        Throttled::LockedOut(retry_after) => Err(refused(
-            "password",
-            &Refusal::locked_out_of(&factor, retry_after, config),
-        )),
-    }
-}
-
-/// Whether the user may add a sign-in method, as the PHP package's
-/// `allowsEnrollment()`: a user who verifies their address has verified it.
-async fn allows_enrollment<U: Authenticatable>(user: &U) -> laravel::Result<bool> {
-    let actions = crate::actions::of::<U>().await?;
-
-    Ok(actions.emails().is_none_or(|emails| emails.verified(user)))
+    Ok(crate::enrollment::Begun {
+        props: json!({ "provider": provider, "url": url }),
+        state,
+    })
 }
 
 /// Single sign-on's routes answer `404` until the factor is on.
@@ -1293,33 +1058,6 @@ fn query_of(request: &Request) -> Map<String, Value> {
     url::form_urlencoded::parse(query.as_bytes())
         .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
         .collect()
-}
-
-/// The PHP package's `keyring-login-options` limiter, by address.
-async fn login_options<U: Authenticatable>(
-    request: &Request,
-    config: &KeyringConfig,
-    user: Option<&U>,
-    route: &str,
-) -> laravel::Result<()> {
-    let Some(per_minute) = config.limits.login_options.filter(|limit| *limit > 0) else {
-        return Ok(());
-    };
-    let key = format!("keyring-login-options|{}", request.ip());
-
-    if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
-        events::dispatch(events::RateLimited::<U> {
-            user: user.cloned(),
-            limiter: "keyring-login-options".to_owned(),
-            route: Some(route.to_owned()),
-            retry_after: super::retry_after(&refused),
-        })
-        .await?;
-
-        return Err(refused.into());
-    }
-
-    Ok(())
 }
 
 /// Off to the provider: the URL as JSON for a frontend that goes there
@@ -1376,191 +1114,12 @@ fn refusal(
     failed(request, to, field, &refusal.message())
 }
 
-/// A status, as the PHP package's `StatusResponse` answers: JSON with the
-/// page it goes to by name, or a redirect there with the status flashed.
-fn answer_status(
-    request: &Request,
-    status: &str,
-    message: &str,
-    redirect: Option<String>,
-    data: Map<String, Value>,
-) -> Response {
-    let redirect = redirect.map(|to| laravel::url::to(&to));
-
-    if !request.expects_json() {
-        let to = redirect.unwrap_or_else(|| laravel::url::to("/"));
-
-        return Redirect::to(to).with("status", status).into_response();
-    }
-
-    let mut body = Map::new();
-    body.insert("status".into(), json!(status));
-    body.insert("message".into(), json!(message));
-
-    if let Some(page) = redirect.as_deref().and_then(page_of) {
-        body.insert("page".into(), json!(page));
-    }
-
-    if let Some(redirect) = redirect {
-        body.insert("redirect".into(), json!(redirect));
-    }
-
-    body.extend(data);
-
-    Json(Value::Object(body)).into_response()
-}
-
-/// The name of Keyring's page a URL is, as the PHP package's
-/// `StatusResponse::page()`.
-fn page_of(url: &str) -> Option<&'static str> {
-    [
-        ("/login", "login"),
-        ("/register", "register"),
-        ("/forgot-password", "forgot-password"),
-        ("/email/verify", "verify-email"),
-        (challenge::PAGE, "challenge"),
-        (CONFIRM_PAGE, "confirm"),
-    ]
-    .into_iter()
-    .find(|(path, _)| laravel::url::to(path) == url)
-    .map(|(_, page)| page)
-}
-
 /// Back to the page a link was started from, which was checked to be this
 /// site's when it was, or `home`.
 fn return_to(data: Option<&Map<String, Value>>, config: &KeyringConfig) -> String {
     data.and_then(|data| data.get("return"))
         .and_then(Value::as_str)
         .map_or_else(|| laravel::url::to(&config.home), str::to_owned)
-}
-
-/// The link being set up, kept in the session for its callback, as the PHP
-/// package's `EnrollmentStore` keeps an enrollment: encrypted, for the user
-/// who began it, until it's confirmed or `keep_for` (fifteen minutes) runs
-/// out.
-mod enrollments {
-    use laravel::auth::Authenticatable;
-    use laravel::session::Session;
-    use serde::{Deserialize, Serialize};
-    use serde_json::{Map, Value};
-
-    use sha1::Digest as _;
-
-    use super::ENROLLMENT;
-    use crate::config::KeyringConfig;
-    use crate::login::unix_now;
-    use crate::user::IntegerId;
-
-    /// How long an enrollment lasts, as the PHP package's
-    /// `enrollments.keep_for`.
-    const KEEP_FOR: i64 = 15 * 60;
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    pub(super) struct Enrollment {
-        pub id: String,
-        pub factor: String,
-        pub state: Map<String, Value>,
-        pub expires_at: i64,
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct Kept {
-        #[serde(flatten)]
-        enrollment: Enrollment,
-        user: String,
-    }
-
-    impl Enrollment {
-        pub(super) fn make(provider: &str) -> Self {
-            let mut state = Map::new();
-            state.insert("provider".to_owned(), Value::String(provider.to_owned()));
-
-            Self {
-                id: laravel::str::random(40),
-                factor: "sso".to_owned(),
-                state,
-                expires_at: unix_now() + KEEP_FOR,
-            }
-        }
-    }
-
-    fn owner<U>(user: &U, config: &KeyringConfig) -> laravel::Result<String>
-    where
-        U: Authenticatable,
-        U::Id: IntegerId,
-    {
-        Ok(format!(
-            "{}:{}",
-            config.authenticatable_type,
-            user.auth_id().to_i64()?
-        ))
-    }
-
-    pub(super) fn put<U>(
-        session: &Session,
-        enrollment: &Enrollment,
-        user: &U,
-        config: &KeyringConfig,
-    ) -> laravel::Result<()>
-    where
-        U: Authenticatable,
-        U::Id: IntegerId,
-    {
-        let kept = Kept {
-            enrollment: enrollment.clone(),
-            user: owner(user, config)?,
-        };
-
-        session.put(ENROLLMENT, laravel::crypt::encrypt(&kept)?);
-
-        Ok(())
-    }
-
-    /// The user's enrollment, unless it expired or someone else began it.
-    pub(super) fn get<U>(
-        session: &Session,
-        user: &U,
-        config: &KeyringConfig,
-    ) -> laravel::Result<Option<Enrollment>>
-    where
-        U: Authenticatable,
-        U::Id: IntegerId,
-    {
-        let kept = session
-            .get::<String>(ENROLLMENT)
-            .and_then(|payload| laravel::crypt::decrypt::<Kept>(&payload).ok());
-
-        match kept {
-            Some(kept)
-                if kept.enrollment.expires_at >= unix_now()
-                    && kept.user == owner(user, config)? =>
-            {
-                Ok(Some(kept.enrollment))
-            }
-            Some(_) => {
-                forget(session);
-
-                Ok(None)
-            }
-            None => Ok(None),
-        }
-    }
-
-    pub(super) fn forget(session: &Session) {
-        session.forget(ENROLLMENT);
-    }
-
-    /// Each enrollment adds its authenticator once, whichever copy of the
-    /// session it comes back in.
-    pub(super) async fn claim(enrollment: &Enrollment) -> laravel::Result<bool> {
-        let key = format!(
-            "keyring:enrolled:{}",
-            hex::encode(sha1::Sha1::digest(enrollment.id.as_bytes()))
-        );
-        let lasts = u64::try_from((enrollment.expires_at - unix_now()).max(1) + 1).unwrap_or(1);
-
-        laravel::cache::add(&key, true, std::time::Duration::from_secs(lasts)).await
-    }
 }
 
 #[cfg(test)]

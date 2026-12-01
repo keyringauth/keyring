@@ -89,3 +89,33 @@ async fn run<U: Authenticatable>(
 
     Ok(())
 }
+
+/// The PHP package's `keyring-login-options` limiter: `limits.login_options`
+/// (sixty) a minute from one address, on passkey options and every trip to
+/// an identity provider and back. A refusal is Laravel's `429`, after
+/// saying so ([`RateLimited`](events::RateLimited)).
+pub(super) async fn limit_login_options<U: Authenticatable>(
+    request: &Request,
+    config: &KeyringConfig,
+    user: Option<&U>,
+    route: &str,
+) -> laravel::Result<()> {
+    let Some(per_minute) = config.limits.login_options.filter(|limit| *limit > 0) else {
+        return Ok(());
+    };
+    let key = format!("keyring-login-options|{}", request.ip());
+
+    if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
+        events::dispatch(events::RateLimited {
+            user: user.cloned(),
+            limiter: "keyring-login-options".to_owned(),
+            route: Some(route.to_owned()),
+            retry_after: super::retry_after(&refused),
+        })
+        .await?;
+
+        return Err(refused.into());
+    }
+
+    Ok(())
+}

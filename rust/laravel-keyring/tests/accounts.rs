@@ -245,22 +245,147 @@ async fn the_flows_are_only_there_once_they_are_turned_on(app: Application) -> l
     Ok(())
 }
 
+fn change_form(current: &str, new: &str) -> serde_json::Value {
+    json!({ "current_password": current, "password": new, "password_confirmation": new })
+}
+
 #[laravel::test(app = resets)]
-async fn a_reset_unlinks_every_identity_provider_and_keeps_second_factors(
+async fn the_current_password_again_is_refused_before_anything_changes(
     app: Application,
 ) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let before = the_user().await?.password.expect("a password");
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .put("/user/password", change_form(PASSWORD, PASSWORD))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.password.0",
+            "That is your current password. Choose another.",
+        );
+
+    assert_eq!(the_user().await?.password, Some(before));
+    assert!(browser.signed_in().await);
+    assert!(elsewhere.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_new_password_bcrypt_would_cut_short_is_refused(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .put("/user/password", change_form(PASSWORD, &"a".repeat(80)))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors.password.0", "The password is too long. It can take up 72 bytes: that's 72 plain letters, digits and symbols, and fewer with accented letters, other alphabets or emoji.");
+
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form("with a \0 in it"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.password.0",
+            "The password can't contain a null character.",
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn passwords_are_compared_in_nfc(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // "é" as one code point, then as "e" and a combining accent.
+    browser
+        .put(
+            "/user/password",
+            change_form(PASSWORD, "caf\u{e9} au lait please"),
+        )
+        .await
+        .assert_ok();
+
+    Browser::new(&app, "Browser 2")
+        .sign_in(EMAIL, "cafe\u{301} au lait please")
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn other_sessions_end_as_password_changed_even_when_asked_to_stay(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut form = change_form(PASSWORD, NEW_PASSWORD);
+    form["sign_out_others"] = json!(false);
+    browser.put("/user/password", form).await.assert_ok();
+
+    let reasons = db::query!(
+        "SELECT end_reason FROM keyring_sessions WHERE revoked_at IS NOT NULL AND replaced_by IS NULL"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| row.try_get::<String>("end_reason"))
+    .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(reasons, ["password_changed"]);
+    assert!(browser.signed_in().await);
+    assert!(!elsewhere.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
-    support::idp::link(id, "taylor").await?;
-    support::totp(id, support::MORPH_CLASS).await?;
-    php_reset_link(EMAIL, 60).await?;
+    let kind = support::MORPH_CLASS;
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    // A failure in a row on the link, which goes with it.
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, created_at, updated_at)
+        VALUES ('f', {kind}, {id}, 'sso', {row}, 1, 0, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    support::totp(id, kind).await?;
+    php_reset_link(EMAIL, 0).await?;
 
     Browser::new(&app, "Browser 1")
         .post("/reset-password", reset_form(NEW_PASSWORD))
         .await
         .assert_ok();
 
-    // A link stands in for the password, so one an intruder added goes with
-    // it. The authenticator app stays: a reset only proves the address.
+    // A second factor stays: a reset only proves the address.
     let factors: Vec<String> = db::query!("SELECT factor FROM keyring_authenticators")
         .select()
         .await?
@@ -269,12 +394,57 @@ async fn a_reset_unlinks_every_identity_provider_and_keeps_second_factors(
         .collect::<Result<_, _>>()?;
     assert_eq!(factors, ["totp"]);
 
-    let removed = db::query!(
-        "SELECT COUNT(*) FROM keyring_events WHERE type = 'authenticator_removed' AND factor = 'sso'"
-    )
-    .scalar::<i64>()
-    .await?;
-    assert_eq!(removed, Some(1));
+    let counted = db::query!("SELECT COUNT(*) FROM keyring_failure_counts WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(counted, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_first_password_set_from_a_session_is_dated_until_a_reset(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = support::user_without_password(EMAIL).await?;
+    let mut key = support::passkey::VirtualPasskey::new();
+    key.add_to(id).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    browser
+        .put(
+            "/user/password",
+            json!({ "password": NEW_PASSWORD, "password_confirmation": NEW_PASSWORD }),
+        )
+        .await
+        .assert_ok();
+
+    // Whoever holds the session could have chosen it, so it isn't
+    // established until it's had a while.
+    let set_at = || async {
+        db::query!("SELECT password_set_at FROM keyring_sign_in_changes")
+            .scalar::<Option<laravel::time::Timestamp>>()
+            .await
+            .map(Option::flatten)
+    };
+    assert!(set_at().await?.is_some());
+
+    // A reset proves the address, and with it whoever chose the password.
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form(PASSWORD))
+        .await
+        .assert_ok();
+    assert!(set_at().await?.is_none());
 
     Ok(())
 }

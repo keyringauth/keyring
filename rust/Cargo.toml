@@ -28,6 +28,14 @@ subtle = "2"
 # WebAuthn assertions: the checks and signatures, with the stored record and
 # the ceremony JSON converted at the edges to what the PHP package keeps.
 webauthn-rs-core = "=0.6.2"
+# Attestation roots for keys that have to show who made them, the CA list
+# webauthn-rs-core checks a chain against, and the AAGUIDs that name models.
+webauthn-attestation-ca = "=0.6.2"
+uuid = "1"
+# Names are cut to 64 columns as Laravel's `Str::limit()` counts them.
+unicode-width = "0.2"
+# The QR code an authenticator app scans when it's set up, as an SVG.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde_cbor_2 = "0.13"
 base64 = "0.22"
 url = "2"
@@ -40,3 +48,5 @@ ed25519-dalek = { version = "=3.0.0", default-features = false }
 # The security log's lines in the application's log, when the table is off
 # or won't take an entry, through the logging laravel-rust sets up.
 tracing = "0.1"
+# Passwords in Unicode's NFC form, as the PHP package's PasswordRules puts them.
+unicode-normalization = "0.1"

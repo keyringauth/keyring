@@ -32,12 +32,20 @@ impl Transport for Capture {
             "html": email.html(),
         });
 
-        let mut file = std::fs::OpenOptions::new()
+        // One write of the whole line, one email at a time, so two sent at
+        // once never interleave.
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let line = format!("{line}\n");
+        let _writing = WRITING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path())
+            .and_then(|mut file| file.write_all(line.as_bytes()))
             .map_err(|error| laravel::Error::msg(error.to_string()))?;
-        writeln!(file, "{line}").map_err(|error| laravel::Error::msg(error.to_string()))?;
 
         Ok(SentMessage::default())
     }

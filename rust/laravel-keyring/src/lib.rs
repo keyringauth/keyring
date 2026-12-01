@@ -46,9 +46,12 @@
 mod account;
 pub mod actions;
 mod assurance;
+mod changes;
+pub mod codes;
 pub mod config;
 mod devices;
 mod emails;
+mod enrollment;
 pub mod events;
 pub mod http;
 mod login;
@@ -72,6 +75,7 @@ pub use self::config::KeyringConfig;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
+pub use self::login::Requirement;
 pub use self::login::clear_account;
 pub use self::passwords::{
     cancel_password_change, password_change_reason, require_password_change,

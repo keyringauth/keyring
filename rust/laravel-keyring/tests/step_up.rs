@@ -693,3 +693,158 @@ async fn a_confirm_raises_the_level_with_what_the_session_proved_before(
 
     Ok(())
 }
+
+fn ending_on_lapse() -> Application {
+    let app = support::configure(|config| config.sessions.end_on_lapse = true).create();
+    app.freeze_second();
+    app
+}
+
+/// Signed in with the password and the authenticator app: AAL2.
+async fn signed_in_at_aal2<'a>(app: &'a Application) -> laravel::Result<Browser<'a>> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+
+    let mut browser = Browser::new(app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+
+    Ok(browser)
+}
+
+#[laravel::test(app = ending_on_lapse)]
+async fn a_session_ends_once_the_level_it_signed_in_at_lapses(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = signed_in_at_aal2(&app).await?;
+
+    // Used within the hour AAL2 may go unused, it carries on.
+    app.travel(Duration::from_secs(50 * 60));
+    assert!(browser.signed_in().await);
+
+    // An hour and more unused lapses AAL2, and the session with it, though
+    // the session itself could go two hours.
+    app.travel(Duration::from_secs(61 * 60));
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = ending_on_lapse)]
+async fn a_session_signed_in_with_a_password_alone_goes_by_its_own_idle_limit(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app, "Browser 1").await;
+
+    app.travel(Duration::from_secs(90 * 60));
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn without_end_on_lapse_a_session_carries_on_at_a_lower_level(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = signed_in_at_aal2(&app).await?;
+
+    app.travel(Duration::from_secs(61 * 60));
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+/// Make every authenticator the user has look added `days` ago.
+async fn added_days_ago(user: i64, days: i64) -> laravel::Result<()> {
+    // As a timestamp column stores it: Y-m-d H:i:s in UTC.
+    let at = laravel::time::tz::Offset::UTC.to_datetime(laravel::time::Timestamp::from_second(
+        laravel::now().timestamp().as_second() - days * 24 * 60 * 60,
+    )?);
+
+    db::query!(
+        "UPDATE keyring_authenticators SET created_at = {at} WHERE authenticatable_id = {user}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_step_up_asks_for_an_established_key_that_cant_leave_its_device(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    added_days_ago(id, 8).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    app.travel(STALE);
+
+    assert_confirm_required(browser.delete("/user/sessions").await);
+
+    // The password and the app aren't enough: only the key is offered.
+    let page = browser.get("/confirm").await;
+    page.assert_ok()
+        .assert_json_path("props.factor", "passkey")
+        .assert_json_path("props.alternatives", json!([]));
+    browser
+        .post("/confirm/totp", json!({ "code": code(1) }))
+        .await
+        .assert_unprocessable();
+
+    let options =
+        browser.get("/confirm/passkey").await.json()["props"]["challenge"]["options"].clone();
+    assert_confirmed(
+        browser
+            .post(
+                "/confirm/passkey",
+                json!({ "credential": key.assert(&options) }),
+            )
+            .await,
+    );
+    browser.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_new_key_isnt_what_a_step_up_asks_for(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    added_days_ago(id, 8).await?;
+    // Added a moment ago, perhaps from a stolen session.
+    VirtualPasskey::new().add_to(id).await?;
+
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    app.travel(STALE);
+
+    assert_confirm_required(browser.delete("/user/sessions").await);
+    browser
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await
+        .assert_status(202);
+    assert_confirmed(
+        browser
+            .post("/confirm/totp", json!({ "code": code(1) }))
+            .await,
+    );
+
+    Ok(())
+}

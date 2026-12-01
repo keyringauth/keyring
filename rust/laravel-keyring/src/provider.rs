@@ -8,6 +8,7 @@ use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::actions::{Actions, CreatesNewUsers, Emails, ResetsUserPasswords, UpdatesUserPasswords};
+use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
 use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
 use crate::user::IntegerId;
@@ -69,9 +70,12 @@ use crate::user::IntegerId;
 /// The flows that run the application's own code take it here, as the PHP
 /// package's `Keyring::createUsersUsing()` and the rest (see
 /// [`actions`](crate::actions)), and are turned on in
-/// [`KeyringConfig::features`](crate::config::Features).
+/// [`KeyringConfig::features`](crate::config::Features). So do the code
+/// factors of the application's own, such as text messages, with
+/// [`code_factor`](Self::code_factor).
 pub struct KeyringServiceProvider<P: UserProvider> {
     actions: Actions<P::User>,
+    codes: Vec<CodeFactor<P::User>>,
     provider: PhantomData<fn() -> P>,
 }
 
@@ -79,8 +83,23 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
     pub fn new() -> Self {
         Self {
             actions: Actions::default(),
+            codes: Vec::new(),
             provider: PhantomData,
         }
+    }
+
+    /// A code factor of the application's own, such as a code by text
+    /// message, as the PHP package's `CodeFactor` subclasses registered with
+    /// `Keyring::factors()`: sign in, step-up and enrollment under its key
+    /// work as they do for emailed codes, and its [`SendsCodes`](crate::codes::SendsCodes)
+    /// sends the codes. Its key names it across the whole process.
+    #[must_use]
+    pub fn code_factor(mut self, factor: CodeFactor<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.codes.push(factor);
+        self
     }
 
     /// Registration's action, for `features.registration`.
@@ -142,7 +161,9 @@ where
         let config = laravel::config().section::<KeyringConfig>().clone();
 
         crate::login::check_window(config.totp_window)?;
+        crate::login::registration::check_settings(&config)?;
         crate::login::check_origins(&config)?;
+        crate::codes::check_settings(&config, &self.codes)?;
         self.actions.check(&config)
     }
 
@@ -150,11 +171,16 @@ where
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
         app.instance(self.actions.clone());
+        // Known by their keys from here on, wherever a factor is read.
+        for factor in &self.codes {
+            crate::codes::register(&factor.settings);
+        }
+        app.instance(CodeFactors(std::sync::Arc::new(self.codes.clone())));
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
-        let features = app.config().section::<KeyringConfig>().features.clone();
+        let config = app.config().section::<KeyringConfig>().clone();
         app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &features));
+            .web(move |route| crate::http::routes::<P>(route, &config));
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the

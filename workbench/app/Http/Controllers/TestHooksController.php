@@ -81,6 +81,18 @@ class TestHooksController
     }
 
     /**
+     * An emailed code as a sign-in method, confirmed, as if the user had
+     * added it.
+     */
+    public function emailCode(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+        $authenticator = $this->add($user, ['factor' => 'email-code', 'name' => 'Email']);
+
+        return new JsonResponse(['id' => $authenticator->id], 201);
+    }
+
+    /**
      * A fresh set of recovery codes.
      */
     public function recoveryCodes(Request $request): JsonResponse
@@ -225,13 +237,19 @@ class TestHooksController
 
     /**
      * Give the user an authenticator, confirmed as one set up through the
-     * usual flow would be.
+     * usual flow would be, now or "addedDaysAgo" days ago.
      *
      * @param  array<string, mixed>  $attributes
      */
     protected function add(User $user, array $attributes): Authenticator
     {
-        $authenticator = new Authenticator([...$attributes, 'confirmed_at' => now()]);
+        // Added that many days ago, as "addedDaysAgo" asks, so a test can
+        // have one the account has had long enough to be established.
+        request()->validate(['addedDaysAgo' => ['sometimes', 'integer', 'min:0', 'max:3650']]);
+        $at = now()->subDays(request()->integer('addedDaysAgo'));
+
+        $authenticator = new Authenticator($attributes);
+        $authenticator->forceFill(['confirmed_at' => $at, 'created_at' => $at, 'updated_at' => $at]);
         $authenticator->authenticatable()->associate($user);
         $authenticator->save();
 

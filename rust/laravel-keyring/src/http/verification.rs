@@ -68,7 +68,7 @@ where
     let hash = request.route("hash").unwrap_or_default().to_owned();
 
     let Some(user) = auth.user().await? else {
-        if config.hides_registered_addresses() {
+        if config.registration.verified_before_sign_in {
             let expires = query_value(&request, "expires")
                 .and_then(|expires| expires.parse().ok())
                 .unwrap_or(0);
@@ -191,15 +191,11 @@ where
 
 /// Laravel's "too many attempts" message on the address field, as a `429`.
 fn throttled(config: &KeyringConfig, seconds: u64) -> laravel::Error {
-    let seconds = seconds.max(1);
-    let unit = if seconds == 1 { "second" } else { "seconds" };
+    let refusal = crate::login::Refusal::Throttled(std::time::Duration::from_secs(seconds));
 
     laravel::Error::new(
-        429,
-        InvalidInput::new().with(
-            &config.email,
-            format!("Too many login attempts. Please try again in {seconds} {unit}."),
-        ),
+        refusal.status(),
+        InvalidInput::new().with(&config.email, refusal.message()),
     )
 }
 

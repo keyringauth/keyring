@@ -14,6 +14,18 @@ pub enum Factor {
     Totp,
     Recovery,
     Passkey,
+    /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
+    /// second factor only, registered when `webauthn.security_keys` is set.
+    SecurityKey,
+    /// A code emailed to the user's address, the PHP package's
+    /// `EmailCode`: a step at sign in, never a factor, registered when
+    /// `email_codes` is set.
+    EmailCode,
+    /// A code factor of the application's own, such as a text message,
+    /// given to the provider with
+    /// [`code_factor`](crate::KeyringServiceProvider::code_factor): the PHP
+    /// package's `CodeFactor` subclasses.
+    Code(String),
     /// An account at an identity provider the user linked: single sign-on.
     Sso,
     /// A factor this crate doesn't know yet, kept by its key so a row
@@ -28,20 +40,33 @@ impl Factor {
             Self::Totp => "totp",
             Self::Recovery => "recovery",
             Self::Passkey => "passkey",
+            Self::SecurityKey => "security-key",
+            Self::EmailCode => "email-code",
             Self::Sso => "sso",
-            Self::Other(key) => key,
+            Self::Code(key) | Self::Other(key) => key,
         }
     }
 
+    /// The factor with this key: one of the crate's, a code factor an
+    /// application registered, or one this crate doesn't know.
     pub fn from_key(key: &str) -> Self {
         match key {
             "password" => Self::Password,
             "totp" => Self::Totp,
             "recovery" => Self::Recovery,
             "passkey" => Self::Passkey,
+            "security-key" => Self::SecurityKey,
+            "email-code" => Self::EmailCode,
             "sso" => Self::Sso,
+            other if crate::codes::registered(other).is_some() => Self::Code(other.to_owned()),
             other => Self::Other(other.to_owned()),
         }
+    }
+
+    /// Whether it sends a code, an emailed code or one of the
+    /// application's own, as the PHP package's `CodeFactor` does.
+    pub fn is_code(&self) -> bool {
+        matches!(self, Self::EmailCode | Self::Code(_))
     }
 
     /// Whether this factor can start a sign in on its own, rather than only
@@ -60,10 +85,29 @@ impl Factor {
         !matches!(self, Self::Other(_) | Self::Sso)
     }
 
-    /// Whether this factor sends a code before it's asked for one, as an
-    /// emailed code does. None that's ported yet.
+    /// Whether it's a WebAuthn key, a passkey or a security key: answered
+    /// with a credential, bound to the site it was made for, and so phishing
+    /// resistant, as the PHP package's `WebAuthn::phishingResistant()` says.
+    pub fn is_key(&self) -> bool {
+        matches!(self, Self::Passkey | Self::SecurityKey)
+    }
+
+    /// Whether a user may have more than one, as the PHP package's
+    /// `multiple()`: confirming a new set of recovery codes, or a new
+    /// emailed code, replaces the old, since every copy would go to the
+    /// same address.
+    pub fn multiple(&self) -> bool {
+        match self {
+            Self::Recovery | Self::EmailCode => false,
+            Self::Code(key) => crate::codes::registered(key).is_none_or(|traits| traits.multiple),
+            _ => true,
+        }
+    }
+
+    /// Whether this factor sends a code when the user asks for one, as the
+    /// PHP package's `SendsCodes`.
     pub fn sends_codes(&self) -> bool {
-        false
+        self.is_code()
     }
 
     /// The order factors are offered in, highest first, after the user's
@@ -71,9 +115,10 @@ impl Factor {
     pub fn priority(&self) -> i32 {
         match self {
             Self::Passkey => 100,
+            Self::SecurityKey => 90,
             Self::Totp => 60,
             Self::Password => 40,
-            Self::Sso => 30,
+            Self::EmailCode | Self::Code(_) | Self::Sso => 30,
             Self::Recovery => 0,
             Self::Other(_) => 50,
         }
@@ -85,7 +130,7 @@ impl Factor {
     pub fn error_key(&self) -> &'static str {
         match self {
             Self::Password => "password",
-            Self::Passkey => "credential",
+            Self::Passkey | Self::SecurityKey => "credential",
             _ => "code",
         }
     }
@@ -106,6 +151,7 @@ impl Factor {
     pub fn max_input(&self) -> Option<usize> {
         match self {
             Self::Totp => Some(16),
+            Self::EmailCode | Self::Code(_) => Some(32),
             Self::Password => None,
             _ => Some(64),
         }
@@ -145,6 +191,19 @@ pub struct Proof {
     /// with [`Proof::proved_now`].
     #[serde(default)]
     pub at: i64,
+    /// Whether it can't be phished: a WebAuthn key, whose answer the
+    /// browser binds to the site.
+    #[serde(default)]
+    pub phishing_resistant: bool,
+    /// Whether the key can't leave its device: it said it isn't eligible
+    /// for backup, as the PHP package's `WebAuthn::deviceBound()` reads it.
+    #[serde(default)]
+    pub device_bound: bool,
+    /// Whether the key's maker vouched for it when it was added: its
+    /// attestation chained to a root the application trusts, and its factor
+    /// still asks for that.
+    #[serde(default)]
+    pub attested: bool,
     /// When the user really proved it, for a factor that hears of one
     /// earlier than `at`: an identity provider's `auth_time`, as the PHP
     /// package's `Verification::$authenticatedAt`. `Some(0)`
@@ -169,10 +228,13 @@ impl Proof {
 
     pub fn new(factor: Factor) -> Self {
         Self {
+            phishing_resistant: factor.is_key(),
             factor,
             authenticator: None,
             user_verified: false,
             at: 0,
+            device_bound: false,
+            attested: false,
             authenticated_at: None,
             provider_amr: Vec::new(),
             provider_acr: None,
@@ -184,6 +246,13 @@ impl Proof {
     /// unknown. A fresh verification goes by this.
     pub fn proved_at(&self) -> i64 {
         self.at.min(self.authenticated_at.unwrap_or(self.at))
+    }
+
+    /// Whether its factor couldn't say when the user proved it
+    /// ([`Proof::UNKNOWN`]), so it never counts as recent: a sign in at an
+    /// identity provider that didn't say, or whose sign ins never count.
+    pub fn never_recent(&self) -> bool {
+        self.authenticated_at == Some(Self::UNKNOWN)
     }
 
     /// [`Proof::proved_at`], or `None` when it's unknown.
@@ -209,12 +278,18 @@ impl Proof {
 }
 
 /// The kinds of factor NIST SP 800-63B-4 tells apart, as the PHP package's
-/// `Category` has them.
+/// `Category` has them, and the one kind of step that isn't a factor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Category {
     Knowledge,
     Possession,
     Inherence,
+    /// Something sent to an address of theirs, like a code by email. Whoever
+    /// can read the address answers it, which a password to the mailbox is
+    /// enough for, so NIST doesn't take it as an authenticator (Sec.
+    /// 3.1.3.1): an application can ask for it as a step, and it never
+    /// counts toward a level.
+    Address,
 }
 
 impl Category {
@@ -224,7 +299,15 @@ impl Category {
             Self::Knowledge => "knowledge",
             Self::Possession => "possession",
             Self::Inherence => "inherence",
+            Self::Address => "address",
         }
+    }
+
+    /// Whether it's an authentication factor, which counts toward an
+    /// assurance level, rather than a step an application chose to ask for,
+    /// as the PHP package's `Category::authenticates()`.
+    pub(crate) fn authenticates(self) -> bool {
+        self != Self::Address
     }
 }
 
@@ -233,48 +316,54 @@ impl Proof {
     /// says in `categories()`: a passkey only counts as something the user
     /// is when it verified them this time.
     pub(crate) fn categories(&self) -> &'static [Category] {
-        match self.factor {
+        match &self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],
-            Factor::Passkey if self.user_verified => &[Category::Possession, Category::Inherence],
-            Factor::Passkey => &[Category::Possession],
+            Factor::Passkey | Factor::SecurityKey if self.user_verified => {
+                &[Category::Possession, Category::Inherence]
+            }
+            Factor::Passkey | Factor::SecurityKey => &[Category::Possession],
             // It stands in for the password, so it's the same kind of proof.
             Factor::Sso => &[Category::Knowledge],
+            // Proof that the inbox can be read, not of something the user
+            // has.
+            Factor::EmailCode => &[Category::Address],
+            // Something the user has, as the PHP package's `CodeFactor`
+            // says, unless the factor said its codes go to an address.
+            Factor::Code(key) => match crate::codes::registered(key) {
+                Some(traits) if traits.address => &[Category::Address],
+                Some(_) => &[Category::Possession],
+                None => &[],
+            },
             Factor::Other(_) => &[],
         }
+    }
+
+    /// Whether it proved an authentication factor, rather than only a step
+    /// like an emailed code, or nothing at all.
+    pub(crate) fn authenticates(&self) -> bool {
+        self.categories()
+            .iter()
+            .any(|category| category.authenticates())
     }
 }
 
 /// The assurance level a sign in that proved these reaches, as the PHP
-/// package's `Assurance::of()` works it out: AAL2 for two kinds of factor,
-/// one of them something the user has (a passkey that verified the user is
-/// both at once), and AAL1 for anything less that proved something.
-///
-/// Never AAL3: that takes a key whose attestation was checked when it was
-/// added, and enrollment isn't ported, so no key here was.
+/// package's `Assurance::of()` works it out, by the same requirements a
+/// step-up asks: AAL3 for a key that can't leave its device, whose maker
+/// vouched for it, beside its own user verification or a password; AAL2 for
+/// two kinds of factor, one of them something the user has (a passkey that
+/// verified the user is both at once); and AAL1 for anything less that
+/// proved something.
 pub fn assurance(proved: &[Proof]) -> u8 {
-    let proves = |category: Category| {
-        proved
-            .iter()
-            .any(|proof| proof.categories().contains(&category))
-    };
-    let kinds = [
-        Category::Knowledge,
-        Category::Possession,
-        Category::Inherence,
-    ]
-    .into_iter()
-    .filter(|category| proves(*category))
-    .count();
-
-    match kinds {
-        0 => 0,
-        _ if kinds >= 2 && proves(Category::Possession) => 2,
-        _ => 1,
-    }
+    [3, 2, 1]
+        .into_iter()
+        .find(|level| super::Requirement::for_level(*level).is_met_by(proved))
+        .unwrap_or(0)
 }
 
-/// The kinds of factor these proofs cover, each once.
+/// The kinds of factor these proofs cover, each once, steps that aren't
+/// factors among them.
 pub(crate) fn categories_in(proved: &[Proof]) -> Vec<Category> {
     let mut categories = Vec::new();
 
@@ -345,8 +434,31 @@ mod tests {
     }
 
     #[test]
+    fn an_emailed_code_is_a_step_and_never_a_factor() {
+        let mut proved = password();
+        proved.push(Proof::by(Factor::EmailCode, "inbox"));
+
+        assert_eq!(assurance(&proved), 1);
+        assert_eq!(assurance(&[Proof::by(Factor::EmailCode, "inbox")]), 0);
+        assert!(!Proof::by(Factor::EmailCode, "inbox").authenticates());
+        assert_eq!(Factor::EmailCode.priority(), 30);
+        assert!(!Factor::EmailCode.multiple());
+        assert!(Factor::EmailCode.sends_codes());
+        assert_eq!(Factor::EmailCode.max_input(), Some(32));
+    }
+
+    #[test]
     fn keys_round_trip() {
-        for key in ["password", "totp", "recovery", "passkey", "sso", "sms"] {
+        for key in [
+            "password",
+            "totp",
+            "recovery",
+            "passkey",
+            "security-key",
+            "email-code",
+            "sso",
+            "sms",
+        ] {
             assert_eq!(Factor::from_key(key).key(), key);
         }
     }

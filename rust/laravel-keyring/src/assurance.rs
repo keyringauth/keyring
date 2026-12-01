@@ -3,21 +3,29 @@
 //! (or factor, for one with no row of its own, like the password), the
 //! latest proof of each. A fresh verification goes by when each was proved.
 //!
-//! Not ported: each level lapsing on its own clock (`sessions.levels`), and
-//! `sessions.end_on_lapse`.
+//! Each level lapses on its own clock (`sessions.levels`): it only counts
+//! what was proved within its `absolute`, and going unused past its `idle`
+//! lapses it until the user proves every factor for it again. With
+//! `sessions.end_on_lapse`, a session ends once the level it signed in at
+//! has lapsed.
 
 use laravel::db;
 use laravel::session::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::login::{Category, Factor, Proof, assurance};
+use crate::config::KeyringConfig;
+use crate::login::{Category, Factor, Proof, Requirement, assurance, unix_now};
 
 /// Where the proofs are kept: the PHP package's `SessionAssurance::KEY`.
 pub(crate) const KEY: &str = "keyring.verified";
 
 /// When the session was last active: `SessionAssurance::ACTIVE`.
 const ACTIVE: &str = "keyring.active_at";
+
+/// When inactivity last lapsed each level, by the level's number:
+/// `SessionAssurance::LAPSED`.
+const LAPSED: &str = "keyring.lapsed_at";
 
 /// The level the session signed in at: `SessionAssurance::SIGNED_IN`.
 const SIGNED_IN: &str = "keyring.signed_in_level";
@@ -36,8 +44,6 @@ struct Verification {
     phishing_resistant: bool,
     #[serde(default)]
     at: i64,
-    // Not worked out here: nothing ported asks for a key that can't leave
-    // its device, or one its maker vouched for.
     #[serde(default)]
     device_bound: bool,
     #[serde(default)]
@@ -62,10 +68,10 @@ impl Verification {
                 .iter()
                 .map(|category| category.key().to_owned())
                 .collect(),
-            phishing_resistant: proof.factor == Factor::Passkey,
+            phishing_resistant: proof.phishing_resistant,
             at: proof.at,
-            device_bound: false,
-            attested: false,
+            device_bound: proof.device_bound,
+            attested: proof.attested,
             authenticated_at: proof.authenticated_at,
             provider_amr: proof.provider_amr.clone(),
             provider_acr: proof.provider_acr.clone(),
@@ -76,13 +82,16 @@ impl Verification {
         let factor = Factor::from_key(&self.factor);
 
         Proof {
-            user_verified: factor == Factor::Passkey
+            user_verified: factor.is_key()
                 && self
                     .categories
                     .iter()
                     .any(|category| category == Category::Inherence.key()),
             authenticator: self.authenticator.clone(),
             at: self.at,
+            phishing_resistant: self.phishing_resistant,
+            device_bound: self.device_bound,
+            attested: self.attested,
             authenticated_at: self.authenticated_at,
             provider_amr: self.provider_amr.clone(),
             provider_acr: self.provider_acr.clone(),
@@ -114,7 +123,7 @@ pub(crate) fn record(session: &Session, proved: &[Proof]) {
     }
 
     session.put(KEY, stored);
-    session.put(ACTIVE, crate::login::unix_now());
+    session.put(ACTIVE, unix_now());
 }
 
 /// Record a confirm, and move Laravel's `password.confirm` marker on to when
@@ -135,12 +144,78 @@ pub(crate) fn confirm(session: &Session, proved: &[Proof], added: &[Proof]) {
 pub(crate) fn flush(session: &Session) {
     for key in [
         KEY,
+        LAPSED,
         SIGNED_IN,
         crate::login::Purpose::Confirm.key(),
         PASSWORD_CONFIRMED_AT,
     ] {
         session.forget(key);
     }
+}
+
+/// Note a request, lapsing any level whose idle limit passed since the last
+/// one, as the PHP package's `SessionAssurance::touch()`. A lapsed level
+/// takes the ones above it along: what was proved before now stops counting
+/// toward them, so one factor proved afterwards can't bring back a level
+/// that needs two.
+pub(crate) fn touch(session: &Session, config: &KeyringConfig) {
+    let now = unix_now();
+
+    if let Some(active) = session.get::<i64>(ACTIVE)
+        && let Some(lapsed) = (1..=3).find(|level| now - active > config.sessions.idle_for(*level))
+    {
+        let mut at = session
+            .get::<Map<String, Value>>(LAPSED)
+            .unwrap_or_default();
+
+        for level in lapsed..=3 {
+            at.insert(level.to_string(), Value::from(now));
+        }
+
+        session.put(LAPSED, at);
+    }
+
+    session.put(ACTIVE, now);
+}
+
+/// Why the level the session signed in at no longer holds, when it doesn't
+/// and `sessions.end_on_lapse` is on, as the PHP package's
+/// `SessionAssurance::lapse()`: `idle` past its idle limit, `expired` past
+/// its overall one. Proving every factor for the level again in time starts
+/// both over. A session Keyring didn't sign in itself never lapses.
+pub(crate) fn lapse(session: &Session, config: &KeyringConfig) -> Option<&'static str> {
+    let level = session.get::<u8>(SIGNED_IN).unwrap_or(0);
+
+    if !config.sessions.end_on_lapse || level == 0 {
+        return None;
+    }
+
+    let from = counts_from(session, config, level);
+    let counting: Vec<Proof> = recorded(session)
+        .into_iter()
+        .filter(|proof| proof.at >= from)
+        .collect();
+
+    if Requirement::for_level(level).is_met_by(&counting) {
+        return None;
+    }
+
+    Some(if from > unix_now() - config.sessions.absolute_for(level) {
+        "idle"
+    } else {
+        "expired"
+    })
+}
+
+/// The moment a proof must be no older than to count toward a level: its
+/// overall limit ago, or when inactivity last lapsed it.
+fn counts_from(session: &Session, config: &KeyringConfig, level: u8) -> i64 {
+    let lapsed = session
+        .get::<Map<String, Value>>(LAPSED)
+        .and_then(|lapsed| lapsed.get(&level.to_string())?.as_i64())
+        .unwrap_or(0);
+
+    (unix_now() - config.sessions.absolute_for(level)).max(lapsed)
 }
 
 /// Everything recorded, whether or not its authenticator is still there.
@@ -187,10 +262,25 @@ pub(crate) async fn all(session: &Session) -> laravel::Result<Vec<Proof>> {
         .collect())
 }
 
-/// The level what still counts reaches, as the PHP package's
-/// `SessionAssurance::level()` without levels lapsing on their own.
-pub(crate) async fn level(session: &Session) -> laravel::Result<u8> {
-    Ok(assurance(&all(session).await?))
+/// The highest level the session holds now, as the PHP package's
+/// `SessionAssurance::level()`: each level from what still counts toward it
+/// on its own clock.
+pub(crate) async fn level(session: &Session, config: &KeyringConfig) -> laravel::Result<u8> {
+    let all = all(session).await?;
+
+    Ok([3, 2, 1]
+        .into_iter()
+        .find(|level| {
+            let from = counts_from(session, config, *level);
+            let counting: Vec<Proof> = all
+                .iter()
+                .filter(|proof| proof.at >= from)
+                .cloned()
+                .collect();
+
+            Requirement::for_level(*level).is_met_by(&counting)
+        })
+        .unwrap_or(0))
 }
 
 /// What the user proved at or after `since`, in seconds: what a fresh

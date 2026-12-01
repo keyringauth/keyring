@@ -84,10 +84,16 @@ fn main() -> ExitCode {
             keyring.features.reset_passwords = true;
             keyring.features.email_verification = true;
             keyring.features.update_passwords = true;
+            keyring.features.manage_authenticators = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
             keyring.limits.guest_forms = Some(10_000);
+            // Where a held user changes their password, as in the PHP app.
+            keyring.password_change_url = Some("/settings/password".to_owned());
+            // Emailed codes as a step at sign in, as the PHP app registers
+            // `EmailCode::asExtraStep()`.
+            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
             // Passkey options and every trip to the identity provider and
             // back count against one address, so the suite as a whole would
             // reach the sixty a minute too. Off rather than raised:

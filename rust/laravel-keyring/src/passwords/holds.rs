@@ -60,33 +60,47 @@ where
     let (kind, id, now) = (&account.kind, account.id, time::now());
     let row = laravel::str::ulid().to_string().to_lowercase();
 
-    let inserted = db::query!(
-        "INSERT INTO keyring_password_holds
-            (id, authenticatable_type, authenticatable_id, reason, password, created_at, updated_at)
-        VALUES ({row}, {kind}, {id}, {reason}, {password}, {now}, {now})"
+    // Looked for first, so a hold already there doesn't cost a refused
+    // insert, which would end a transaction the caller has open on
+    // PostgreSQL. Two requests that both find none still make one between
+    // them: the second's insert is refused by the unique index.
+    let existing = db::query!(
+        "SELECT id FROM keyring_password_holds
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
     )
-    .insert()
-    .await;
+    .select_one()
+    .await?;
+
+    let inserted = match existing {
+        Some(_) => false,
+        None => match db::query!(
+            "INSERT INTO keyring_password_holds
+                (id, authenticatable_type, authenticatable_id, reason, password, created_at, updated_at)
+            VALUES ({row}, {kind}, {id}, {reason}, {password}, {now}, {now})"
+        )
+        .insert()
+        .await
+        {
+            Ok(_) => true,
+            Err(error) if db::is_unique_violation(&error) => false,
+            Err(error) => return Err(error),
+        },
+    };
 
     // One hold is enough, however often the evidence turns up. A lifted one
     // is put back in force over the password the account has now, once,
     // however many requests find it at once.
-    let placed = match inserted {
-        Ok(_) => true,
-        Err(error) if db::is_unique_violation(&error) => {
-            db::query!(
-                "UPDATE keyring_password_holds
-                SET reason = {reason}, password = {password}, lifted_at = NULL,
-                    created_at = {now}, updated_at = {now}
-                WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
-                    AND lifted_at IS NOT NULL"
-            )
-            .update()
-            .await?
-                > 0
-        }
-        Err(error) => return Err(error),
-    };
+    let placed = inserted
+        || db::query!(
+            "UPDATE keyring_password_holds
+            SET reason = {reason}, password = {password}, lifted_at = NULL,
+                created_at = {now}, updated_at = {now}
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}
+                AND lifted_at IS NOT NULL"
+        )
+        .update()
+        .await?
+            > 0;
 
     if placed {
         events::dispatch(events::PasswordChangeRequired {

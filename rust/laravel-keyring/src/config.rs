@@ -55,6 +55,12 @@ pub struct KeyringConfig {
     /// clock that's a little off, and 0 only the current step's, as OWASP
     /// ASVS 5.0.0 (6.5.5) asks. Nothing wider is accepted.
     pub totp_window: u8,
+    /// Emailed codes, the PHP package's `EmailCode::asExtraStep()`: off
+    /// (`None`) until the application turns them on, as the PHP package's
+    /// is only registered when asked for. Whoever controls the inbox can
+    /// reset the password too, so an emailed code is a step at sign in and
+    /// never a second factor: it counts toward no assurance level.
+    pub email_codes: Option<EmailCodes>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -85,6 +91,15 @@ pub struct KeyringConfig {
     /// as `Request::ip()` gives it. The rate limits always go by the real
     /// address.
     pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
+    /// What signing in asks of a user, the PHP package's `Keyring::policy()`:
+    /// AAL2 as far as their authenticators can give it
+    /// (`Requirement::aal2().if_enrolled()`) unless it's changed. A
+    /// fresh verification asks at least as much.
+    pub policy: crate::Requirement,
+    pub authenticator_changes: AuthenticatorChanges,
+    /// How long an enrollment begun at `POST /user/authenticators/{factor}`
+    /// can be confirmed for: the PHP package's `enrollments.keep_for`.
+    pub enrollments: Duration,
     /// The flows the application turns on, as the PHP package's `features`.
     pub features: Features,
     /// The input field registration and password resets read the address
@@ -112,11 +127,12 @@ pub struct KeyringConfig {
 
 /// The flows the application turns on, as the PHP package's `Features`.
 /// Signing in and out, challenges, step-up and the sessions list are always
-/// there. Each of these needs an action from the application, given to
-/// [`KeyringServiceProvider`](crate::KeyringServiceProvider): a feature
-/// that's on without one stops the application booting. All four start off
+/// there. Each of the first four needs an action from the application, given
+/// to [`KeyringServiceProvider`](crate::KeyringServiceProvider): a feature
+/// that's on without one stops the application booting. Those four start off
 /// here, where the PHP package's config turns them on, since an application
-/// has to write its actions first.
+/// has to write its actions first. Managing authenticators starts off, as in
+/// the PHP package's config.
 #[derive(Debug, Clone, Default)]
 pub struct Features {
     /// `GET` and `POST /register`, through the application's
@@ -137,6 +153,11 @@ pub struct Features {
     /// [`UpdatesUserPasswords`](crate::UpdatesUserPasswords):
     /// `Features::updatePasswords()`.
     pub update_passwords: bool,
+    /// `/user/authenticators`: adding, renaming and removing authenticators,
+    /// `Features::manageAuthenticators()`. Off, as the PHP package's config
+    /// starts it, until the application has a page for them: without it,
+    /// users can't set up a sign-in method beyond their password.
+    pub manage_authenticators: bool,
     /// Signing in with an identity provider from `sso.providers`, linking
     /// an account there and confirming a step-up through it: the PHP
     /// package's `SingleSignOn` factor. Its routes are there once a
@@ -145,11 +166,28 @@ pub struct Features {
 }
 
 /// How registration answers, as the PHP package's `registration` section.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Registration {
     /// Say when an address is taken, and sign new users in straight away,
     /// rather than answer the same for every address: `reveal_taken`.
     pub reveal_taken: bool,
+    /// Keep a user whose address isn't verified from signing in, but from
+    /// the browser that followed their verification link, where signing in
+    /// verifies it. The PHP package does this while its registration hides
+    /// who has an account, which its default config does, so this is on by
+    /// default: keep it as the PHP side has it when the two share users,
+    /// whether or not registration is on here. It only reaches a user type
+    /// that verifies its address ([`verify_emails`](crate::KeyringServiceProvider::verify_emails)).
+    pub verified_before_sign_in: bool,
+}
+
+impl Default for Registration {
+    fn default() -> Self {
+        Self {
+            reveal_taken: false,
+            verified_before_sign_in: true,
+        }
+    }
 }
 
 /// Password reset links, as Laravel's password broker keeps them, in the
@@ -163,6 +201,13 @@ pub struct Passwords {
     /// How soon after a link is sent another can be, as
     /// `auth.passwords.users.throttle`: a minute.
     pub throttle: Duration,
+    /// The fewest characters a password needs beside a second factor, as
+    /// the PHP package's `passwords.min_with_mfa`.
+    pub min_with_mfa: usize,
+    /// The fewest characters a password needs on its own, as
+    /// `passwords.min_without_mfa`: removing the last second factor asks for
+    /// the password, and refuses one shorter than this.
+    pub min_without_mfa: usize,
 }
 
 impl KeyringConfig {
@@ -174,6 +219,23 @@ impl KeyringConfig {
             None => Some(request.ip().to_string()),
         }
     }
+}
+
+/// Changes to an account's sign-in methods, as the PHP package's
+/// `authenticator_changes` section has them.
+#[derive(Debug, Clone)]
+pub struct AuthenticatorChanges {
+    /// How long an account has to have had an authenticator before it's
+    /// established: until then it doesn't raise what's asked of the user,
+    /// and while one isn't, the account's established sign-in methods and
+    /// recovery codes can't be removed, replaced or renamed (frozen). So
+    /// for this long after one of those goes, too. Zero turns the freeze
+    /// off, and with it the protection.
+    pub established_after: Duration,
+    /// Whether an established authenticator app's code may make one change
+    /// to a frozen account, as a passkey or security key can. Its codes can
+    /// be phished as they're typed, so it's off.
+    pub skip_with_totp: bool,
 }
 
 /// The security log, as the PHP package's `security_log` section and
@@ -209,9 +271,10 @@ pub struct SecurityLog {
 ///
 /// Only those whose event a ported feature raises are ever sent so far:
 /// `new_device`, `password_changed` (after a change or a reset),
-/// `second_factor_failed`, `recovery_code_used`, `clone_suspected` and
-/// `account_locked`. The rest are here for the features that will raise
-/// them.
+/// `second_factor_failed`, `recovery_code_used`, `clone_suspected`,
+/// `account_locked`, `authenticator_added`, `authenticator_removed` and
+/// `recovery_codes_generated`. The rest are here for the features that will
+/// raise them.
 #[derive(Debug, Clone)]
 pub struct Notifications {
     pub new_device: bool,
@@ -302,6 +365,136 @@ pub struct WebAuthn {
     /// checked the user was there counts as one factor, and the policy asks
     /// for another.
     pub require_user_verification: bool,
+    /// Whether a passkey is only added when its attestation chains to one
+    /// of `attestation_roots`, as `requireAttestation()`. Passkeys that sync
+    /// rarely carry one.
+    pub require_attestation: bool,
+    /// The only models of passkey to add, by AAGUID, as `allowOnly()`. It
+    /// needs `require_attestation`: an AAGUID nothing vouches for is only
+    /// what the key says about itself, so the application stops booting
+    /// without it.
+    pub aaguids: Option<Vec<String>>,
+    /// Security keys, the PHP package's `WebAuthn::securityKeys()`: a
+    /// second factor that never signs in alone, under the `security-key`
+    /// factor. `None`, as it starts, leaves the factor out.
+    pub security_keys: Option<KeyProfile>,
+    /// The root certificates a key's attestation has to chain to, for a
+    /// factor that asks for attestation: PEM certificates.
+    pub attestation_roots: Vec<String>,
+    /// The signatures keys may use, in order of preference: `ES256` and
+    /// `RS256`. The PHP package's default also lists `EdDSA`, which this
+    /// crate can't check, so it's left out of what browsers are offered
+    /// and an Ed25519 key is refused. With `RS256`, an RSA key shorter than
+    /// `minimum_rsa_bits` is refused.
+    pub algorithms: Vec<String>,
+    /// The shortest RSA key RS256 takes, in bits: never under 2048.
+    pub minimum_rsa_bits: usize,
+}
+
+/// How a WebAuthn factor other than passkeys asks for keys: the PHP
+/// package's `Profile`, for `WebAuthn::securityKeys()`.
+#[derive(Debug, Clone)]
+pub struct KeyProfile {
+    /// Whether a key has to verify the user, with a PIN or biometric. Off,
+    /// as security keys start, the key is asked to if it can, and only
+    /// counts as something the user is when it did.
+    pub require_user_verification: bool,
+    /// Whether a key is only added when its attestation chains to one of
+    /// `webauthn.attestation_roots`.
+    pub require_attestation: bool,
+    /// The only models to add, by AAGUID. Needs `require_attestation`.
+    pub aaguids: Option<Vec<String>>,
+}
+
+impl KeyProfile {
+    /// Security keys as `WebAuthn::securityKeys()` sets them up.
+    pub fn security_keys() -> Self {
+        Self {
+            require_user_verification: false,
+            require_attestation: false,
+            aaguids: None,
+        }
+    }
+}
+
+impl KeyringConfig {
+    /// Whether the factor is one this application has, as the PHP
+    /// package's registered factors: every factor the crate knows, but
+    /// security keys only once `webauthn.security_keys` is set, emailed
+    /// codes once `email_codes` is, and a code factor of the application's
+    /// once it's given to the provider.
+    pub(crate) fn registers(&self, factor: &crate::login::Factor) -> bool {
+        match factor {
+            crate::login::Factor::Other(_) => false,
+            crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
+            crate::login::Factor::EmailCode => self.email_codes.is_some(),
+            crate::login::Factor::Code(key) => crate::codes::registered(key).is_some(),
+            _ => true,
+        }
+    }
+}
+
+/// Emailed codes, as the PHP package's `EmailCode::asExtraStep()` sets them
+/// up: eight digits, good for ten minutes and five wrong guesses, unless
+/// they're changed. Six digits is the fewest and ten minutes the longest
+/// Keyring takes (OWASP ASVS 5.0.0, 6.5.4 and 6.5.5): anything outside
+/// those stops the application booting.
+///
+/// ```no_run
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// use laravel_keyring::config::EmailCodes;
+///
+/// laravel::Application::configure().with_config(|config, _| {
+///     config.section_mut::<laravel_keyring::KeyringConfig>().email_codes = Some(EmailCodes {
+///         length: 6,
+///         ..EmailCodes::as_extra_step()
+///     });
+/// })
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct EmailCodes {
+    /// Digits in each code, 6 or more.
+    pub length: u32,
+    /// How long a code stays good, ten minutes at most.
+    pub expire_after: Duration,
+    /// Wrong guesses allowed per sign in, step-up or enrollment, however
+    /// many codes it sends.
+    pub max_guesses: u32,
+    /// The application's own email for the code, in place of Keyring's, as
+    /// the PHP package's `Keyring::notifications(['verification_code' =>
+    /// ...])`: given the code, it returns the message. The recipient's
+    /// address is added to it. Never log the code.
+    pub mail_using: Option<fn(&crate::notifications::VerificationCode) -> laravel::mail::Message>,
+}
+
+impl EmailCodes {
+    /// Emailed codes as a step beside the password, knowing a password and
+    /// a code is still AAL1: the PHP package's `EmailCode::asExtraStep()`.
+    pub fn as_extra_step() -> Self {
+        Self {
+            length: 8,
+            expire_after: Duration::from_secs(10 * 60),
+            max_guesses: 5,
+            mail_using: None,
+        }
+    }
+}
+
+impl WebAuthn {
+    /// How the factor asks for keys, or `None` for a factor that isn't a
+    /// key, or security keys while they're off.
+    pub(crate) fn profile(&self, factor: &crate::login::Factor) -> Option<KeyProfile> {
+        match factor {
+            crate::login::Factor::Passkey => Some(KeyProfile {
+                require_user_verification: self.require_user_verification,
+                require_attestation: self.require_attestation,
+                aaguids: self.aaguids.clone(),
+            }),
+            crate::login::Factor::SecurityKey => self.security_keys.clone(),
+            _ => None,
+        }
+    }
 }
 
 /// The rate limits on signing in, as the PHP package's `limits` section has
@@ -358,8 +551,14 @@ pub struct Limits {
     /// every one. `None` for no limit.
     pub notices: Option<u32>,
     pub notices_per: Duration,
+    /// How many codes an account can be sent for one factor every
+    /// `codes_per`, counted across sign ins, step-ups and enrollments, so
+    /// starting again doesn't buy more: the PHP package's `limits.codes`.
+    pub codes: u32,
+    pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
-    /// address, and sending another link) from one signed-in user: the
+    /// address, sending another link, confirming an authenticator, a proof's
+    /// options, removing an authenticator) from one signed-in user: the
     /// signed-in half of the PHP package's `keyring` limiter, six a minute.
     /// `None` for no limit.
     pub forms: Option<u32>,
@@ -380,6 +579,63 @@ pub struct Sessions {
     pub idle: Duration,
     /// This long after sign in, the session ends however it's used.
     pub absolute: Duration,
+    /// Each assurance level's own clock, as the PHP package's
+    /// `sessions.levels`: a level only counts what was proved within its
+    /// `absolute`, and going unused past its `idle` lapses it until the user
+    /// proves every factor for it again. The session carries on at whatever
+    /// level is left. AAL1 goes by `idle` and `absolute` above.
+    pub levels: Levels,
+    /// Whether a session ends once the level it signed in at lapses, rather
+    /// than carrying on at a lower one, as NIST SP 800-63B-4 (Sec. 5.2) has
+    /// it: the PHP package's `sessions.end_on_lapse`.
+    pub end_on_lapse: bool,
+}
+
+/// The clocks of the levels above AAL1.
+#[derive(Debug, Clone)]
+pub struct Levels {
+    pub aal2: LevelTimeouts,
+    pub aal3: LevelTimeouts,
+}
+
+/// How long one level lasts.
+#[derive(Debug, Clone)]
+pub struct LevelTimeouts {
+    /// Unused this long, the level lapses. `None` takes the session's.
+    pub idle: Option<Duration>,
+    /// What was proved longer ago than this stops counting toward it.
+    /// `None` takes the session's.
+    pub absolute: Option<Duration>,
+}
+
+impl Sessions {
+    /// How long the level may go unused, in seconds: its own, else the
+    /// session's.
+    pub(crate) fn idle_for(&self, level: u8) -> i64 {
+        let idle = match level {
+            2 => self.levels.aal2.idle,
+            3 => self.levels.aal3.idle,
+            _ => None,
+        };
+
+        seconds(idle.unwrap_or(self.idle))
+    }
+
+    /// How long what's proved counts toward the level, in seconds: its own,
+    /// else the session's.
+    pub(crate) fn absolute_for(&self, level: u8) -> i64 {
+        let absolute = match level {
+            2 => self.levels.aal2.absolute,
+            3 => self.levels.aal3.absolute,
+            _ => None,
+        };
+
+        seconds(absolute.unwrap_or(self.absolute))
+    }
+}
+
+fn seconds(duration: Duration) -> i64 {
+    i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
 }
 
 impl KeyringConfig {
@@ -416,6 +672,8 @@ impl KeyringConfig {
                 session_changes_per_user: Some(30),
                 notices: Some(5),
                 notices_per: Duration::from_secs(60 * 60),
+                codes: 3,
+                codes_per: Duration::from_secs(10 * 60),
                 forms: Some(6),
                 guest_forms: Some(6),
                 pages: Some(60),
@@ -423,15 +681,33 @@ impl KeyringConfig {
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),
                 absolute: Duration::from_secs(30 * 24 * 60 * 60),
+                levels: Levels {
+                    aal2: LevelTimeouts {
+                        idle: Some(Duration::from_secs(60 * 60)),
+                        absolute: Some(Duration::from_secs(24 * 60 * 60)),
+                    },
+                    aal3: LevelTimeouts {
+                        idle: Some(Duration::from_secs(15 * 60)),
+                        absolute: Some(Duration::from_secs(12 * 60 * 60)),
+                    },
+                },
+                end_on_lapse: false,
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
+            email_codes: None,
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),
                 timeout: Duration::from_secs(60),
                 login_options_for: Duration::from_secs(5 * 60),
                 require_user_verification: true,
+                require_attestation: false,
+                aaguids: None,
+                security_keys: None,
+                attestation_roots: Vec::new(),
+                algorithms: vec!["ES256".to_owned()],
+                minimum_rsa_bits: 2048,
             },
             devices: Devices {
                 cookie: None,
@@ -474,12 +750,20 @@ impl KeyringConfig {
             support_contact: None,
             authenticators_url: None,
             record_ips_using: None,
+            policy: crate::Requirement::aal2().if_enrolled(),
+            authenticator_changes: AuthenticatorChanges {
+                established_after: Duration::from_secs(7 * 24 * 60 * 60),
+                skip_with_totp: false,
+            },
+            enrollments: Duration::from_secs(15 * 60),
             features: Features::default(),
             email: "email".to_owned(),
             registration: Registration::default(),
             passwords: Passwords {
                 expire: Duration::from_secs(60 * 60),
                 throttle: Duration::from_secs(60),
+                min_with_mfa: 8,
+                min_without_mfa: 15,
             },
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,

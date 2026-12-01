@@ -200,28 +200,26 @@ fn path_of(url: &str) -> String {
 
 /// The PHP package's `PasswordChangeRequiredResponse`: a JSON request is a
 /// `403` naming `password_change_url`, and a page visit is sent there, or
-/// answered `403` when there's no such page, or it's this one.
+/// answered `403` when there's no such page, or it's this one. The JSON
+/// `redirect` is the setting as it is.
 fn required(request: &Request, config: &KeyringConfig) -> Response {
-    let url = config.password_change_url.as_deref().map(page_url);
-
+    // As the config has it, as the PHP package answers a JSON client: a
+    // frontend's own page is often a path of its own.
     if request.expects_json() {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({ "status": "change-password", "message": MESSAGE, "redirect": url })),
+            Json(json!({
+                "status": "change-password",
+                "message": MESSAGE,
+                "redirect": config.password_change_url,
+            })),
         )
             .into_response();
     }
 
-    match url {
-        Some(url)
-            if config
-                .password_change_url
-                .as_deref()
-                .map(path_of)
-                .as_deref()
-                != Some(request.path()) =>
-        {
-            Response::new(Redirect::to(url)).with("status", "change-password")
+    match config.password_change_url.as_deref() {
+        Some(url) if path_of(url) != request.path() => {
+            Response::new(Redirect::to(page_url(url))).with("status", "change-password")
         }
         _ => (StatusCode::FORBIDDEN, MESSAGE).into_response(),
     }

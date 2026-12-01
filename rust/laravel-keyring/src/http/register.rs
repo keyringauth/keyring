@@ -54,7 +54,8 @@ where
 
     super::forms::limit::<P::User>(&config, &request, None, "register.store").await?;
 
-    let input: Input = request.parse()?;
+    let mut input: Input = request.parse()?;
+    crate::passwords::rules::normalize_input(&mut input);
 
     // The same answer whether the address was free or not. Nobody is signed
     // in: only a new account could be, and that would show.
@@ -139,17 +140,14 @@ where
         match actions.create(validated).await {
             Ok(user) => Some(user),
             Err(error) if error.is::<InvalidInput>() => return Err(error),
+            // Taken in the moment since it was checked, or by an account the
+            // provider doesn't find, which the users table's unique index
+            // refused: answered like any that's taken.
+            Err(error) if laravel::db::is_unique_violation(&error) => None,
             Err(error) => {
-                // Someone else registered it in the moment since it was
-                // checked, which the users table's unique index refused, is
-                // answered like any that's taken. Anything else is reported.
-                if !(laravel::db::is_unique_violation(&error) && taken(users, &email).await?) {
-                    laravel::report(error);
+                laravel::report(error);
 
-                    return Ok(());
-                }
-
-                None
+                return Ok(());
             }
         }
     };
@@ -251,9 +249,7 @@ where
 
     match actions.create(validated).await {
         Ok(user) => Ok(user),
-        Err(error) if laravel::db::is_unique_violation(&error) && taken(users, &email).await? => {
-            Err(refused().into())
-        }
+        Err(error) if laravel::db::is_unique_violation(&error) => Err(refused().into()),
         Err(error) => Err(error),
     }
 }
@@ -274,7 +270,7 @@ async fn validate<U: Authenticatable>(
     if let Some(message) = validated
         .get("password")
         .and_then(Value::as_str)
-        .and_then(super::unhashable)
+        .and_then(crate::passwords::rules::unhashable)
     {
         return Err(InvalidInput::new().with("password", message).into());
     }
@@ -294,8 +290,16 @@ fn address(config: &KeyringConfig, validated: &Input, input: &Input) -> String {
     normalise_username(typed)
 }
 
-/// Whether nobody new can have the address: the provider finds an account
-/// with it.
+/// Whether nobody new can have the address: the action says so, or by
+/// default the provider finds an account with it.
 async fn taken<P: UserProvider>(users: &P, email: &str) -> laravel::Result<bool> {
-    Ok(!email.is_empty() && users.find_for_login(email).await?.is_some())
+    if email.is_empty() {
+        return Ok(false);
+    }
+
+    if let Some(taken) = actions::of::<P::User>().await?.taken(email).await? {
+        return Ok(taken);
+    }
+
+    Ok(users.find_for_login(email).await?.is_some())
 }

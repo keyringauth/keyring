@@ -39,14 +39,31 @@ export interface TotpSecret {
   period: number
 }
 
+/**
+ * When an authenticator a hook adds was added: now, or `addedDaysAgo`
+ * days ago, so a test can give the account one it has had long enough to
+ * be established (7 days).
+ */
+export interface Added {
+  addedDaysAgo?: number
+}
+
 /** Give the user a confirmed authenticator app. */
-export function addTotp(user: User): Promise<TotpSecret> {
-  return hook<TotpSecret>('/totp', { email: user.email })
+export function addTotp(user: User, added: Added = {}): Promise<TotpSecret> {
+  return hook<TotpSecret>('/totp', { email: user.email, ...added })
+}
+
+/**
+ * Give the user an emailed code as a sign-in method, confirmed. Answers its
+ * authenticator's ID.
+ */
+export async function addEmailCode(user: User, added: Added = {}): Promise<string> {
+  return (await hook<{ id: string }>('/email-code', { email: user.email, ...added })).id
 }
 
 /** Give the user a set of recovery codes. */
-export async function addRecoveryCodes(user: User): Promise<string[]> {
-  return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email })).codes
+export async function addRecoveryCodes(user: User, added: Added = {}): Promise<string[]> {
+  return (await hook<{ codes: string[] }>('/recovery-codes', { email: user.email, ...added })).codes
 }
 
 /**
@@ -54,8 +71,8 @@ export async function addRecoveryCodes(user: User): Promise<string[]> {
  * P-256 public key (a JWK). Answers with the user handle (base64url) the
  * key sends back when it signs.
  */
-export async function addPasskey(user: User, credentialId: string, publicKey: JsonWebKey): Promise<string> {
-  return (await hook<{ userHandle: string }>('/passkeys', { email: user.email, credentialId, publicKey })).userHandle
+export async function addPasskey(user: User, credentialId: string, publicKey: JsonWebKey, added: Added = {}): Promise<string> {
+  return (await hook<{ userHandle: string }>('/passkeys', { email: user.email, credentialId, publicKey, ...added })).userHandle
 }
 
 /** One row of the security log, as `keyring_events` holds it. */
@@ -149,4 +166,53 @@ export async function latestLinkTo(email: string, path: string): Promise<string 
  */
 export async function requirePasswordChange(user: User, reason?: string): Promise<boolean> {
   return (await hook<{ held: boolean }>('/password-hold', { email: user.email, reason })).held
+}
+
+/** The subject of the email an emailed code arrives in. */
+export const CODE_SUBJECT = 'Your verification code'
+
+/**
+ * The code in a verification code email, without the spaces it's shown
+ * with: the bold digits of its text body, or of its HTML one.
+ */
+export function codeIn(mail: SentMail): string | null {
+  const match = (mail.text ?? '').match(/\*\*(\d[\d ]*\d)\*\*/)
+    ?? (mail.html ?? '').match(/<strong>(\d[\d ]*\d)<\/strong>/)
+
+  return match ? match[1]!.replaceAll(' ', '') : null
+}
+
+/**
+ * The emailed codes sent to an address, oldest first, waiting up to two
+ * seconds for there to be at least `count`.
+ */
+export async function codesTo(email: string, count = 1): Promise<string[]> {
+  let codes: string[] = []
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const mail = (await hook<{ mail: SentMail[] }>('/mail', { email }, 200)).mail
+    codes = mail.filter(sent => sent.subject === CODE_SUBJECT).map(codeIn).filter(code => code !== null)
+
+    if (codes.length >= count) {
+      break
+    }
+
+    await Bun.sleep(50)
+  }
+
+  return codes
+}
+
+/**
+ * The newest emailed code sent to an address, once there are at least
+ * `count`.
+ */
+export async function latestCodeTo(email: string, count = 1): Promise<string> {
+  const codes = await codesTo(email, count)
+
+  if (codes.length < count) {
+    throw new Error(`Expected ${count} emailed codes to ${email}, but ${codes.length} arrived.`)
+  }
+
+  return codes[codes.length - 1]!
 }
