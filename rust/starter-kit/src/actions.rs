@@ -2,16 +2,18 @@
 //! checks whether an address is taken itself, after `validate` and before
 //! `create`, so these never do.
 //!
-//! The password rules are the PHP package's minimum: required, a
-//! confirmation that matches, at least 15 characters for an account without
-//! a second factor, and at most 128. Add a list of common passwords here if
-//! you want one, as the PHP package's published actions have.
+//! New passwords are checked with Keyring's `PasswordRules`, as the PHP
+//! package's published actions check them: long enough for the account (15
+//! characters without a second factor, 8 with one), not too long, not a
+//! common or breached password, and not made of the app's name or the
+//! user's own name and address. Change the lengths and the breach check in
+//! `KeyringConfig::passwords`.
 
 use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::validation::{InvalidInput, Rule, Rules};
 use laravel_keyring::{
-    ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
+    ChangesEmails, CreatesNewUsers, Input, PasswordRules, ResetsUserPasswords, UpdatesUserPasswords,
 };
 use serde_json::Value;
 
@@ -36,7 +38,13 @@ impl CreatesNewUsers<User> for CreateNewUser {
             errors.add("email", "The email field must be a valid email address.");
         }
 
-        let password = password(&input, &mut errors);
+        // There's no user yet, so the name and address given count as the
+        // words a password mustn't be made of.
+        let context = [name.clone(), email.clone()].into_iter().flatten();
+        let password = PasswordRules::new()
+            .context(context)
+            .validate(&input, &mut errors)
+            .await;
 
         if !errors.is_empty() {
             return Err(errors.into());
@@ -139,14 +147,10 @@ impl ChangesEmails<User> for ChangeEmail {
     }
 }
 
+/// A new password for the user, reset or changed: the rules for their
+/// account, with their name and address as words of their own.
 async fn save(user: &User, input: &Input) -> laravel::Result<()> {
-    let mut errors = InvalidInput::new();
-    let password = password(input, &mut errors);
-
-    let Some(password) = password.filter(|_| errors.is_empty()) else {
-        return Err(errors.into());
-    };
-
+    let password = PasswordRules::for_user(user).await?.check(input).await?;
     let hash = laravel::hash::make(&password).await?;
 
     Users.update_password(user, &hash).await
@@ -190,25 +194,4 @@ pub(crate) fn text(
             None
         }
     }
-}
-
-/// The new password's rules.
-fn password(input: &Input, errors: &mut InvalidInput) -> Option<String> {
-    let password = text(input, "password", errors, 128)?;
-
-    if password.chars().count() < 15 {
-        errors.add(
-            "password",
-            "The password field must be at least 15 characters.",
-        );
-    }
-
-    if input.get("password_confirmation").and_then(Value::as_str) != Some(password.as_str()) {
-        errors.add(
-            "password",
-            "The password field confirmation does not match.",
-        );
-    }
-
-    Some(password)
 }
