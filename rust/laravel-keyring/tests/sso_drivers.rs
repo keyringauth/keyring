@@ -870,6 +870,7 @@ async fn the_application_lists_and_builds_the_configured_providers(
 ) -> laravel::Result<()> {
     use laravel_keyring::sso;
 
+    assert!(laravel_keyring::has_factor("sso"));
     assert!(sso::has("acme"));
     assert!(sso::has("failing"));
     assert!(!sso::has("nobody"));

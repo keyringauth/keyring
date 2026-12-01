@@ -20,9 +20,21 @@ pub fn describe_device(user_agent: Option<&str>) -> Option<String> {
 /// as the PHP package's `Keyring::hasFactor()`: the crate's own that
 /// [`KeyringConfig::factors`] keeps, security keys once
 /// `webauthn.security_keys` is set, emailed codes once `email_codes` is,
-/// and a factor of the application's own once it's given to the provider.
+/// single sign-on once `features.sso` is on with a provider, and a factor
+/// of the application's own once it's given to the provider.
 pub fn has_factor(key: &str) -> bool {
-    config().registers(&Factor::from_key(key))
+    has(&config(), &Factor::from_key(key))
+}
+
+/// Whether the application has the factor: Keyring's own check, but for
+/// single sign-on, which Keyring keeps reading links of with the feature
+/// off (so a user with one is refused rather than let past it), and which
+/// the application only has while it's on.
+fn has(config: &KeyringConfig, factor: &Factor) -> bool {
+    match factor {
+        Factor::Sso => crate::sso::enabled(config),
+        factor => config.registers(factor),
+    }
 }
 
 /// The keys of the factors the application has, as the PHP package's
@@ -64,7 +76,7 @@ pub fn registered_factors() -> Vec<String> {
             .iter()
             .map(|settings| Factor::Second(settings.key.clone())),
     )
-    .filter(|factor| config.registers(factor))
+    .filter(|factor| has(&config, factor))
     .map(|factor| factor.key().to_owned())
     .collect()
 }

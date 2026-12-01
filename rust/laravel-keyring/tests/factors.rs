@@ -97,7 +97,7 @@ async fn the_defaults_are_the_password_apps_recovery_codes_and_passkeys(
 ) -> laravel::Result<()> {
     assert_eq!(
         registered_factors(),
-        ["password", "totp", "recovery", "passkey", "sso"]
+        ["password", "totp", "recovery", "passkey"]
     );
 
     Ok(())
@@ -108,10 +108,7 @@ async fn without_authenticator_apps_theyre_not_offered_enrolled_or_answered(
     app: Application,
 ) -> laravel::Result<()> {
     assert!(!has_factor("totp"));
-    assert_eq!(
-        registered_factors(),
-        ["password", "recovery", "passkey", "sso"]
-    );
+    assert_eq!(registered_factors(), ["password", "recovery", "passkey"]);
 
     user(EMAIL).await?;
     let mut browser = signed_in(&app).await;
@@ -224,7 +221,7 @@ async fn without_the_password_nobody_signs_in_with_one(app: Application) -> lara
 
     browser.sign_in(EMAIL, PASSWORD).await.assert_not_found();
     assert!(!browser.signed_in().await);
-    assert_eq!(registered_factors(), ["totp", "recovery", "passkey", "sso"]);
+    assert_eq!(registered_factors(), ["totp", "recovery", "passkey"]);
 
     Ok(())
 }
@@ -334,8 +331,7 @@ async fn another_kind_of_key_is_a_factor_under_its_own_key(
             "recovery",
             "passkey",
             "security-key",
-            "backup-key",
-            "sso"
+            "backup-key"
         ]
     );
 

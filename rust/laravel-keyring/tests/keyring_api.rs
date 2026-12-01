@@ -75,6 +75,7 @@ async fn factors() -> Json<Value> {
         "email-code": laravel_keyring::has_factor("email-code"),
         "security-key": laravel_keyring::has_factor("security-key"),
         "nonsense": laravel_keyring::has_factor("nonsense"),
+        "sso": laravel_keyring::has_factor("sso"),
     }))
 }
 
@@ -145,8 +146,10 @@ async fn only_the_factors_the_application_has_are_registered(
         .get("/factors")
         .await
         .assert_exact_json(json!({
-            "registered": ["password", "totp", "recovery", "passkey", "sso"],
+            "registered": ["password", "totp", "recovery", "passkey"],
             "totp": true,
+            // Single sign-on only once it's on with a provider.
+            "sso": false,
             "email-code": false,
             "security-key": false,
             "nonsense": false,
@@ -163,14 +166,7 @@ async fn emailed_codes_are_registered_once_configured(app: Application) -> larav
         .assert_json_path("email-code", true)
         .assert_json_path(
             "registered",
-            json!([
-                "password",
-                "totp",
-                "recovery",
-                "passkey",
-                "email-code",
-                "sso"
-            ]),
+            json!(["password", "totp", "recovery", "passkey", "email-code"]),
         );
 
     Ok(())
