@@ -25,6 +25,7 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
 use Keyring\Contracts\Signal;
 use Keyring\Devices\HeaderLocator;
+use Keyring\Devices\UserAgent;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
@@ -157,6 +158,9 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // The app's own name for its own user agent, KeyringContractApp, and
+        // Keyring's reading of every other, as the Rust app has it.
+        Keyring::describeDevicesUsing(fn (string $userAgent) => str_contains($userAgent, 'KeyringContractApp/') ? 'Contract App' : UserAgent::describe($userAgent));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.

@@ -626,7 +626,7 @@ impl Notifications {
 
 /// The browsers each account signs in from, as the PHP package's `devices`
 /// section has them, with `Features::devices()` on.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Devices {
     /// The device cookie's name. `None` names it `known_device` over plain
     /// HTTP. Where the app is served over HTTPS (`APP_URL` or the session's
@@ -667,6 +667,74 @@ pub struct Devices {
     /// [`HeaderLocator`](crate::location::HeaderLocator) reads a proxy's
     /// headers.
     pub locator: Option<std::sync::Arc<dyn crate::location::LocatesIps>>,
+    /// What names a browser from its user agent, in place of Keyring's own
+    /// "Firefox on Windows": see [`describe_using`](Self::describe_using).
+    pub(crate) describer: Option<DescribeDevices>,
+}
+
+/// Names a browser from its user agent, for [`Devices::describe_using`].
+pub type DescribeDevices = std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+impl Devices {
+    /// Name devices your own way, with a real user agent parser say, in
+    /// place of Keyring's "Firefox on Windows", as the PHP package's
+    /// `Keyring::describeDevicesUsing()`. It's given the user agent, never
+    /// an empty one, and returns the name, or `None` for one it can't name.
+    /// [`describe_user_agent`](crate::describe_user_agent) is Keyring's own
+    /// reading, to fall back on.
+    ///
+    /// The name is what a device, the sessions list, the security log and
+    /// the security emails show, and the session's browser changing is a
+    /// weak [risk signal](crate::risk::signals::SessionFingerprintChanged).
+    /// It runs in the middle of a sign in, so one that panics is reported
+    /// and gives no name, and a name longer than 255 characters is cut to
+    /// fit, so neither fails the sign in.
+    ///
+    /// ```no_run
+    /// # fn configure() -> laravel::foundation::ApplicationBuilder {
+    /// laravel::Application::configure().with_config(|config, _| {
+    ///     config
+    ///         .section_mut::<laravel_keyring::KeyringConfig>()
+    ///         .devices
+    ///         .describe_using(|agent| {
+    ///             if agent.contains("MyApp/") {
+    ///                 Some("MyApp".to_owned())
+    ///             } else {
+    ///                 laravel_keyring::describe_user_agent(agent)
+    ///             }
+    ///         });
+    /// })
+    /// # }
+    /// ```
+    pub fn describe_using(
+        &mut self,
+        describer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.describer = Some(std::sync::Arc::new(describer));
+        self
+    }
+
+    /// The describer the application gave, if any.
+    pub(crate) fn describer(&self) -> Option<&DescribeDevices> {
+        self.describer.as_ref()
+    }
+}
+
+impl std::fmt::Debug for Devices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Devices")
+            .field("cookie", &self.cookie)
+            .field("cookie_lifetime", &self.cookie_lifetime)
+            .field("limit", &self.limit)
+            .field("trust_for", &self.trust_for)
+            .field("trusted_policy", &self.trusted_policy)
+            .field("report_link_for", &self.report_link_for)
+            .field("keep_revoked_for", &self.keep_revoked_for)
+            .field("keep_unseen_for", &self.keep_unseen_for)
+            .field("locator", &self.locator)
+            .field("describer", &self.describer.is_some())
+            .finish()
+    }
 }
 
 /// Risk signals, as the PHP package's `risk` section and
@@ -1120,6 +1188,7 @@ impl KeyringConfig {
                 keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
                 keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),
                 locator: None,
+                describer: None,
             },
             risk: RiskSettings {
                 levels: RiskLevels::default(),

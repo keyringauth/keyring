@@ -82,6 +82,26 @@ describe('listing devices', () => {
   test('a guest is told to sign in', async () => {
     expect((await new Browser().get('/user/devices')).status).toBe(401)
   })
+
+  test('the app can name devices its own way', async () => {
+    const user = await createUser()
+    const app = new Browser(undefined, 'KeyringContractApp/2.0 (Browser)')
+    const firefox = new Browser(undefined, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0')
+
+    await signInWithPassword(app, user)
+    await signInWithPassword(firefox, user)
+
+    const listed = await devices(app)
+    const named = (current: boolean) => listed.find(device => device.current === current)
+
+    // The app's describer names its own user agent, and Keyring's reading
+    // names the rest.
+    expect(named(true)).toMatchObject({ name: 'Contract App', description: 'Contract App' })
+    expect(named(false)).toMatchObject({ name: 'Firefox on Windows', description: 'Firefox on Windows' })
+
+    const sessions = (await app.get('/user/sessions')).body.sessions
+    expect(sessions.find((session: any) => session.current).name).toBe('Contract App')
+  })
 })
 
 describe('signing devices out', () => {

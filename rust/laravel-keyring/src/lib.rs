@@ -99,4 +99,5 @@ pub use self::passwords::{
 };
 pub use self::provider::KeyringServiceProvider;
 pub use self::risk::unlock;
+pub use self::sessions::describe_user_agent;
 pub use self::user::IntegerId;

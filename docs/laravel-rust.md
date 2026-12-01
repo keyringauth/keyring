@@ -51,7 +51,7 @@ Compared with the PHP package:
 | Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
 | Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Nothing hands back `continue`. |
-| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
+| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), devices named your own way with `devices.describe_using()`, and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, and `devices.trusted_policy` for a device the user trusts. A closure per user isn't ported. |
@@ -75,7 +75,6 @@ Not yet:
 - The enrollment page (`keyring.enrolled`; `enrollment_url` is where `enroll-first` sends a browser), and `Keyring::allowEnrollmentWhen()`.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
-- `Keyring::describeDevicesUsing()`: a device's name is always Keyring's own reading of the user agent.
 - A `keyring:aal2` middleware for routes of your own. `RequireFreshVerification` is the only one.
 - `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
@@ -589,6 +588,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `devices.report_link_for` | 7 days | How long a "this wasn't me" link works. |
 | `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `keyring:prune` keeps a signed-out device, and one nobody has signed in from. |
 | `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. Anyone can send those headers: only use `HeaderLocator` when every request reaches the application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on. |
+| `devices.describe_using()` | Keyring's own | Names a browser from its user agent your own way, as `Keyring::describeDevicesUsing()`: a closure given the user agent that returns the name, or `None`. `laravel_keyring::describe_user_agent()` is Keyring's own reading, to fall back on. One that panics is reported and gives no name, and a name is cut to 255 characters. |
 | `risk.levels` | 30, 60, 90 | The scores at which risk is medium, high and critical. |
 | `risk.recent_change` | 7 days | How recently an email change counts for `RecentlyChangedRecovery`. |
 | `risk.signals` | None | The signals that run, as `Keyring::risk()->signals()`. |
