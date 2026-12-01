@@ -21,8 +21,13 @@ use crate::config::KeyringConfig;
 /// removed. It never deletes Fortify's data, so drop its columns yourself
 /// when you're happy.
 ///
-/// laravel/passkeys' passkeys aren't imported here: the PHP package's
-/// `keyring:import fortify` imports them into the same tables.
+/// It reads the user provider's table (the one `session_user_type` names)
+/// unless `--table` names another, and files each authenticator under
+/// `authenticatable_type` and the row's ID, as the provider's users are.
+///
+/// laravel/passkeys' passkeys aren't imported here, and a `passkeys` table
+/// with rows in it fails the run, so it isn't dropped by mistake: the PHP
+/// package's `keyring:import fortify` imports them into the same tables.
 #[derive(clap::Parser)]
 #[command(
     name = "keyring:import",
@@ -40,9 +45,18 @@ pub struct Import {
     /// Whether Fortify has its "confirm" option "on" or "off", which this crate can't read from Fortify's config
     #[arg(long)]
     fortify_confirm: Option<String>,
-    /// The table the users and Fortify's columns are in
-    #[arg(long, default_value = "users")]
-    table: String,
+    /// The table the users and Fortify's columns are in: by default the user provider's, as session_user_type names it. Its rows are filed under the provider's authenticatable_type
+    #[arg(long)]
+    table: Option<String>,
+}
+
+/// The table of the provider's users, as `session_user_type` names it
+/// (`connection:table`, the PHP package's `RegisteredSession::typeOf()`).
+fn provider_table(config: &KeyringConfig) -> &str {
+    config
+        .session_user_type
+        .rsplit_once(':')
+        .map_or(config.session_user_type.as_str(), |(_, table)| table)
 }
 
 /// A user with Fortify's columns.
@@ -82,12 +96,31 @@ impl Import {
         let config = config();
         let mut run = Run::default();
         let connection = db::default_connection()?;
+        let table = self
+            .table
+            .clone()
+            .unwrap_or_else(|| provider_table(&config).to_owned());
+
+        // Every row is filed under the one type the provider's users have:
+        // another table's users would be given someone else's ID.
+        let filed = format!(
+            "Importing from [{table}]: each authenticator is filed under [{}] and the row's ID, as the user provider's users are.",
+            config.authenticatable_type
+        );
+        if table == provider_table(&config) {
+            console.info(filed);
+        } else {
+            console.warn(format!(
+                "{filed} [{table}] isn't the provider's table ([{}]), so make sure its IDs are the provider's users'.",
+                provider_table(&config)
+            ));
+        }
 
         let has_two_factor = connection
             .schema()
-            .has_column(self.table.clone(), "two_factor_secret")
+            .has_column(table.clone(), "two_factor_secret")
             .await?
-            && db::table(self.table.as_str())
+            && db::table(table.as_str())
                 .filter(col("two_factor_secret").is_not_null())
                 .exists()
                 .await?;
@@ -98,7 +131,7 @@ impl Import {
             let mut after = 0_i64;
 
             loop {
-                let users: Vec<FortifyUser> = db::table(self.table.as_str())
+                let users: Vec<FortifyUser> = db::table(table.as_str())
                     .select([
                         "id",
                         "two_factor_secret",
@@ -123,9 +156,11 @@ impl Import {
             }
         }
 
+        // A failure, so it isn't missed: dropping the table afterwards would
+        // lose every user's passkeys.
         if has_passkeys {
-            run.skipped.push(
-                "laravel/passkeys' passkeys: this crate doesn't import them. The PHP package's keyring:import fortify imports them into the same tables".to_owned(),
+            run.failed.push(
+                "laravel/passkeys' passkeys: this crate doesn't import them, and they're lost if the passkeys table is dropped. Import them with the PHP package's keyring:import fortify, which writes the same tables".to_owned(),
             );
         }
 

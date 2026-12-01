@@ -39,6 +39,19 @@ const FAILURE: u8 = 1;
 /// The exit code of a command given arguments that don't go together.
 const INVALID: u8 = 2;
 
+/// Whether the default cache store is one this process keeps to itself,
+/// whose locks don't keep another process (a web server's) out.
+fn cache_is_process_local() -> bool {
+    use laravel::config::cache::StoreConfig;
+
+    let cache = &laravel::config().cache;
+
+    matches!(
+        cache.stores.get(&cache.default),
+        Some(StoreConfig::Memory | StoreConfig::Discard)
+    )
+}
+
 /// Keyring's settings, as the application has them.
 fn config() -> crate::KeyringConfig {
     laravel::config().section::<crate::KeyringConfig>().clone()

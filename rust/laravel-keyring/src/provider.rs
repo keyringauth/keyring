@@ -200,17 +200,22 @@ where
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
 
-        // Said once a day, as the schedule is read every minute.
-        if let Some(problem) = crate::console::sweep_problem(&config)
-            && laravel::cache::add(
+        // Said once a day, as the schedule is read every minute. Said every
+        // time when the cache can't say whether it was today.
+        if let Some(problem) = crate::console::sweep_problem(&config) {
+            match laravel::cache::add(
                 "keyring:sweep:problem",
                 true,
                 std::time::Duration::from_secs(86_400),
             )
             .await
-            .unwrap_or(false)
-        {
-            tracing::warn!("{problem}");
+            {
+                Ok(true) => tracing::warn!("{problem}"),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    "{problem} (The cache couldn't keep this to once a day: {error})"
+                ),
+            }
         }
 
         // As the PHP package's `checkImpersonationLifetime()`: one that
