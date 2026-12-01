@@ -88,6 +88,12 @@ where
             return Ok(next.run(request).await);
         };
 
+        // Only the user can choose their password, so whoever is
+        // impersonating them isn't held to it.
+        if crate::impersonation::active(&session) {
+            return Ok(next.run(request).await);
+        }
+
         let account = Account::of(&user, &config)?;
 
         if confirms_at_provider::<P>(&request, &session, &config, &user).await?

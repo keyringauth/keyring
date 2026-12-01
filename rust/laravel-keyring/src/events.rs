@@ -634,8 +634,8 @@ impl ImpersonationEndReason {
     }
 }
 
-/// Someone signed in as another user. Impersonation isn't ported, so
-/// nothing dispatches it yet.
+/// Someone signed in as another user, once its start is logged on both
+/// accounts.
 #[derive(Clone)]
 pub struct ImpersonationStarted<U> {
     pub impersonator: U,
@@ -644,8 +644,11 @@ pub struct ImpersonationStarted<U> {
     pub handle: String,
 }
 
-/// An impersonation ended. Impersonation isn't ported, so nothing
-/// dispatches it yet.
+/// An impersonation ended, announced once by whichever request ended it.
+/// `impersonator` is `None` once they're deleted, and `user` once they
+/// can't be loaded; `handle` is `None` only when nothing says which session
+/// it was. A start that failed (`Failed`, only ever in the security log)
+/// fires none.
 #[derive(Clone)]
 pub struct ImpersonationEnded<U> {
     pub impersonator: Option<U>,

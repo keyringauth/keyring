@@ -59,9 +59,59 @@ where
         return Ok(None);
     }
 
+    // Whoever is impersonating the user can't prove anything as them.
+    if crate::impersonation::active(session) {
+        return crate::http::refuse_while_impersonating(request).map(Some);
+    }
+
     // Without the sign-in methods to meet it on the confirm page,
     // confirming can't help: the user would prove what they can and be
     // stuck, or go round in a loop.
+    if !requirement.can_confirm(&authenticators, config) {
+        return Ok(Some(enroll_first()));
+    }
+
+    let users = laravel::container::resolve::<P>().await?;
+    begin(session, &*users, config, user, requirement).await?;
+    session.put(INTENDED, intended(request, session, &config.home));
+
+    Ok(Some(confirmation_required(request)))
+}
+
+/// What a request that needs the session to be at `level` is answered
+/// with, or `None` when it is, as the PHP package's `StepUp::unlessReached()`
+/// behind `keyring:aal2`: each level counts what still counts toward it on
+/// its own clock. Otherwise it begins a confirm for the level and answers as
+/// [`unless_fresh`] does. The confirm asks for the level afresh, where the
+/// PHP package's builds on what still counts toward it.
+pub(crate) async fn unless_reached<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    level: u8,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    if crate::assurance::level(session, config).await? >= level {
+        return Ok(None);
+    }
+
+    // Whoever is impersonating the user can't prove anything as them.
+    if crate::impersonation::active(session) {
+        return crate::http::refuse_while_impersonating(request).map(Some);
+    }
+
+    let authenticators = authenticators::load(
+        config,
+        user.auth_id().to_i64()?,
+        user.auth_password().is_some(),
+    )
+    .await?;
+    let requirement = Requirement::for_level(level);
+
     if !requirement.can_confirm(&authenticators, config) {
         return Ok(Some(enroll_first()));
     }

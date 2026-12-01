@@ -267,6 +267,13 @@ where
     };
 
     match (found, user) {
+        // Linking an account, or confirming it's the user, is refused to a
+        // browser impersonating them, as the routes that start one are.
+        (Some(pending), Some(_))
+            if pending.purpose != LOGIN && crate::impersonation::active(&session) =>
+        {
+            super::refuse_while_impersonating(&request)
+        }
         (Some(pending), Some(user)) if pending.purpose == LINK => {
             // As the routes that change how someone signs in: a recent
             // verification first.

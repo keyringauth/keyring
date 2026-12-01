@@ -9,8 +9,11 @@
 //! `sessions.end_on_lapse`, a session ends once the level it signed in at
 //! has lapsed.
 
+use std::sync::{Mutex, PoisonError};
+
 use laravel::db;
 use laravel::session::Session;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -33,6 +36,142 @@ const SIGNED_IN: &str = "keyring.signed_in_level";
 /// Laravel's own `password.confirm` marker, which a confirm moves on, as
 /// the PHP package's does.
 const PASSWORD_CONFIRMED_AT: &str = "auth.password_confirmed_at";
+
+/// What an impersonator's session keeps aside while they impersonate
+/// someone, as the PHP package's `Impersonation::PROVED`: what it proved,
+/// and the clocks its levels lapse by.
+pub(crate) const PARKED: [&str; 4] = [KEY, ACTIVE, LAPSED, SIGNED_IN];
+
+/// Where what a session proved is kept: the session itself, or what an
+/// impersonator's session parked ([`Scratch`]), read by the same rules.
+pub(crate) trait Store {
+    fn read(&self, key: &str) -> Option<Value>;
+    fn write(&self, key: &str, value: Value);
+
+    fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T>
+    where
+        Self: Sized,
+    {
+        self.read(key)
+            .and_then(|value| serde_json::from_value(value).ok())
+    }
+
+    fn put(&self, key: &str, value: impl Serialize)
+    where
+        Self: Sized,
+    {
+        if let Ok(value) = serde_json::to_value(value) {
+            self.write(key, value);
+        }
+    }
+}
+
+impl Store for Session {
+    fn read(&self, key: &str) -> Option<Value> {
+        Session::get::<Value>(self, key).filter(|value| !value.is_null())
+    }
+
+    fn write(&self, key: &str, value: Value) {
+        Session::put(self, key, value);
+    }
+}
+
+/// What an impersonator's session parked, as a store of its own to read
+/// and note requests on by the rules their own session goes by, as the PHP
+/// package's `parkedSession()`.
+#[derive(Debug, Default)]
+pub(crate) struct Scratch(Mutex<Map<String, Value>>);
+
+impl Scratch {
+    pub(crate) fn of(parked: Map<String, Value>) -> Self {
+        Self(Mutex::new(parked))
+    }
+
+    pub(crate) fn into_parked(self) -> Map<String, Value> {
+        self.0.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Store for Scratch {
+    fn read(&self, key: &str) -> Option<Value> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .filter(|value| !value.is_null())
+            .cloned()
+    }
+
+    fn write(&self, key: &str, value: Value) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.to_owned(), value);
+    }
+}
+
+/// What a session holds of what an impersonator's keeps aside, by key.
+pub(crate) fn pick(store: &impl Store) -> Map<String, Value> {
+    PARKED
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), store.read(key)?)))
+        .collect()
+}
+
+/// Bring the session down to AAL1 at most, as the PHP package's
+/// `lowerToAal1()`, so anything that asks for more asks for the second
+/// factor again. Of what it proved, only as much as stays short of AAL2 is
+/// kept, what isn't something the user has first: a password beside an
+/// authenticator app keeps the password, while an app's code on its own is
+/// kept as it is. A session that proved nothing short of AAL2, a passkey
+/// that verified the user being both factors at once, keeps nothing. The
+/// level the session signed in at isn't touched.
+pub(crate) fn lower_to_aal1(store: &impl Store) {
+    let stored = store.get::<Map<String, Value>>(KEY).unwrap_or_default();
+    let mut entries: Vec<(String, Value, Proof)> = stored
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let proof = serde_json::from_value::<Verification>(value.clone())
+                .ok()?
+                .proof();
+            Some((key, value, proof))
+        })
+        .collect();
+
+    // What isn't something the user has goes first, so it's what's kept.
+    // Stable, so the rest keep their order, as PHP's `uasort()` does.
+    entries.sort_by_key(|(_, _, proof)| proof.categories().contains(&Category::Possession));
+
+    let mut kept = Map::new();
+    let mut proofs: Vec<Proof> = Vec::new();
+
+    for (key, value, proof) in entries {
+        let mut with = proofs.clone();
+        with.push(proof.clone());
+
+        if assurance(&with) < 2 {
+            kept.insert(key, value);
+            proofs.push(proof);
+        }
+    }
+
+    store.put(KEY, kept);
+}
+
+/// Have nothing the session proved count as recent, as the PHP package's
+/// `restore()` marks each verification's `authenticated_at` unknown: a
+/// page of the user's could have sent the impersonator back.
+pub(crate) fn never_recent(store: &impl Store) {
+    let mut stored = store.get::<Map<String, Value>>(KEY).unwrap_or_default();
+
+    for value in stored.values_mut() {
+        if let Value::Object(verification) = value {
+            verification.insert("authenticated_at".into(), Value::from(Proof::UNKNOWN));
+        }
+    }
+
+    store.put(KEY, stored);
+}
 
 /// One proof, as the PHP package's `Verification::toArray()` writes it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,7 +297,7 @@ pub(crate) fn flush(session: &Session) {
 /// takes the ones above it along: what was proved before now stops counting
 /// toward them, so one factor proved afterwards can't bring back a level
 /// that needs two.
-pub(crate) fn touch(session: &Session, config: &KeyringConfig) {
+pub(crate) fn touch(session: &impl Store, config: &KeyringConfig) {
     let now = unix_now();
 
     if let Some(active) = session.get::<i64>(ACTIVE)
@@ -183,7 +322,7 @@ pub(crate) fn touch(session: &Session, config: &KeyringConfig) {
 /// `SessionAssurance::lapse()`: `idle` past its idle limit, `expired` past
 /// its overall one. Proving every factor for the level again in time starts
 /// both over. A session Keyring didn't sign in itself never lapses.
-pub(crate) fn lapse(session: &Session, config: &KeyringConfig) -> Option<&'static str> {
+pub(crate) fn lapse(session: &impl Store, config: &KeyringConfig) -> Option<&'static str> {
     let level = session.get::<u8>(SIGNED_IN).unwrap_or(0);
 
     if !config.sessions.end_on_lapse || level == 0 {
@@ -209,7 +348,7 @@ pub(crate) fn lapse(session: &Session, config: &KeyringConfig) -> Option<&'stati
 
 /// The moment a proof must be no older than to count toward a level: its
 /// overall limit ago, or when inactivity last lapsed it.
-fn counts_from(session: &Session, config: &KeyringConfig, level: u8) -> i64 {
+fn counts_from(session: &impl Store, config: &KeyringConfig, level: u8) -> i64 {
     let lapsed = session
         .get::<Map<String, Value>>(LAPSED)
         .and_then(|lapsed| lapsed.get(&level.to_string())?.as_i64())
@@ -219,7 +358,7 @@ fn counts_from(session: &Session, config: &KeyringConfig, level: u8) -> i64 {
 }
 
 /// Everything recorded, whether or not its authenticator is still there.
-fn recorded(session: &Session) -> Vec<Proof> {
+fn recorded(session: &impl Store) -> Vec<Proof> {
     session
         .get::<Map<String, Value>>(KEY)
         .unwrap_or_default()
@@ -232,7 +371,7 @@ fn recorded(session: &Session) -> Vec<Proof> {
 /// What still counts: an authenticator taken off the account since, say a
 /// stolen key the owner removed, stops counting in every session it was
 /// used in.
-pub(crate) async fn all(session: &Session) -> laravel::Result<Vec<Proof>> {
+pub(crate) async fn all(session: &(impl Store + Sync)) -> laravel::Result<Vec<Proof>> {
     let proved = recorded(session);
     let ids: Vec<&str> = proved
         .iter()
@@ -265,7 +404,10 @@ pub(crate) async fn all(session: &Session) -> laravel::Result<Vec<Proof>> {
 /// The highest level the session holds now, as the PHP package's
 /// `SessionAssurance::level()`: each level from what still counts toward it
 /// on its own clock.
-pub(crate) async fn level(session: &Session, config: &KeyringConfig) -> laravel::Result<u8> {
+pub(crate) async fn level(
+    session: &(impl Store + Sync),
+    config: &KeyringConfig,
+) -> laravel::Result<u8> {
     let all = all(session).await?;
 
     Ok([3, 2, 1]

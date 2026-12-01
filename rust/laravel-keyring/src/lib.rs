@@ -55,6 +55,7 @@ mod emails;
 mod enrollment;
 pub mod events;
 pub mod http;
+pub mod impersonation;
 mod login;
 pub mod notifications;
 mod passwords;
@@ -72,7 +73,9 @@ mod timebox;
 mod user;
 mod verification;
 
-pub use self::actions::{CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords};
+pub use self::actions::{
+    AuthorizesImpersonation, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
+};
 pub use self::config::KeyringConfig;
 pub use self::devices::prune as prune_devices;
 #[cfg(feature = "testing")]
