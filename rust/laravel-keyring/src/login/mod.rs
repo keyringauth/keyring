@@ -592,9 +592,11 @@ where
         crate::assurance::reset(session, proved);
         // What the account signed in before saved has no business reaching
         // this one, as the PHP package's `SignIn::complete()` forgets it:
-        // where they were going, and sign-in methods being added.
+        // where they were going, sign-in methods being added, and the options
+        // for proving a change past the freeze.
         crate::http::forget_detours(session);
         crate::enrollment::forget_all(session);
+        crate::changes::skips::forget_all(session);
         let account = Account::of(user, config)?;
 
         // A sign in that proved a second factor gives the browser a new
