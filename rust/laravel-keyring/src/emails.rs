@@ -1,8 +1,10 @@
 //! The emails the account flows send, which aren't security notices: a
-//! reset link, a verification link, and the note to an address someone
-//! tried to register again. Each has the wording of the one the PHP package
-//! sends (Laravel's `ResetPassword` and `VerifyEmail`, and Keyring's
-//! `AlreadyRegistered`), as a plain-text body and an HTML one.
+//! reset link, a verification link, the note to an address someone tried
+//! to register again, and an email change's three. Each has the wording of
+//! the one the PHP package sends (Laravel's `ResetPassword` and
+//! `VerifyEmail`, and Keyring's `AlreadyRegistered`, `ConfirmEmailChange`,
+//! `EmailAddressInUse` and `EmailChangeNotice`), as a plain-text body and
+//! an HTML one.
 //!
 //! Their links are built from `APP_URL`, never from the request, as the
 //! PHP package's `Url` builds them: a forged `Host` header can't send a
@@ -59,6 +61,90 @@ pub(crate) fn already_registered(login: &str, reset: Option<&str>) -> Message {
         Some(("Sign in", login)),
         &after,
     )
+}
+
+/// Keyring's `ConfirmEmailChange`, to the new address: confirm it's yours.
+/// `expires_in` is how long the link has left, in seconds.
+pub(crate) fn confirm_email_change(url: &str, expires_in: i64) -> Message {
+    message(
+        "Confirm your new email address",
+        &["Please confirm this is the new email address for your account."],
+        Some(("Confirm email address", url)),
+        &[
+            &format!("This link expires {}.", from_now(expires_in)),
+            "If you didn't ask for this, you can ignore this email.",
+        ],
+    )
+}
+
+/// Keyring's `EmailAddressInUse`, to an address that already has an
+/// account, in place of a link to confirm it: nothing tells whoever asked
+/// that it's taken.
+pub(crate) fn email_address_in_use() -> Message {
+    message(
+        "Someone tried to use your email address",
+        &[
+            "Someone tried to change another account's email address to this one. This address already has an account, so nothing was changed.",
+            "If this was you, sign in to your existing account instead. Otherwise, you can ignore this email.",
+        ],
+        None,
+        &[],
+    )
+}
+
+/// Keyring's `EmailChangeNotice`, to the current address: the address is
+/// being changed (to `masked`, most of its name hidden), with the link that
+/// undoes it, and the one to confirm from here too when it has to.
+pub(crate) fn email_change_notice(
+    masked: &str,
+    revert: &str,
+    confirm: Option<&str>,
+    contact: Option<&str>,
+) -> Message {
+    let asked = format!("Someone asked to change the email address on your account to {masked}.");
+    let mut before = vec![asked.as_str()];
+    if confirm.is_some() {
+        before.push("To finish the change, confirm it from this address too.");
+    }
+
+    let contact = contact
+        .map(|contact| format!("If this wasn't you and you need help, contact us: {contact}"));
+    let mut after = vec![
+        "Wasn't you? This link cancels the change and signs you out everywhere:",
+        revert,
+    ];
+    after.extend(contact.as_deref());
+
+    message(
+        "Your email address is being changed",
+        &before,
+        confirm.map(|url| ("Confirm the change", url)),
+        &after,
+    )
+}
+
+/// How long until something, as Carbon's `diffForHumans()` says it of a
+/// time to come: the largest whole unit, such as "23 hours from now".
+fn from_now(seconds: i64) -> String {
+    let seconds = seconds.max(1);
+    let (count, unit) = [
+        (365 * 24 * 60 * 60, "year"),
+        (30 * 24 * 60 * 60, "month"),
+        (7 * 24 * 60 * 60, "week"),
+        (24 * 60 * 60, "day"),
+        (60 * 60, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ]
+    .into_iter()
+    .find(|(length, _)| seconds >= *length)
+    .map_or((seconds, "second"), |(length, unit)| {
+        (seconds / length, unit)
+    });
+
+    let plural = if count == 1 { "" } else { "s" };
+
+    format!("{count} {unit}{plural} from now")
 }
 
 fn message(
@@ -145,4 +231,17 @@ pub(crate) async fn notifying(
     rate::hit(&key, config.limits.notices_per).await?;
 
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_with_just_under_a_day_left_says_23_hours_as_carbon_does() {
+        assert_eq!(from_now(24 * 60 * 60 - 1), "23 hours from now");
+        assert_eq!(from_now(24 * 60 * 60), "1 day from now");
+        assert_eq!(from_now(90), "1 minute from now");
+        assert_eq!(from_now(0), "1 second from now");
+    }
 }

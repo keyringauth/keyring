@@ -360,6 +360,10 @@ pub(crate) enum EndReason {
     Contested,
     PasswordChanged,
     PasswordReset,
+    /// An email change applied, and signed out the account's other sessions.
+    EmailChanged,
+    /// The old address undid an email change, and signed out everywhere.
+    EmailChangeUndone,
     /// The application, or a hidden registration's unverified address, no
     /// longer lets the user sign in.
     NotAllowed,
@@ -386,6 +390,8 @@ impl EndReason {
             Self::Contested => "contested",
             Self::PasswordChanged => "password_changed",
             Self::PasswordReset => "password_reset",
+            Self::EmailChanged => "email_changed",
+            Self::EmailChangeUndone => "email_change_undone",
             Self::NotAllowed => "not_allowed",
             Self::ImpersonationEnded => "impersonation_ended",
         }

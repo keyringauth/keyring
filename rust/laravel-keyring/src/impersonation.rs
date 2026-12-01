@@ -58,7 +58,7 @@ const REMEMBER_COOKIE: &str = "remember_web";
 /// down. Every refusal is answered the same, so the answer never says why;
 /// the security log does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImpersonationRefusal {
+pub(crate) enum ImpersonationRefusal {
     /// `features.impersonation` is off.
     Disabled,
     /// The feature is on, but nobody was given a say in who may
@@ -80,7 +80,7 @@ pub enum ImpersonationRefusal {
 
 impl ImpersonationRefusal {
     /// Its value, as the PHP package logs it.
-    pub fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
             Self::NoCallback => "no_callback",
@@ -96,7 +96,7 @@ impl ImpersonationRefusal {
 /// A start Keyring refused, as the PHP package's `ImpersonationRefused`.
 /// Answered with a `403`, the same for every reason.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImpersonationRefused(pub ImpersonationRefusal);
+pub(crate) struct ImpersonationRefused(pub ImpersonationRefusal);
 
 impl std::fmt::Display for ImpersonationRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -669,12 +669,16 @@ async fn switch_to<U: Authenticatable>(
 /// out quietly, as `Lost`, with nothing announced, logged or moved.
 ///
 /// `parked` and `current` are what the request found before the guard
-/// loaded `user`, which may have emptied the session.
+/// loaded `user`, which may have emptied the session. With no `user`, the
+/// guard let them go: laravel-rust's guard signs a session out once the
+/// user's password changes. When the user is still there and the session
+/// is still on the impersonated record that parked the impersonator's, it's
+/// still this browser's impersonation, ended by the password change as the
+/// PHP package's revocation ends it, so it goes back.
 pub(crate) struct Ending<'a, U: Authenticatable> {
     pub auth: &'a Auth<U>,
     pub session: &'a Session,
     pub request: &'a Request,
-    pub queued: Option<&'a QueuedCookies>,
     pub parked: Option<Parked>,
     pub current: Option<Record>,
     pub user: Option<U>,
@@ -692,7 +696,6 @@ where
         auth,
         session,
         request,
-        queued,
         parked,
         current,
         user,
@@ -710,6 +713,24 @@ where
                 .await?
         }
         _ => None,
+    };
+    let user = match (user, &parked) {
+        (Some(user), _) => Some(user),
+        (None, Some(parked)) => match &target {
+            Some(target) => {
+                let account = Account::of(target, &config)?;
+
+                current
+                    .as_ref()
+                    .is_some_and(|current| {
+                        current.impersonator_session.as_deref() == Some(parked.session.as_str())
+                            && current.belongs_to(&account)
+                    })
+                    .then(|| target.clone())
+            }
+            None => None,
+        },
+        (None, None) => None,
     };
     let impersonated = current.as_ref().filter(|current| current.is_impersonated());
     let impersonator = match (&parked, impersonated) {
@@ -784,10 +805,18 @@ where
         .or_else(|| current.as_ref().map(|current| current.expires_at))
         .unwrap_or(now);
 
-    // Another request ended it first.
+    // Another request ended it first. This request's copy of the session
+    // is a stale one, so it's emptied, to be signed out rather than end it
+    // again, and nothing else is touched, "remember me" cookies included:
+    // whichever answer the browser keeps last, the other request's leaves
+    // it signed in.
     if !claim(handle.as_deref(), expires_at, encrypter).await {
         session.forget(KEY);
         session.invalidate()?;
+
+        if let Some(cookie) = request.extension::<crate::remember::LeaveAlone>() {
+            cookie.leave();
+        }
 
         return Ok(ImpersonationEndReason::Lost);
     }
@@ -817,7 +846,7 @@ where
                 .await
                 .map(|()| true)
         }
-        _ => sign_out_browser(session, request, queued, EndReason::ImpersonationEnded, now)
+        _ => sign_out_browser(session, request, EndReason::ImpersonationEnded, now)
             .await
             .map(|()| false),
     };
@@ -898,7 +927,7 @@ where
 
     if let Err(error) = went_back {
         let _ = end_parked(&own.id, Some(impersonator), encrypter).await;
-        let _ = sign_out_browser(session, request, None, EndReason::ImpersonationEnded, now).await;
+        let _ = sign_out_browser(session, request, EndReason::ImpersonationEnded, now).await;
 
         return Err(error);
     }
@@ -1074,7 +1103,6 @@ where
 pub(crate) async fn sign_out_browser(
     session: &Session,
     request: &Request,
-    queued: Option<&QueuedCookies>,
     reason: EndReason,
     now: i64,
 ) -> laravel::Result<()> {
@@ -1083,12 +1111,7 @@ pub(crate) async fn sign_out_browser(
         None => Ok(()),
     };
 
-    let queued = match queued {
-        Some(queued) => Some(queued.clone()),
-        None => request.extension::<QueuedCookies>().cloned(),
-    };
-
-    if let Some(queued) = queued
+    if let Some(queued) = request.extension::<QueuedCookies>()
         && Sent::of(request).has(REMEMBER_COOKIE)
     {
         queued.queue(REMEMBER_COOKIE, Removal::from(REMEMBER_COOKIE).into());

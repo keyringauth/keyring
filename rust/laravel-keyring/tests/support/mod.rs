@@ -22,8 +22,8 @@ use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::InvalidInput;
 use laravel_keyring::http::RequireFreshVerification;
 use laravel_keyring::{
-    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    ChangesEmails, CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -195,6 +195,96 @@ impl UpdatesUserPasswords<User> for Accounts {
     }
 }
 
+// Saving an address checks that a Keyring flow is changing it, as an
+// application's own model would.
+impl ChangesEmails<User> for Accounts {
+    async fn validate(&self, _user: &User, input: Input) -> laravel::Result<String> {
+        match input.get("email").and_then(Value::as_str) {
+            Some(email) if email.contains('@') => Ok(email.trim().to_lowercase()),
+            _ => Err(InvalidInput::new()
+                .with("email", "The email field must be a valid email address.")
+                .into()),
+        }
+    }
+
+    fn email(&self, user: &User) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, user: &User, email: &str, verified: bool) -> laravel::Result<()> {
+        laravel_keyring::protection::guard(&["email"])?;
+        let id = user.id;
+
+        // A cancellation landing in the middle of a confirmation, as one
+        // that skipped the lock on the user would.
+        if email.ends_with("@cancels.test") {
+            let now = laravel::now();
+            db::query!(
+                "UPDATE keyring_pending_changes SET cancelled_at = {now}, revertable_until = expires_at
+                WHERE authenticatable_id = {id} AND applied_at IS NULL AND cancelled_at IS NULL
+                    AND reverted_at IS NULL"
+            )
+            .update()
+            .await?;
+        }
+
+        if verified {
+            let now = laravel::now();
+            db::query!(
+                "UPDATE users SET email = {email}, email_verified_at = {now} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!("UPDATE users SET email = {email} WHERE id = {id}")
+                .update()
+                .await?;
+        }
+
+        // Another request holding this user's sessions moves each to a new
+        // record while the confirmation runs, as a copy of the cookie sent
+        // alongside it would.
+        if email.ends_with("@contested.test") {
+            let (owner, now) = (id.to_string(), laravel::now().timestamp().as_second());
+            let records = db::query!(
+                "SELECT id FROM keyring_sessions
+                WHERE user_id = {owner} AND revoked_at IS NULL AND replaced_by IS NULL"
+            )
+            .select()
+            .await?;
+
+            for record in &records {
+                let (old, new): (String, String) =
+                    (record.try_get("id")?, laravel::str::random(40));
+                db::query!(
+                    "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}, revoked_at = {now}
+                    WHERE id = {old}"
+                )
+                .update()
+                .await?;
+                db::query!(
+                    "INSERT INTO keyring_sessions
+                        (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                            authenticated_at, last_activity_at, expires_at, remembered)
+                    SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance,
+                        ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered
+                    FROM keyring_sessions WHERE id = {old}"
+                )
+                .insert()
+                .await?;
+            }
+        }
+
+        // A failure once the address is saved, as an application's own work
+        // after its write might fail.
+        if email.ends_with("@fails-after-save.test") {
+            return Err(laravel::Error::msg("the profile service is down"));
+        }
+
+        Ok(())
+    }
+}
+
 pub fn app() -> Application {
     configure(|_| {}).create()
 }
@@ -219,7 +309,8 @@ pub fn configure_with(
                 KeyringServiceProvider::<Users>::new()
                     .create_users_using(Accounts)
                     .reset_user_passwords_using(Accounts)
-                    .update_user_passwords_using(Accounts),
+                    .update_user_passwords_using(Accounts)
+                    .change_emails_using(Accounts),
             ));
         })
         .with_config(move |config, _| {
@@ -514,9 +605,14 @@ pub async fn recovery_codes(id: i64) -> laravel::Result<Vec<String>> {
 /// On MySQL creating a trigger commits the test's transaction, and
 /// laravel-rust rebuilds the database before the next test borrows it.
 pub async fn refuse_sessions(name: &str, event: &str, when: &str) -> laravel::Result<()> {
+    refuse("keyring_sessions", name, event, when).await
+}
+
+/// [`refuse_sessions`], for any of Keyring's tables.
+pub async fn refuse(table: &str, name: &str, event: &str, when: &str) -> laravel::Result<()> {
     let statements = match database::driver() {
         database::Driver::Sqlite => vec![format!(
-            "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions WHEN {when}
+            "CREATE TRIGGER {name} BEFORE {event} ON {table} WHEN {when}
             BEGIN SELECT RAISE(ABORT, 'the registry is down'); END"
         )],
         database::Driver::Postgres => vec![
@@ -525,12 +621,12 @@ pub async fn refuse_sessions(name: &str, event: &str, when: &str) -> laravel::Re
                 AS $$ BEGIN RAISE EXCEPTION 'the registry is down'; END $$"
             ),
             format!(
-                "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions
+                "CREATE TRIGGER {name} BEFORE {event} ON {table}
                 FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION {name}()"
             ),
         ],
         database::Driver::MySql => vec![format!(
-            "CREATE TRIGGER {name} BEFORE {event} ON keyring_sessions FOR EACH ROW
+            "CREATE TRIGGER {name} BEFORE {event} ON {table} FOR EACH ROW
             BEGIN IF {when} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'the registry is down'; END IF; END"
         )],
     };
@@ -544,8 +640,13 @@ pub async fn refuse_sessions(name: &str, event: &str, when: &str) -> laravel::Re
 
 /// Remove a trigger [`refuse_sessions`] added.
 pub async fn accept_sessions(name: &str) -> laravel::Result<()> {
+    accept("keyring_sessions", name).await
+}
+
+/// Remove a trigger [`refuse`] added.
+pub async fn accept(table: &str, name: &str) -> laravel::Result<()> {
     let statement = match database::driver() {
-        database::Driver::Postgres => format!("DROP TRIGGER {name} ON keyring_sessions"),
+        database::Driver::Postgres => format!("DROP TRIGGER {name} ON {table}"),
         database::Driver::Sqlite | database::Driver::MySql => format!("DROP TRIGGER {name}"),
     };
 

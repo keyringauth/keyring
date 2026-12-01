@@ -322,6 +322,22 @@ describe('ending by itself', () => {
     expect(entries(await securityLog(user), 'impersonation_ended')[0]!.meta).toMatchObject({ reason: 'revoked', returned: true })
   })
 
+  test('goes back to the admin when the user changes their password elsewhere', async () => {
+    const { admin, user } = await impersonating()
+    const own = new Browser()
+    await signInWithPassword(own, user)
+    const password = 'saffron kettle orbit meadow'
+
+    expect((await own.put('/user/password', { current_password: user.password, password, password_confirmation: password })).status).toBe(200)
+
+    const answer = await admin.browser.get('/user/sessions')
+
+    expect(answer.status).toBe(409)
+    expect(answer.body.status).toBe('impersonation-ended')
+    expect((await sessions(admin.browser))[0]).toMatchObject({ current: true, impersonated: false })
+    expect(entries(await securityLog(user), 'impersonation_ended')[0]!.meta).toMatchObject({ reason: 'revoked', returned: true })
+  })
+
   test('signs out when the admin\'s own session has ended meanwhile', async () => {
     const { admin, user } = await impersonating()
     // Elsewhere, half a minute on, so the code is a new one.

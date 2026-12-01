@@ -9,7 +9,9 @@
 use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::validation::InvalidInput;
-use laravel_keyring::{CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords};
+use laravel_keyring::{
+    ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
+};
 use serde_json::Value;
 
 use crate::hooks::stored_now;
@@ -83,6 +85,58 @@ pub struct UpdateUserPassword;
 impl UpdatesUserPasswords<User> for UpdateUserPassword {
     async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
         save(user, &input).await
+    }
+}
+
+/// The PHP stub's `ValidateEmailChange`: an address, lowercased, of at most
+/// 255 characters. Keyring checks whether it's taken.
+pub struct ChangeEmail;
+
+impl ChangesEmails<User> for ChangeEmail {
+    async fn validate(&self, _user: &User, mut input: Input) -> laravel::Result<String> {
+        if let Some(Value::String(email)) = input.get("email") {
+            let email = email.trim().to_lowercase();
+            input.insert("email".into(), Value::String(email));
+        }
+
+        let mut errors = InvalidInput::new();
+        let email = text(&input, "email", &mut errors, 255);
+
+        if let Some(email) = &email
+            && !email
+                .split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+        {
+            errors.add("email", "The email field must be a valid email address.");
+        }
+
+        match email {
+            Some(email) if errors.is_empty() => Ok(email),
+            _ => Err(errors.into()),
+        }
+    }
+
+    fn email(&self, user: &User) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, user: &User, email: &str, verified: bool) -> laravel::Result<()> {
+        let (id, now) = (user.id, stored_now());
+
+        if verified {
+            db::query!(
+                "UPDATE users SET email = {email}, email_verified_at = {now}, updated_at = {now}
+                WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        } else {
+            db::query!("UPDATE users SET email = {email}, updated_at = {now} WHERE id = {id}")
+                .update()
+                .await?;
+        }
+
+        Ok(())
     }
 }
 

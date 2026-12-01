@@ -97,6 +97,8 @@ where
 
         let queued = QueuedCookies::default();
         request.extensions_mut().insert(queued.clone());
+        let leave = remember::LeaveAlone::default();
+        request.extensions_mut().insert(leave.clone());
 
         // What the browser holds, read before the request is handed on, so
         // the response can keep its "remember me" cookie in step.
@@ -113,7 +115,7 @@ where
             // without it the browser would hold a value the tables no
             // longer have. The error is rendered as it would have been.
             Err(error) => {
-                if let Some(session) = &session {
+                if let Some(session) = session.as_ref().filter(|_| !leave.left()) {
                     let _ = remember::sync(session, held.as_deref(), &sent, &queued, &config).await;
                 }
 
@@ -125,7 +127,7 @@ where
             }
         };
 
-        if let Some(session) = session {
+        if let Some(session) = session.filter(|_| !leave.left()) {
             remember::sync(&session, held.as_deref(), &sent, &queued, &config).await?;
         }
 
@@ -184,7 +186,6 @@ where
                         auth: &auth,
                         session: &session,
                         request: &request,
-                        queued: None,
                         parked,
                         current,
                         user: None,
@@ -362,7 +363,6 @@ where
                 auth,
                 session,
                 request: &request,
-                queued: None,
                 parked,
                 current,
                 user: Some(user),
