@@ -225,29 +225,33 @@ fn default_of<'a>(options: &[&'a Authenticator]) -> Option<&'a Authenticator> {
         .or_else(|| options.first().copied())
 }
 
-/// What a factor's page needs to answer it. A passkey gets new options for
-/// any of the user's passkeys to sign, kept in the attempt to check the
-/// answer against, as the PHP package's `WebAuthn::challenge()`. The other
-/// ported factors have nothing, which PHP writes as an empty array.
+/// What a factor's page needs to answer it. A passkey or security key gets
+/// new options for any of the user's keys of that factor to sign, kept in
+/// the attempt to check the answer against, as the PHP package's
+/// `WebAuthn::challenge()`. The other ported factors have nothing, which
+/// PHP writes as an empty array.
 fn challenge_for(
     chosen: &Authenticator,
     attempt: &mut Attempt,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
 ) -> laravel::Result<Value> {
-    if chosen.factor != Factor::Passkey {
+    if !chosen.factor.is_key() {
         return Ok(json!([]));
     }
 
-    let passkeys: Vec<&Authenticator> = authenticators
+    let keys: Vec<&Authenticator> = authenticators
         .iter()
-        .filter(|authenticator| authenticator.factor == Factor::Passkey)
+        .filter(|authenticator| authenticator.factor == chosen.factor)
         .collect();
-    let issued =
-        passkeys::request_options(config, &passkeys, config.webauthn.require_user_verification)?;
+    let required = config
+        .webauthn
+        .profile(&chosen.factor)
+        .is_some_and(|profile| profile.require_user_verification);
+    let issued = passkeys::request_options(config, &keys, required)?;
 
     attempt.state.insert(
-        Factor::Passkey.key().to_owned(),
+        chosen.factor.key().to_owned(),
         json!({ "options": issued.kept }),
     );
 
@@ -492,8 +496,8 @@ where
 /// The factor the route names, or a `404` for one Keyring doesn't have.
 fn registered(request: &Request) -> laravel::Result<Factor> {
     match request.route("factor").map(Factor::from_key) {
-        Some(Factor::Other(_)) | None => Err(laravel::abort(404)),
-        Some(factor) => Ok(factor),
+        Some(factor) if config().registers(&factor) => Ok(factor),
+        _ => Err(laravel::abort(404)),
     }
 }
 

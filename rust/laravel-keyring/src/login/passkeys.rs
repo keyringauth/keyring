@@ -257,7 +257,7 @@ pub(crate) async fn identify(
 
     let row = db::query!(
         "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
-            is_default, credential_id, transports
+            is_default, credential_id, transports, created_at, last_used_at, attestation
         FROM keyring_authenticators
         WHERE factor = 'passkey' AND credential_id = {id} AND confirmed_at IS NOT NULL"
     )
@@ -283,6 +283,8 @@ pub(crate) async fn identify(
 pub(crate) struct Asserted {
     /// Whether the key verified the user this time, with a PIN or biometric.
     pub user_verified: bool,
+    /// Whether the key said it may sync, so it can leave its device.
+    pub backup_eligible: bool,
 }
 
 /// How checking a passkey's answer went.
@@ -408,6 +410,7 @@ pub(crate) async fn verify(
 
         checked = Checked::Right(Asserted {
             user_verified: result.user_verified(),
+            backup_eligible: flags.backup_eligible,
         });
 
         Some(stored)

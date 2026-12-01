@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::attempts::Attempt;
 use super::authenticators::Authenticator;
-use super::factor::{Factor, Proof};
+use super::factor::Factor;
 use super::passkeys::Checked;
 use super::throttle::{self, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
@@ -142,14 +142,19 @@ where
         &config.limits,
         factor,
         async || {
-            if *factor == Factor::Passkey {
-                let checked =
-                    passkey(attempt, authenticator, authenticators, input, config).await?;
+            if factor.is_key() {
+                let checked = key(
+                    attempt,
+                    factor,
+                    authenticator,
+                    authenticators,
+                    input,
+                    config,
+                )
+                .await?;
 
                 return Ok(match checked {
-                    Some((answered, Checked::Right(asserted))) => {
-                        Some((answered, asserted.user_verified))
-                    }
+                    Some((answered, Checked::Right(asserted))) => Some((answered, Some(asserted))),
                     Some((answered, Checked::Cloned)) => {
                         *cloned
                             .lock()
@@ -192,10 +197,10 @@ where
                     None => false,
                 },
                 // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey | Factor::Other(_) => false,
+                Factor::Passkey | Factor::SecurityKey | Factor::Other(_) => false,
             };
 
-            Ok(right.then_some((authenticator, false)))
+            Ok(right.then_some((authenticator, None)))
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.
@@ -238,7 +243,7 @@ where
     )
     .await?;
 
-    let (authenticator, user_verified) = match outcome {
+    let (authenticator, asserted) = match outcome {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Answered::Failed),
         Throttled::LockedOut(retry_after) => {
@@ -250,15 +255,7 @@ where
         }
     };
 
-    let proof = if authenticator.is_virtual() {
-        Proof::new(authenticator.factor.clone())
-    } else {
-        Proof::by(authenticator.factor.clone(), authenticator.id.clone())
-    };
-    let proof = Proof {
-        user_verified,
-        ..proof
-    };
+    let proof = super::keyring::verified(authenticator, asserted, config);
     attempt.record(proof.clone());
 
     events::dispatch(events::FactorVerified {
@@ -284,8 +281,9 @@ where
 ///
 /// The browser may answer with any of the user's passkeys, not just the one
 /// the page showed. Returns the one that answered, and how checking it went.
-async fn passkey<'a>(
+async fn key<'a>(
     attempt: &mut Attempt,
+    factor: &Factor,
     shown: Option<&'a Authenticator>,
     authenticators: &'a [Authenticator],
     input: &Map<String, Value>,
@@ -299,7 +297,7 @@ async fn passkey<'a>(
 
     let kept = attempt
         .state
-        .remove(Factor::Passkey.key())
+        .remove(factor.key())
         .and_then(|state| state.get("options")?.as_str().map(str::to_owned));
     let options = match kept {
         Some(kept) => passkeys::once(&kept, attempt.expires_at, super::unix_now()).await?,
@@ -314,7 +312,7 @@ async fn passkey<'a>(
         Some(shown)
     } else {
         authenticators.iter().find(|authenticator| {
-            authenticator.factor == Factor::Passkey && authenticator.credential_id == id
+            &authenticator.factor == factor && authenticator.credential_id == id
         })
     };
 
@@ -379,7 +377,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::login::Requirement;
+    use crate::login::{Proof, Requirement};
 
     /// What a sign in that proved `proved` is offered next.
     fn options<'a>(proved: &[Proof], keyring: &'a [Authenticator]) -> Vec<&'a Authenticator> {
@@ -398,6 +396,9 @@ mod tests {
             meta: Map::new(),
             credential_id: None,
             transports: Vec::new(),
+            created_at: None,
+            last_used_at: None,
+            attestation: None,
         }
     }
 

@@ -268,7 +268,7 @@ fn retry_after(refused: &laravel::rate_limit::TooManyAttempts) -> u64 {
 }
 
 /// A time from the table as ISO 8601, as the PHP package answers them.
-fn iso8601(seconds: i64) -> Option<String> {
+pub(crate) fn iso8601(seconds: i64) -> Option<String> {
     laravel::time::Timestamp::from_second(seconds)
         .ok()
         .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S+00:00").to_string())

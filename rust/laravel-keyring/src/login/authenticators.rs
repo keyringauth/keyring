@@ -27,6 +27,16 @@ pub(crate) struct Authenticator {
     /// How a passkey said the browser can reach it, such as `internal`: a
     /// hint passed on to the browser as it was stored.
     pub transports: Vec<String>,
+    /// When it was added, in seconds since the epoch: when the account
+    /// starts counting on it (see `authenticator_changes.established_after`).
+    /// For the password, when a first one was set from a session, if one
+    /// was; `None` for any other, which is established.
+    pub created_at: Option<i64>,
+    /// When it last signed the user in or confirmed a change.
+    pub last_used_at: Option<i64>,
+    /// How a key's AAGUID was checked against a trusted root, its
+    /// attestation type, or `None` when it's only what the key reported.
+    pub attestation: Option<String>,
 }
 
 // By hand, so the decrypted secret never reaches a log through `{:?}`.
@@ -42,13 +52,16 @@ impl std::fmt::Debug for Authenticator {
             .field("meta", &self.meta)
             .field("credential_id", &self.credential_id)
             .field("transports", &self.transports)
+            .field("created_at", &self.created_at)
+            .field("last_used_at", &self.last_used_at)
+            .field("attestation", &self.attestation)
             .finish()
     }
 }
 
 impl Authenticator {
     /// The password, for a user who has one.
-    fn password() -> Self {
+    pub(crate) fn password() -> Self {
         Self {
             id: Factor::Password.key().to_owned(),
             factor: Factor::Password,
@@ -58,6 +71,9 @@ impl Authenticator {
             meta: Map::new(),
             credential_id: None,
             transports: Vec::new(),
+            created_at: None,
+            last_used_at: None,
+            attestation: None,
         }
     }
 
@@ -122,7 +138,8 @@ pub(crate) async fn load(
 
     let rows = db::query!(
         "SELECT id, authenticatable_type, factor, name, secret, meta, is_default, credential_id,
-            transports, CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
+            transports, created_at, last_used_at, attestation,
+            CASE WHEN confirmed_at IS NULL THEN 0 ELSE 1 END AS confirmed
         FROM keyring_authenticators
         WHERE authenticatable_id = {id}
         ORDER BY created_at ASC, id ASC"
@@ -133,7 +150,21 @@ pub(crate) async fn load(
     let mut authenticators = Vec::new();
 
     if has_password {
-        authenticators.push(Authenticator::password());
+        // Dated only when it's a first one set from a session, which isn't
+        // established until it's had a while, as the PHP package's
+        // `UserKeyring::datePassword()` reads it.
+        let set_at = db::query!(
+            "SELECT password_set_at FROM keyring_sign_in_changes
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+        )
+        .scalar::<Option<laravel::time::Timestamp>>()
+        .await?
+        .flatten();
+
+        authenticators.push(Authenticator {
+            created_at: set_at.map(laravel::time::Timestamp::as_second),
+            ..Authenticator::password()
+        });
     }
 
     for row in &rows {
@@ -152,7 +183,16 @@ pub(crate) async fn load(
             continue;
         }
 
-        authenticators.push(Authenticator::from_row(row)?);
+        let mut authenticator = Authenticator::from_row(row)?;
+
+        // One of a factor this application doesn't have, such as security
+        // keys while they're off, can't be checked: it's kept as unknown,
+        // which refuses the sign in rather than skipping it.
+        if !config.registers(&authenticator.factor) {
+            authenticator.factor = Factor::Other(authenticator.factor.key().to_owned());
+        }
+
+        authenticators.push(authenticator);
     }
 
     // A stable sort, so the oldest stays first among equals.
@@ -195,6 +235,13 @@ impl Authenticator {
             meta,
             credential_id: row.try_get("credential_id")?,
             transports,
+            created_at: row
+                .try_get::<Option<laravel::time::Timestamp>>("created_at")?
+                .map(laravel::time::Timestamp::as_second),
+            last_used_at: row
+                .try_get::<Option<laravel::time::Timestamp>>("last_used_at")?
+                .map(laravel::time::Timestamp::as_second),
+            attestation: row.try_get("attestation")?,
         })
     }
 }
