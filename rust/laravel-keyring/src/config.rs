@@ -153,6 +153,13 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
+    /// When `keyring:prune` runs each day, `HH:MM` in UTC (laravel-rust's
+    /// scheduler reads every time in UTC, where the PHP package's uses
+    /// the app's timezone), as the PHP package's `prune_at`. A time that
+    /// isn't `HH:MM` stops the application starting. The provider adds it to
+    /// laravel-rust's scheduler, so it runs wherever `schedule:run` does.
+    /// `None` leaves scheduling it to the application.
+    pub prune_at: Option<String>,
 }
 
 /// How Keyring renders its pages (`login`, `challenge`, `confirm`,
@@ -516,9 +523,8 @@ pub struct EmailChanges {
     /// Whether a change that applies signs out the account's other sessions
     /// and gives the user a new remember token.
     pub sign_out_others: bool,
-    /// How long a change that ended is kept, as the PHP package's
-    /// `keep_ended_for`: 30 days. Nothing prunes them yet (the PHP
-    /// package's `keyring:prune` isn't ported).
+    /// How long a change that ended is kept before `keyring:prune` deletes
+    /// it, as the PHP package's `keep_ended_for`: 30 days.
     pub keep_ended_for: Duration,
 }
 
@@ -564,6 +570,9 @@ pub struct SecurityLog {
     /// Types of the application's own that [`activity`](crate::security_log::activity)
     /// leaves out. Keyring's own types are never left out.
     pub unlisted: Vec<String>,
+    /// How long entries are kept before `keyring:prune` deletes them: 180
+    /// days.
+    pub keep_for: Duration,
 }
 
 /// The security emails Keyring sends, each on unless it's turned off here,
@@ -966,6 +975,18 @@ pub struct Sessions {
     /// other requests, sent with the one that used its cookie, join the same
     /// session: 10 seconds.
     pub remember_grace: Duration,
+    /// How often `keyring:sweep` runs, as the PHP package's
+    /// `sessions.sweep_every`: it ends sessions that timed out with no
+    /// request to end them, and announces again any ended session whose
+    /// announcement was lost. `None`, as it starts, leaves it off; the
+    /// provider schedules it when it's set. Under a minute is a minute, and
+    /// longer than 12 hours is 12 hours, so a lost announcement is tried
+    /// within the day it's tried for. Zero leaves it off.
+    pub sweep_every: Option<Duration>,
+    /// How many ended sessions one run of the sweep announces again at
+    /// most, and how many timed-out ones it ends at most: 1000. Zero is the
+    /// default, and more than 10,000 is 10,000.
+    pub sweep_limit: usize,
 }
 
 /// The clocks of the levels above AAL1.
@@ -1072,6 +1093,8 @@ impl KeyringConfig {
                 remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
                 remember_cookie: None,
                 remember_grace: Duration::from_secs(10),
+                sweep_every: None,
+                sweep_limit: 1000,
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
@@ -1124,6 +1147,7 @@ impl KeyringConfig {
                 .map(str::to_owned)
                 .to_vec(),
                 unlisted: Vec::new(),
+                keep_for: Duration::from_secs(180 * 24 * 60 * 60),
             },
             notifications: Notifications {
                 new_device: true,
@@ -1174,6 +1198,7 @@ impl KeyringConfig {
             protected: Vec::new(),
             sso: crate::sso::SsoConfig::default(),
             impersonation: Impersonation::default(),
+            prune_at: Some("03:00".to_owned()),
         }
     }
 

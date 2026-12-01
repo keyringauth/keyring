@@ -173,6 +173,7 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/recovery-codes', [TestHooksController::class, 'recoveryCodes']);
             Route::post('/passkeys', [TestHooksController::class, 'passkey']);
             Route::post('/security-log', [TestHooksController::class, 'securityLog']);
+            Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
         });

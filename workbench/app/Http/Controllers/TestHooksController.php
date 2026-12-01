@@ -195,6 +195,31 @@ class TestHooksController
     }
 
     /**
+     * The user's records in keyring_sessions that weren't replaced, oldest
+     * first, with the notes the sweep reads: why each ended, and whether its
+     * end was announced. A read, so a 200.
+     */
+    public function sessionRecords(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+
+        $records = DB::table(config('keyring.sessions.table', 'keyring_sessions'))
+            ->where('user_id', (string) $user->getKey())
+            ->whereNull('replaced_by')
+            ->orderBy('authenticated_at')
+            ->orderBy('id')
+            ->get()
+            ->map(fn (object $row) => [
+                'ended' => $row->revoked_at !== null,
+                'end_reason' => $row->end_reason,
+                'announced' => $row->announced_at !== null,
+                'announce_attempts' => (int) $row->announce_attempts,
+            ]);
+
+        return new JsonResponse(['records' => $records]);
+    }
+
+    /**
      * The email sent to an address, oldest first, as the listener in
      * ContractServiceProvider kept it. A read, so a 200. The address needn't
      * have an account: registering one that's free mails it before there is.

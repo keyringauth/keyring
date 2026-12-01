@@ -40,10 +40,8 @@
 //!
 //! Every event the PHP package dispatches has a type here except those of
 //! features that aren't ported and whose payload is a model of their own:
-//! `VerificationRefused` (the steps of a pipeline). Types for features
-//! that aren't ported yet are defined for
-//! the slices that port them, and nothing dispatches them so far: the crate
-//! README says which.
+//! `VerificationRefused` (the steps of a pipeline). The crate README says
+//! which are dispatched.
 
 use serde::Serialize;
 
@@ -426,11 +424,13 @@ pub struct SessionResumed<U> {
     pub handle: String,
 }
 
-/// A registered session ended, in any request: the PHP package's
-/// announcement of each record its registry revoked, which a single
-/// sign-on provider uses to sign the user out elsewhere. The registry's
-/// announcements (and the sweep that sends one again when it was lost)
-/// aren't ported, so nothing dispatches it yet.
+/// A registered session ended, in any request or command: the PHP
+/// package's announcement of each record its registry revoked, which a
+/// single sign-on provider uses to sign the user out elsewhere. A record
+/// that was replaced isn't announced: its session carried on on the record
+/// that replaced it. A listener that fails is reported and stops nothing,
+/// and `keyring:sweep` announces the record again later, so a listener may
+/// see one more than once.
 #[derive(Debug, Clone)]
 pub struct RegisteredSessionEnded {
     pub handle: String,
@@ -446,8 +446,9 @@ pub struct RegisteredSessionEnded {
     pub reason: String,
 }
 
-/// Every user's sessions ended at once (`keyring:sign-out --all`). The
-/// console commands aren't ported, so nothing dispatches it yet.
+/// Every user's sessions ended at once (`keyring:sign-out --all`), in place
+/// of a [`RegisteredSessionEnded`] for each. Like those, one whose listener
+/// fails goes again from `keyring:sweep`.
 #[derive(Debug, Clone)]
 pub struct EveryoneSignedOut {
     /// A Unix timestamp: every session that signed in up to it ended.

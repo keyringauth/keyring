@@ -89,6 +89,36 @@ impl RecoveryCodes {
     }
 }
 
+/// The secret for a set of codes made elsewhere, such as Fortify's, as the
+/// PHP package's `RecoveryCodes::secretFor()`: their keyed hashes, made
+/// with the encrypter's current key. `None` when a code isn't in a form
+/// Keyring keeps ([`accepts`]), as one too easy to guess to keep as a
+/// keyed hash.
+pub(crate) fn secret_for(
+    codes: &[String],
+    encrypter: &Encrypter,
+) -> laravel::Result<Option<String>> {
+    let key = encrypter
+        .keys()
+        .next()
+        .ok_or_else(|| laravel::Error::msg("the application has no key"))?;
+    let Some(hashes) = codes
+        .iter()
+        .map(|code| canonical(code).map(|code| keyed_hash(key, PURPOSE, &code)))
+        .collect::<Option<Vec<String>>>()
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(serde_json::to_string(&hashes)?))
+}
+
+/// Whether a code is in a form Keyring keeps and accepts, as the PHP
+/// package's `RecoveryCodes::accepts()`.
+pub(crate) fn accepts(code: &str) -> bool {
+    canonical(code).is_some()
+}
+
 /// The code as it's hashed, without the spaces and dashes it's shown or
 /// typed with, or `None` when it's in neither form Keyring keeps. Its own
 /// codes read the same in either case; an imported one is left as typed,

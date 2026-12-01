@@ -96,6 +96,19 @@ export async function securityLog(user: Pick<User, 'email'> & Partial<User>): Pr
   return (await hook<{ events: LoggedEvent[] }>('/security-log', { email: user.email }, 200)).events
 }
 
+/** One of the user's records in `keyring_sessions`, with the sweep's notes. */
+export interface SessionRecord {
+  ended: boolean
+  end_reason: string | null
+  announced: boolean
+  announce_attempts: number
+}
+
+/** The user's session records that weren't replaced, oldest first. */
+export async function sessionRecords(user: Pick<User, 'email'> & Partial<User>): Promise<SessionRecord[]> {
+  return (await hook<{ records: SessionRecord[] }>('/session-records', { email: user.email }, 200)).records
+}
+
 /** One email, as the contract app's mailer kept it. */
 export interface SentMail {
   subject: string

@@ -13,6 +13,7 @@
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
     - [Events](#events)
+    - [Console Commands](#console-commands)
 - [Settings](#settings)
 - [Routes and JSON](#routes-and-json)
     - [Pages and Redirects](#pages-and-redirects)
@@ -48,11 +49,11 @@ Compared with the PHP package:
 | Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
 | Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
-| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and `prune_devices()` for a scheduled task. |
+| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, and `devices.trusted_policy` for a device the user trusts. A closure per user isn't ported. |
-| Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
+| Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
 | Security emails | Yes, for what's ported | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
@@ -64,15 +65,15 @@ Compared with the PHP package:
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
 | Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own aren't ported. |
+| Console commands | Yes | `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import fortify` (two-factor columns only), and a `keyring:install` that prints the config to set. Prune and sweep are scheduled as in the PHP package. See [Console Commands](#console-commands). |
 | Impersonation | Yes, with `features.impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`, with who may impersonate whom given to the provider, the time limit, going back to the impersonator's own session, the refusals while it runs, the sessions list and the log. There's no `Keyring::impersonate()` for routes of your own. |
 
 Not yet:
 
 - The enrollment page (`keyring.enrolled`; `enrollment_url` is where `enroll-first` sends a browser), and `Keyring::allowEnrollmentWhen()`.
-- Changing the email address.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
-- Console commands, `keyring:prune` among them. The provider adds migrations, routes, middleware and its own event listeners, and nothing else. `laravel_keyring::prune_devices()` forgets old devices as `keyring:prune` does, for a scheduled task of your own.
+- `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
@@ -210,7 +211,7 @@ laravel::Application::configure()
 
 Reset links are kept in the `password_reset_tokens` table a new Laravel app has, which your migrations create, as a Laravel app's do: `email` (primary), `token` and `created_at`.
 
-The provider adds Keyring's migrations, routes and middleware, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection.
+The provider adds Keyring's migrations, routes and middleware, its [console commands](#console-commands) and their schedule, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection, and run `schedule:run` every minute for the daily prune.
 
 ### Email Changes
 
@@ -522,6 +523,29 @@ laravel::Application::configure()
 
 They carry plain values where the PHP package's carry models, and never the request: `FactorFailed` has the `username` that was typed instead. The [crate's README](../rust/laravel-keyring/README.md#whats-ported) lists which are dispatched so far.
 
+### Console Commands
+
+The provider registers Keyring's commands with your application's console, under the PHP package's names:
+
+| Command | |
+|---|---|
+| `keyring:prune` | Deletes old devices, ended email changes, old security log entries, sign-in changes that freeze nothing, ended sessions nothing is left to announce for, and password holds lifted over a year ago. |
+| `keyring:sweep` | Ends sessions that timed out with no request to end them, and announces again any ended session whose announcement was lost. |
+| `keyring:sign-out {user}` | Signs one user out of every session, by ID or username (`--id` for an ID alone). `--all` signs everyone out, asking first unless `--force`. |
+| `keyring:import fortify` | Copies Fortify's two-factor columns into Keyring's authenticators, with `--dry-run`, `--unconfirmed`, `--fortify-confirm=on\|off` and `--table` (the user provider's table, as `session_user_type` names it, by default). A `passkeys` table with rows fails it. |
+| `keyring:install` | Checks `--factor` and `--feature` and prints the `with_config` that turns them on, with what's left to do. |
+
+`keyring:prune` runs every day at `prune_at`, and `keyring:sweep` every `sessions.sweep_every` once it's set, through laravel-rust's scheduler, so run your application's `schedule:run` every minute, or `schedule:work` locally:
+
+```rust
+laravel::Application::configure().with_config(|config, _| {
+    let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+    keyring.sessions.sweep_every = Some(std::time::Duration::from_secs(5 * 60));
+});
+```
+
+`import` can't read Fortify's config, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret. It doesn't import laravel/passkeys' passkeys, and fails while a `passkeys` table has rows, so the table isn't dropped with them in it; the PHP package's `keyring:import fortify` imports them, into the same tables. `sign-out` warns when the default cache store is `memory`: its locks don't keep the web server's requests out, so use a store every process shares. With `sweep_every` set, every session that ends is announced at least once; without it, one whose listener failed stays unannounced. `install` publishes nothing: the migrations come with the provider, and the config, the provider and the actions are your own code.
+
 ## Settings
 
 Keyring's settings are a `KeyringConfig` section, set in `with_config` as above. There's no `config/keyring.php` here, and no settings for factor lists (but for security keys), a policy closure, page names or route prefixes. The crate reads three environment variables of its own: `KEYRING_HOME`, `KEYRING_SESSION_USER_TYPE` and `KEYRING_WEBAUTHN_RP_ID`. It also reads `APP_URL` and `DB_CONNECTION`.
@@ -557,7 +581,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `devices.trust_for` | 30 days | How long "don't ask again on this device" trusts a device. `None` never offers it. |
 | `devices.trusted_policy` | `None` | What signing in asks on a trusted device, in place of `policy`, as a PHP policy closure reading `$attempt->device()?->isTrusted()`. `None` leaves trust doing nothing. A fresh verification never takes it. |
 | `devices.report_link_for` | 7 days | How long a "this wasn't me" link works. |
-| `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `prune_devices()` keeps a signed-out device, and one nobody has signed in from. |
+| `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `keyring:prune` keeps a signed-out device, and one nobody has signed in from. |
 | `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. Anyone can send those headers: only use `HeaderLocator` when every request reaches the application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on. |
 | `risk.levels` | 30, 60, 90 | The scores at which risk is medium, high and critical. |
 | `risk.recent_change` | 7 days | How recently an email change counts for `RecentlyChangedRecovery`. |
@@ -577,6 +601,10 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `security_log.refusals`, `refusals_per` | 20, one hour | How many entries of one refused kind are written per account or address. |
 | `security_log.alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
 | `security_log.unlisted` | Empty | Your own types that `security_log::activity()` leaves out. |
+| `security_log.keep_for` | 180 days | How long `keyring:prune` keeps an entry. |
+| `sessions.sweep_every` | `None` | How often `keyring:sweep` runs, as `sessions.sweep_every`. `None` or zero leaves it off. Under a minute is a minute, and over 12 hours is 12 hours. |
+| `sessions.sweep_limit` | 1000 | How many sessions one sweep ends, and how many it announces again, at most 10,000 of each. |
+| `prune_at` | `Some("03:00")` | When `keyring:prune` runs each day, in UTC, as laravel-rust's scheduler reads times. One that isn't `HH:MM` stops the application starting. `None` leaves scheduling it to you. |
 | `notifications` | All on but `clone_suspected` | A switch for each security email, and `mail_using` to write every notice's email yourself. |
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
@@ -587,7 +615,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
 | `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, as the PHP package's `impersonation.middleware`. |
 | `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
-| `email_changes` | 24 hours, 7 days, 7 days, `true`, 30 days | `confirmable_for`, `revertable_for`, `established_after`, `sign_out_others` and `keep_ended_for`, as the PHP package's `email_changes`. Nothing prunes ended changes yet. |
+| `email_changes` | 24 hours, 7 days, 7 days, `true`, 30 days | `confirmable_for`, `revertable_for`, `established_after`, `sign_out_others` and `keep_ended_for`, as the PHP package's `email_changes`. `keyring:prune` deletes a change that ended longer ago than `keep_ended_for`. |
 | `protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `protection::guard()`. |
 | `sso.providers` | Empty | The identity providers, in the order the login page lists them. |
 | `sso.request_for` | 10 minutes | How long a user sent to a provider has to come back. |
@@ -688,7 +716,7 @@ The `@keyringjs/keyring` package should work with the crate unchanged, since it 
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, risk locks, the session changes and form limiters, the counts that keep the security log's refusals and the security emails to a few an hour, and the claim on each impersonation's end. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, risk locks, the session changes and form limiters, the counts that keep the security log's refusals and the security emails to a few an hour, the claim on each impersonation's end, and the scheduler's lock that keeps `keyring:sweep` to one runner. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
