@@ -223,6 +223,20 @@ The user's rows in the security log, `keyring_events`, oldest first (by ID), as 
 
 `meta` is decoded JSON, or `null`. `seen_at` and `created_at` are the text the table holds, so a test sees the format the other implementation reads: on SQLite, `Y-m-d H:i:s` in UTC. Entries that name nobody, such as a lockout of an address, aren't anyone's to read.
 
+### `POST /_keyring-test/session-records`
+
+The user's records in `keyring_sessions` that weren't replaced (a session that moved to a new record is the new one), oldest first, with the notes the sweep reads.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+
+```json
+{ "records": [{ "ended": true, "end_reason": "logged_out", "announced": true, "announce_attempts": 0 }] }
+```
+
+`ended` says whether the record was revoked, `end_reason` is why, as the PHP package's `SessionEndReason` stores it (`null` while it's open), `announced` whether its end was announced (`announced_at` is set), and `announce_attempts` how many announcements of it failed. Records ended at the same moment come in no particular order.
+
 ## The Fake Identity Provider
 
 `src/idp.ts` is a small OpenID Connect provider that the suite serves itself (`src/setup.ts` starts it), on `127.0.0.1` at the port in `KEYRING_CONTRACT_IDP`. The contract app is the only thing that calls it:
@@ -290,6 +304,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - `GET /user/sessions`: `200` `{ "sessions": [...] }`, one per browser signed in, only the user's own, each `{ "id", "name", "ip", "device", "remembered": false, "signedInAt", "lastActiveAt", "expiresAt", "current", "impersonated": false, "impersonator": null }`. `id` is the session's handle, 64 lowercase hex characters that are none of its cookies, and only the asking browser's is `current`. `name` is the browser and platform the user agent names, such as `Firefox on Windows`, or `null` for one it names neither of. `device` is the ID of the device the session signed in from, a 26-character ULID. `ip` is `127.0.0.1`.
 - `DELETE /user/sessions/{id}` for another session: `200` `{ "status": "session-revoked", "message" }`. That browser's next request is a `401` `{ "status": "signed-out", "message", "page": "login", "redirect" }`, and the others stay signed in. Someone else's session, one that has ended, or one that never existed: `404`. The current session: `204`, signed out.
 - `DELETE /user/sessions`: `200` `{ "status": "sessions-revoked", "message" }`. Every other browser gets the `signed-out` `401`, and this one is the only session left.
+- Every session that ends is announced, and noted so for the sweep ([session records hook](#post-_keyring-testsession-records)): after one browser signs out and another signs out everywhere else, the user's records are the one left open (`end_reason` `null`, not announced) and two ended, announced, with no failed tries: `logged_out` and `signed_out_everywhere`.
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
 
