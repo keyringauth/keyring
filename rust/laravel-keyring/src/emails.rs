@@ -4,7 +4,9 @@
 //! the one the PHP package sends (Laravel's `ResetPassword` and
 //! `VerifyEmail`, and Keyring's `AlreadyRegistered`, `ConfirmEmailChange`,
 //! `EmailAddressInUse` and `EmailChangeNotice`), as a plain-text body and
-//! an HTML one.
+//! an HTML one. These are the defaults: an application replaces each with
+//! its own on [`Notifications`](crate::config::Notifications), given the
+//! values such as [`ResetLink`](crate::notifications::ResetLink).
 //!
 //! Their links are built from `APP_URL`, or the application's own
 //! [`link_root_using`](crate::KeyringServiceProvider::link_root_using),
@@ -42,10 +44,8 @@ pub fn link_root() -> String {
 /// sets.
 pub(crate) struct LinkRoot(pub(crate) Arc<dyn Fn() -> String + Send + Sync>);
 
-/// Laravel's `ResetPassword` notification.
-pub(crate) fn reset_link(url: &str, config: &KeyringConfig) -> Message {
-    let minutes = config.passwords.expire.as_secs() / 60;
-
+/// Laravel's `ResetPassword` notification, for a link good for `minutes`.
+pub(crate) fn reset_link(url: &str, minutes: u64) -> Message {
     message(
         "Reset Password Notification",
         &[

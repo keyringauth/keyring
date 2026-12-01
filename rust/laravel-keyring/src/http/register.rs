@@ -220,14 +220,15 @@ where
         .reset_passwords
         .then(|| crate::emails::link(&crate::urls::path("/forgot-password")));
 
-    crate::emails::send(
-        email,
-        crate::emails::already_registered(
-            &crate::emails::link(&crate::urls::path("/login")),
-            reset.as_deref(),
-        ),
-    )
-    .await
+    let message =
+        config
+            .notifications
+            .already_registered_message(&crate::notifications::AlreadyRegistered {
+                login_url: crate::emails::link(&crate::urls::path("/login")),
+                reset_url: reset,
+            });
+
+    crate::emails::send(email, message).await
 }
 
 /// Register, saying so when the address is taken, next to whatever else

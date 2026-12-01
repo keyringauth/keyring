@@ -544,14 +544,17 @@ impl Mail {
             }
 
             let message = if self.taken {
-                crate::emails::email_address_in_use()
+                config
+                    .notifications
+                    .email_address_in_use_message(&crate::notifications::EmailAddressInUse {})
             } else {
-                // From now to the millisecond, so a link that has just under
-                // a day left says "23 hours", as Carbon's would.
-                let left = self.expires_at.saturating_mul(1_000)
-                    - laravel::now().timestamp().as_millisecond();
-
-                crate::emails::confirm_email_change(&link("confirm", &self.confirm), left / 1_000)
+                config.notifications.confirm_email_change_message(
+                    &crate::notifications::ConfirmEmailChange {
+                        url: link("confirm", &self.confirm),
+                        expires_at: Timestamp::from_second(self.expires_at)
+                            .unwrap_or(Timestamp::MAX),
+                    },
+                )
             };
 
             crate::emails::send(&self.email, message).await
@@ -567,11 +570,13 @@ impl Mail {
 
         let to_current = crate::emails::send(
             &self.current,
-            crate::emails::email_change_notice(
-                &crate::codes::mask_address(&self.email),
-                &link("revert", &self.revert),
-                confirm.as_deref(),
-                config.support_contact.as_deref(),
+            config.notifications.email_change_notice_message(
+                &crate::notifications::EmailChangeNotice {
+                    email: crate::codes::mask_address(&self.email),
+                    revert_url: link("revert", &self.revert),
+                    confirm_url: confirm,
+                    contact: config.support_contact.clone(),
+                },
             ),
         )
         .await;

@@ -15,6 +15,8 @@
 //! transaction commits: the application needs a queue worker, or the `sync`
 //! queue connection.
 
+pub(crate) mod flow;
+
 use std::any::{Any, TypeId};
 
 use laravel::auth::Authenticatable;
@@ -30,6 +32,11 @@ use crate::login::throttle::rate;
 use crate::security_log;
 use crate::sessions::describe_device;
 use crate::user::IntegerId;
+
+pub use self::flow::{
+    AlreadyRegistered, ConfirmEmailChange, EmailAddressInUse, EmailChangeNotice, MailWith,
+    ResetLink, VerificationLink,
+};
 
 /// Every kind of security notice, as the PHP package's notification types
 /// name them.

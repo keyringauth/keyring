@@ -668,6 +668,31 @@ pub struct SecurityLog {
 /// })
 /// # }
 /// ```
+///
+/// The emails the flows send (a reset link, a verification link, an emailed
+/// code, the email to an address registered again and an email change's
+/// three) can each be the application's own too, given what the email has
+/// to say, such as [`reset_link`](Self::reset_link). They can't be turned
+/// off: turn the flow off instead. See
+/// [`notifications::ResetLink`](crate::notifications::ResetLink) and the
+/// rest.
+///
+/// ```no_run
+/// use laravel::mail::Message;
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config
+///         .section_mut::<laravel_keyring::KeyringConfig>()
+///         .notifications
+///         .reset_link(|link| {
+///             Message::new()
+///                 .subject("Reset your password")
+///                 .text(format!("Good for {} minutes: {}", link.minutes, link.url))
+///         });
+/// })
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Notifications {
     pub new_device: bool,
@@ -691,6 +716,9 @@ pub struct Notifications {
     /// The application's own email for each kind it gave one, with
     /// [`mail`](Self::mail).
     pub(crate) mail_for: Vec<(crate::notifications::NoticeKind, MailNotice)>,
+    /// The application's own flow emails, such as
+    /// [`reset_link`](Self::reset_link).
+    pub(crate) flow: crate::notifications::flow::FlowMail,
 }
 
 /// The application's own email for one kind of notice, for
@@ -819,6 +847,7 @@ impl std::fmt::Debug for Notifications {
                     .map(|(kind, _)| kind.key())
                     .collect::<Vec<_>>(),
             )
+            .field("flow", &self.flow.replaced())
             .finish()
     }
 }
@@ -1319,7 +1348,9 @@ pub struct EmailCodes {
     /// The application's own email for the code, in place of Keyring's, as
     /// the PHP package's `Keyring::notifications(['verification_code' =>
     /// ...])`: given the code, it returns the message. The recipient's
-    /// address is added to it. Never log the code.
+    /// address is added to it. Never log the code. One given with
+    /// [`Notifications::verification_code`], which can capture what it
+    /// needs, goes before this.
     pub mail_using: Option<fn(&crate::notifications::VerificationCode) -> laravel::mail::Message>,
 }
 
@@ -1784,6 +1815,7 @@ impl KeyringConfig {
                 email_change_reverted: true,
                 mail_using: None,
                 mail_for: Vec::new(),
+                flow: Default::default(),
             },
             support_contact: None,
             authenticators_url: None,
