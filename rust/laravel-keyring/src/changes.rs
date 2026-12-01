@@ -8,15 +8,12 @@
 pub(crate) mod skips;
 
 use std::future::Future;
-use std::time::Duration;
 
 use laravel::auth::Authenticatable;
-use laravel::cache::{self, LockTimeout};
 use laravel::db;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -26,11 +23,6 @@ use crate::login::keyring::{self, ADDED_WITHOUT_PASSWORD};
 use crate::login::{Factor, Proof, RecoveryCodes, unix_now};
 use crate::sessions;
 use crate::user::IntegerId;
-
-/// How long one change to a user's sign-in methods holds the lock on them,
-/// and how long another waits for it, as the session lock's.
-const HOLD_FOR: Duration = Duration::from_secs(10);
-const WAIT_FOR: Duration = Duration::from_secs(10);
 
 /// Why the account's established sign-in methods and recovery codes can't be
 /// removed, replaced or renamed just now, and until when: the PHP package's
@@ -134,27 +126,64 @@ pub(crate) const LAST_FACTOR: &str =
     "You need to keep at least one way to sign in that meets your account's security requirements.";
 
 /// Run one change to the user's sign-in methods at a time, as the PHP
-/// package's `RowLock::hold($user)`: a cache lock keyed on the user, so two
-/// can't each find the account unfrozen, or each count on the other's
-/// authenticator still being there.
+/// package's `RowLock::hold($user)`: the lock on the user that changes to
+/// their sessions and their password take too, so two can't each find the
+/// account unfrozen, or each count on the other's authenticator still being
+/// there, and a password set meanwhile can't come between.
 async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
 {
-    let key = format!(
-        "keyring:authenticators:{}",
-        hex::encode(Sha256::digest(format!("{}|{}", account.kind, account.id)))
-    );
-    let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
+    sessions::holding(account, change).await
+}
 
-    match lock.block(WAIT_FOR).get(change).await {
-        Err(error) if error.is::<LockTimeout>() => Err(laravel::Error::msg(format!(
-            "the lock on the user's sign-in methods wasn't free within {} seconds",
-            WAIT_FOR.as_secs()
-        ))),
-        changed => changed,
+/// Note when the account's password was set, as the PHP package's
+/// `datePassword()`: now, for a first one set from a session, which isn't
+/// established until it's had `established_after`; or nothing, once a
+/// reset proves whoever chose it has the address.
+pub(crate) async fn date_password(account: &Account, set_now: bool) -> laravel::Result<()> {
+    let (kind, id, now) = (&account.kind, account.id, crate::time::now());
+
+    if !set_now {
+        db::query!(
+            "UPDATE keyring_sign_in_changes SET password_set_at = NULL, updated_at = {now}
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+        )
+        .update()
+        .await?;
+
+        return Ok(());
     }
+
+    let existing = db::query!(
+        "SELECT id FROM keyring_sign_in_changes
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id}"
+    )
+    .scalar::<String>()
+    .await?;
+
+    if let Some(row) = existing {
+        db::query!(
+            "UPDATE keyring_sign_in_changes SET password_set_at = {now}, updated_at = {now}
+            WHERE id = {row}"
+        )
+        .update()
+        .await?;
+    } else {
+        let row = laravel::str::ulid().to_string().to_lowercase();
+
+        db::query!(
+            "INSERT INTO keyring_sign_in_changes
+                (id, authenticatable_type, authenticatable_id, password_set_at, created_at,
+                    updated_at)
+            VALUES ({row}, {kind}, {id}, {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+    }
+
+    Ok(())
 }
 
 /// The user's authenticators as they are now, the password among them.

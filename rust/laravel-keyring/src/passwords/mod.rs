@@ -238,7 +238,16 @@ where
             return Err(invalid("current_password", WRONG_CURRENT));
         }
 
-        actions.update(&stored, input).await
+        actions.update(&stored, input).await?;
+
+        // Under the same lock as the password, so the two go together: a
+        // first password set from a session isn't established until it's
+        // had a while, as the PHP package's `datePassword()` notes.
+        if checked.is_empty() {
+            crate::changes::date_password(&account, true).await?;
+        }
+
+        Ok(())
     })
     .await?;
 
@@ -349,7 +358,9 @@ where
     let before = hash_of(user);
     let held = holds::held_password(&account).await?;
 
-    if let Err(error) = actions.reset(user, input).await {
+    // Under the lock on the user, as a change to their sign-in methods is,
+    // so neither comes between the other's checks and its write.
+    if let Err(error) = sessions::holding(&account, || actions.reset(user, input)).await {
         // Once a write has landed, whoever knew the old password is
         // signed out whatever failed after it.
         let stored = users.find(&user.auth_id()).await.ok().flatten();
@@ -386,6 +397,13 @@ where
     let held_over = matches(Some(new), held.as_deref()).await;
     let same = matches(Some(new), Some(&before)).await || held_over;
     let changed = before.is_empty() || !same;
+
+    // Whoever chose it proved the address: it's the owner's, and
+    // established, whoever set the one before it. Only noted: an account
+    // left with the date stays not established, the safer of the two.
+    if let Err(error) = crate::changes::date_password(&account, false).await {
+        laravel::report(error);
+    }
 
     let mut failures = Failures::default();
 
