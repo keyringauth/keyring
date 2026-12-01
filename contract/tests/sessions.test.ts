@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, confirm, RFC_3339, signedIn, signInWithPassword } from '../src/flows'
-import { addTotp, createUser, type User } from '../src/hooks'
+import { addTotp, createUser, sessionRecords, type User } from '../src/hooks'
 
 // The user's sessions: one per browser they signed in from. Ending them
 // changes how someone is signed in, so it needs a verification from the
@@ -158,6 +158,28 @@ describe('signing out everywhere else', () => {
 
     expect(left).toHaveLength(1)
     expect(left[0].current).toBe(true)
+  })
+})
+
+describe('announcing the sessions that end', () => {
+  test('notes each one announced, with why it ended, for the sweep', async () => {
+    const { user, browsers: [first, , third] } = await signedInFrom(3)
+
+    expect((await third.post('/logout')).status).toBe(204)
+    expect((await first.delete('/user/sessions')).status).toBe(200)
+
+    const records = await sessionRecords(user)
+    const ended = records.filter(record => record.ended)
+      .sort((a, b) => String(a.end_reason).localeCompare(String(b.end_reason)))
+
+    // The one left is this browser's, which moved to a new record.
+    expect(records.filter(record => !record.ended)).toEqual([
+      { ended: false, end_reason: null, announced: false, announce_attempts: 0 },
+    ])
+    expect(ended).toEqual([
+      { ended: true, end_reason: 'logged_out', announced: true, announce_attempts: 0 },
+      { ended: true, end_reason: 'signed_out_everywhere', announced: true, announce_attempts: 0 },
+    ])
   })
 })
 

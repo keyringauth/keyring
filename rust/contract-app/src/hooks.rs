@@ -20,6 +20,7 @@ pub fn routes(route: &mut Router) {
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
         route.post("/security-log", security_log);
+        route.post("/session-records", session_records);
         route.post("/mail", mail);
         route.post("/password-hold", password_hold);
     });
@@ -462,6 +463,37 @@ async fn security_log(request: Request) -> laravel::Result<Response> {
         .collect();
 
     Ok(Response::new(Json(json!({ "events": events }))))
+}
+
+/// `POST /_keyring-test/session-records`: the user's records in
+/// `keyring_sessions` that weren't replaced, oldest first, with the notes
+/// the sweep reads: why each ended, and whether its end was announced. A
+/// read, so a `200`.
+async fn session_records(request: Request) -> laravel::Result<Response> {
+    let id = match owner(&request).await? {
+        Ok(id) => id.to_string(),
+        Err(response) => return Ok(response),
+    };
+
+    let records: Vec<Value> = db::query!(
+        "SELECT revoked_at, end_reason, announced_at, announce_attempts FROM keyring_sessions
+        WHERE user_id = {id} AND replaced_by IS NULL
+        ORDER BY authenticated_at, id"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| {
+        Ok(json!({
+            "ended": row.try_get::<Option<i64>>("revoked_at")?.is_some(),
+            "end_reason": row.try_get::<Option<String>>("end_reason")?,
+            "announced": row.try_get::<Option<i64>>("announced_at")?.is_some(),
+            "announce_attempts": row.try_get::<i64>("announce_attempts")?,
+        }))
+    })
+    .collect::<laravel::Result<_>>()?;
+
+    Ok(Response::new(Json(json!({ "records": records }))))
 }
 
 /// Now, as the PHP app's SQLite file stores times: `Y-m-d H:i:s` in UTC.
