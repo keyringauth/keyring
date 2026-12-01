@@ -87,8 +87,9 @@ Compared with the PHP package:
 Not yet:
 
 - Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, `sessions.overlapping_requests` and translations, which laravel-rust has nothing for.
-- A pipeline step that locks the attempt out, and dangerously replacing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`, which are fixed places in the crate's code.
+- Rehashing a password on sign in, which would sign out every other session through laravel-rust's guard.
 - Ed25519 passkeys, which webauthn-rs-core can't verify.
+- Not done yet: a pipeline step that locks the attempt out, dangerously replacing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`, which are fixed places in the crate's code, a second passkey factor that signs in alone (`WebAuthn::passkeys()->as()`), and reserved lookalikes in scripts beyond Latin, Greek and Cyrillic.
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
 
