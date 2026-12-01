@@ -68,6 +68,9 @@ class ContractServiceProvider extends ServiceProvider
             // would otherwise be reached by the suite as a whole. The limits
             // on one account still apply.
             'keyring.limits.per_ip' => 10000,
+            // Where a held user changes their password: a frontend's own
+            // page, which the 403 names as it's set.
+            'keyring.password_change_url' => '/settings/password',
         ]);
 
         // Where this run keeps its data and is served, which contract/bin/run-php

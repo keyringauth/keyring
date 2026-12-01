@@ -81,6 +81,8 @@ fn main() -> ExitCode {
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
             keyring.limits.guest_forms = Some(10_000);
+            // Where a held user changes their password, as in the PHP app.
+            keyring.password_change_url = Some("/settings/password".to_owned());
 
             config
                 .mail

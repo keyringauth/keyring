@@ -88,6 +88,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - The default rate limits for an account: five sign-in attempts a minute, and six a minute on the form routes for a signed-in user (the `keyring` limiter). Every request comes from `127.0.0.1`, so the limits for one IP address are raised out of the way: sign-in attempts (the PHP app sets it to 10,000 a minute), and the form routes for a guest (registering, asking for a reset link, resetting), which the PHP app does with a `keyring` limiter of its own and the Rust app with `limits.guest_forms`.
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
+- `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 
 ## Test Hooks
@@ -282,10 +283,11 @@ Read through the [security log hook](#post-_keyring-testsecurity-log).
 ### Changing the password (`password-change.test.ts`)
 
 - `PUT /user/password` `{ "current_password", "password", "password_confirmation" }`: `200` `{ "status": "password-updated", "message" }`. This browser stays signed in on a new session, a copy of its cookies is signed out, and every other browser gets the `signed-out` `401`. The old password is refused and the new one works. The log has `password_changed` (`notice`, no `meta`), and the owner is mailed "Your password was changed".
+- The current password again: `422` on `password`, and this browser is still signed in.
 - `sign_out_others: false` is taken, and this browser stays signed in. Whether the others do isn't part of the contract: laravel-rust's guard signs out every session made before a password changed. Anything but a boolean: `422` on `sign_out_others`.
-- A wrong or missing `current_password`: `422` on it. The current password again, or one the action refuses: `422` on `password`.
+- A wrong or missing `current_password`: `422` on it. A new password the action refuses: `422` on `password`.
 - More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
-- A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": null }` from `GET /user/sessions`, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
+- A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
 
 ### Email verification (`email-verification.test.ts`)
 
