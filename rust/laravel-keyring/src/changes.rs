@@ -1234,7 +1234,8 @@ pub struct SignInMethods {
     /// `isDefault`, and `frozen`: whether the freeze holds it just now.
     pub authenticators: Vec<Value>,
     /// The keys of the factors the user can add, such as `totp` and
-    /// `passkey`.
+    /// `passkey`. Recovery codes only once the account has a factor they
+    /// can stand in for.
     pub enrollable: Vec<String>,
     /// The keys of those that take the current password to add, sent as
     /// `password` when beginning.
@@ -1293,6 +1294,10 @@ where
     let enrollable: Vec<Factor> = candidates
         .into_iter()
         .filter(|factor| crate::enrollment::enrollable(factor, &config))
+        // Recovery codes stand in for a factor, so they're only offered to
+        // an account with one, as the PHP package's `hasFactorToRecover()`:
+        // confirming them alone is refused.
+        .filter(|factor| *factor != Factor::Recovery || keyring::has_factor_to_recover(&all))
         .collect();
 
     Ok(SignInMethods {

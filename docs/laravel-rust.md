@@ -518,7 +518,7 @@ Keyring has no route that lists a user's sign-in methods, as the PHP package has
 | Field | |
 |---|---|
 | `authenticators` | The user's authenticators, the password left out, each as the authenticator routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace`, `hint`, `provider` or `email` where the factor has them), with `isDefault`, and `frozen` when the [freeze](authenticators.md#frozen-sign-in-methods) holds it. |
-| `enrollable` | The keys of the factors the user can add, such as `passkey` and `totp`. |
+| `enrollable` | The keys of the factors the user can add, such as `passkey` and `totp`. Recovery codes only once the account has a factor for them to stand in for, as the PHP package's `hasFactorToRecover()`. |
 | `password_to_add` | The keys of those that take the current password to add (see [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor)). |
 | `frozen` | The freeze's `reason`, `until` (ISO 8601) and `message`, or `None`. |
 | `has_second_factor` | Whether the account has a second factor. Recovery codes and emailed codes don't count. |
