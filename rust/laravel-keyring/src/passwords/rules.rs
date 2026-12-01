@@ -22,10 +22,10 @@ use crate::user::IntegerId;
 
 /// The most common passwords long enough to pass the length rules, the PHP
 /// package's own list: the top 10,000 of 8 characters or more and the top
-/// 3,000 of 15 or more, trimmed and lowercased. Its README has the source
-/// (SecLists, MIT) and how it's built. Read from the PHP package's
-/// resources, so the two never differ.
-const COMMON: &str = include_str!("../../../../resources/passwords/common.txt");
+/// 3,000 of 15 or more, trimmed and lowercased. The crate keeps a copy, so
+/// it builds on its own; a test holds it to the PHP package's file. The
+/// README beside it has the licence (SecLists, MIT).
+const COMMON: &str = include_str!("../../resources/passwords/common.txt");
 
 static COMMON_PASSWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     COMMON
@@ -252,11 +252,13 @@ impl PasswordRules {
         self
     }
 
-    /// Ask for at least this many characters instead, as adjusting the PHP
-    /// package's `Password` rule with `min:20` does.
+    /// Ask for at least this many characters, as adding `min:20` to the PHP
+    /// package's `Password` rule does. It only ever raises the minimum: a
+    /// number under the one the user's settings ask for leaves that, and
+    /// nothing goes under [`SHORTEST`](Self::SHORTEST).
     #[must_use]
     pub fn min(mut self, min: usize) -> Self {
-        self.min = min;
+        self.min = self.min.max(min).max(Self::SHORTEST);
         self
     }
 
@@ -656,10 +658,19 @@ mod tests {
     /// The rules for an app named `app`, with `context` as the words of the
     /// app's own and `user` as the user's name and address.
     fn rules(app: &str, context: &[&str], user: &[&str]) -> PasswordRules {
+        rules_for(app, context, user, false)
+    }
+
+    /// The same for a user with a second factor: eight characters.
+    fn with_mfa(app: &str, context: &[&str], user: &[&str]) -> PasswordRules {
+        rules_for(app, context, user, true)
+    }
+
+    fn rules_for(app: &str, context: &[&str], user: &[&str], mfa: bool) -> PasswordRules {
         let mut config = KeyringConfig::default();
         config.passwords.context = context.iter().map(|word| (*word).to_owned()).collect();
 
-        PasswordRules::under(&config, app, false, false).context(user.iter().copied())
+        PasswordRules::under(&config, app, false, mfa).context(user.iter().copied())
     }
 
     fn form(password: Value, confirmation: Value) -> Input {
@@ -724,6 +735,65 @@ mod tests {
                 .await,
             [CONTEXT_MESSAGE]
         );
+        assert_eq!(
+            rules
+                .failures(&form(
+                    json("a long passphrase\0with a nul"),
+                    json("a long passphrase\0with a nul")
+                ))
+                .await,
+            ["The password can't contain a null character."]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_app_may_allow_fewer_characters_at_most() {
+        let rules = rules("Keyring", &[], &[]).max(20);
+        let long = "a long passphrase for me and more";
+
+        assert_eq!(
+            rules.failures(&form(json(long), json(long))).await,
+            ["The password field must not be greater than 20 characters."]
+        );
+        assert!(passes(&rules, "a long passphrase!").await);
+    }
+
+    #[tokio::test]
+    async fn the_minimum_is_only_ever_raised() {
+        // Never lower than the settings ask, nor under eight.
+        assert_eq!(rules("Keyring", &[], &[]).min(4).min_length(), 15);
+        assert_eq!(with_mfa("Keyring", &[], &[]).min(4).min_length(), 8);
+
+        let mut config = KeyringConfig::default();
+        config.passwords.min_with_mfa = 4;
+        assert_eq!(
+            PasswordRules::under(&config, "Keyring", false, true)
+                .min(0)
+                .min_length(),
+            8
+        );
+
+        let longer = rules("Keyring", &[], &[]).min(20);
+        assert_eq!(longer.min_length(), 20);
+        assert!(!passes(&longer, "a long passphrase").await);
+    }
+
+    #[test]
+    fn the_common_passwords_are_the_php_packages_own() {
+        assert_eq!(COMMON_PASSWORDS.len(), 13_052);
+        assert_eq!(COMMON.lines().count(), 13_052);
+
+        // The PHP package's file, when the crate is built in its
+        // repository: the copy has to match it.
+        let php = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../resources/passwords/common.txt");
+
+        if let Ok(theirs) = std::fs::read_to_string(&php) {
+            assert!(
+                theirs == COMMON,
+                "resources/passwords/common.txt has changed: copy it to the crate's resources"
+            );
+        }
     }
 
     #[tokio::test]
@@ -748,7 +818,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_most_common_passwords_are_refused_whatever_their_case_and_spaces() {
-        let rules = rules("Keyring", &[], &[]).min(8);
+        let rules = with_mfa("Keyring", &[], &[]);
 
         assert!(passes(&rules, "qz7vbn3k").await);
         for password in [
@@ -825,7 +895,7 @@ mod tests {
             ("taylor@yahoo.co.uk", "yahoo yahoo yahoo yahoo", true),
             ("taylor@abc.example", "abc abc abc abc abc abc", true),
         ] {
-            let rules = rules("Keyring", &[], &["Taylor", email]).min(8);
+            let rules = with_mfa("Keyring", &[], &["Taylor", email]);
 
             assert_eq!(
                 passes(&rules, password).await,

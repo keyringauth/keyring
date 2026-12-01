@@ -124,6 +124,25 @@ fn invalid(field: &str, message: &str) -> laravel::Error {
     InvalidInput::new().with(field, message).into()
 }
 
+/// A new password bcrypt can't take, refused before the action runs, with
+/// every rule of [`PasswordRules`](rules::PasswordRules) it breaks, as the
+/// PHP package's action would answer it, rather than bcrypt's message
+/// alone: the PHP package has no such check ahead of the action, and the
+/// action's rules refuse it there with the rest.
+async fn unhashable<U>(user: &U, input: &Input) -> laravel::Result<laravel::Error>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let mut errors = InvalidInput::new();
+    rules::PasswordRules::for_user(user)
+        .await?
+        .validate(input, &mut errors)
+        .await;
+
+    Ok(errors.into())
+}
+
 fn unauthenticated() -> laravel::Error {
     laravel::abort(401)
 }
@@ -210,8 +229,8 @@ where
     let checked = hash_of(user);
     let held = holds::held_password(&account).await?;
 
-    if let Some(message) = change.new.and_then(rules::unhashable) {
-        return Err(invalid("password", message));
+    if change.new.and_then(rules::unhashable).is_some() {
+        return Err(unhashable(user, &input).await?);
     }
 
     // The current password again, refused before the action saves it: a new
@@ -492,8 +511,8 @@ where
             return Ok(None);
         }
 
-        if let Some(message) = rules::unhashable(new) {
-            return Err(invalid("password", message));
+        if rules::unhashable(new).is_some() {
+            return Err(unhashable(user, &input).await?);
         }
 
         let Some(stored) = users.find(&user.auth_id()).await? else {
