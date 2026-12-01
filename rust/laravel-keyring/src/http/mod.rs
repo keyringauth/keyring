@@ -3,6 +3,7 @@
 
 mod authenticators;
 mod challenge;
+mod email;
 mod forms;
 mod fresh;
 mod headers;
@@ -59,6 +60,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
+    (Method::POST, "/email-changes/{change}/confirm"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
@@ -133,7 +135,31 @@ where
                 if features.update_passwords {
                     route.put("/user/password", passwords::change::<P>);
                 }
+
+                // Asking to change the address, the PHP package's
+                // `keyring.email.store`, with `Features::emailChanges()`.
+                if features.email_changes {
+                    route.post("/user/email", email::store::<P>);
+                }
             });
+
+        if features.email_changes {
+            route.get("/user/email", email::show::<P::User>);
+            route.delete("/user/email", email::destroy::<P::User>);
+
+            // The emailed links, for whoever opens them. The `GET` only
+            // shows a page with a button; the button's `POST` acts.
+            route.get(
+                "/email-changes/{change}/confirm/{token}",
+                email::link_page::<P::User>,
+            );
+            route.post("/email-changes/{change}/confirm", email::confirm::<P>);
+            route.get(
+                "/email-changes/{change}/revert/{token}",
+                email::link_page::<P::User>,
+            );
+            route.post("/email-changes/{change}/revert", email::revert::<P>);
+        }
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
         route
@@ -569,6 +595,7 @@ mod tests {
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",
+                "/email-changes/{change}/confirm",
             ]
         );
         assert!(!uris.contains(&"/logout"));

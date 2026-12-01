@@ -120,6 +120,13 @@ pub struct KeyringConfig {
     /// PHP package's `password_change_except` (which names routes). A
     /// trailing `*` matches any path that starts with what comes before it.
     pub password_change_except: Vec<String>,
+    /// Changing the email address, as the PHP package's `email_changes`
+    /// section has it.
+    pub email_changes: EmailChanges,
+    /// Attributes of the user's besides the password and the address that
+    /// only Keyring's flows may change, as the PHP package's `protected`.
+    /// See [`protection`](crate::protection).
+    pub protected: Vec<String>,
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -155,6 +162,12 @@ pub struct Features {
     /// starts it, until the application has a page for them: without it,
     /// users can't set up a sign-in method beyond their password.
     pub manage_authenticators: bool,
+    /// `/user/email` and its emailed links: changing the email address,
+    /// confirmed from both addresses and undone from the old one,
+    /// `Features::emailChanges()`. It needs the application's
+    /// [`ChangesEmails`](crate::ChangesEmails), and protects the address
+    /// (see [`protection`](crate::protection)).
+    pub email_changes: bool,
 }
 
 /// How registration answers, as the PHP package's `registration` section.
@@ -211,6 +224,30 @@ impl KeyringConfig {
             None => Some(request.ip().to_string()),
         }
     }
+}
+
+/// Changing the email address, as the PHP package's `email_changes`
+/// section has it.
+#[derive(Debug, Clone)]
+pub struct EmailChanges {
+    /// How long the new address (and the current one, when it has to) can
+    /// confirm a change: 24 hours.
+    pub confirmable_for: Duration,
+    /// How long the old address can undo a change once it applied, and stays
+    /// reserved for its owner: seven days.
+    pub revertable_for: Duration,
+    /// How long the account has to have had a second factor for a session
+    /// that proved it to skip the current address's confirmation, and how
+    /// far back an undo removes the sign-in methods added before the change
+    /// was asked for: seven days.
+    pub established_after: Duration,
+    /// Whether a change that applies signs out the account's other sessions
+    /// and gives the user a new remember token.
+    pub sign_out_others: bool,
+    /// How long a change that ended is kept, as the PHP package's
+    /// `keep_ended_for`: 30 days. Nothing prunes them yet (the PHP
+    /// package's `keyring:prune` isn't ported).
+    pub keep_ended_for: Duration,
 }
 
 /// Changes to an account's sign-in methods, as the PHP package's
@@ -760,6 +797,14 @@ impl KeyringConfig {
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,
             password_change_except: Vec::new(),
+            email_changes: EmailChanges {
+                confirmable_for: Duration::from_secs(24 * 60 * 60),
+                revertable_for: Duration::from_secs(7 * 24 * 60 * 60),
+                established_after: Duration::from_secs(7 * 24 * 60 * 60),
+                sign_out_others: true,
+                keep_ended_for: Duration::from_secs(30 * 24 * 60 * 60),
+            },
+            protected: Vec::new(),
         }
     }
 

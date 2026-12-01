@@ -7,7 +7,9 @@ use laravel::foundation::ServiceProvider;
 use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
-use crate::actions::{Actions, CreatesNewUsers, Emails, ResetsUserPasswords, UpdatesUserPasswords};
+use crate::actions::{
+    Actions, ChangesEmails, CreatesNewUsers, Emails, ResetsUserPasswords, UpdatesUserPasswords,
+};
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
 use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
@@ -126,6 +128,16 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Email changes' action, for `features.email_changes`: the PHP
+    /// package's `Keyring::validateEmailChangesUsing()`, with the user's
+    /// address and saving a new one, which the PHP package does on the
+    /// model itself.
+    #[must_use]
+    pub fn change_emails_using(mut self, action: impl ChangesEmails<P::User>) -> Self {
+        self.actions.set_email_changes(action);
+        self
+    }
+
     /// The users verify their email addresses, for
     /// `features.email_verification`: their type derives laravel-rust's
     /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
@@ -153,6 +165,9 @@ where
 {
     fn config(&self, config: &mut Config, env: &Env) {
         config.set(KeyringConfig::from_env(env));
+        // How the user's address is read where nothing can wait for the
+        // container, such as a pending login's check that it hasn't changed.
+        config.set(crate::actions::AddressOf::of(self.actions.clone()));
     }
 
     // A setting that can't work stops the application at startup, as the PHP

@@ -291,15 +291,18 @@ fn address(config: &KeyringConfig, validated: &Input, input: &Input) -> String {
 }
 
 /// Whether nobody new can have the address: the action says so, or by
-/// default the provider finds an account with it.
+/// default the provider finds an account with it, or it's held for its
+/// owner while an email change that replaced it can still be undone, as
+/// the PHP package's `Registration::taken()`.
 async fn taken<P: UserProvider>(users: &P, email: &str) -> laravel::Result<bool> {
     if email.is_empty() {
         return Ok(false);
     }
 
-    if let Some(taken) = actions::of::<P::User>().await?.taken(email).await? {
-        return Ok(taken);
-    }
+    let found = match actions::of::<P::User>().await?.taken(email).await? {
+        Some(taken) => taken,
+        None => users.find_for_login(email).await?.is_some(),
+    };
 
-    Ok(users.find_for_login(email).await?.is_some())
+    Ok(found || crate::email_changes::reserved::held(email, None, &super::config()).await?)
 }
