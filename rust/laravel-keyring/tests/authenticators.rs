@@ -1765,3 +1765,42 @@ async fn the_routes_are_only_there_once_they_are_turned_on(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_settings_page_gets_the_sign_in_methods_what_can_be_added_and_the_freeze(
+    _app: Application,
+) -> laravel::Result<()> {
+    use laravel::auth::UserProvider;
+
+    let id = user(EMAIL).await?;
+
+    // A password alone: nothing to list, nothing frozen, and a first
+    // second factor takes the password.
+    let found = support::Users.find(&id).await?.expect("the user");
+    let methods = laravel_keyring::sign_in_methods(&found).await?;
+    assert!(methods.authenticators.is_empty());
+    assert_eq!(methods.enrollable, ["passkey", "totp", "recovery"]);
+    assert_eq!(methods.password_to_add, ["passkey", "totp"]);
+    assert!(methods.frozen.is_none());
+    assert!(!methods.has_second_factor);
+
+    // A new authenticator app freezes the account, but not itself, and
+    // isn't established yet, so another factor still takes the password.
+    let row = totp(id, MORPH_CLASS).await?;
+    let found = support::Users.find(&id).await?.expect("the user");
+    let methods = serde_json::to_value(laravel_keyring::sign_in_methods(&found).await?)?;
+    let added = &methods["authenticators"][0];
+
+    assert_eq!(methods["authenticators"].as_array().map(Vec::len), Some(1));
+    assert_eq!(added["id"], json!(row));
+    assert_eq!(added["factor"], json!("totp"));
+    assert_eq!(added["isDefault"], json!(false));
+    assert_eq!(added["frozen"], json!(false));
+    assert!(added["createdAt"].is_string());
+    assert_eq!(methods["frozen"]["reason"], json!("new-authenticator"));
+    assert!(methods["frozen"]["message"].is_string());
+    assert_eq!(methods["passwordToAdd"], json!(["passkey", "totp"]));
+    assert_eq!(methods["hasSecondFactor"], json!(true));
+
+    Ok(())
+}

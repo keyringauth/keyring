@@ -83,6 +83,7 @@ pub use self::actions::{
     AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords,
     UpdatesUserPasswords,
 };
+pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::config::KeyringConfig;
 pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
