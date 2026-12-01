@@ -693,3 +693,84 @@ async fn a_sign_in_through_a_provider_trusts_the_device_after_its_second_factor(
 
     Ok(())
 }
+
+#[laravel::test(app = sso)]
+async fn a_link_is_never_the_default(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+    let id = browser.last().assert_ok().json()["authenticator"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+
+    browser
+        .send(
+            app.patch(format!("/user/authenticators/{id}"))
+                .json(json!({ "default": true })),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors.default.0", "The default field is prohibited.");
+    let default = db::query!("SELECT is_default FROM keyring_authenticators WHERE id = {id}")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(default, Some(false));
+
+    Ok(())
+}
+
+/// Signed in through a provider that reauthenticates, saying `auth_time`
+/// was as `change` makes it: the session can't make a change that needs a
+/// recent verification.
+async fn not_recent(app: &Application, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    idp::link(user(EMAIL).await.expect("the user"), SUBJECT)
+        .await
+        .expect("the link");
+    let mut browser = Browser::new(app, "Browser 1");
+    let url = away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, change).await;
+    browser.last().assert_ok();
+
+    browser.delete("/user/sessions").await.assert_status(423);
+    browser.get("/danger").await.assert_status(423);
+}
+
+#[laravel::test(app = sso)]
+async fn a_sign_in_at_a_provider_long_ago_isnt_recent(app: Application) -> laravel::Result<()> {
+    let now = laravel::now().timestamp().as_second();
+
+    not_recent(&app, |claims| {
+        claims.insert("auth_time".into(), json!(now - 60 * 60));
+    })
+    .await;
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_sign_in_whose_provider_didnt_say_when_isnt_recent(
+    app: Application,
+) -> laravel::Result<()> {
+    not_recent(&app, |claims| {
+        claims.remove("auth_time");
+    })
+    .await;
+
+    Ok(())
+}

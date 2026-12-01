@@ -407,6 +407,20 @@ impl Requirement {
     /// chose to offer it, and it's all there is. An attested key is only
     /// asked for when they can also give the factor that counts beside it.
     pub(crate) fn limited_to(&self, provable: &[Proof]) -> Self {
+        // A fresh one never counts what can't be recent, toward a key it
+        // asks for or anything else.
+        let recent: Vec<Proof>;
+        let provable = if self.fresh {
+            recent = provable
+                .iter()
+                .filter(|proof| !proof.never_recent())
+                .cloned()
+                .collect();
+            recent.as_slice()
+        } else {
+            provable
+        };
+
         let limited = Self {
             phishing_resistant: self.phishing_resistant
                 && provable.iter().any(|proof| proof.phishing_resistant),
@@ -1251,5 +1265,40 @@ mod tests {
             user_verified: true,
             ..Proof::by(Factor::Passkey, "key")
         }]));
+    }
+
+    #[test]
+    fn a_fresh_requirement_ignores_a_proof_that_cant_say_when() {
+        let link = Proof {
+            at: 1_700_000_000,
+            authenticated_at: Some(Proof::UNKNOWN),
+            ..Proof::by(Factor::Sso, "link")
+        };
+
+        assert!(Requirement::aal1().is_met_by(std::slice::from_ref(&link)));
+        assert!(!Requirement::aal1().freshly_proved().is_met_by(&[link]));
+    }
+
+    #[test]
+    fn a_step_up_leaves_out_a_link_that_can_never_be_fresh() {
+        let config = KeyringConfig::default();
+        // No password, a link whose provider isn't configured (so never
+        // fresh) and an authenticator app.
+        let keyring = [
+            authenticator("link", Factor::Sso),
+            authenticator("app", Factor::Totp),
+        ];
+
+        let requirement = Requirement::fresh(&keyring, &config);
+
+        // The link would make two factors, which a confirm could never
+        // prove recently: the app alone is asked for.
+        assert_eq!(requirement.factors, 1);
+        assert!(requirement.possession && requirement.fresh);
+        assert!(requirement.is_met_by(&[Proof::by(Factor::Totp, "app")]));
+        assert_eq!(
+            ids(&requirement.options(&[], &keyring, &config, Purpose::Confirm)),
+            ["app"]
+        );
     }
 }

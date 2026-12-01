@@ -433,7 +433,7 @@ pub(crate) async fn proved_since(session: &Session, since: i64) -> laravel::Resu
     Ok(all(session)
         .await?
         .into_iter()
-        .filter(|proof| proof.proved_at() >= since)
+        .filter(|proof| proof.proved_at_if_known().is_some_and(|at| at >= since))
         .collect())
 }
 

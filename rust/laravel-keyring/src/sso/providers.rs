@@ -1214,7 +1214,7 @@ fn title(piece: &str) -> String {
             titled.extend(character.to_uppercase());
         }
 
-        in_word = character.is_alphanumeric();
+        in_word = character.is_alphabetic();
     }
 
     titled
@@ -1269,6 +1269,10 @@ mod tests {
             ("azure_ad", "Azure Ad"),
             ("OKTA", "O K T A"),
             ("keycloak2", "Keycloak2"),
+            ("K8S", "K8 S"),
+            ("k8s", "K8S"),
+            ("2fa", "2Fa"),
+            ("a1b", "A1B"),
         ] {
             assert_eq!(headline(name), label, "{name}");
         }
