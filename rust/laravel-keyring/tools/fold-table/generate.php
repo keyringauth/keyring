@@ -96,7 +96,7 @@ echo "/// `(first, last, replacement)`, sorted, the ranges apart.\n";
 echo "pub(super) const TABLE: &[(u32, u32, &str)] = &[\n";
 
 foreach ($ranges as [$first, $last, $folded]) {
-    printf("    (0x%04X, 0x%04X, \"%s\"),\n", $first, $last, addcslashes($folded, "\\\""));
+    printf("    (0x%04X, 0x%04X, \"%s\"),\n", $first, $last, addcslashes($folded, '\\"'));
 }
 
 echo "];\n";
