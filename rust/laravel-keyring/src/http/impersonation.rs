@@ -286,14 +286,14 @@ fn answer(
 /// user's, so they're sent to `return_url` with the `impersonation-ended`
 /// status, and a JSON client gets a `409` saying so. With nobody to go back
 /// to, the browser was signed out, and is answered as any session that
-/// ended.
+/// ended, a page that also serves guests included.
 pub(super) fn ended(
     request: &Request,
     session: &Session,
     reason: ImpersonationEndReason,
 ) -> laravel::Result<Response> {
     if !impersonation::returns(reason) {
-        return super::signed_out(request, reason.key());
+        return super::session_ended(request, reason.key());
     }
 
     let config = config();

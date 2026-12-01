@@ -665,9 +665,112 @@ fn signed_out(request: &Request, reason: &str) -> laravel::Result<Response> {
     )
 }
 
+/// The answer to a request the session middleware has just signed out, as
+/// the PHP package's `AuthenticateSession::signedOut()`: a page that also
+/// serves guests (`sessions.continue_as_guest`) is asked for again, now as
+/// a guest, rather than sent to log in. A redirect and not the rest of this
+/// request, which would run on the session that just ended, ahead of the
+/// application's own answer, which would send it to log in.
+///
+/// Inertia loads it in full: a redirect is followed with the same headers,
+/// so a partial reload would come back with only the props it asked for.
+/// For every reason, so the login page never goes to whichever browser
+/// asked next. The `signed-out` status is flashed on the new session, so a
+/// page that shows statuses can say why. No intended URL is saved.
+fn session_ended(request: &Request, reason: &str) -> laravel::Result<Response> {
+    if !continues_as_guest(request, &config().sessions.continue_as_guest) {
+        return signed_out(request, reason);
+    }
+
+    let url = request.full_url();
+    let response = if request.header("x-inertia").is_some() {
+        respond::load_in_full(&url)
+    } else {
+        Redirect::to(url).into_response()
+    };
+
+    // As on sign out: nothing the session cached stays in the browser.
+    Ok(respond::clear_site_data(
+        response.with("status", "signed-out"),
+    ))
+}
+
+/// Whether a signed-out page visit carries on as a guest: a `GET` that
+/// doesn't ask for JSON, to a path `routes` lists. A list with an empty
+/// entry in it lists nothing, as the PHP package ignores a list with
+/// anything but route names in it.
+fn continues_as_guest(request: &Request, routes: &[String]) -> bool {
+    if routes.is_empty() || routes.iter().any(String::is_empty) {
+        return false;
+    }
+
+    let path = request.path();
+
+    request.method() == Method::GET
+        && !wants_json(request)
+        && routes.iter().any(|route| match route.strip_suffix('*') {
+            Some(prefix) => path.starts_with(prefix),
+            None => path == route,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visit(method: Method, path: &str, accept: &str) -> Request {
+        Request::from_http(
+            laravel::axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header("accept", accept)
+                .body(laravel::axum::body::Body::empty())
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn only_a_page_visit_to_a_listed_path_continues_as_a_guest() {
+        let routes = vec!["/welcome".to_owned(), "/docs/*".to_owned()];
+        let html = "text/html";
+
+        assert!(continues_as_guest(
+            &visit(Method::GET, "/welcome", html),
+            &routes
+        ));
+        assert!(continues_as_guest(
+            &visit(Method::GET, "/welcome?a=1", html),
+            &routes
+        ));
+        assert!(continues_as_guest(
+            &visit(Method::GET, "/docs/install", html),
+            &routes
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::GET, "/welcomes", html),
+            &routes
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::POST, "/welcome", html),
+            &routes
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::HEAD, "/welcome", html),
+            &routes
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::GET, "/welcome", "application/json"),
+            &routes
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::GET, "/welcome", html),
+            &[]
+        ));
+        assert!(!continues_as_guest(
+            &visit(Method::GET, "/welcome", html),
+            &["/welcome".to_owned(), String::new()]
+        ));
+    }
 
     #[test]
     fn times_are_iso_8601_in_utc() {

@@ -972,6 +972,17 @@ pub struct Sessions {
     /// other requests, sent with the one that used its cookie, join the same
     /// session: 10 seconds.
     pub remember_grace: Duration,
+    /// Pages that also serve guests, as the PHP package's
+    /// `sessions.continue_as_guest`: a `GET` page visit (not a JSON request)
+    /// to one of these paths whose session ended is redirected back to the
+    /// URL it asked for, with the `signed-out` status flashed, so it's asked
+    /// for again as a guest, rather than sent to log in. Paths, where the PHP
+    /// package's option names routes: a trailing `*` matches any path that
+    /// starts with what comes before it, as `password_change_except` does.
+    /// An empty entry leaves the whole list out, as the PHP package ignores
+    /// a list with anything but non-empty names in it. Empty, as it starts,
+    /// for none.
+    pub continue_as_guest: Vec<String>,
     /// How often `keyring:sweep` runs, as the PHP package's
     /// `sessions.sweep_every`: it ends sessions that timed out with no
     /// request to end them, and announces again any ended session whose
@@ -1090,6 +1101,7 @@ impl KeyringConfig {
                 remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
                 remember_cookie: None,
                 remember_grace: Duration::from_secs(10),
+                continue_as_guest: Vec::new(),
                 sweep_every: None,
                 sweep_limit: 1000,
             },
