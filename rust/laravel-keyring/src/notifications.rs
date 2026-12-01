@@ -455,6 +455,7 @@ pub(crate) fn address_proven<U: Any>(user: &U) -> bool {
 struct With {
     name: Option<String>,
     remaining: Option<usize>,
+    reasons: Option<String>,
     url: Option<String>,
 }
 
@@ -541,7 +542,7 @@ async fn notice(
         ip,
         name: with.name.map(|name| clean(&name)),
         remaining: with.remaining,
-        reasons: None,
+        reasons: with.reasons.map(|reasons| clean(&reasons)),
         url: with.url,
         contact: config.support_contact.clone(),
     }
@@ -620,6 +621,7 @@ where
         .listen(factor_failed::<U>)
         .listen(recovery_code_used::<U>)
         .listen(recovery_codes_generated::<U>)
+        .listen(risk_assessed::<U>)
         .listen(clone_suspected::<U>)
         .listen(account_locked::<U>)
         .listen(email_changed::<U>)
@@ -806,6 +808,25 @@ where
     };
 
     send(&event.user, NoticeKind::RecoveryCodesGenerated, with, false).await
+}
+
+/// When the action says to tell the user, with the reasons, as the PHP
+/// package's `riskAssessed()` joins them.
+async fn risk_assessed<U>(event: Event<events::RiskAssessed<U>>) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    if !event.action.notify {
+        return Ok(());
+    }
+
+    let with = With {
+        reasons: Some(event.risk.reasons().join(" ")),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::SuspiciousActivity, with, false).await
 }
 
 async fn clone_suspected<U>(event: Event<events::CloneSuspected<U>>) -> laravel::Result<()>

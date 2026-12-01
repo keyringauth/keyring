@@ -45,17 +45,18 @@ Compared with the PHP package:
 | Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
 | Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
-| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, and `prune_devices()` for a scheduled task. |
+| Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and `prune_devices()` for a scheduled task. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, and `devices.trusted_policy` for a device the user trusts. A closure per user isn't ported. |
 | Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
-| Security emails | Yes, for what's ported | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed` and `email_change_reverted`, queued through laravel-rust's notifications. |
+| Security emails | Yes, for what's ported | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
 | Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
+| Risk signals | Yes | Every built-in signal, with the PHP package's scores and findings, and your own through `risk::Signal`. Keyring's own response, or yours in `risk.respond`, at sign in and on signed-in requests, with risk locks and `unlock()`. See [Risk Signals](#risk-signals). |
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
@@ -67,7 +68,6 @@ Not yet:
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
 - Changing the email address.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
-- Risk signals.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - Console commands, `keyring:prune` among them. The provider adds migrations, routes, middleware and its own event listeners, and nothing else. `laravel_keyring::prune_devices()` forgets old devices as `keyring:prune` does, for a scheduled task of your own.
 
@@ -384,6 +384,76 @@ Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP pa
 
 Someone's name, in the banner and the user's sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute and username. Your application's own session data carries over as the browser changes hands, both ways, as the PHP package's does: Keyring only forgets its own keys, the password confirmation and the intended URL. Look up roles and "is admin" flags from the signed-in user rather than keeping them in the session.
 
+### Risk Signals
+
+Risk signals look for what makes a sign in or a session suspicious, as [Risk](risk.md) describes. Pick them in `risk.signals`, which starts empty, as an application without the published provider has none. Each is a struct whose fields are its options, with the PHP package's defaults:
+
+```rust
+use std::sync::Arc;
+use std::time::Duration;
+use laravel_keyring::location::HeaderLocator;
+use laravel_keyring::risk::signals::{InactiveAccount, NewCountry, NewDevice, RepeatedFactorFailures, SessionFingerprintChanged, SuccessAfterFailures};
+
+laravel::Application::configure()
+    .with_config(|config, _| {
+        let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
+        // NewCountry and ImpossibleTravel need a locator. Only trust these
+        // headers when every request comes through Cloudflare.
+        keyring.devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
+        keyring.risk.signals = vec![
+            Arc::new(SessionFingerprintChanged::default()),
+            Arc::new(RepeatedFactorFailures { threshold: 3, ..Default::default() }),
+            Arc::new(SuccessAfterFailures::default()),
+            Arc::new(NewDevice::default()),
+            Arc::new(InactiveAccount { after: Duration::from_secs(180 * 24 * 60 * 60), ..Default::default() }),
+            Arc::new(NewCountry::default()),
+        ];
+    });
+```
+
+> [!WARNING]
+> Anyone can send the headers `HeaderLocator::cloudflare()` reads. Only use it when every request reaches your application through Cloudflare and the origin can't be reached directly. `CF-IPCountry` is always sent, but the city, region and coordinates only come with Cloudflare's "Add visitor location headers" Managed Transform turned on, so `ImpossibleTravel` finds nothing without it.
+
+Keyring's own response answers by level, as in the PHP package. `risk.respond` replaces it with a function of the `Risk` and the `Checkpoint`:
+
+```rust
+use std::time::Duration;
+use laravel_keyring::risk::{Action, Checkpoint, Level};
+
+keyring.risk.respond = Some(|risk, at| match (risk.level, at) {
+    (Level::Low, _) => Action::allow(),
+    (_, Checkpoint::Request) => Action::reauthenticate().notify(),
+    (Level::Critical, _) => Action::deny().lock_for(Duration::from_secs(60 * 60)).notify(),
+    _ => Action::step_up().notify(),
+});
+```
+
+A signal of your own implements `laravel_keyring::risk::Signal`. `assess()` gets the `Assessment`, with the request, the user as your type (`assessment.user::<User>()`), the attempt at sign in, the session on a request, and `location()`, and returns a `Finding` or `None`. Its `score` is a `u32`:
+
+```rust
+use laravel_keyring::risk::{Assessing, Assessment, Finding, Signal};
+
+#[derive(Debug)]
+struct CountryRules {
+    blocked: Vec<String>,
+}
+
+impl Signal for CountryRules {
+    fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
+        Box::pin(async move {
+            let country = assessment.location().await
+                .and_then(|location| location.get("country")?.as_str().map(str::to_owned));
+
+            Ok(country.filter(|country| self.blocked.contains(country)).map(|country| {
+                Finding::new("country_not_allowed", 90, format!("Signing in from a country that isn't allowed ({country})."))
+            }))
+        })
+    }
+}
+```
+
+Add it with the others, as `Arc::new(CountryRules { blocked: vec!["XX".into()] })`. A signal runs at sign in unless `checkpoints()` returns `&[Checkpoint::Request]`, which runs it on every signed-in request, so keep those cheap. `laravel_keyring::unlock(&user)` lifts a risk lock and starts the account's sign-in limits over, as `Keyring::unlock($user)`; a password reset does too. The `unlock($user, $factor)` form, for one factor's limits, isn't ported.
+
 ### The Two User Types
 
 The PHP package writes a user's type in two places, and the crate has a setting for each:
@@ -483,6 +553,11 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `devices.trusted_policy` | `None` | What signing in asks on a trusted device, in place of `policy`, as a PHP policy closure reading `$attempt->device()?->isTrusted()`. `None` leaves trust doing nothing. A fresh verification never takes it. |
 | `devices.report_link_for` | 7 days | How long a "this wasn't me" link works. |
 | `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `prune_devices()` keeps a signed-out device, and one nobody has signed in from. |
+| `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. Anyone can send those headers: only use `HeaderLocator` when every request reaches the application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on. |
+| `risk.levels` | 30, 60, 90 | The scores at which risk is medium, high and critical. |
+| `risk.recent_change` | 7 days | How recently an email change counts for `RecentlyChangedRecovery`. |
+| `risk.signals` | None | The signals that run, as `Keyring::risk()->signals()`. |
+| `risk.respond` | `None` | What to do about a risk, as `Keyring::risk()->respond()`. `None` is Keyring's own response. |
 | `webauthn.relying_party_id` (`KEYRING_WEBAUTHN_RP_ID`) | `APP_URL`'s host | |
 | `webauthn.origins` | `APP_URL`'s origin | An origin that isn't a full URL, or a relying party ID that isn't each origin's host or a parent of it, stops the application booting. |
 | `webauthn.timeout` | 60 seconds | |
@@ -574,7 +649,7 @@ The `@keyringjs/keyring` package should work with the crate unchanged, since it 
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, the counts that keep the security log's refusals and the security emails to a few an hour, and the claim on each impersonation's end. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, risk locks, the session changes and form limiters, the counts that keep the security log's refusals and the security emails to a few an hour, and the claim on each impersonation's end. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
@@ -614,8 +689,9 @@ laravel::Application::configure()
 - **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, answer JSON, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
 - **Locks on users.** Every change to a user's sessions, password or sign-in methods takes one cache lock keyed on the user. The PHP package uses a row lock on the user's model.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
-- **Devices.** They start off, as in the PHP package's config. Locations aren't looked up, so a device's `location` is only what the PHP side recorded. Trust does nothing until `devices.trusted_policy` says what a trusted device is asked.
+- **Devices.** They start off, as in the PHP package's config. The locator is an `Arc` in `devices.locator`, not a class the container builds. Trust does nothing until `devices.trusted_policy` says what a trusted device is asked.
 - **User IDs.** They're integers. Each application has one user type.
+- **Risk.** Signals are values in `risk.signals`, with their options as fields, and `risk.respond` is a plain function that can't capture anything. There's no pipeline step to move, and you can't run `assess()` or `enforce()` yourself or read the risk in a policy. Locks are in the default cache store, as there's no `risk.store`. A reason names a duration in its largest whole unit (`15m`), where the PHP package writes the config's text.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
 - **Single sign-on.** Providers are `SsoProvider` values with one of the four drivers, so there's no driver of your own. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.

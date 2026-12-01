@@ -97,6 +97,8 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
+- A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
+- Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
 
 ## Test Hooks
 
@@ -239,7 +241,15 @@ X-Keyring-Test-Clock: 960
 
 The contract app runs a request with this header as if it were that many seconds later: a plain whole number of seconds from 0 to 999,999,999 (no sign, fraction or exponent). Anything else is a `400` with a `message`. Everything that request does sees that time, from loading the session to what runs after the response. A request without it runs at the real time. The suite's browsers send it once a test moves their clock with `browser.travel(seconds)`, so one browser's verification can go stale without moving time for any other test. TOTP codes for that browser are made for its time.
 
-A test mustn't move a clock by two hours or more, however far the range reaches: that is the session idle lifetime, and past it a session counts as expired and may be swept. The suite's own jumps are 30 seconds and 16 minutes.
+A test mustn't move a clock by two hours or more for a browser with a session it means to keep, however far the range reaches: that is the session idle lifetime, and past it a session counts as expired and may be swept. The suite's longer jumps (an expired link, the risk test of an account's first sign in for 91 days) are made by a browser with no session to lose: a new one, or one that signed out first and starts a new session after the jump.
+
+## The Signals Header
+
+```
+X-Keyring-Test-Signals: new_device,new_country
+```
+
+The contract app runs a risk signal only for a request whose `X-Keyring-Test-Signals` header names it, so a test turns on just the signals it's about, and no other test sees one fire. The names, comma-separated: `new_device`, `new_country`, `impossible_travel`, `repeated_factor_failures`, `success_after_failures`, `credential_stuffing`, `inactive_account`, `recently_changed_recovery` and `session_fingerprint_changed`. The PHP app wraps each signal in `workbench/app/Risk/OnlyWhenAsked.php`, and the Rust app in `rust/contract-app/src/risk.rs`.
 
 ## What's Covered
 
@@ -301,6 +311,18 @@ Losing the session is the suite dropping the session cookie, as a browser whose 
 - A remembered browser that loses its session is signed back in to the same session: the same handle in the list, still `remembered`, with a new `remembered_session`. The log has `session_resumed`.
 - The cookies as they were, used again from another browser after the owner's came back: that browser gets the `signed-out` `401`, so does the owner's next request, and the log has `remember_me_reused`.
 - A remembered session ended from another browser isn't brought back. `POST /logout` takes `remembered_session` back.
+
+### Risk (`risk.test.ts`)
+
+Each test names the signals it's about in the [signals header](#the-signals-header), and reads the outcome from the security log's `risk_*` entries (`meta` `{ "checkpoint", "score", "reasons" }`) and the mail hook.
+
+- Locations: a sign in with Cloudflare's headers keeps `{ "country", "city", "latitude", "longitude" }` (the coordinates as numbers) as the device's `location`, and its `description` is `Unknown device near London`. A later sign in the headers don't place (`CF-IPCountry: XX`) keeps the last place.
+- A new device in a new country (15 and 30) is a `200` for a user with only a password, logged as `risk_step_up` at `login` with a score of 45 and both reasons. A sign in nothing is found in logs nothing.
+- Signing in 5570 km away ten minutes after the last sign in (`impossible_travel`, 60) is a `200`, logged as `risk_step_up` with `5570 km from the last sign in, 10 minutes later.`, and emails `Unusual activity on your account` with the reason.
+- `impossible_travel` and `new_country` together (90) refuse the sign in as a wrong password, `422` on `email`, logged as `risk_denied` with no `factor_failed`, and sign nobody else out.
+- A right password after five wrong ones (`success_after_failures`, 30), the first sign in for 91 days (`inactive_account`, 30), and a right password from an address where five other accounts failed (`credential_stuffing`, 40) are each a `200` logged as `risk_step_up` with their reasons.
+- A sign in from a new browser with an address both addresses just confirmed (`new_device` and `recently_changed_recovery`, 15 and 25) is a `200`, logged as `risk_step_up` with a score of 40 and `The email address changed recently.`
+- A session's cookie sent from another browser (`session_fingerprint_changed`, 60) is let through, but forgets what it proved: signing out the others is then a `423`. It's logged once, at `request`, with `The session moved from Safari on macOS to Firefox on Windows.`, and emailed. The same browser carries on.
 
 ### The security log (`security-log.test.ts`)
 

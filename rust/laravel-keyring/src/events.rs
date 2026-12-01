@@ -40,8 +40,8 @@
 //!
 //! Every event the PHP package dispatches has a type here except those of
 //! features that aren't ported and whose payload is a model of their own:
-//! `RiskAssessed` (a risk assessment) and `VerificationRefused` (the steps
-//! of a pipeline). Types for features that aren't ported yet are defined for
+//! `VerificationRefused` (the steps of a pipeline). Types for features
+//! that aren't ported yet are defined for
 //! the slices that port them, and nothing dispatches them so far: the crate
 //! README says which.
 
@@ -377,9 +377,9 @@ pub struct SessionsRevoked<U> {
 pub struct SessionEnded<U> {
     pub user: U,
     /// `revoked`, `expired`, `idle`, `other_user`, `reused` (a "remember me"
-    /// cookie used twice) or `not_allowed` (an address that isn't verified,
-    /// where registration hides who has an account). The PHP package's
-    /// `risk` comes with risk signals, which aren't ported.
+    /// cookie used twice), `risk` (a risk action, or a risk lock that
+    /// refused a "remember me" cookie) or `not_allowed` (an address that
+    /// isn't verified, where registration hides who has an account).
     pub reason: String,
 }
 
@@ -557,6 +557,17 @@ pub struct PasswordReset<U> {
 pub struct PasswordChangeRequired<U> {
     pub user: U,
     pub reason: Option<String>,
+}
+
+/// Risk was assessed and found worth acting on: the action does
+/// something. `checkpoint` says whether it was at sign in or on a signed-in
+/// request.
+#[derive(Clone)]
+pub struct RiskAssessed<U> {
+    pub user: U,
+    pub risk: crate::risk::Risk,
+    pub action: crate::risk::Action,
+    pub checkpoint: crate::risk::Checkpoint,
 }
 
 /// Protected attributes were changed outside Keyring's flows, with

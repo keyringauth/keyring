@@ -339,6 +339,18 @@ impl Requirement {
         }
     }
 
+    /// A sign in's requirement once risk asked for more, as the PHP
+    /// package's `DetermineRequirement` raises it: a second factor when the
+    /// user has one, or the step they have in its place (an emailed code).
+    #[must_use]
+    pub(crate) fn stepped_up(
+        &self,
+        authenticators: &[Authenticator],
+        config: &KeyringConfig,
+    ) -> Self {
+        self.at_least(&keyring::reachable(authenticators, Self::aal2(), config))
+    }
+
     /// What a fresh verification asks of the user, as the PHP package's
     /// `StepUp::freshRequirement()`: the strongest combination the account
     /// can give, at least what signing in would ask, and something they have

@@ -456,6 +456,10 @@ where
         })
         .await?;
 
+        // A right answer a later step refused (a risk lock, or risk
+        // denying it): no wrong answer to say.
+        let refused = std::sync::atomic::AtomicBool::new(false);
+
         throttle::run(
             limits,
             &config.limits,
@@ -502,6 +506,24 @@ where
                 })
                 .await?;
 
+                // A risk lock, or risk denying it, refuses it now, as after a
+                // password or a passkey.
+                let device = crate::devices::token(request, config);
+                let Some(assessed) = login::assess_risk::<P>(
+                    request,
+                    config,
+                    &user,
+                    &proof,
+                    device.as_deref(),
+                    session,
+                )
+                .await?
+                else {
+                    refused.store(true, std::sync::atomic::Ordering::Relaxed);
+
+                    return Ok(None);
+                };
+
                 let authenticators =
                     authenticators::load(config, link.owner_id, user.auth_password().is_some())
                         .await?;
@@ -517,17 +539,26 @@ where
 
                 // A browser whose device the user trusts may be asked less,
                 // as after a password.
-                let device = crate::devices::token(request, config);
                 let trusted = crate::devices::trusted(
                     device.as_deref(),
                     &crate::account::Account::of(&user, config)?,
                 )
                 .await?;
                 let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
+                // Risk asked for more.
+                let requirement = if assessed.step_up() {
+                    requirement.stepped_up(&authenticators, config)
+                } else {
+                    requirement
+                };
 
-                Ok(Some((user, proof, requirement)))
+                Ok(Some((user, proof, requirement, assessed)))
             },
             async || {
+                if refused.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(());
+                }
+
                 events::dispatch(events::FactorFailed::<P::User> {
                     attempt: None,
                     user: None,
@@ -545,7 +576,7 @@ where
     }
     .await;
 
-    let (user, proof, requirement) = match outcome {
+    let (user, proof, requirement, risk) = match outcome {
         Ok(Throttled::Verified(verified)) => verified,
         Ok(Throttled::Failed) => {
             timebox.wait().await;
@@ -581,7 +612,7 @@ where
     };
 
     if !requirement.is_met_by(&proved) {
-        challenge::begin(session, config, &user, requirement, proved, ticked)?;
+        challenge::begin(session, config, &user, requirement, proved, ticked, risk)?;
 
         return Ok(if request.expects_json() {
             challenge::challenged(Purpose::Login)

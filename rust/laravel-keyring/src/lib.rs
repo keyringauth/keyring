@@ -59,12 +59,14 @@ mod enrollment;
 pub mod events;
 pub mod http;
 pub mod impersonation;
+pub mod location;
 mod login;
 pub mod notifications;
 mod passwords;
 pub mod protection;
 mod provider;
 mod remember;
+pub mod risk;
 pub mod security_log;
 mod sessions;
 mod signed;
@@ -96,4 +98,5 @@ pub use self::passwords::{
     requires_password_change,
 };
 pub use self::provider::KeyringServiceProvider;
+pub use self::risk::unlock;
 pub use self::user::IntegerId;

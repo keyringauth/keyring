@@ -16,6 +16,7 @@ use crate::events::ImpersonationEndReason;
 use crate::impersonation::{self, Ending};
 use crate::login::{self, unix_now};
 use crate::remember;
+use crate::risk::{Assessment, Checkpoint};
 use crate::sessions::{self, EndReason, Idle, Record};
 use crate::user::IntegerId;
 
@@ -44,6 +45,11 @@ use crate::user::IntegerId;
 /// check is what ends a session someone revoked from elsewhere (one session,
 /// or everywhere else): the browser is signed out on its very next request,
 /// whether its session cookie or a remember cookie brought it back.
+///
+/// With signals that run at [`Checkpoint::Request`] in `risk.signals`, each
+/// request is assessed too, and the answer carried out: signing the session
+/// out, or making it verify again before anything sensitive. A risk lock
+/// signs out a browser "remember me" would bring back.
 ///
 /// It also gives the browser the device cookie a sign in during the request
 /// made for it, and keeps the browser's "remember me" cookie naming the
@@ -248,15 +254,16 @@ where
         // The session "remember me" would carry on ends too, or the same
         // cookies would sign them in again the moment they're let back.
         if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
-            if let Some(remembered) = remember::remembered(&request, &config)
-                .await?
-                .filter(|remembered| remembered.belongs_to(&account))
-            {
-                sessions::end_latest(&account, &remembered, EndReason::NotAllowed, unix_now())
-                    .await?;
-            }
-
-            return sign_out(&auth, &session, &request, &user, EndReason::NotAllowed).await;
+            return kept_out(
+                &auth,
+                &session,
+                &request,
+                &user,
+                &account,
+                &config,
+                EndReason::NotAllowed,
+            )
+            .await;
         }
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
@@ -315,12 +322,137 @@ where
             return sign_out(&auth, &session, &request, &user, reason).await;
         }
 
+        if !crate::risk::signals_for(&config, Checkpoint::Request).is_empty()
+            // On the heap, as every request's future would otherwise carry
+            // the signals' room.
+            && let Some(response) = Box::pin(assess_risk::<P>(
+                &auth, &session, &request, &user, &account, &config, &record, now,
+            ))
+            .await?
+        {
+            return Ok(response);
+        }
+
         if now - record.last_activity_at >= 60 {
             sessions::touch(&record.id, now).await?;
         }
 
         Ok(next.run(request).await)
     }
+}
+
+/// Cheap mid-session checks, like the session cookie turning up in another
+/// browser, as the PHP package's `AuthenticateSession::assessRisk()`.
+/// Returns the signed-out answer when the session must end.
+#[allow(clippy::too_many_arguments)]
+async fn assess_risk<P>(
+    auth: &Auth<P::User>,
+    session: &Session,
+    request: &Request,
+    user: &P::User,
+    account: &Account,
+    config: &KeyringConfig,
+    record: &Record,
+    now: i64,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let registered = registered(record, request.encrypter()?);
+    let mut assessment = Assessment::new(Checkpoint::Request, request, user, account, config);
+    assessment.session = Some(&registered);
+
+    let risk = crate::risk::assess(&assessment).await?;
+    let action =
+        crate::risk::enforce::<P>(user, account, &risk, Checkpoint::Request, Some(session)).await?;
+
+    if action.reauthenticate || action.deny || action.revoke_sessions {
+        return Ok(Some(
+            kept_out(
+                auth,
+                session,
+                request,
+                user,
+                account,
+                config,
+                EndReason::Risk,
+            )
+            .await?,
+        ));
+    }
+
+    // A step-up forgets what the session proved, which is the level it
+    // signed in at running out. Where that ends a session, it ends this one:
+    // with `sessions.end_on_lapse`, for a session that signed in at a level.
+    if action.step_up && crate::assurance::ends_on_lapse(session, config) {
+        return Ok(Some(
+            kept_out(
+                auth,
+                session,
+                request,
+                user,
+                account,
+                config,
+                EndReason::Risk,
+            )
+            .await?,
+        ));
+    }
+
+    if !action.does_something() {
+        return Ok(None);
+    }
+
+    // What's been seen, so the same change isn't acted on twice.
+    let visit = Visit::of(request);
+
+    // Ask again before anything sensitive. Only this request's copy of the
+    // session forgets what it proved, so the session gets a new record.
+    if action.step_up {
+        crate::assurance::flush(session);
+        sessions::reregister_quietly(
+            account,
+            session,
+            record,
+            visit.ip.as_deref(),
+            visit.user_agent.as_deref(),
+            now,
+        )
+        .await?;
+    } else {
+        sessions::note_seen(&record.id, visit.ip.as_deref(), visit.user_agent.as_deref()).await?;
+    }
+
+    Ok(None)
+}
+
+/// Sign out someone Keyring keeps out (`not_allowed`) or a risk answer
+/// signs out (`risk`), as the PHP package's `signOut()` does for those: the
+/// session "remember me" would carry on ends too, or the same cookies would
+/// sign them in again the moment they're let back. Only when the cookie is
+/// this account's: it's the browser's to send, and may name someone else's.
+async fn kept_out<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    user: &U,
+    account: &Account,
+    config: &KeyringConfig,
+    reason: EndReason,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if let Some(remembered) = remember::remembered(request, config)
+        .await?
+        .filter(|remembered| remembered.belongs_to(account))
+    {
+        sessions::end_latest(account, &remembered, reason, unix_now()).await?;
+    }
+
+    sign_out(auth, session, request, user, reason).await
 }
 
 /// Carry on impersonating, or end it, as the PHP package's `impersonating()`:
@@ -408,6 +540,23 @@ where
     U::Id: IntegerId,
 {
     let idle = Idle::of(config);
+
+    // The cookie signs in with nothing proved, so a risk lock refuses it
+    // like any other sign in.
+    if crate::risk::locked(account).await? {
+        return Ok(Some(
+            kept_out(
+                auth,
+                session,
+                request,
+                user,
+                account,
+                config,
+                EndReason::Risk,
+            )
+            .await?,
+        ));
+    }
 
     // No cookie, or no record left for it: both are kept for as long as the
     // session could last, so it has run out.

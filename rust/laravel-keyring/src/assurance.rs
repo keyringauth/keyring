@@ -317,6 +317,14 @@ pub(crate) fn touch(session: &impl Store, config: &KeyringConfig) {
     session.put(ACTIVE, now);
 }
 
+/// Whether the session ends once the level it signed in at lapses, as the
+/// PHP package's `SessionAssurance::endsOnLapse()`: `sessions.end_on_lapse`
+/// is on and the session signed in at a level. One Keyring didn't sign in
+/// itself, at no level, never does.
+pub(crate) fn ends_on_lapse(session: &impl Store, config: &KeyringConfig) -> bool {
+    config.sessions.end_on_lapse && session.get::<u8>(SIGNED_IN).unwrap_or(0) > 0
+}
+
 /// Why the level the session signed in at no longer holds, when it doesn't
 /// and `sessions.end_on_lapse` is on, as the PHP package's
 /// `SessionAssurance::lapse()`: `idle` past its idle limit, `expired` past
@@ -325,7 +333,7 @@ pub(crate) fn touch(session: &impl Store, config: &KeyringConfig) {
 pub(crate) fn lapse(session: &impl Store, config: &KeyringConfig) -> Option<&'static str> {
     let level = session.get::<u8>(SIGNED_IN).unwrap_or(0);
 
-    if !config.sessions.end_on_lapse || level == 0 {
+    if !ends_on_lapse(session, config) {
         return None;
     }
 

@@ -794,6 +794,7 @@ pub(super) fn begin<U>(
     requirement: Requirement,
     proved: Vec<login::Proof>,
     ticked: login::Ticked,
+    risk: login::Assessed,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -809,6 +810,8 @@ where
     )?;
     attempt.remember = ticked.remember;
     attempt.trust_device = ticked.trust;
+    attempt.risk = Some(risk.findings().to_vec());
+    attempt.step_up = risk.step_up();
     attempts::save(session, &attempt)?;
 
     // The password was just proved, so whoever planted or copied the old

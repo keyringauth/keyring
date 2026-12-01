@@ -93,6 +93,14 @@ pub(crate) struct Attempt {
     /// on. The rest were proved during the attempt.
     #[serde(default)]
     pub carried: usize,
+    /// What the risk signals found when the first factor was proved, so a
+    /// sign in is assessed once, as the PHP package's `Attempt::$risk`.
+    #[serde(default)]
+    pub risk: Option<Vec<crate::risk::Finding>>,
+    /// Risk asked for another factor: the requirement is at least what a
+    /// second factor would give, as far as the user can give it.
+    #[serde(default)]
+    pub step_up: bool,
     /// Stands in for the user's password hash and address, so a password
     /// or address changed since ends the sign in. Taken from the user the password check returned,
     /// after any rehash.
@@ -132,6 +140,8 @@ impl Attempt {
             exhausted: false,
             requirement,
             carried: 0,
+            risk: None,
+            step_up: false,
             credentials: credentials(user),
         })
     }
@@ -140,14 +150,20 @@ impl Attempt {
     /// authenticators as they are now, as the PHP package's
     /// `DetermineRequirement` does before every answer: one added or taken
     /// off since the password counts from here on. A confirm keeps the
-    /// requirement it was started with.
+    /// requirement it was started with. One risk stepped up stays raised.
     pub fn determine_requirement(
         &mut self,
         authenticators: &[Authenticator],
         config: &KeyringConfig,
     ) {
         if self.purpose == Purpose::Login {
-            self.requirement = Requirement::sign_in_on(authenticators, config, self.trusted);
+            let requirement = Requirement::sign_in_on(authenticators, config, self.trusted);
+
+            self.requirement = if self.step_up {
+                requirement.stepped_up(authenticators, config)
+            } else {
+                requirement
+            };
         }
     }
 

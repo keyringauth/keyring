@@ -151,6 +151,18 @@ where
     // than its factor.
     let sso_proof: std::sync::Mutex<Option<Proof>> = std::sync::Mutex::default();
 
+    // A right answer to a sign in whose account is under a risk lock, which
+    // fails without being a wrong answer.
+    let risk_locked = std::sync::atomic::AtomicBool::new(false);
+    let lock = RiskLock {
+        purpose,
+        account: &account,
+        before: &before,
+        user,
+        config,
+        refused: &risk_locked,
+    };
+
     let outcome = throttle::run(
         limits,
         &config.limits,
@@ -208,7 +220,7 @@ where
                 )
                 .await?;
 
-                return Ok(match checked {
+                let answered = match checked {
                     Some((answered, Checked::Right(asserted))) => Some((answered, Some(asserted))),
                     Some((answered, Checked::Cloned)) => {
                         *cloned
@@ -219,7 +231,9 @@ where
                         None
                     }
                     _ => None,
-                });
+                };
+
+                return lock.unless_locked(answered).await;
             }
 
             // Inside the limits, as the PHP package validates in the pipeline: an
@@ -285,11 +299,16 @@ where
                 Factor::Passkey | Factor::SecurityKey | Factor::Sso | Factor::Other(_) => false,
             };
 
-            Ok(right.then_some((authenticator, None)))
+            lock.unless_locked(right.then_some((authenticator, None)))
+                .await
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.
         async || {
+            if risk_locked.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+
             let suspected = cloned
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -364,6 +383,57 @@ where
     } else {
         Answered::Challenge
     })
+}
+
+/// What refuses a right answer to a sign in once its account is under a
+/// risk lock, as the PHP package's `EnsureNotRiskLocked` runs after the
+/// proof on every answer: a lock placed since the password refuses it as a
+/// wrong answer would be, without saying it failed.
+struct RiskLock<'a, U> {
+    purpose: super::Purpose,
+    account: &'a Account,
+    before: &'a events::Attempt,
+    user: &'a U,
+    config: &'a KeyringConfig,
+    refused: &'a std::sync::atomic::AtomicBool,
+}
+
+impl<U: Authenticatable> RiskLock<'_, U> {
+    /// The answer, or `None` for one the lock refuses, which still says the
+    /// factor was right (`FactorVerified`), as the PHP package's pipeline
+    /// does before the step that refuses it.
+    async fn unless_locked<'b>(
+        &self,
+        answered: Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>,
+    ) -> laravel::Result<Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>> {
+        let Some((authenticator, asserted)) = answered else {
+            return Ok(None);
+        };
+
+        if self.purpose != super::Purpose::Login || !crate::risk::locked(self.account).await? {
+            return Ok(Some((authenticator, asserted)));
+        }
+
+        let proof = super::keyring::verified(authenticator, asserted, self.config).proved_now();
+        let mut proved = self.before.verifications.clone();
+        proved.push(events::Verification::from(&proof));
+
+        events::dispatch(events::FactorVerified {
+            user: self.user.clone(),
+            attempt: events::Attempt {
+                purpose: self.purpose.into(),
+                verifications: proved,
+            },
+            authenticator: events::Authenticator::from(authenticator),
+            verification: events::Verification::from(&proof),
+        })
+        .await?;
+
+        self.refused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        Ok(None)
+    }
 }
 
 /// Check a passkey's answer, as the PHP package's `WebAuthn::verify()` does

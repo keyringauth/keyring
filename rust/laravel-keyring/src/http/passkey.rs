@@ -95,6 +95,9 @@ where
         // once the failure is counted.
         let identified: Mutex<Option<(P::User, events::Authenticator)>> = Mutex::default();
         let cloned = AtomicBool::new(false);
+        // A right answer a later step refused: no wrong answer to say.
+        let refused = AtomicBool::new(false);
+        let device = crate::devices::token(&request, &config);
 
         throttle::run(
             limits,
@@ -161,6 +164,24 @@ where
                 })
                 .await?;
 
+                // A risk lock, or risk denying it, refuses it now, as after
+                // a password.
+                if login::assess_risk::<P>(
+                    &request,
+                    &config,
+                    &user,
+                    &proof,
+                    device.as_deref(),
+                    &session,
+                )
+                .await?
+                .is_none()
+                {
+                    refused.store(true, Ordering::Relaxed);
+
+                    return Ok(None);
+                }
+
                 let authenticators =
                     authenticators::load(&config, owner, user.auth_password().is_some()).await?;
 
@@ -176,6 +197,10 @@ where
                 Ok(Some((user, proof)))
             },
             async || {
+                if refused.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+
                 let (user, authenticator) = identified
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)

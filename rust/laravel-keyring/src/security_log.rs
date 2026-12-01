@@ -903,7 +903,33 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    match counted(user, entry_type, within, since).await {
+    let Some((kind, id)) = owner_of(user) else {
+        return 0;
+    };
+
+    safely(counted(&kind, id, entry_type, within, since)).await
+}
+
+/// [`count`], for an account as Keyring names it.
+pub(crate) async fn count_for(
+    account: &crate::account::Account,
+    entry_type: &str,
+    within: Duration,
+    since: Option<&str>,
+) -> u64 {
+    safely(counted(
+        &account.kind,
+        account.id,
+        entry_type,
+        within,
+        since,
+    ))
+    .await
+}
+
+/// A count, or 0 with the failure reported, as the PHP package's `safely()`.
+async fn safely(count: impl Future<Output = laravel::Result<u64>>) -> u64 {
+    match count.await {
         Ok(count) => count,
         Err(error) => {
             laravel::report(error);
@@ -913,24 +939,23 @@ where
     }
 }
 
-async fn counted<U>(
-    user: &U,
-    entry_type: &str,
-    within: Duration,
-    since: Option<&str>,
-) -> laravel::Result<u64>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    let Some((kind, id)) = owner_of(user) else {
-        return Ok(0);
-    };
-    let from = laravel::now()
+/// The time `within` ago, as the table keeps it.
+fn ago(within: Duration) -> laravel::Result<laravel::time::civil::DateTime> {
+    laravel::now()
         .timestamp()
         .checked_sub(laravel::time::SignedDuration::try_from(within).unwrap_or_default())
         .map(crate::time::stored)
-        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+        .map_err(|error| laravel::Error::msg(error.to_string()))
+}
+
+async fn counted(
+    kind: &str,
+    id: i64,
+    entry_type: &str,
+    within: Duration,
+    since: Option<&str>,
+) -> laravel::Result<u64> {
+    let from = ago(within)?;
 
     // IDs are ULIDs, so a later entry has a greater one, also when both were
     // written within the same second.
@@ -965,6 +990,59 @@ where
     Ok(count.map_or(0, |count| u64::try_from(count).unwrap_or(0)))
 }
 
+/// How many accounts had entries of a type in the last `within` from this
+/// address, as Keyring records it (`record_ips_using`), leaving out
+/// `except`'s own, as the PHP package's `accountsFrom()`. Entries that name
+/// nobody can't be told apart, so together they count as one. With no
+/// recorded address there's nothing to match, and it's 0. A failure is
+/// reported, and counts nothing.
+pub(crate) async fn accounts_from(
+    ip: Option<&str>,
+    entry_type: &str,
+    within: Duration,
+    except: Option<&crate::account::Account>,
+) -> u64 {
+    let Some(ip) = ip else {
+        return 0;
+    };
+
+    safely(async {
+        let from = ago(within)?;
+
+        // Spelled out for entries with no user: NOT on a comparison with
+        // NULL is NULL, which would leave them out too.
+        let count = match except {
+            Some(except) => {
+                let (kind, id) = (&except.kind, except.id);
+
+                db::query!(
+                    "SELECT COUNT(*) FROM (
+                        SELECT DISTINCT authenticatable_type, authenticatable_id FROM keyring_events
+                        WHERE type = {entry_type} AND ip = {ip} AND created_at >= {from}
+                            AND (authenticatable_id IS NULL OR authenticatable_type != {kind}
+                                OR authenticatable_id != {id})
+                    ) accounts"
+                )
+                .scalar::<i64>()
+                .await?
+            }
+            None => {
+                db::query!(
+                    "SELECT COUNT(*) FROM (
+                    SELECT DISTINCT authenticatable_type, authenticatable_id FROM keyring_events
+                    WHERE type = {entry_type} AND ip = {ip} AND created_at >= {from}
+                ) accounts"
+                )
+                .scalar::<i64>()
+                .await?
+            }
+        };
+
+        Ok(count.map_or(0, |count| u64::try_from(count).unwrap_or(0)))
+    })
+    .await
+}
+
 /// The PHP package's `RecordSecurityEvents`: Keyring's events as log
 /// entries, for the users `U`.
 pub(crate) fn listen<U>(events: &mut Dispatcher)
@@ -995,6 +1073,7 @@ where
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
         .listen(clone_suspected::<U>)
+        .listen(risk_assessed::<U>)
         .listen(access_refused::<U>)
         .listen(enrollment_refused::<U>)
         .listen(authenticator_removal_refused::<U>)
@@ -1378,6 +1457,23 @@ where
         Entry::new("password_reset")
             .user(&event.user)
             .meta("sign_in_locks_cleared", true),
+    )
+    .await;
+}
+
+/// Under the strongest thing the action did, with where it was assessed,
+/// the score and the reasons.
+async fn risk_assessed<U>(event: Event<events::RiskAssessed<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record(
+        Entry::new(format!("risk_{}", event.action.name()))
+            .user(&event.user)
+            .meta("checkpoint", json!(event.checkpoint.key()))
+            .meta("score", json!(event.risk.score))
+            .meta("reasons", json!(event.risk.reasons())),
     )
     .await;
 }
