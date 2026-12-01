@@ -622,7 +622,10 @@ where
         return Err(laravel::abort(404));
     }
 
-    let (username, password, ticked) = credentials_from(request, &config)?;
+    // A password a test passes needs nothing posted, as its rules are
+    // skipped (see `testing::fake`).
+    let faked = crate::faked::decision(login::Factor::Password.key()).await == Some(true);
+    let (username, password, ticked) = credentials_from(request, &config, faked)?;
     let timebox = Timebox::start(config.timebox);
     let mut credentials = Credentials::new(&username, &password);
     credentials.remember = ticked.remember;
@@ -680,10 +683,11 @@ where
 
 /// The username and password from the form, or a 422 that names each one
 /// that's missing, and whether "remember me" and "don't ask again on this
-/// device" were ticked.
+/// device" were ticked. A password a test passes may be missing.
 fn credentials_from(
     request: &Request,
     config: &KeyringConfig,
+    faked: bool,
 ) -> laravel::Result<(String, String, login::Ticked)> {
     let input: serde_json::Map<String, Value> = request.parse()?;
     let field = |name: &str| {
@@ -695,7 +699,7 @@ fn credentials_from(
     };
 
     let username = field(&config.username);
-    let password = field("password");
+    let password = field("password").or_else(|| faked.then(String::new));
     let mut errors = InvalidInput::new();
 
     if username.is_none() {

@@ -246,6 +246,18 @@ pub(crate) fn reset(session: &Session, proved: &[Proof]) {
     session.put(SIGNED_IN, assurance(proved));
 }
 
+/// A proof as the session keeps it: under its authenticator's ID, or its
+/// factor's key for one with no row of its own.
+#[cfg(feature = "testing")]
+pub(crate) fn entry(proof: &Proof) -> Option<(String, Value)> {
+    let key = proof
+        .authenticator
+        .clone()
+        .unwrap_or_else(|| proof.factor.key().to_owned());
+
+    Some((key, serde_json::to_value(Verification::of(proof)).ok()?))
+}
+
 /// Add proofs, keeping the latest for each authenticator.
 pub(crate) fn record(session: &Session, proved: &[Proof]) {
     let mut stored = session.get::<Map<String, Value>>(KEY).unwrap_or_default();

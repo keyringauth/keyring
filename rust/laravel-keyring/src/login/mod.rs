@@ -380,17 +380,24 @@ where
         &Factor::Password,
         async || {
             // Auth::validate takes as long for a name nobody has as for a wrong
-            // password, and the caller's timebox evens out the rest.
-            let Some(user) = auth
-                .validate(&credentials.username, &credentials.password)
-                .await?
-            else {
-                return Ok(None);
+            // password, and the caller's timebox evens out the rest. A test
+            // may decide the password itself (see `testing::fake`), for
+            // whoever the name identified.
+            let checked = match crate::faked::decision(Factor::Password.key()).await {
+                Some(passes) => identified.clone().filter(|_| passes),
+                None => auth
+                    .validate(&credentials.username, &credentials.password)
+                    .await?
+                    .filter(|_| allowed),
             };
 
-            if !allowed {
-                return Ok(None);
+            if identified.is_some() {
+                crate::faked::record(Factor::Password.key(), checked.is_some()).await;
             }
+
+            let Some(user) = checked else {
+                return Ok(None);
+            };
 
             // Right, said where the PHP package's pipeline says it: before
             // the steps after the proof, which may still refuse the sign in.

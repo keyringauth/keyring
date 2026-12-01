@@ -57,7 +57,7 @@ pub(crate) enum Algorithm {
 impl Algorithm {
     /// The digest an authenticator's codes are made with, or `None` when
     /// it's one RFC 6238 doesn't have: then no code matches.
-    fn of(meta: &Map<String, Value>) -> Option<Self> {
+    pub(crate) fn of(meta: &Map<String, Value>) -> Option<Self> {
         match meta.get("algorithm") {
             None | Some(Value::Null) => Some(Self::Sha1),
             Some(Value::String(algorithm)) => Self::named(algorithm),

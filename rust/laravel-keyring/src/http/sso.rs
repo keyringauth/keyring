@@ -534,19 +534,37 @@ where
                     return Ok(None);
                 }
 
-                let proof = flow::proved_by(config, &link.authenticator, identity);
-                flow::bring_up_to_date(config, &link.authenticator, identity, true).await?;
                 let authenticator = events::Authenticator::from(&link.authenticator);
 
-                // Accepted as the provider's proof is, before the rest of
-                // the sign in, which may still ask for a second factor.
-                events::dispatch(events::ProviderIdentityAccepted {
-                    user: user.clone(),
-                    authenticator: authenticator.clone(),
-                    identity: identity.clone(),
-                    purpose: LOGIN.to_owned(),
-                })
-                .await?;
+                // A test may decide the provider's proof itself (see
+                // `testing::fake`): a pass proves what the link would, with
+                // nothing from the provider, and accepts no identity.
+                let faked = crate::faked::decision(factor.key()).await;
+                crate::faked::record(factor.key(), faked != Some(false)).await;
+
+                let proof = match faked {
+                    Some(false) => return Ok(None),
+                    Some(true) => {
+                        login::keyring::verified(&link.authenticator, None, config).proved_now()
+                    }
+                    None => {
+                        let proof = flow::proved_by(config, &link.authenticator, identity);
+                        flow::bring_up_to_date(config, &link.authenticator, identity, true).await?;
+
+                        // Accepted as the provider's proof is, before the
+                        // rest of the sign in, which may still ask for a
+                        // second factor.
+                        events::dispatch(events::ProviderIdentityAccepted {
+                            user: user.clone(),
+                            authenticator: authenticator.clone(),
+                            identity: identity.clone(),
+                            purpose: LOGIN.to_owned(),
+                        })
+                        .await?;
+
+                        proof
+                    }
+                };
 
                 events::dispatch(events::FactorVerified {
                     user: user.clone(),
