@@ -291,7 +291,7 @@ Users link accounts from your settings page, with `manage_authenticators` on: `P
 
 ### Impersonation
 
-Turn on `features.impersonation` and say who may sign in as whom, given the impersonator and then the user. Until you do, nobody may. The [impersonation docs](impersonation.md) describe how it works, and they hold here, with the settings as fields of `KeyringConfig::impersonation`, apart from `Keyring::impersonate()`, `stopImpersonating()` and `impersonator()`, which the crate doesn't have.
+Turn on `features.impersonation` and say who may sign in as whom, given the impersonator and then the user. Until you do, nobody may. The [impersonation docs](impersonation.md) describe how it works, and they hold here, with the settings as fields of `KeyringConfig::impersonation`, apart from `Keyring::impersonate()`, `stopImpersonating()`, `impersonator()` and `impersonationRefusal()`, which the crate doesn't have: `impersonation::allows()` says yes or no, and why not is only in the security log.
 
 ```rust
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
@@ -312,7 +312,7 @@ The closure runs on every request of a running impersonation, so decide from its
 
 Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. For an application that only signs in with a password, set `impersonation.requires_aal2` to `false`, and `impersonation.fresh_for` to `None` to ask for nothing more. A banner reads `laravel_keyring::impersonation::banner(&session)`, and `impersonation::allows(&impersonator, &user)` says whether to show a button. Put `laravel_keyring::http::RefuseWhileImpersonating` on routes of your own that only the user should use, as `keyring.not-impersonating`.
 
-Someone's name, in the banner and the user's sessions list, is the name their `mail_address()` has, or the address itself.
+Someone's name, in the banner and the user's sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute and username. Your application's own session data carries over as the browser changes hands, both ways, as the PHP package's does: Keyring only forgets its own keys, the password confirmation and the intended URL. Look up roles and "is admin" flags from the signed-in user rather than keeping them in the session.
 
 ### The Two User Types
 
@@ -526,7 +526,7 @@ laravel::Application::configure()
 - **Pending email changes.** Email changes aren't ported, so a reset or a change cancels none.
 - **Remember me.** It's carried on as in the PHP package, but a session an application signs in itself with `Auth::login(..).remember(true)` isn't recorded as remembered, as laravel-rust doesn't say a remember cookie was set, so its remember cookie brings nobody back. Any browser signed out, by Keyring when its session runs out too, gives the user a new remember token (see the next point), so "remember me" stops in their other browsers as well.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too. Signing out while impersonating is the exception: it leaves every remember token as it is, as in the PHP package.
-- **Impersonation.** Who may is given to the provider, and starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s.
+- **Impersonation.** Who may is given to the provider, and there's no `Keyring::impersonate()`, `stopImpersonating()` or `impersonationRefusal()`. Starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware, and the confirm for AAL2 asks for both factors afresh, where the PHP package builds on what still counts toward it. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s. A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the `remember_web` cookie as it does, so the admin keeps their session and `remembered_session` without the cookie that would sign them back in once it runs out. Names are the `mail_address()`'s display name, else the address. Your own session data carries over both ways, as in the PHP package.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
 - **Pending logins.** They end when the password changes, but not when the email address does, as the PHP package's do. The crate can't read the address.
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
