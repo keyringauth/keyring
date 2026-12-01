@@ -7,8 +7,10 @@ mod assurance;
 mod keyring;
 mod sessions;
 mod step_up;
+mod user_keyring;
 
 pub use self::assurance::{Assurance, SessionAssurance};
 pub use self::keyring::{describe_device, has_factor, registered_factors};
 pub use self::sessions::{RegisteredSession, Sessions};
 pub use self::step_up::StepUp;
+pub use self::user_keyring::{KeyringAuthenticator, UserKeyring};

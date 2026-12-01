@@ -90,8 +90,8 @@ pub use self::actions::{
     CreatesNewUsers, Input, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
 };
 pub use self::api::{
-    Assurance, RegisteredSession, SessionAssurance, Sessions, StepUp, describe_device, has_factor,
-    registered_factors,
+    Assurance, KeyringAuthenticator, RegisteredSession, SessionAssurance, Sessions, StepUp,
+    UserKeyring, describe_device, has_factor, registered_factors,
 };
 pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::codes::Category;
