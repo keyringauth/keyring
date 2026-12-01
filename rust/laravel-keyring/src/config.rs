@@ -19,6 +19,11 @@ use laravel::config::Env;
 pub struct KeyringConfig {
     /// Where a sign in sends the user: the `redirect` of the JSON answer.
     pub home: String,
+    /// Whether the provider registers Keyring's routes, in the `web` group,
+    /// as the PHP package's `routes`. Set it to `false` to place them
+    /// yourself with [`http::routes()`](crate::http::routes), the PHP
+    /// package's `Keyring::routes()`.
+    pub routes: bool,
     /// The input field the login form sends the username in, and the field
     /// a refused sign in puts its error on.
     pub username: String,
@@ -1365,6 +1370,7 @@ impl KeyringConfig {
             home: env
                 .get("KEYRING_HOME")
                 .unwrap_or_else(|| "/dashboard".to_owned()),
+            routes: true,
             username: "email".to_owned(),
             guard: "web".to_owned(),
             authenticatable_type: "App\\Models\\User".to_owned(),

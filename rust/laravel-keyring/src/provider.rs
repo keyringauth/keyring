@@ -361,11 +361,14 @@ where
         }
         app.instance(PrimaryFactors(std::sync::Arc::new(self.primaries.clone())));
         // The routes of the features that are on, as the config has them
-        // once the application's `with_config` has run.
+        // once the application's `with_config` has run, unless the
+        // application places them itself with `http::routes()`.
         let config = app.config().section::<KeyringConfig>().clone();
-        let routed = config.clone();
-        app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &routed));
+        if config.routes {
+            let routed = config.clone();
+            app.routing()
+                .web(move |route| crate::http::routes::<P>(route, &routed));
+        }
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
