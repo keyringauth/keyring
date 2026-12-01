@@ -32,7 +32,7 @@ This page covers what the crate does and how to set it up. Everything else in th
 
 ## Status
 
-The crate is version 0.1.0 and early. It tracks `laravel-rust` `=0.1.0` exactly, since laravel-rust makes no promises between 0.x releases. It isn't published yet, so an application depends on it from a checkout of this repository, and its API will change before 1.0.
+The crate is version 0.1.0 and early. It tracks `laravel-rust` `=0.1.2` exactly, since laravel-rust makes no promises between 0.x releases. It isn't published yet, so an application depends on it from a checkout of this repository, and its API will change before 1.0.
 
 ## What's Supported
 
@@ -89,7 +89,7 @@ The crate isn't on crates.io, so depend on it by path from a checkout of this re
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.0", features = ["database-postgres"] }
+laravel-rust = { version = "=0.1.2", features = ["database-postgres"] }
 laravel-keyring = { path = "path/to/keyring/rust/laravel-keyring" }
 ```
 

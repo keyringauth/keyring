@@ -9,7 +9,6 @@ use laravel::http::{IntoResponse, Json, Request, Response, StatusCode};
 use laravel::routing::Router;
 use laravel::validation::InvalidInput;
 use laravel_keyring::{KeyringConfig, PasskeyRecord, RecoveryCodes};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 pub fn routes(route: &mut Router) {
@@ -51,7 +50,7 @@ async fn mail(request: Request) -> laravel::Result<Response> {
     Ok(Response::new(Json(json!({ "mail": mail }))))
 }
 
-#[derive(Deserialize)]
+#[laravel::input]
 struct Hold {
     email: Option<String>,
     reason: Option<String>,
@@ -81,7 +80,7 @@ async fn password_hold(request: Request) -> laravel::Result<Response> {
     Ok(Response::new(Json(json!({ "held": held }))).with_status(StatusCode::CREATED))
 }
 
-#[derive(Deserialize)]
+#[laravel::input]
 struct NewUser {
     email: Option<String>,
     password: Option<String>,
@@ -155,7 +154,7 @@ fn conflict() -> Response {
         .into_response()
 }
 
-#[derive(Deserialize)]
+#[laravel::input]
 struct Owner {
     email: Option<String>,
 }

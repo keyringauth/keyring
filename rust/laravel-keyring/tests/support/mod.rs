@@ -25,7 +25,6 @@ use laravel_keyring::{
     ChangesEmails, CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider,
     ResetsUserPasswords, UpdatesUserPasswords,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub const PASSWORD: &str = "correct horse battery staple";
@@ -367,7 +366,7 @@ async fn danger() -> StatusCode {
     StatusCode::NO_CONTENT
 }
 
-#[derive(Deserialize)]
+#[laravel::input]
 struct OwnLogin {
     email: String,
     #[serde(default)]
