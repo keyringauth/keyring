@@ -149,26 +149,6 @@ pub(crate) async fn known(
     Ok(find_since(token, account, since).await?.is_some())
 }
 
-/// Whether the owner's device for this browser is one they trust, as the
-/// PHP package's `Device::isTrusted()`: not signed out, and trusted until a
-/// time still to come.
-pub(crate) async fn trusted(token: Option<&str>, account: &Account) -> laravel::Result<bool> {
-    let Some(token) = token else {
-        return Ok(false);
-    };
-    let (hash, kind, id, now) = (hash(token), &account.kind, account.id, crate::time::now());
-
-    let found = db::query!(
-        "SELECT id FROM keyring_devices
-        WHERE token_hash = {hash} AND authenticatable_type = {kind} AND authenticatable_id = {id}
-            AND revoked_at IS NULL AND trusted_until IS NOT NULL AND trusted_until > {now}"
-    )
-    .select()
-    .await?;
-
-    Ok(!found.is_empty())
-}
-
 /// What a sign in proved, for [`sign_in`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Proved {
@@ -544,9 +524,11 @@ pub(crate) async fn distrust(account: &Account, except: Option<&str>) -> laravel
     Ok(())
 }
 
-/// A device as the devices list and its routes read it.
+/// A device in `keyring_devices`, as the devices list and its routes read
+/// it, and as a policy closure sees the browser's
+/// ([`policy::Attempt::device`](crate::policy::Attempt::device)).
 #[derive(Debug, Clone)]
-pub(crate) struct Device {
+pub struct Device {
     pub id: String,
     pub authenticatable_type: String,
     pub authenticatable_id: i64,

@@ -283,7 +283,7 @@ impl Signal for RepeatedFactorFailures {
     fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
         Box::pin(async move {
             let failures = crate::security_log::count_for(
-                assessment.account,
+                &assessment.account,
                 "second_factor_failed",
                 self.within,
                 None,
@@ -340,7 +340,7 @@ impl Signal for SuccessAfterFailures {
     fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
         Box::pin(async move {
             let failures = crate::security_log::count_for(
-                assessment.account,
+                &assessment.account,
                 "factor_failed",
                 self.within,
                 Some("signed_in"),
@@ -398,7 +398,7 @@ impl Signal for CredentialStuffing {
                 ip.as_deref(),
                 "factor_failed",
                 self.within,
-                Some(assessment.account),
+                Some(&*assessment.account),
             )
             .await;
 
@@ -447,7 +447,7 @@ impl Signal for InactiveAccount {
                 return Ok(None);
             }
 
-            let account = assessment.account;
+            let account = &*assessment.account;
             let (kind, id) = (&account.kind, account.id);
             let last = db::query!(
                 "SELECT last_seen_at FROM keyring_devices
@@ -515,7 +515,7 @@ impl Signal for RecentlyChangedRecovery {
     fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
         Box::pin(async move {
             let changed =
-                crate::email_changes::last_changed_at(assessment.account, assessment.config)
+                crate::email_changes::last_changed_at(&assessment.account, assessment.config)
                     .await?;
             let window =
                 i64::try_from(assessment.config.risk.recent_change.as_secs()).unwrap_or(i64::MAX);

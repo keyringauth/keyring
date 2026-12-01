@@ -262,28 +262,31 @@ impl Requirement {
         }
     }
 
-    /// What signing in asks of the user: the policy, as the PHP package's
+    /// What signing in asks of the user under the fixed policy,
+    /// `KeyringConfig::policy`, for the tests of what it asks.
+    #[cfg(test)]
+    pub(crate) fn sign_in(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+        Self::sign_in_with(authenticators, config, &config.policy, false)
+    }
+
+    /// What signing in asks of the user, given what the policy answered for
+    /// them and this attempt ([`crate::policy::ask`]), as the PHP package's
     /// `KeyringManager::requirementFor()` applies it. The default policy,
     /// AAL2 `if_enrolled`, asks AAL2 as far as their authenticators can give
-    /// it, so a user with nothing beyond a password signs in with that.
+    /// it, so a user with nothing beyond a password signs in with that. With
+    /// `step_up`, risk asked for more: a second factor when the user has
+    /// one, or the step they have in its place (an emailed code), as the PHP
+    /// package's `DetermineRequirement` raises it.
     ///
     /// The PHP package asks it again on every answer
     /// (`DetermineRequirement`), so a factor added or taken off during a
     /// sign in counts from the next answer on: see
-    /// [`Attempt::determine_requirement`](super::attempts::Attempt::determine_requirement).
-    #[cfg(test)]
-    pub(crate) fn sign_in(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
-        Self::sign_in_on(authenticators, config, false)
-    }
-
-    /// What signing in asks of the user from a browser whose device they
-    /// trust, or not: a trusted one is asked `devices.trusted_policy` in
-    /// place of the policy, when it's set, as a PHP policy closure gives
-    /// `$attempt->device()?->isTrusted()` a requirement of its own.
-    pub(crate) fn sign_in_on(
+    /// [`crate::policy::determine`].
+    pub(crate) fn sign_in_with(
         authenticators: &[Authenticator],
         config: &KeyringConfig,
-        trusted: bool,
+        policy: &Self,
+        step_up: bool,
     ) -> Self {
         // A factor Keyring can't check proves nothing it can count, so it
         // would limit the requirement to the password. Whatever it is, the
@@ -297,12 +300,13 @@ impl Requirement {
             return Self::aal2();
         }
 
-        let policy = match &config.devices.trusted_policy {
-            Some(policy) if trusted => policy,
-            _ => &config.policy,
-        };
+        let requirement = Self::requirement_for(policy, authenticators, config, false);
 
-        Self::requirement_for(policy, authenticators, config, false)
+        if step_up {
+            requirement.at_least(&keyring::reachable(authenticators, Self::aal2(), config))
+        } else {
+            requirement
+        }
     }
 
     /// The policy for this user, as the PHP package's `requirementFor()`:
@@ -339,16 +343,11 @@ impl Requirement {
         }
     }
 
-    /// A sign in's requirement once risk asked for more, as the PHP
-    /// package's `DetermineRequirement` raises it: a second factor when the
-    /// user has one, or the step they have in its place (an emailed code).
-    #[must_use]
-    pub(crate) fn stepped_up(
-        &self,
-        authenticators: &[Authenticator],
-        config: &KeyringConfig,
-    ) -> Self {
-        self.at_least(&keyring::reachable(authenticators, Self::aal2(), config))
+    /// What a fresh verification asks of the user under the fixed policy,
+    /// `KeyringConfig::policy`, for the tests of what it asks.
+    #[cfg(test)]
+    pub(crate) fn fresh(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+        Self::fresh_with(authenticators, config, std::slice::from_ref(&config.policy))
     }
 
     /// What a fresh verification asks of the user, as the PHP package's
@@ -357,10 +356,23 @@ impl Requirement {
     /// whenever they have one. A recovery code only counts beside another
     /// factor. Only what a confirm can prove recently counts: not a link at
     /// an identity provider whose sign ins are never fresh.
-    pub(crate) fn fresh(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+    ///
+    /// `policies` are what the policy answered: about this browser as a
+    /// sign in would find it, and about one nothing is known of. The
+    /// strictest stands, so a policy that asks more of a new device is heard
+    /// here, and one that asks less of a trusted device gets no discount.
+    pub(crate) fn fresh_with(
+        authenticators: &[Authenticator],
+        config: &KeyringConfig,
+        policies: &[Self],
+    ) -> Self {
         let keyring =
             keyring::freshly_provable(&keyring::without_fallbacks(authenticators), config);
-        let policy = Self::requirement_for(&config.policy, authenticators, config, true);
+        let policy = policies
+            .iter()
+            .map(|policy| Self::requirement_for(policy, authenticators, config, true))
+            .reduce(|strictest, policy| strictest.at_least(&policy))
+            .unwrap_or_else(|| Self::requirement_for(&config.policy, authenticators, config, true));
 
         // Together they must still be something the account can prove, or
         // it could never add anything again.
@@ -901,6 +913,38 @@ mod tests {
             Requirement::fresh(&keyring, &config),
             (Requirement::aal2().if_enrolled()).freshly_proved()
         );
+    }
+
+    #[test]
+    fn a_fresh_verification_takes_the_strictest_of_what_the_policy_answered() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("app", Factor::Totp), password()];
+
+        // A trusted browser may be asked the password alone at sign in, but
+        // one nothing is known of is asked both: the confirm asks both.
+        let requirement = Requirement::fresh_with(
+            &keyring,
+            &config,
+            &[Requirement::aal1(), Requirement::aal2()],
+        );
+
+        assert!(!requirement.is_met_by(&proved_password()));
+        assert_eq!(
+            requirement,
+            Requirement::fresh_with(&keyring, &config, &[Requirement::aal2()])
+        );
+    }
+
+    #[test]
+    fn a_sign_in_with_risk_stepping_up_asks_for_the_second_factor_whatever_the_policy_says() {
+        let config = KeyringConfig::default();
+        let keyring = [authenticator("app", Factor::Totp), password()];
+
+        let asked = Requirement::sign_in_with(&keyring, &config, &Requirement::aal1(), false);
+        assert!(asked.is_met_by(&proved_password()));
+
+        let stepped = Requirement::sign_in_with(&keyring, &config, &Requirement::aal1(), true);
+        assert!(!stepped.is_met_by(&proved_password()));
     }
 
     #[test]

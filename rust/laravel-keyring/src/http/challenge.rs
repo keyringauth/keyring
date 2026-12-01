@@ -151,8 +151,7 @@ where
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    attempt.trusted = trusted_browser(purpose, request, &user, &config).await?;
-    attempt.determine_requirement(&authenticators, &config);
+    crate::policy::determine(&mut attempt, &user, &authenticators, &config).await?;
     let options = attempt.options(&authenticators, &config);
 
     // Nothing the user has can finish it, and coming back here would only
@@ -227,30 +226,6 @@ where
             "expiresAt": iso8601(attempt.expires_at),
         }),
     )
-}
-
-/// Whether the browser's device is one the user trusts, which a sign in's
-/// policy may ask less of, looked at again with each step: trust taken
-/// away meanwhile counts at once. A confirm never asks less.
-async fn trusted_browser<U>(
-    purpose: Purpose,
-    request: &Request,
-    user: &U,
-    config: &KeyringConfig,
-) -> laravel::Result<bool>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    if purpose != Purpose::Login || config.devices.trusted_policy.is_none() {
-        return Ok(false);
-    }
-
-    crate::devices::trusted(
-        crate::devices::token(request, config).as_deref(),
-        &Account::of(user, config)?,
-    )
-    .await
 }
 
 /// Whether "don't ask again on this device" could be earned here, as the
@@ -402,7 +377,7 @@ where
     let input: Map<String, Value> = request.parse()?;
     let aimed = input.get("authenticator").and_then(Value::as_str);
 
-    check_answer(
+    check_answer::<P>(
         &mut attempt,
         &user,
         &factor,
@@ -426,22 +401,22 @@ where
 /// browser followed back from the provider (`redirects`) is a redirect to
 /// the challenge page with its errors, rather than back to the provider.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn check_answer<U>(
+pub(super) async fn check_answer<P>(
     attempt: &mut Attempt,
-    user: &U,
+    user: &P::User,
     factor: &Factor,
     aimed: Option<&str>,
     input: &Map<String, Value>,
     identity: Option<&crate::sso::Identity>,
-    auth: &Auth<U>,
+    auth: &Auth<P::User>,
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
     redirects: bool,
 ) -> laravel::Result<Response>
 where
-    U: Authenticatable,
-    U::Id: IntegerId,
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
 {
     let purpose = attempt.purpose;
     let field = factor.field(&config.username);
@@ -475,12 +450,12 @@ where
     let account = Account::of(user, config)?;
     let device = crate::devices::token(request, config);
     let known = login::known_browser(device.as_deref(), Some(&account)).await?;
-    attempt.trusted = trusted_browser(purpose, request, user, config).await?;
 
     let answered = challenge::answer(
         attempt,
         &authenticators,
         Answer {
+            request,
             user,
             factor,
             aimed,
@@ -489,6 +464,7 @@ where
             encrypter: request.encrypter()?,
             known,
             identity,
+            steps: true,
         },
         config,
     )
@@ -647,7 +623,7 @@ where
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    attempt.determine_requirement(&authenticators, &config);
+    crate::policy::determine(&mut attempt, &user, &authenticators, &config).await?;
     let options = attempt.options(&authenticators, &config);
 
     // The one the request names, the one the page showed, or the only one
@@ -799,17 +775,16 @@ fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) 
     .with_status(StatusCode::UNPROCESSABLE_ENTITY)
 }
 
-/// Starts a pending login for a user whose password was right, which has to
-/// meet `requirement`, and keeps it in the session, moved to a new session
-/// ID.
+/// Starts a pending login for a user whose first factor was right, which
+/// has to meet the requirement the steps after it decided, and keeps it in
+/// the session, moved to a new session ID.
 pub(super) fn begin<U>(
     session: &Session,
     config: &KeyringConfig,
     user: &U,
-    requirement: Requirement,
     proved: Vec<login::Proof>,
     ticked: login::Ticked,
-    risk: login::Assessed,
+    passed: &login::Passed,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
@@ -818,15 +793,17 @@ where
     let mut attempt = Attempt::start(
         Purpose::Login,
         user,
-        requirement,
+        passed.requirement().clone(),
         proved,
         config,
         unix_now(),
     )?;
     attempt.remember = ticked.remember;
     attempt.trust_device = ticked.trust;
-    attempt.risk = Some(risk.findings().to_vec());
-    attempt.step_up = risk.step_up();
+    attempt.risk = passed.findings();
+    attempt.step_up = passed.attempt().step_up;
+    attempt.device = passed.attempt().device().map(|device| device.id.clone());
+    attempt.device_resolved = passed.attempt().device_resolved();
     attempts::save(session, &attempt)?;
 
     // The password was just proved, so whoever planted or copied the old

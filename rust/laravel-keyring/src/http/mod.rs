@@ -2,6 +2,7 @@
 //! `contract/` describes, or for a browser that doesn't ask for JSON, its
 //! pages and redirects, and the middleware they run under.
 
+mod assurance;
 mod authenticators;
 mod challenge;
 mod devices;
@@ -30,6 +31,7 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
+pub use self::assurance::RequireAssurance;
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
@@ -453,7 +455,8 @@ where
 
     let (username, password, ticked) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
-    let credentials = Credentials::new(&username, &password);
+    let mut credentials = Credentials::new(&username, &password);
+    credentials.remember = ticked.remember;
     let device = crate::devices::token(&request, &config);
 
     let outcome = match login::attempt(
@@ -492,10 +495,9 @@ where
         Outcome::Challenge {
             user,
             proved,
-            requirement,
-            risk,
+            passed,
         } => {
-            challenge::begin(&session, &config, &user, requirement, proved, ticked, risk)?;
+            challenge::begin(&session, &config, &user, proved, ticked, &passed)?;
 
             challenge::challenged(&request, login::Purpose::Login)
         }

@@ -65,10 +65,15 @@ pub(crate) struct Attempt {
     /// The user ticked "don't ask again on this device", at any step.
     #[serde(default)]
     pub trust_device: bool,
-    /// The browser's device is one the user trusts, as it was last looked
-    /// at: the policy may ask less of it (`devices.trusted_policy`).
+    /// The user's device for this browser, by its ID, as the steps after
+    /// the first factor found it (the PHP package's `ResolveDevice`): `None`
+    /// for a browser the account hasn't signed in from. The policy is shown
+    /// it as it is when it's asked, trusted or not.
     #[serde(default)]
-    pub trusted: bool,
+    pub device: Option<String>,
+    /// Whether the device has been looked for.
+    #[serde(default)]
+    pub device_resolved: bool,
     /// What it has proved so far, the password first.
     pub verifications: Vec<Proof>,
     /// What a factor keeps between showing its challenge and checking the
@@ -85,7 +90,7 @@ pub(crate) struct Attempt {
     #[serde(default)]
     pub exhausted: bool,
     /// What it has to meet. A sign in's is the policy's, asked again with
-    /// each answer ([`Attempt::determine_requirement`]); a confirm's is what
+    /// each answer ([`crate::policy::determine`]); a confirm's is what
     /// the step-up asked for, and stays.
     #[serde(default = "Requirement::aal2", deserialize_with = "requirement")]
     pub requirement: Requirement,
@@ -133,7 +138,8 @@ impl Attempt {
             expires_at: now.saturating_add(keep_for),
             remember: false,
             trust_device: false,
-            trusted: false,
+            device: None,
+            device_resolved: false,
             verifications: proved,
             state: Map::new(),
             presented: BTreeMap::new(),
@@ -144,27 +150,6 @@ impl Attempt {
             step_up: false,
             credentials: credentials(user),
         })
-    }
-
-    /// Ask the policy again what a sign in needs, with the account's
-    /// authenticators as they are now, as the PHP package's
-    /// `DetermineRequirement` does before every answer: one added or taken
-    /// off since the password counts from here on. A confirm keeps the
-    /// requirement it was started with. One risk stepped up stays raised.
-    pub fn determine_requirement(
-        &mut self,
-        authenticators: &[Authenticator],
-        config: &KeyringConfig,
-    ) {
-        if self.purpose == Purpose::Login {
-            let requirement = Requirement::sign_in_on(authenticators, config, self.trusted);
-
-            self.requirement = if self.step_up {
-                requirement.stepped_up(authenticators, config)
-            } else {
-                requirement
-            };
-        }
     }
 
     /// The authenticators that would bring it closer to its requirement, in
