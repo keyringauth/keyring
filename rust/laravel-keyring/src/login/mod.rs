@@ -280,7 +280,9 @@ where
             return Ok(None);
         };
 
-        // Always decided: the step that does it is mandatory.
+        // Decided by its step, unless that was dangerously taken out and
+        // whatever replaced it decided nothing: then the policy is asked as
+        // the step would have, rather than the sign in never completing.
         let requirement = context.requirement.clone().unwrap_or_else(|| {
             crate::policy::sign_in(user, &context.attempt, authenticators, config)
         });
