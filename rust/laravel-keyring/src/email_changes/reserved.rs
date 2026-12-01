@@ -15,12 +15,14 @@
 //! found by the other.
 //!
 //! The PHP package folds with Laravel's `Str::transliterate()`. That's
-//! ported as a table of what it does to Latin, Greek and Cyrillic letters,
-//! general punctuation and the characters that don't show
-//! (`fold_table.rs`), which covers what NFKD doesn't take apart. Any other
-//! character is kept, lowercased, where the PHP package transliterates it
-//! or drops it, so an address with one only matches the same address
-//! (see the README).
+//! ported as a table of what it does to Latin (IPA and the combining marks
+//! among them), Greek and Cyrillic letters, general punctuation and the
+//! characters that don't show (`fold_table.rs`, which
+//! `tools/fold-table/generate.php` writes), which covers what NFKD doesn't
+//! take apart. Any other character, such as Chinese or Japanese, is kept,
+//! lowercased, where the PHP package transliterates it or drops it, so an
+//! address with one only matches the same address, and a reservation made
+//! on one side isn't found on the other (see the README).
 
 use laravel::db;
 use unicode_normalization::UnicodeNormalization;
@@ -175,6 +177,12 @@ mod tests {
             ("ﬁona@example.com", "fiona@example.com"),
             ("łukasz@example.pl", "lukasz@example.pl"),
             ("Борис@example.ru", "boris@example.ru"),
+            // Lowercased first, so each uppercase letter's lowercase has
+            // to fold as PHP folds it.
+            ("Ɓob@example.com", "bob@example.com"),
+            ("Ələ@example.az", "@l@@example.az"),
+            ("Ɛric@example.com", "eric@example.com"),
+            ("Ⱥnna@example.com", "anna@example.com"),
         ] {
             assert_eq!(folded_address(address), folded, "{address}");
         }
