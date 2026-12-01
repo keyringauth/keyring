@@ -17,6 +17,7 @@ mod clock;
 mod hooks;
 mod mail;
 mod pages;
+mod partner;
 mod policies;
 mod risk;
 mod sign_up;
@@ -94,6 +95,9 @@ fn main() -> ExitCode {
                     // A step sent to an address of its own, `text`, as the
                     // PHP app registers `TextMessage`.
                     .code_factor(texts::factor())
+                    // A primary factor of the app's own, `partner`, as the
+                    // PHP app registers `Partner`.
+                    .primary_factor(partner::factor())
                     // As the PHP app: someone whose name starts with "Admin"
                     // may sign in as anyone whose name doesn't.
                     .allow_impersonation_when(|impersonator: &User, user: &User| {
@@ -167,6 +171,12 @@ fn main() -> ExitCode {
             // browser whose clock was moved on (X-Keyring-Test-Clock) would
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
+            // The partner's callback takes the session lock, as the PHP
+            // app's route calls `block()`.
+            keyring.sessions.block.push((
+                laravel::http::Method::POST,
+                "/contract/partner/callback".to_owned(),
+            ));
 
             // The fake identity provider the suite serves
             // (contract/src/idp.ts), as an OpenID Connect provider named
@@ -217,6 +227,8 @@ fn main() -> ExitCode {
             // Signing up with the contract provider from routes of the app's
             // own, as the PHP app has them.
             routing.web(sign_up::routes);
+            // A partner's callback of the app's own, as the PHP app has it.
+            routing.web(partner::routes);
             // Pages of the app's own behind `RequireEnrollment`, as the PHP
             // app has them behind keyring.enrolled: one that needs a second
             // factor, and one that needs a phishing-resistant one.

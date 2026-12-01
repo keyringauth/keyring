@@ -183,6 +183,14 @@ export async function requirePasswordChange(user: User, reason?: string): Promis
   return (await hook<{ held: boolean }>('/password-hold', { email: user.email, reason })).held
 }
 
+/**
+ * A one-time token for the app's own `partner` factor, naming the user:
+ * good for one sign in at `POST /login/partner`, within ten minutes.
+ */
+export async function partnerToken(user: Pick<User, 'email'>): Promise<string> {
+  return (await hook<{ token: string }>('/partner-token', { email: user.email })).token
+}
+
 /** The subject of the email an emailed code arrives in. */
 export const CODE_SUBJECT = 'Your verification code'
 

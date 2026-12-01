@@ -91,7 +91,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props, and an Inertia visit its page object.
 - Inertia's middleware in the `web` group, sharing nothing but the errors a form flashed (laravel-rust also shares the page's `head`, which the suite leaves out). The PHP app registers Inertia's service provider and a `HandleInertiaRequests` of its own; the Rust app turns on the crate's `inertia` feature. Neither has a root view, so a page visit that isn't Inertia's isn't covered.
 - Every feature on, registration and email changes among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones (the Rust app's email change action lowercases the address and checks its shape, as the PHP stub's `ValidateEmailChange` does). Both take their password rules from Keyring: the PHP app's `PasswordRules::for()`, the Rust app's `PasswordRules`, with the name and address given as the words of a user registering, and neither checks the breach list (the apps aren't in production).
-- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery`, `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses), `sso` (single sign-on) and `text`, the app's own code factor: a step at sign in (`address`) sent to an address of its own, as a text message to a number given when it's added would be. `POST /user/authenticators/text` takes the "number" as `phone`, an email address, and each code goes to it as the verification code email (subject `Your verification code`, the code in bold), so the [mail hook](#post-_keyring-testmail) reads it. Eight digits, ten minutes, five wrong guesses, any number per user. Only a user who adds one ever sees it. The PHP app's is `Workbench\App\Factors\TextMessage`, the Rust app's `CodeFactor::new("text", "Text message", ..).sent_to_an_address()`.
+- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery`, `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses), `sso` (single sign-on) and `text`, the app's own code factor: a step at sign in (`address`) sent to an address of its own, as a text message to a number given when it's added would be. `POST /user/authenticators/text` takes the "number" as `phone`, an email address, and each code goes to it as the verification code email (subject `Your verification code`, the code in bold), so the [mail hook](#post-_keyring-testmail) reads it. Eight digits, ten minutes, five wrong guesses, any number per user. Only a user who adds one ever sees it. The PHP app's is `Workbench\App\Factors\TextMessage`, the Rust app's `CodeFactor::new("text", "Text message", ..).sent_to_an_address()`. And `partner`, a primary factor of the app's own: it signs in whoever a one-time token from the [partner-token hook](#post-_keyring-testpartner-token) names, sent as `token` (required, a string of at most 255 characters, the field a refusal is reported on). It proves something the user knows (`knowledge`), and its proof is who it found, so it only ever starts a sign in, under the limit on one address alone, as a passkey does, and is never offered on the challenge or confirm pages. The PHP app's is `Workbench\App\Factors\Partner`, the Rust app's `PrimaryFactor::new("partner", "Partner", ..)` in `rust/contract-app/src/partner.rs`.
 - One identity provider, named `contract` and labelled `Contract`: an OpenID Connect provider (the `oidc` driver) at the issuer in `KEYRING_CONTRACT_IDP`, with the client ID `keyring-contract` and the secret `contract-secret`, and its default freshness (`reauthenticate`). Its issuer is on `127.0.0.1`, which both implementations let use plain HTTP and fetch from.
 - The default policy: a second factor once the user has one, where a passkey that verified the user counts as two.
 - `home` is `/dashboard`.
@@ -110,6 +110,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused.
 - Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`.
 - Two routes of the app's own in the web group that sign people up with the `contract` provider, as [Signing Up With a Provider](../docs/sso.md#signing-up-with-a-provider) does it. `GET /contract/sign-up` answers `200` `{ "url" }`, sending the browser to the provider with the purpose `sign-up`, the callback below as `redirect_uri`, and whether `?remember` was given (read as Laravel's `boolean()` reads it) kept with the request. `GET /contract/sign-up/callback` takes the identity back. One someone linked already signs in through Keyring's pipeline with that "remember me" (`Keyring::attempt()`, `sign_in::attempt()`), answering as Keyring's own callback would. Anyone else gets a new account with the provider's address, verified, no password and the provider's account linked, signed in with that "remember me" and the link proved now (`SignIn::as()`, `sign_in::as_user()`), and the route answers `200` `{ "status": "signed-up", "user" }`. The PHP app's are `Workbench\App\Http\Controllers\SignUpController`, with a migration in `workbench/database/migrations` that lets a user have no password, the Rust app's `rust/contract-app/src/sign_up.rs`.
+- A partner's callback of the app's own in the web group, `POST /contract/partner/callback`, for guests, taking the session lock: it signs in with the `partner` factor through Keyring's pipeline (`Keyring::attempt($request, 'partner')`, `sign_in::attempt()` with `SignInWith::Factor`), answering as `POST /login/partner` would. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/partner.rs`.
 
 ## Test Hooks
 
@@ -233,6 +234,18 @@ The user's rows in the security log, `keyring_events`, oldest first (by ID), as 
 ```
 
 `meta` is decoded JSON, or `null`. `seen_at` and `created_at` are the text the table holds, so a test sees the format the other implementation reads: on SQLite, `Y-m-d H:i:s` in UTC. Entries that name nobody, such as a lockout of an address, aren't anyone's to read.
+
+### `POST /_keyring-test/partner-token`
+
+A one-time token for the app's own `partner` factor, naming the user. It signs in once, within ten minutes, and is spent as it's read, whether or not the sign in then goes through.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+
+```json
+{ "token": "aBcD..." }
+```
 
 ### `POST /_keyring-test/session-records`
 
@@ -472,6 +485,16 @@ Through the app's sign-up routes, against the [fake identity provider](#the-fake
 - The same account again, from another browser: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `{ "factors": ["sso"] }`. With an authenticator app the account has had for 30 days: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and the code signs them in.
 - From New York with `impossible_travel,new_country` in the [signals header](#the-signals-header), after signing up from London: `422` on `email` (`These credentials do not match our records.`), logged as `risk_denied`, and the London browser stays signed in.
 - `?remember=1` remembers the sign up and a later sign in alike: the `remembered_session` cookie, and the session listed as `remembered`. Without it, neither.
+
+### A primary factor of the app's own (`primary-factors.test.ts`)
+
+With the app's own `partner` factor and the [partner-token hook](#post-_keyring-testpartner-token).
+
+- `POST /login/partner` `{ "token" }`: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["partner"] }`.
+- A token nobody issued, or one already used: `422` on `token` (`These credentials do not match our records.`), as a wrong password is refused. No `token`: `422` on `token` (`The token field is required.`).
+- For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, the challenge page asks for the code, and the code signs them in, logged with `{ "factors": ["partner", "totp"] }`.
+- `POST /contract/partner/callback`, the app's own route, answers the same as `POST /login/partner`: a `422` on `token` for a wrong one, and signed in with a right one.
+- `POST /login/{factor}` is a `404` for a factor that can't start a sign in or that the app doesn't have (`unknown`, `totp`, `recovery`, `security-key`, `email-code`, `text`), and `GET /login/{factor}/options` for one that doesn't name its own user (`unknown`, `password`, `partner`, `totp`).
 
 ### Impersonation (`impersonation.test.ts`)
 

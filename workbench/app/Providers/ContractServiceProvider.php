@@ -43,6 +43,7 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
+use Workbench\App\Factors\Partner;
 use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\SignUpController;
 use Workbench\App\Http\Controllers\TestHooksController;
@@ -151,8 +152,10 @@ class ContractServiceProvider extends ServiceProvider
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does. Plus `text`, a step
         // sent to an address of its own (Workbench\App\Factors\TextMessage),
-        // which only a user who adds one ever sees.
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class, TextMessage::class]);
+        // which only a user who adds one ever sees. And `partner`, a primary
+        // factor of the app's own that signs in whoever a partner's one-time
+        // token names (Workbench\App\Factors\Partner).
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class, TextMessage::class, Partner::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
@@ -222,7 +225,15 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+            Route::post('/partner-token', [TestHooksController::class, 'partnerToken']);
         });
+
+        // A partner's callback of the app's own, which signs in with the
+        // `partner` factor through Keyring's pipeline, as docs/sign-in-flow.md's
+        // "Starting a Sign In Yourself" has it.
+        Route::middleware(['web', 'guest'])
+            ->post('/contract/partner/callback', fn (Request $request) => Keyring::attempt($request, Partner::KEY))
+            ->block();
 
         // Signing up with the contract provider from routes of the app's
         // own, which sign people in with Keyring::attempt() and SignIn::as().

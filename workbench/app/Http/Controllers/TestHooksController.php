@@ -22,6 +22,7 @@ use PragmaRX\Google2FA\Google2FA;
 use Symfony\Component\Uid\Uuid;
 use Webauthn\CredentialRecord;
 use Webauthn\TrustPath\EmptyTrustPath;
+use Workbench\App\Factors\Partner;
 use Workbench\App\Models\User;
 use Workbench\App\Providers\ContractServiceProvider;
 
@@ -248,6 +249,14 @@ class TestHooksController
         $reason = $request->validate(['reason' => ['nullable', 'string']])['reason'] ?? null;
 
         return new JsonResponse(['held' => Keyring::requirePasswordChange($user, $reason)], 201);
+    }
+
+    /**
+     * A one-time token for the app's own `partner` factor, naming the user.
+     */
+    public function partnerToken(Request $request): JsonResponse
+    {
+        return new JsonResponse(['token' => Partner::issue($this->owner($request))], 201);
     }
 
     /**

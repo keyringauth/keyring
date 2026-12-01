@@ -22,6 +22,7 @@ pub fn routes(route: &mut Router) {
         route.post("/session-records", session_records);
         route.post("/mail", mail);
         route.post("/password-hold", password_hold);
+        route.post("/partner-token", crate::partner::issue);
     });
 }
 
