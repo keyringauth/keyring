@@ -70,7 +70,81 @@
 //! [`COMPLETE_ATTEMPT`], once the proof is right: Keyring's checks before
 //! the proof and its sign in after are fixed places in its own code here,
 //! not steps laravel-rust could run in any order. Failing it answers as a
-//! wrong proof would, and counts toward the rate limits as one does.
+//! wrong proof would, and counts toward the rate limits as one does,
+//! without saying the factor failed (`FactorFailed`): it was right.
+//!
+//! Every verification runs the steps: a sign in's first factor, then each
+//! answer on the challenge page, and each answer on the confirm page. A step
+//! that should only act once per sign in says so itself, as Keyring's own
+//! `AssessRisk` does. One that replaces it runs the signals with
+//! [`risk::assess`](crate::risk::assess) on [`Assessment::of_step`], carries
+//! out the answer with [`risk::enforce`](crate::risk::enforce), and sets the
+//! attempt's `risk` and `step_up`. It goes before
+//! [`DETERMINE_REQUIREMENT`], where it is by default: after it, `step_up`
+//! only counts from the next answer on.
+//!
+//! ```no_run
+//! # #[derive(Clone)] struct User;
+//! # impl laravel::auth::Authenticatable for User {
+//! #     type Id = i64;
+//! #     fn auth_id(&self) -> i64 { 1 }
+//! #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+//! #     fn remember_token(&self) -> Option<&str> { None }
+//! # }
+//! # impl laravel::notification::ReceivesMail for User {
+//! #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+//! # }
+//! # struct Users;
+//! # impl laravel::auth::UserProvider for Users {
+//! #     type User = User;
+//! #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+//! #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+//! #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+//! # }
+//! use laravel_keyring::events::Purpose;
+//! use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
+//! use laravel_keyring::risk::{self, Assessment, Checkpoint};
+//! use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+//!
+//! /// Keyring's own risk step, with a second factor asked for anything the
+//! /// signals found.
+//! #[derive(Debug)]
+//! struct StrictRisk;
+//!
+//! impl Step for StrictRisk {
+//!     fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+//!         Box::pin(async move {
+//!             // Once per sign in, as `AssessRisk`: never on a confirm, and
+//!             // not again on the challenge page.
+//!             if context.attempt.purpose != Purpose::Login || context.attempt.risk.is_some() {
+//!                 return Ok(Flow::Next);
+//!             }
+//!
+//!             let config = laravel::config().section::<KeyringConfig>().clone();
+//!             let found = risk::assess(&Assessment::of_step(context, &config)).await?;
+//!             let user = context.user::<User>().expect("the application's user").clone();
+//!             let action = risk::enforce::<Users>(&user, &found, Checkpoint::Login).await?;
+//!
+//!             context.attempt.step_up = action.step_up || !found.findings.is_empty();
+//!             context.attempt.risk = Some(found);
+//!
+//!             Ok(if action.deny { Flow::Fail } else { Flow::Next })
+//!         })
+//!     }
+//! }
+//!
+//! let provider = KeyringServiceProvider::<Users>::new()
+//!     .pipeline(|steps| steps.replace(pipeline::ASSESS_RISK, StrictRisk));
+//! # let _ = provider;
+//! ```
+//!
+//! A step that replaces [`RESOLVE_DEVICE`] notes the device with
+//! [`Attempt::resolve_device`] (and [`find_device`](crate::policy::find_device)
+//! for Keyring's own lookup), as the risk signals and the policy only call a
+//! browser new once it has been looked for. Without one, no browser is new.
+//!
+//! [`Context::new`] makes a context to test a step with.
 
 use std::any::Any;
 use std::fmt::Debug;
@@ -135,14 +209,25 @@ pub trait Step: Debug + Send + Sync + 'static {
     /// Look at the verification, and change it if need be: its
     /// [`Context::attempt`] is what the policy is asked about after it, so a
     /// step that runs its own risk check sets the attempt's `risk` and
-    /// `step_up` there. An error fails the verification with it.
+    /// `step_up` there, before [`DETERMINE_REQUIREMENT`]: set after it, they
+    /// only count from the next answer on. An error fails the verification
+    /// with it.
     fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a>;
 
     /// Its name, which `before()`, `after()`, `replace()` and `remove()`
-    /// find it by: its type's, unless it says otherwise.
+    /// find it by: its type's own name without its path, as the PHP
+    /// package names a step by its class (`RefuseGuestNetwork`), unless it
+    /// says otherwise.
     fn name(&self) -> &str {
-        std::any::type_name::<Self>()
+        short_name(std::any::type_name::<Self>())
     }
+}
+
+/// A type's name without its path or its parameters.
+fn short_name(full: &'static str) -> &'static str {
+    let bare = full.split('<').next().unwrap_or(full);
+
+    bare.rsplit("::").next().unwrap_or(bare)
 }
 
 /// What travels through the steps, as the PHP package's `Context`: the
@@ -160,6 +245,9 @@ pub struct Context<'a> {
     /// sign in's from the policy, a confirm's what it was started with.
     pub requirement: Option<Requirement>,
     user: &'a (dyn Any + Send + Sync),
+    pub(crate) account: Account,
+    /// The attempt as the risk signals see it, from when the steps began.
+    pub(crate) seen: events::Attempt,
 }
 
 impl Debug for Context<'_> {
@@ -175,21 +263,46 @@ impl Debug for Context<'_> {
 }
 
 impl<'a> Context<'a> {
-    pub(crate) fn new<U: Authenticatable>(
+    /// The context a verification of `factor` (its key, such as `totp`)
+    /// carries through the steps: Keyring makes it, and an application
+    /// makes one to test a step of its own. `identifying` is whether the
+    /// factor also identified the user, as a sign in's first does.
+    ///
+    /// # Errors
+    ///
+    /// When the user's ID isn't an integer Keyring can store.
+    pub fn new<U>(
         request: &'a Request,
         factor: &str,
         identifying: bool,
         attempt: Attempt,
         user: &'a U,
-    ) -> Self {
-        Self {
+    ) -> laravel::Result<Self>
+    where
+        U: Authenticatable,
+        U::Id: IntegerId,
+    {
+        let config = laravel::config().section::<KeyringConfig>().clone();
+        let seen = events::Attempt {
+            purpose: attempt.purpose,
+            verifications: attempt.verifications.clone(),
+        };
+
+        Ok(Self {
             request,
             factor: factor.to_owned(),
             identifying,
             attempt,
             requirement: None,
             user,
-        }
+            account: Account::of(user, &config)?,
+            seen,
+        })
+    }
+
+    /// The user as the risk signals and `Assessment` hold them.
+    pub(crate) fn any_user(&self) -> &'a (dyn Any + Send + Sync) {
+        self.user
     }
 
     /// The user, as the application's own type: `None` for another type.
@@ -419,7 +532,6 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let account = Account::of(user, config)?;
     let login = context.attempt.purpose == events::Purpose::Login;
 
     for entry in steps().between() {
@@ -428,22 +540,15 @@ where
                 // As the PHP package's `ResolveDevice`: once per attempt,
                 // and none without devices.
                 if !context.attempt.device_resolved() {
-                    let token = crate::devices::token(context.request, config);
-                    let device = if config.features.devices {
-                        match crate::devices::find(token.as_deref(), &account).await? {
-                            Some(id) => crate::devices::by_id(&id).await?,
-                            None => None,
-                        }
-                    } else {
-                        None
-                    };
+                    let device =
+                        crate::policy::device_of(context.request, &context.account, config).await?;
                     context.attempt.resolve_device(device);
                 }
 
                 Flow::Next
             }
             Entry::Builtin(ENSURE_NOT_RISK_LOCKED) => {
-                if login && risk::locked(&account).await? {
+                if login && risk::locked(&context.account).await? {
                     Flow::Fail
                 } else {
                     Flow::Next
@@ -451,7 +556,7 @@ where
             }
             Entry::Builtin(ASSESS_RISK) => {
                 if login && context.attempt.risk.is_none() {
-                    assess_risk(&mut context, user, &account, config, session).await?
+                    assess_risk(&mut context, user, config, session).await?
                 } else {
                     Flow::Next
                 }
@@ -485,23 +590,13 @@ where
 async fn assess_risk<U: Authenticatable>(
     context: &mut Context<'_>,
     user: &U,
-    account: &Account,
     config: &KeyringConfig,
     session: Option<&Session>,
 ) -> laravel::Result<Flow> {
     Box::pin(async move {
-        let attempt = events::Attempt {
-            purpose: context.attempt.purpose,
-            verifications: context.attempt.verifications.clone(),
-        };
-        let device = context.attempt.device().map(|device| device.id.clone());
-        let mut assessment =
-            Assessment::new(Checkpoint::Login, context.request, user, account, config);
-        assessment.attempt = Some(&attempt);
-        assessment.device = device.as_deref();
-
-        let found = risk::assess(&assessment).await?;
-        let action = risk::enforce_for(user, account, &found, Checkpoint::Login, session).await?;
+        let found = risk::assess(&Assessment::of_step(context, config)).await?;
+        let action =
+            risk::enforce_for(user, &context.account, &found, Checkpoint::Login, session).await?;
 
         context.attempt.risk = Some(found);
         context.attempt.step_up = action.step_up;
@@ -510,7 +605,6 @@ async fn assess_risk<U: Authenticatable>(
     })
     .await
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

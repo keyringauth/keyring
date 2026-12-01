@@ -296,7 +296,8 @@ pub struct Assessment<'a> {
     pub user_type: &'a str,
     /// At sign in: what it's for and what it has proved so far.
     pub attempt: Option<&'a events::Attempt>,
-    /// At sign in: the user's device for this browser, by its ID, or `None`
+    /// At sign in: the user's device for this browser, by its ID, once it's
+    /// been looked for (see [`resolve_device`](Self::resolve_device)), or `None`
     /// for one the account hasn't signed in from.
     pub device: Option<&'a str>,
     /// On a signed-in request: the session's record.
@@ -304,6 +305,7 @@ pub struct Assessment<'a> {
     user: &'a (dyn Any + Send + Sync),
     pub(crate) account: std::borrow::Cow<'a, Account>,
     pub(crate) config: &'a KeyringConfig,
+    device_resolved: bool,
 }
 
 impl Debug for Assessment<'_> {
@@ -339,14 +341,16 @@ impl<'a> Assessment<'a> {
             user,
             account: std::borrow::Cow::Borrowed(account),
             config,
+            device_resolved: false,
         }
     }
 
     /// What the signals get to look at for `user` at `checkpoint`, as the
-    /// PHP package's `new Assessment($checkpoint, $request, $user,
-    /// $attempt)`: for running the signals yourself with [`assess`], in a
-    /// [pipeline step](crate::pipeline) of your own say. Set `attempt` and
-    /// `device` at sign in, and `session` on a signed-in request.
+    /// PHP package's `new Assessment($checkpoint, $request, $user)`: for
+    /// running the signals yourself with [`assess`] outside a sign in, on a
+    /// request of your own say, where `session` can be set. Inside a
+    /// [pipeline step](crate::pipeline), use [`of_step`](Self::of_step),
+    /// which brings the attempt and the device.
     ///
     /// # Errors
     ///
@@ -374,7 +378,39 @@ impl<'a> Assessment<'a> {
             user,
             account: std::borrow::Cow::Owned(account),
             config,
+            device_resolved: false,
         })
+    }
+
+    /// What the signals get to look at at sign in, from a pipeline step's
+    /// context: the request, the user, the attempt and the browser's device
+    /// as `ResolveDevice` (or the step that replaced it) left them, as the
+    /// PHP package's `AssessRisk` builds its assessment. For a step that
+    /// replaces [`ASSESS_RISK`](crate::pipeline::ASSESS_RISK).
+    pub fn of_step(context: &'a crate::pipeline::Context<'a>, config: &'a KeyringConfig) -> Self {
+        let account = &context.account;
+
+        Self {
+            checkpoint: Checkpoint::Login,
+            request: context.request,
+            user_id: account.id,
+            user_type: &config.authenticatable_type,
+            attempt: Some(&context.seen),
+            device: context.attempt.device_id(),
+            session: None,
+            user: context.any_user(),
+            account: std::borrow::Cow::Borrowed(account),
+            config,
+            device_resolved: context.attempt.device_resolved(),
+        }
+    }
+
+    /// Note the browser's device once it's been looked for, `None` for a
+    /// new one, as the PHP package's `Attempt::resolveDevice()`:
+    /// [`is_new_device`](Self::is_new_device) goes by it.
+    pub fn resolve_device(&mut self, device: Option<&'a str>) {
+        self.device = device;
+        self.device_resolved = true;
     }
 
     /// The user, as the application's own type: `None` for another type.
@@ -383,12 +419,13 @@ impl<'a> Assessment<'a> {
     }
 
     /// Whether the sign in comes from a browser the account hasn't signed
-    /// in from, as the PHP package's `Attempt::isNewDevice()`. Never on a
-    /// signed-in request.
+    /// in from, as the PHP package's `Attempt::isNewDevice()`: only once the
+    /// device was looked for ([`resolve_device`](Self::resolve_device)) and
+    /// none was found, so a pipeline without `ResolveDevice` never calls a
+    /// browser new. Never on a signed-in request.
     pub fn is_new_device(&self) -> bool {
-        self.attempt.is_some() && self.device.is_none()
+        self.attempt.is_some() && self.device_resolved && self.device.is_none()
     }
-
     /// Where the request seems to come from, when `devices.locator` is set.
     pub async fn location(&self) -> Option<Location> {
         crate::location::of(self.request, self.config).await
