@@ -721,6 +721,37 @@ where
     crate::login::clear_account(user).await
 }
 
+/// Let a user try one factor again, as the PHP package's
+/// `Keyring::unlock($user, $factor)`: its limits start over, so a second
+/// factor refused for too many failures in a row works again, which nothing
+/// else short of removing it brings back. A factor that can start a sign in
+/// shares its limits with the others that can, so they're all cleared, as
+/// [`clear_account`](crate::clear_account) clears them. The risk lock stays.
+/// Check who's asking first: nothing here does, and for a second factor
+/// that's the only thing between whoever has the password and another round
+/// of guesses.
+///
+/// # Errors
+///
+/// When the application has no factor with that key, or the cache or the
+/// database fails.
+pub async fn unlock_factor<U>(user: &U, factor: &str) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let factor = crate::login::Factor::from_key(factor);
+
+    if !config.registers(&factor) {
+        return Err(laravel::Error::msg(format!(
+            "Keyring has no [{factor}] factor to unlock."
+        )));
+    }
+
+    crate::login::throttle::clear_factor(user, &factor).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

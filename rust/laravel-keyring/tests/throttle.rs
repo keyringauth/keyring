@@ -444,3 +444,79 @@ async fn clearing_the_account_leaves_a_second_factors_failures(
 
     Ok(())
 }
+
+/// What a support tool calls once the owner has proved who they are.
+async fn unlock_factor(id: i64, factor: &str) -> laravel::Result<()> {
+    let user = Users.find(&id).await?.expect("the user");
+
+    laravel_keyring::unlock_factor(&user, factor).await
+}
+
+#[laravel::test(app = known_browsers)]
+async fn unlocking_a_second_factor_clears_its_failures_alone(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, locked_at, created_at, updated_at)
+        VALUES ('a', {MORPH_CLASS}, {id}, 'totp', 'app', 2, 0, {now}, {now}, {now}),
+            ('b', {MORPH_CLASS}, {id}, 'recovery', 'codes', 2, 0, {now}, {now}, {now}),
+            ('c', {MORPH_CLASS}, {id}, 'password', 'password', 2, 0, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    unlock_factor(id, "totp").await?;
+
+    let left: Vec<String> = db::query!("SELECT factor FROM keyring_failure_counts ORDER BY factor")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("factor"))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(left, ["password", "recovery"]);
+
+    // The password shares its limits with the factors that start a sign
+    // in, so unlocking it clears the account's, as a reset does.
+    unlock_factor(id, "password").await?;
+
+    let left = db::query!("SELECT factor FROM keyring_failure_counts")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(left.as_deref(), Some("recovery"));
+
+    // A factor the application doesn't have is an error.
+    assert!(unlock_factor(id, "security-key").await.is_err());
+
+    Ok(())
+}
+
+#[laravel::test(app = tight)]
+async fn unlocking_the_password_lets_it_in_again_after_the_cap(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for _ in 0..4 {
+        browser.sign_in("taylor@example.test", WRONG).await;
+        app.travel(Duration::from_secs(61));
+    }
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_status(429);
+
+    unlock_factor(id, "password").await?;
+
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}

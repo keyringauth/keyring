@@ -520,6 +520,51 @@ where
     Ok(())
 }
 
+/// Start the user's limits over on one factor, as the PHP package's
+/// `Throttle::clearFactor()`, so one refused for too many failures in a row
+/// works again. A factor that can start a sign in shares its limits with
+/// the others that can, so it clears them all ([`clear_account`]). A second
+/// factor's minute counts and locks are cleared from every kind of browser,
+/// with its failures in a row. Nothing here proves who asked.
+pub(crate) async fn clear_factor<U>(user: &U, factor: &Factor) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if factor.starts_sign_in() {
+        return clear_account(user).await;
+    }
+
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = Account::of(user, &config)?;
+    let (name, factor) = (account.key(), factor.key());
+
+    // A second factor's limits aren't under the mark, and nobody types a
+    // name for one, so its keys can be cleared where they are.
+    for suffix in ["", "|known"] {
+        let limit = format!("{factor}|account|{name}{suffix}");
+
+        for key in [
+            key(&limit),
+            format!("{}:lockouts", key(&limit)),
+            lock(&limit),
+        ] {
+            rate::clear(&key).await?;
+        }
+    }
+
+    let (kind, id) = (&account.kind, account.id);
+
+    db::query!(
+        "DELETE FROM keyring_failure_counts
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = {factor}"
+    )
+    .delete()
+    .await?;
+
+    Ok(())
+}
+
 /// Run an attempt under its limits, as the PHP package's
 /// `EnsureNotThrottled` step does. `verify` checks the proof, `Some` when
 /// it's right, and isn't called when a limit refuses the attempt. Each
