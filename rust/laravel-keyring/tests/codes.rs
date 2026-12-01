@@ -789,9 +789,13 @@ async fn a_factor_sent_to_an_address_is_a_step_and_one_per_user_replaces(
     browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
 
     for number in ["+15555550108", "+15555550109"] {
-        // A step, so adding one takes no password.
+        // A step to an address of its own, so adding one takes the password
+        // as a factor would.
         browser
-            .post("/user/authenticators/letter", json!({ "phone": number }))
+            .post(
+                "/user/authenticators/letter",
+                json!({ "phone": number, "password": PASSWORD }),
+            )
             .await
             .assert_ok();
         let code = sent_to(number)[0].code.clone();
@@ -885,6 +889,83 @@ async fn two_steps_as_the_policy_take_a_password_and_an_emailed_code(
             .await?,
         Some(1)
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = lettering)]
+async fn a_step_to_an_address_of_its_own_takes_the_password_to_add(
+    app: Application,
+) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550110";
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // A copy of the session has the fresh verification but not the
+    // password, and would choose where every sign in's code goes.
+    browser
+        .post("/user/authenticators/letter", json!({ "phone": NUMBER }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.password",
+            json!(["Enter your password to add this sign-in method."]),
+        );
+    assert!(sent_to(NUMBER).is_empty());
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'letter'")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+
+    // The owner still signs in with the password alone.
+    Browser::new(&app, "Browser 2")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = lettering)]
+async fn a_step_to_an_address_of_its_own_added_without_the_password_waits_to_be_established(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    // As one added before the account had a password to ask for: nothing
+    // checked who added it.
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let secret = laravel::crypt::encrypt_string("+15555550111")?;
+    let meta = json!({ "added_without_password": true }).to_string();
+    let now = laravel::now();
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
+                confirmed_at, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'letter', 'Letter', {secret}, {meta}, {now}, {now},
+            {now})"
+    )
+    .insert()
+    .await?;
+
+    // Only the password, while it's new.
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    assert!(sent_to("+15555550111").is_empty());
+
+    // Once the account has had it a while, it's asked for.
+    app.travel(Duration::from_secs(7 * 24 * 60 * 60 + 1));
+    let mut later = Browser::new(&app, "Browser 2");
+    later.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    later
+        .get("/login/challenge")
+        .await
+        .assert_ok()
+        .assert_json_path("props.factor", "letter");
 
     Ok(())
 }

@@ -349,7 +349,11 @@ impl<U: Sync + 'static> CodeFactor<U> {
     /// Its codes go to an address a password alone can read, as an email
     /// does: it proves `address` rather than something the user has, so
     /// it's a step at sign in and never a factor, as the PHP package's
-    /// `categories()` returning `[Category::Address]`.
+    /// `categories()` returning `[Category::Address]`. Unlike an emailed
+    /// code, it goes wherever whoever added it said, so it's guarded as a
+    /// factor is: adding it takes the password where a first second factor
+    /// would, and one added without it isn't asked for until it's
+    /// established.
     #[must_use]
     pub fn sent_to_an_address(mut self) -> Self {
         self.settings.address = true;

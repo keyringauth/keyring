@@ -19,6 +19,7 @@ use Keyring\Login\Requirement;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SignInChange;
+use Keyring\Support\AddressStep;
 use Keyring\Support\Duration;
 
 /**
@@ -172,15 +173,18 @@ class UserKeyring
     /**
      * Whether the account has had the authenticator long enough to count on
      * it: for "authenticator_changes.established_after". Only factors,
-     * recovery codes and the password can be anything else. An emailed code
-     * always is, and so is a password, unless it's the account's first and
-     * was set from a session that long ago or less (see
-     * PasswordChanges::change()): whoever holds a copy of the session could
-     * have chosen that one.
+     * steps to an address of their own, like a code by text message
+     * (AddressStep::bringsItsOwnAddress()), recovery codes and the password
+     * can be anything else. An emailed code always is, and so is a
+     * password, unless it's the account's first and was set from a session
+     * that long ago or less (see PasswordChanges::change()): whoever holds
+     * a copy of the session could have chosen that one.
      */
     public function isEstablished(Authenticator $authenticator): bool
     {
-        if (! $this->isFactor($authenticator) && ! in_array($authenticator->factor, [RecoveryCodes::KEY, Password::KEY], true)) {
+        if (! $this->isFactor($authenticator)
+            && ! in_array($authenticator->factor, [RecoveryCodes::KEY, Password::KEY], true)
+            && ! AddressStep::bringsItsOwnAddress($authenticator->factor(), $authenticator)) {
             return true;
         }
 

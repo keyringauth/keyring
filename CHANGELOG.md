@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security
+
+- A sign-in step sent to an address of its own, such as a code factor returning `[Category::Address]` that texts a number given at enrollment, is now guarded as a factor is. Adding one to an account with an established password and no established second factor takes the password, and one added without it isn't asked for until the account has had it for `authenticator_changes.established_after`, and freezes the account's sign-in methods until then. Before, a copy of a session that had just signed in could add one sent to itself, and every sign in after would need its code, which a password reset didn't undo. `EmailCode`, which goes to the account's own address, is added and asked for at once as before. Every address step but `EmailCode` is treated this way, since Keyring can't tell where a factor sends its codes. The Rust crate's `sent_to_an_address()` code factors do the same.
+
 ### HTTP Contract and Rust
 
 - A black-box HTTP contract suite in `contract/` holds any implementation of Keyring to the routes, JSON bodies, status codes, cookies and session behaviour a frontend relies on. `contract/bin/run-php` runs it against this package, served by the contract app in `workbench/`, and CI runs it on pushes to `main` and on pull requests. Each contract app keeps the email it sends for a mail hook, which the registration, reset and verification tests read their links from, and the email code tests their codes. See [contract/README.md](contract/README.md).

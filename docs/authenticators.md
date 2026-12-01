@@ -201,7 +201,7 @@ Signing in counts as a fresh verification, so a stolen copy of a session that ha
 
 So Keyring freezes an account's sign-in methods for a while. The account is frozen while either of these is true:
 
-- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days, a newly linked [identity provider](sso.md#linking-and-unlinking), or a first password set from a session in the last 7 days.
+- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days (an emailed code never counts), a newly linked [identity provider](sso.md#linking-and-unlinking), or a first password set from a session in the last 7 days.
 - In the last 7 days, it removed or replaced an established authenticator, or replaced recovery codes that still had codes left.
 
 While it's frozen, these are refused:
@@ -247,7 +247,7 @@ The 7 days come from `authenticator_changes.established_after`. Setting it to `0
 
 ### Established Authenticators
 
-An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address.
+An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. Any other sign-in step sent to an address, such as a code by text message to a number given at enrollment, counts from when it was added, as a factor does: whoever added it chose where its codes go (see [Writing a Code Factor](factors.md#writing-a-code-factor)). So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address.
 
 An authenticator that isn't established still signs the user in, and it can be used for a fresh verification. It just doesn't raise the bar yet:
 

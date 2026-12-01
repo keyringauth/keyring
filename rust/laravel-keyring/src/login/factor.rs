@@ -104,6 +104,21 @@ impl Factor {
         }
     }
 
+    /// Whether it's a step to an address of its own, rather than to the
+    /// account's own address as an emailed code is: an application's code
+    /// factor [`sent_to_an_address`](crate::codes::CodeFactor::sent_to_an_address),
+    /// such as a text message to a number given as it was added, as the
+    /// PHP package's `AddressStep::bringsItsOwnAddress()`. Whoever adds one
+    /// chooses where its codes go, so it's guarded as a factor is, though it
+    /// never counts as one: adding it takes the password where adding a
+    /// factor would, and it isn't asked for until it's established.
+    pub(crate) fn brings_its_own_address(&self) -> bool {
+        *self != Self::EmailCode
+            && Proof::new(self.clone())
+                .categories()
+                .contains(&Category::Address)
+    }
+
     /// Whether this factor sends a code when the user asks for one, as the
     /// PHP package's `SendsCodes`.
     pub fn sends_codes(&self) -> bool {

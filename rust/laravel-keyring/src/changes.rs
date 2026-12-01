@@ -327,17 +327,25 @@ fn is_factor(factor: &Factor) -> bool {
     *factor != Factor::Recovery && Proof::new(factor.clone()).authenticates()
 }
 
+/// Whether adding it is guarded as adding a factor is, as the PHP package's
+/// `addsLikeAFactor()`: it's a factor, or a step to an address of its own,
+/// which whoever adds it chooses ([`Factor::brings_its_own_address`]).
+fn adds_like_a_factor(factor: &Factor) -> bool {
+    is_factor(factor) || factor.brings_its_own_address()
+}
+
 /// Whether adding the factor takes the user's password, typed for it, as
-/// the PHP package's `needsPassword()`: it's a factor of its own, and the
-/// account has an established password and no established second factor.
-/// A session alone could otherwise give a password-only account a second
-/// factor its owner doesn't have.
+/// the PHP package's `needsPassword()`: it's a factor of its own, or a step
+/// to an address of its own such as a text message, and the account has an
+/// established password and no established second factor. A session alone
+/// could otherwise give a password-only account a second factor its owner
+/// doesn't have, or a step whose codes go to someone else.
 pub(crate) fn needs_password(
     authenticators: &[Authenticator],
     factor: &Factor,
     config: &KeyringConfig,
 ) -> bool {
-    is_factor(factor) && keyring::adds_factors_with_password(authenticators, config)
+    adds_like_a_factor(factor) && keyring::adds_factors_with_password(authenticators, config)
 }
 
 /// Refuse to start adding a factor that would replace something the
@@ -593,7 +601,7 @@ where
     }
 
     let mut meta = adding.meta.clone();
-    if !password_confirmed && is_factor(factor) {
+    if !password_confirmed && adds_like_a_factor(factor) {
         meta.insert(ADDED_WITHOUT_PASSWORD.to_owned(), Value::Bool(true));
     }
 

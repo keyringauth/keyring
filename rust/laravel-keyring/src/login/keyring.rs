@@ -109,12 +109,14 @@ pub(crate) fn is_factor(authenticator: &Authenticator) -> bool {
 
 /// Whether the account has had it long enough to count on it, as the PHP
 /// package's `UserKeyring::isEstablished()`: `established_after` since it
-/// was added. Only factors, recovery codes and the password can be anything
-/// else, and the password only when it's a first one set from a session. An
-/// emailed code always is.
+/// was added. Only factors, steps to an address of their own
+/// ([`Factor::brings_its_own_address`]), recovery codes and the password can
+/// be anything else, and the password only when it's a first one set from a
+/// session. An emailed code always is.
 pub(crate) fn is_established(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     if !is_factor(authenticator)
         && !matches!(authenticator.factor, Factor::Recovery | Factor::Password)
+        && !authenticator.factor.brings_its_own_address()
     {
         return true;
     }
