@@ -1347,7 +1347,9 @@ async fn a_fido_u2f_key_claiming_what_its_statement_doesnt_sign_is_refused(
     }
 
     // An AAGUID it can't have, which would pass it off as a model a factor
-    // lists.
+    // lists. A minute on, as beginning and confirming share the user's six
+    // form requests a minute.
+    app.travel(std::time::Duration::from_secs(61));
     let options = security_key_options(&mut browser).await;
     let mut key = VirtualPasskey::new();
     key.user_verified = false;

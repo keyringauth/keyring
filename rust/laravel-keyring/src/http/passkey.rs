@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Request, Response};
-use laravel::rate_limit::{self, Limit};
+
 use laravel::session::Session;
 use serde_json::{Map, Value, json};
 
@@ -40,22 +40,9 @@ pub(super) async fn options<U: Authenticatable>(
         return Ok(home(&config).into_response());
     }
 
-    if let Some(per_minute) = config.limits.login_options.filter(|limit| *limit > 0) {
-        let key = format!("keyring-login-options|{}", request.ip());
-
-        if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
-            // A guest route: nobody is signed in.
-            events::dispatch(events::RateLimited::<U> {
-                user: None,
-                limiter: "keyring-login-options".to_owned(),
-                route: Some("keyring.login.options".to_owned()),
-                retry_after: super::retry_after(&refused),
-            })
-            .await?;
-
-            return Err(refused.into());
-        }
-    }
+    // A guest route: nobody is signed in.
+    super::forms::limit_login_options::<U>(&request, &config, None, "keyring.login.options")
+        .await?;
 
     let options = passkeys::login_options(&session, &config, unix_now())?;
 
@@ -248,7 +235,9 @@ where
 
     let proved = vec![proof];
 
-    let alerts = login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+    let ticked = login::Ticked::from_input(&input);
+    let alerts =
+        login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
     Ok(Json(json!({
         "status": "authenticated",

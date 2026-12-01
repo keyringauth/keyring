@@ -288,7 +288,10 @@ where
                 return Err(unavailable(&config.username));
             }
 
-            let requirement = Requirement::sign_in(&authenticators, config);
+            // A browser whose device the user trusts may be asked less, as
+            // the PHP package's policy sees `$attempt->device()`.
+            let trusted = devices::trusted(device, &Account::of(&user, config)?).await?;
+            let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
 
             Ok(Some((user, requirement, proof)))
         },
@@ -392,12 +395,45 @@ impl SignInRecord {
     }
 }
 
+/// What the user ticked as they signed in: "remember me", and "don't ask
+/// again on this device".
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Ticked {
+    pub remember: bool,
+    pub trust: bool,
+}
+
+impl Ticked {
+    /// What a form sent, read as Laravel's `boolean()` reads a field.
+    pub fn from_input(input: &serde_json::Map<String, serde_json::Value>) -> Self {
+        Self {
+            remember: boolean(input, "remember"),
+            trust: boolean(input, "trust"),
+        }
+    }
+}
+
+/// A field as Laravel's `Request::boolean()` reads it: `true`, `1`, `"1"`,
+/// `"true"`, `"on"` and `"yes"` are true, and anything else false.
+pub(crate) fn boolean(input: &serde_json::Map<String, serde_json::Value>, field: &str) -> bool {
+    match input.get(field) {
+        Some(serde_json::Value::Bool(value)) => *value,
+        Some(serde_json::Value::Number(number)) => number.as_i64() == Some(1),
+        Some(serde_json::Value::String(text)) => {
+            matches!(text.to_lowercase().as_str(), "1" | "true" | "on" | "yes")
+        }
+        _ => false,
+    }
+}
+
 /// Sign the user in: the one place a browser becomes signed in, for every
 /// factor that can finish a sign in. `Auth::login` moves the browser to a
-/// new session ID, what was `proved` and when is kept in the session, the
-/// browser's device is recorded, then the session is recorded in Keyring's
-/// registry at the level what was proved reaches, and a record the browser
-/// was on before ends.
+/// new session ID (with laravel-rust's remember cookie when the user ticked
+/// "remember me"), what was `proved` and when is kept in the session, the
+/// browser's device is recorded (and trusted, when the user asked and the
+/// sign in earned it), then the session is recorded in Keyring's registry
+/// at the level what was proved reaches, and a record the browser was on
+/// before ends.
 ///
 /// All of it or none: if anything after `Auth::login` fails, the record is
 /// ended and the browser signed out before the error is returned, as the
@@ -415,6 +451,7 @@ pub(crate) async fn complete<U>(
     config: &KeyringConfig,
     user: &U,
     proved: &[Proof],
+    ticked: Ticked,
 ) -> laravel::Result<Vec<serde_json::Value>>
 where
     U: Authenticatable,
@@ -430,15 +467,26 @@ where
 
     let previous = session.get::<String>(sessions::KEY);
     let assurance = assurance(proved);
+    let trust = ticked.trust && earned_trust(user, proved, config);
 
     let signed_in = async {
-        auth.login(user).await?;
+        auth.login(user).remember(ticked.remember).await?;
         crate::assurance::reset(session, proved);
         let account = Account::of(user, config)?;
 
         // A sign in that proved a second factor gives the browser a new
         // device token, as the PHP package's does.
-        let device = devices::sign_in(request, config, &account, assurance >= 2).await?;
+        let device = devices::sign_in(
+            request,
+            config,
+            &account,
+            devices::Proved {
+                second_factor: assurance >= 2,
+                trust,
+                anything: true,
+            },
+        )
+        .await?;
 
         let now = unix_now();
         let absolute = i64::try_from(config.sessions.absolute.as_secs()).unwrap_or(i64::MAX);
@@ -447,15 +495,17 @@ where
             account: &account,
             guard: &config.guard,
             assurance,
-            device_id: Some(device.id.clone()),
+            device_id: device.as_ref().map(|device| device.id.clone()),
             ip: config.recorded_ip(request),
             user_agent: request.header(header::USER_AGENT).map(user_agent),
             now,
             expires_at: now.saturating_add(absolute),
+            remembered: ticked.remember,
         })
         .await?;
 
         session.put(sessions::KEY, &id);
+        crate::remember::bind(session, ticked.remember);
 
         if let Some(record) = request.extension::<SignInRecord>() {
             record.note(&id);
@@ -482,15 +532,16 @@ where
         }
     };
 
-    let signed_in_on = events::Device {
+    let signed_in_on = device.as_ref().map(|device| events::Device {
         id: device.id.clone(),
         name: device.name.clone(),
-    };
+    });
+    let new = device.as_ref().is_some_and(|device| device.new);
 
     events::dispatch(events::Authenticated {
         user: user.clone(),
         attempt: events::Attempt::of(Purpose::Login, proved),
-        device: Some(signed_in_on.clone()),
+        device: signed_in_on.clone(),
     })
     .await?;
 
@@ -502,10 +553,10 @@ where
     // browser the account hasn't used before could be whoever caused them,
     // so they wait for one it has: one the account had already used when
     // they happened.
-    let alerts: Vec<serde_json::Value> = if device.new {
+    let alerts: Vec<serde_json::Value> = if new {
         Vec::new()
     } else {
-        crate::security_log::pull_alerts(user, device.created_at)
+        crate::security_log::pull_alerts(user, device.and_then(|device| device.created_at))
             .await
             .into_iter()
             .map(|alert| {
@@ -523,15 +574,25 @@ where
     // flashes them. The JSON answer carries them too.
     session.flash(ALERTS, &alerts);
 
-    if device.new {
+    if let Some(device) = signed_in_on.filter(|_| new) {
         events::dispatch(events::NewDeviceSignedIn {
             user: user.clone(),
-            device: signed_in_on,
+            device,
         })
         .await?;
     }
 
     Ok(alerts)
+}
+
+/// Whether the sign in may mark the device trusted, as the PHP package's
+/// `SignIn::earnedTrust()`: it proved two categories, and the account's
+/// address is verified where email verification is on. Otherwise a second
+/// factor enrolled later would be skipped on a device that never proved
+/// one.
+fn earned_trust<U: Authenticatable>(user: &U, proved: &[Proof], config: &KeyringConfig) -> bool {
+    Requirement::aal2().is_met_by(proved)
+        && (!config.features.email_verification || crate::notifications::address_proven(user))
 }
 
 /// Where a sign in flashes its "was this you?" alerts, as the PHP package's

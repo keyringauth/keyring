@@ -195,7 +195,7 @@ pub(crate) fn enroll_first() -> Response {
 /// `ChoosesFormat::intendedUrl()`: the page itself for a `GET` that isn't
 /// for JSON, otherwise the last page the session visited when it's on this
 /// site, or `home`.
-fn intended(request: &Request, session: &Session, home: &str) -> String {
+pub(crate) fn intended(request: &Request, session: &Session, home: &str) -> String {
     if request.method() == Method::GET && !request.expects_json() {
         return request.full_url();
     }

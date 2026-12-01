@@ -164,7 +164,13 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     fn config(&self, config: &mut Config, env: &Env) {
-        config.set(KeyringConfig::from_env(env));
+        let mut keyring = KeyringConfig::from_env(env);
+        keyring.code_factors = self
+            .codes
+            .iter()
+            .map(|factor| factor.settings.clone())
+            .collect();
+        config.set(keyring);
         // How the user's address is read where nothing can wait for the
         // container, such as a pending login's check that it hasn't changed.
         config.set(crate::actions::AddressOf::of(self.actions.clone()));
@@ -186,16 +192,17 @@ where
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
         app.instance(self.actions.clone());
-        // Known by their keys from here on, wherever a factor is read.
+        // Known by their keys from here on, wherever a factor is read. One
+        // that's refused stops the application booting, with the reason.
         for factor in &self.codes {
-            crate::codes::register(&factor.settings);
+            let _ = crate::codes::register(&factor.settings);
         }
         app.instance(CodeFactors(std::sync::Arc::new(self.codes.clone())));
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
-        let features = app.config().section::<KeyringConfig>().features.clone();
+        let config = app.config().section::<KeyringConfig>().clone();
         app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &features));
+            .web(move |route| crate::http::routes::<P>(route, &config));
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the

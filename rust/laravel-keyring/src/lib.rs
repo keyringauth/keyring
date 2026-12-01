@@ -49,6 +49,7 @@ mod assurance;
 mod changes;
 pub mod codes;
 pub mod config;
+mod cookies;
 mod devices;
 mod email_changes;
 mod emails;
@@ -60,9 +61,11 @@ pub mod notifications;
 mod passwords;
 pub mod protection;
 mod provider;
+mod remember;
 pub mod security_log;
 mod sessions;
 mod signed;
+pub mod sso;
 mod step_up;
 #[cfg(test)]
 mod test_support;
@@ -75,6 +78,7 @@ pub use self::actions::{
     ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
 };
 pub use self::config::KeyringConfig;
+pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
     address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,
 };

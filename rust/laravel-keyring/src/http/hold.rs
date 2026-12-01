@@ -90,7 +90,9 @@ where
 
         let account = Account::of(&user, &config)?;
 
-        if !holds::holds_session(&user, &account, &session).await? {
+        if confirms_at_provider::<P>(&request, &session, &config, &user).await?
+            || !holds::holds_session(&user, &account, &session).await?
+        {
             return Ok(next.run(request).await);
         }
 
@@ -100,6 +102,64 @@ where
 
         Ok(required(&request, &config))
     }
+}
+
+/// Whether the request is an identity provider's callback for a confirm,
+/// which a held user may finish as they may the confirm page's own
+/// factors, as the PHP package's `confirmsAtProvider()`: its state names a
+/// confirm, expired or not, or names nothing while a confirm is in
+/// progress. A callback for a new link isn't let through.
+async fn confirms_at_provider<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+) -> laravel::Result<bool>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    // Only single sign-on's own callback, for a provider that's configured:
+    // an application's route of the same shape isn't let through.
+    let path = request.path();
+    let callback = crate::sso::enabled(config)
+        && path
+            .strip_prefix("/auth/")
+            .and_then(|rest| rest.strip_suffix("/callback"))
+            .is_some_and(|name| {
+                config
+                    .sso
+                    .providers
+                    .iter()
+                    .any(|provider| provider.name == name)
+            });
+    let state = request.uri().query().and_then(|query| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .filter(|(key, _)| key == "state")
+            .map(|(_, value)| value.into_owned())
+            .last()
+    });
+
+    let Some(state) = state.filter(|state| callback && !state.is_empty()) else {
+        return Ok(false);
+    };
+
+    if let Some(pending) = crate::sso::pending::peek(session, &state) {
+        return Ok(pending.purpose == crate::sso::CONFIRM);
+    }
+
+    let users = laravel::container::resolve::<P>().await?;
+
+    Ok(crate::login::attempts::current_for(
+        session,
+        crate::login::Purpose::Confirm,
+        Some(user.auth_id().to_i64()?),
+        &*users,
+        config,
+        crate::login::unix_now(),
+    )
+    .await?
+    .is_some())
 }
 
 /// The routes a held user still needs, as the PHP package's `$except`:

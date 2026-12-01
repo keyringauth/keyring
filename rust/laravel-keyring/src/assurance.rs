@@ -48,6 +48,14 @@ struct Verification {
     device_bound: bool,
     #[serde(default)]
     attested: bool,
+    // Only there when a factor said, so a verification of any other factor
+    // keeps the shape it always had.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authenticated_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    provider_amr: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_acr: Option<String>,
 }
 
 impl Verification {
@@ -64,6 +72,9 @@ impl Verification {
             at: proof.at,
             device_bound: proof.device_bound,
             attested: proof.attested,
+            authenticated_at: proof.authenticated_at,
+            provider_amr: proof.provider_amr.clone(),
+            provider_acr: proof.provider_acr.clone(),
         }
     }
 
@@ -81,6 +92,9 @@ impl Verification {
             phishing_resistant: self.phishing_resistant,
             device_bound: self.device_bound,
             attested: self.attested,
+            authenticated_at: self.authenticated_at,
+            provider_amr: self.provider_amr.clone(),
+            provider_acr: self.provider_acr.clone(),
             ..Proof::new(factor)
         }
     }
@@ -114,11 +128,12 @@ pub(crate) fn record(session: &Session, proved: &[Proof]) {
 
 /// Record a confirm, and move Laravel's `password.confirm` marker on to when
 /// the user last proved what the confirm added: what it built on was proved
-/// before, and confirms nothing.
+/// before, and confirms nothing. A sign in at a provider that happened
+/// earlier counts from then ([`Proof::proved_at`]).
 pub(crate) fn confirm(session: &Session, proved: &[Proof], added: &[Proof]) {
     record(session, proved);
 
-    let proved_at = added.iter().map(|proof| proof.at).max().unwrap_or(0);
+    let proved_at = added.iter().map(Proof::proved_at).max().unwrap_or(0);
 
     if proved_at > session.get::<i64>(PASSWORD_CONFIRMED_AT).unwrap_or(0) {
         session.put(PASSWORD_CONFIRMED_AT, proved_at);
@@ -269,12 +284,14 @@ pub(crate) async fn level(session: &Session, config: &KeyringConfig) -> laravel:
 }
 
 /// What the user proved at or after `since`, in seconds: what a fresh
-/// verification asks.
+/// verification asks. It goes by when they really proved each one
+/// ([`Proof::proved_at`]), so a sign in at a provider nobody typed anything
+/// for doesn't count as recent.
 pub(crate) async fn proved_since(session: &Session, since: i64) -> laravel::Result<Vec<Proof>> {
     Ok(all(session)
         .await?
         .into_iter()
-        .filter(|proof| proof.at >= since)
+        .filter(|proof| proof.proved_at() >= since)
         .collect())
 }
 
@@ -309,5 +326,40 @@ mod tests {
                 .proof(),
             proof
         );
+    }
+
+    #[test]
+    fn a_providers_say_is_only_kept_when_it_made_one() {
+        let proof = Proof {
+            at: 1_700_000_000,
+            authenticated_at: Some(Proof::UNKNOWN),
+            provider_amr: vec!["pwd".into(), "mfa".into()],
+            provider_acr: Some("urn:acr:2".into()),
+            ..Proof::by(Factor::Sso, "link")
+        };
+        let kept = serde_json::to_value(Verification::of(&proof)).unwrap();
+
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "factor": "sso",
+                "authenticator": "link",
+                "categories": ["knowledge"],
+                "phishing_resistant": false,
+                "at": 1_700_000_000,
+                "device_bound": false,
+                "attested": false,
+                "authenticated_at": 0,
+                "provider_amr": ["pwd", "mfa"],
+                "provider_acr": "urn:acr:2",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<Verification>(kept)
+                .unwrap()
+                .proof(),
+            proof
+        );
+        assert_eq!(proof.proved_at_if_known(), None);
     }
 }

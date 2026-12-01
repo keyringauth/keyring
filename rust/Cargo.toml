@@ -39,6 +39,12 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 serde_cbor_2 = "0.13"
 base64 = "0.22"
 url = "2"
+# The signatures on identity providers' ID tokens, checked as the PHP
+# package's `SignedToken` checks them: RS256 and PS256, ES256, and EdDSA.
+# The versions webauthn-rs-core already builds for RSA and P-256.
+rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 # The security log's lines in the application's log, when the table is off
 # or won't take an entry, through the logging laravel-rust sets up.
 tracing = "0.1"

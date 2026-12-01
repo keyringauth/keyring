@@ -116,6 +116,14 @@ impl Authenticator {
             .unwrap_or_default()
     }
 
+    /// The provider a single sign-on link was made with, by its name in the
+    /// config.
+    pub fn link_provider(&self) -> Option<&str> {
+        (self.factor == Factor::Sso)
+            .then(|| self.meta.get("provider").and_then(Value::as_str))
+            .flatten()
+    }
+
     /// Whether it proves anything: a set of recovery codes with none left
     /// doesn't, so it's never offered.
     pub fn usable(&self) -> bool {
@@ -146,6 +154,13 @@ impl Authenticator {
                     .get(super::recovery::USED_AT)
                     .is_some_and(|used| !used.is_null())
             );
+        }
+
+        // A link says which provider, and the address it had there last
+        // time, as the PHP package's `SingleSignOn::present()`.
+        if self.factor == Factor::Sso {
+            presented["provider"] = self.meta.get("provider").cloned().unwrap_or(Value::Null);
+            presented["email"] = self.meta.get("email").cloned().unwrap_or(Value::Null);
         }
 
         presented
@@ -275,6 +290,28 @@ impl Authenticator {
             attestation: row.try_get("attestation")?,
         })
     }
+}
+
+/// Note that the authenticator was just used, as the PHP package's
+/// `markAsUsed()`: for a factor that spends nothing on its own row, such as
+/// a code factor, whose codes are kept in the cache. One with no row of its
+/// own has nothing to note.
+pub(crate) async fn mark_used(authenticator: &Authenticator) -> laravel::Result<()> {
+    if authenticator.is_virtual() {
+        return Ok(());
+    }
+
+    let id = authenticator.id.clone();
+    let now = crate::time::now();
+
+    db::query!(
+        "UPDATE keyring_authenticators SET last_used_at = {now}, updated_at = {now}
+        WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    Ok(())
 }
 
 /// What [`consume`] hands its callback and writes back: the parts of a row

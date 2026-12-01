@@ -7,6 +7,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [How the Suite Talks to the Server](#how-the-suite-talks-to-the-server)
 - [What a Contract App Must Be](#what-a-contract-app-must-be)
 - [Test Hooks](#test-hooks)
+- [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
 - [What's Covered](#whats-covered)
 - [Details an Implementation Must Match](#details-an-implementation-must-match)
@@ -21,7 +22,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, waits for it, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -52,6 +53,7 @@ The suite reads:
 | `KEYRING_CONTRACT_URL` | Required. The server's base URL, such as `http://localhost:8765`, with Keyring's routes at its root (no prefix). |
 | `KEYRING_CONTRACT_ORIGIN` | The origin WebAuthn answers claim to come from. Defaults to the origin of `KEYRING_CONTRACT_URL`. |
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
+| `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php` and `bin/run-rust` pick one. Without it, the single sign-on tests fail and the rest run. |
 
 The PHP contract app reads two of its own, which `bin/run-php` sets:
 
@@ -59,8 +61,9 @@ The PHP contract app reads two of its own, which `bin/run-php` sets:
 |---|---|
 | `KEYRING_CONTRACT_DATABASE` | The SQLite file it keeps everything in. `php workbench/artisan migrate --force` creates its tables. |
 | `KEYRING_CONTRACT_URL` | Its `APP_URL`: the base of the URLs in its answers, and the WebAuthn relying party (its host) and allowed origin. |
+| `KEYRING_CONTRACT_IDP` | The fake identity provider's issuer, which it configures as the provider named `contract`. |
 
-The Rust contract app reads the same two, which `bin/run-rust` sets with laravel-rust's own `APP_KEY`, `SERVER_PORT` and `APP_BASE_PATH`. `keyring-contract-app migrate --force` creates its tables. It always binds to `127.0.0.1`, whatever `SERVER_HOST` says.
+The Rust contract app reads the same three, which `bin/run-rust` sets with laravel-rust's own `APP_KEY`, `SERVER_PORT` and `APP_BASE_PATH`. `keyring-contract-app migrate --force` creates its tables. It always binds to `127.0.0.1`, whatever `SERVER_HOST` says.
 
 ## How the Suite Talks to the Server
 
@@ -72,6 +75,8 @@ The Rust contract app reads the same two, which `bin/run-rust` sets with laravel
 - Redirects aren't followed, so a test sees them.
 - Each browser sends a `User-Agent` of its own (`KeyringContract/1.0 (Browser 7)`, numbered in the order they're made), so two browsers are two devices.
 
+`src/idp.ts` is the [fake identity provider](#the-fake-identity-provider).
+
 `src/totp.ts` makes RFC 6238 codes (SHA-1, six digits, 30 seconds) for the time on a browser's [clock](#the-clock-header). `src/passkey.ts` is a software passkey: a P-256 key pair, registered through the [passkeys hook](#post-_keyring-testpasskeys), that answers `navigator.credentials.get()` options with a real ES256 assertion, as `PublicKeyCredential.toJSON()` gives it: `id`, `rawId`, `type`, `authenticatorAttachment`, `clientExtensionResults`, and `response` with `clientDataJSON`, `authenticatorData` (user present and verified, a counter that goes up by one each time), a DER-encoded `signature` and the `userHandle`, all base64url. It also answers `navigator.credentials.create()` options (`attest()`), as a platform authenticator does with `none` attestation: `response` has `clientDataJSON`, the CBOR `attestationObject` (`fmt` `none`, an empty `attStmt`, and authenticator data that's user present and verified, with an all-zero AAGUID, the credential ID and its COSE public key) and `transports` `["internal", "hybrid"]`, and the key then knows its user by the options' `user.id`.
 
 ## What a Contract App Must Be
@@ -81,11 +86,12 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props.
 - Every feature on, registration and email changes among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones (the Rust app's email change action lowercases the address and checks its shape, as the PHP stub's `ValidateEmailChange` does). Their password rules differ between the two apps (the PHP app's are `PasswordRules::for()`, the Rust app's only ask for 15 to 128 characters, confirmed), so the suite's new passwords are long passphrases both take, and its refused one is five characters.
-- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery` and `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses).
+- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery`, `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses) and `sso` (single sign-on).
+- One identity provider, named `contract` and labelled `Contract`: an OpenID Connect provider (the `oidc` driver) at the issuer in `KEYRING_CONTRACT_IDP`, with the client ID `keyring-contract` and the secret `contract-secret`, and its default freshness (`reauthenticate`). Its issuer is on `127.0.0.1`, which both implementations let use plain HTTP and fetch from.
 - The default policy: a second factor once the user has one, where a passkey that verified the user counts as two.
 - `home` is `/dashboard`.
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
-- The default rate limits for an account: five sign-in attempts a minute, and six a minute on the form routes for a signed-in user (the `keyring` limiter). Every request comes from `127.0.0.1`, so the limits for one IP address are raised out of the way: sign-in attempts (the PHP app sets it to 10,000 a minute), and the form routes for a guest (registering, asking for a reset link, resetting), which the PHP app does with a `keyring` limiter of its own and the Rust app with `limits.guest_forms`.
+- The default rate limits for an account: five sign-in attempts a minute, and six a minute on the form routes for a signed-in user (the `keyring` limiter). The Rust app also counts beginning an enrollment (`POST /user/authenticators/{factor}`) there, which the PHP app doesn't, so a test keeps a user to six form requests a minute, moving its clock a minute on where it needs more. Every request comes from `127.0.0.1`, so the limits for one IP address are raised out of the way: sign-in attempts (the PHP app sets it to 10,000 a minute), and the form routes for a guest (registering, asking for a reset link, resetting), which the PHP app does with a `keyring` limiter of its own and the Rust app with `limits.guest_forms`, and the `keyring-login-options` limiter on passkey options and every trip to the identity provider and back, which the PHP app raises to 10,000 a minute and the Rust app turns off (`limits.login_options`): laravel-rust's limiter is a token bucket, which a request on a moved [clock](#the-clock-header) leaves empty for the requests after it.
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
@@ -214,6 +220,16 @@ The user's rows in the security log, `keyring_events`, oldest first (by ID), as 
 
 `meta` is decoded JSON, or `null`. `seen_at` and `created_at` are the text the table holds, so a test sees the format the other implementation reads: on SQLite, `Y-m-d H:i:s` in UTC. Entries that name nobody, such as a lockout of an address, aren't anyone's to read.
 
+## The Fake Identity Provider
+
+`src/idp.ts` is a small OpenID Connect provider that the suite serves itself (`src/setup.ts` starts it), on `127.0.0.1` at the port in `KEYRING_CONTRACT_IDP`. The contract app is the only thing that calls it:
+
+- `GET /.well-known/openid-configuration`: discovery, with its issuer, `/authorize`, `/token`, `/jwks`, `claims_parameter_supported: true` and both `client_secret_basic` and `client_secret_post`.
+- `GET /jwks`: one ES256 key, made for the run.
+- `POST /token`: swaps a code for an ID token, once, when the client's ID and secret are right (either way), and the `redirect_uri` and PKCE verifier are the ones the code was given for. Anything else is a `400` `invalid_grant` (`401` `invalid_client` for the credentials).
+
+Nobody visits `/authorize`. A test hands `signIn()` the URL the app sent the browser to, with the account to sign in as, and gets back the callback the provider would send the browser to, `?code`, `state` and `iss`, or `error=access_denied` for a user who says no. It checks the URL is a request Keyring would make: a code flow for this client, with `openid` among the scopes, a state, a nonce and an S256 PKCE challenge. The ID token it then gives has the nonce, `sub`, `aud`, `iat` and `exp` on the browser's clock, the address as verified, `amr: ["pwd"]`, and `auth_time`: now when the request asked for a new sign in (`max_age=0` or `prompt=login`), a minute ago otherwise, or whatever the test says.
+
 ## The Clock Header
 
 ```
@@ -266,6 +282,25 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
 
+### Devices (`devices.test.ts`)
+
+The contract apps turn `Features::devices()` on.
+
+- `GET /user/devices`: `200` `{ "devices": [...] }`, the user's devices that haven't been signed out, each `{ "id", "name", "description", "ip", "location": null, "lastActiveAt", "trusted", "current", "sessions" }`. `id` is a 26-character ULID, the one the sessions list names as `device`. `name` is `null` and `description` `Unknown device` for the suite's user agents, `ip` is `127.0.0.1`, `lastActiveAt` is RFC 3339, only the asking browser's device is `current`, and `sessions` counts its sessions. A guest: `401`.
+- `DELETE /user/devices/{id}` for another device: `200` `{ "status": "device-revoked", "message" }`. Its browser gets the `signed-out` `401`, it's gone from the list, and the log has `device_revoked`. This browser's own device: `200` `{ "status": "device-revoked", "message", "page": "login", "redirect" }`, and this browser is signed out. Someone else's device, or one that doesn't exist: `404`, logged as `access_refused`.
+- `DELETE /user/devices`: `200` `{ "status": "sessions-revoked", "message" }`, as `DELETE /user/sessions`.
+- Trust: for a user with an authenticator app, the challenge page's `canTrustDevice` is `true`. The code posted with `"trust": true`, or a password posted with it and then the code, marks the device `trusted`. Without it, or with a password alone, the device isn't. Signing out everywhere else stops trusting the other devices.
+- The new device email links to `/devices/{id}/report?expires=...&signature=...` (`signature` 64 hex characters). Opening it from any browser is `200` `{ "page": "device-report", "props": { "device": "Unknown device", "url", "expires", "signature" } }`, with `url` the link's path, and signs nobody out. Its button, `POST` to `url` with `{ "expires", "signature" }`, signed in or not, answers `200` `{ "status": "device-reported", "message", "page": "login", "redirect" }`, signs the device's browser out and logs `device_reported`; pressing it again answers the same. Another expiry or signature, opened or posted, the signature posted in the URL rather than the body, or the link opened after it ran out (7 days): `403`.
+
+### Remember me (`remember.test.ts`)
+
+Losing the session is the suite dropping the session cookie, as a browser whose session ran out would have.
+
+- `POST /login` with `"remember": true` gives the browser `remembered_session` (`HttpOnly`, `SameSite=Lax`), besides the framework's own remember cookie, and the session is listed `remembered: true`. Without it there's no such cookie, and a browser that loses its session is signed out.
+- A remembered browser that loses its session is signed back in to the same session: the same handle in the list, still `remembered`, with a new `remembered_session`. The log has `session_resumed`.
+- The cookies as they were, used again from another browser after the owner's came back: that browser gets the `signed-out` `401`, so does the owner's next request, and the log has `remember_me_reused`.
+- A remembered session ended from another browser isn't brought back. `POST /logout` takes `remembered_session` back.
+
 ### The security log (`security-log.test.ts`)
 
 Read through the [security log hook](#post-_keyring-testsecurity-log).
@@ -297,9 +332,9 @@ Every route needs a verification from the last 15 minutes: more than that after 
 A user with a password and an emailed code ([email code hook](#post-_keyring-testemail-code)), whose codes the tests read from the [mail hook](#post-_keyring-testmail):
 
 - The password answers `202` naming the challenge page, which shows `email-code`: `{ "factor": "email-code", "id", "name": "Email", "hint" }`, where `hint` is the address's first character, `•••@` and its domain, with `challenge` `{ "length": 8, "sent": false, "expiresAt": null }`. Showing the page sends nothing.
-- `POST /login/challenge/email-code/send`: `200` `{ "status": "code-sent", "message" }`, and one email with an eight-digit code. The page then has `sent` `true` and `expiresAt` RFC 3339. The code signs in (`200` `authenticated`); spaces and dashes in it are ignored. A wrong one is a `422` on `code`, and the sign in can go on.
+- `POST /login/challenge/email-code/send`: `200` `{ "status": "code-sent", "message" }`, and one email with an eight-digit code. The page then has `sent` `true` and `expiresAt` RFC 3339. The code signs in (`200` `authenticated`), after which renaming the authenticator answers it with a `lastUsedAt`; spaces and dashes in it are ignored. A wrong one is a `422` on `code`, and the sign in can go on.
 - Sending again replaces the code: the old one is a `422`, the new one signs in, and then works no more, in another sign in too.
-- The fifth wrong code is a `422` on `code`, `Too many wrong codes. Please start again.`, after which the right code doesn't sign in, and the challenge page is the `422` naming `login`.
+- The fifth wrong code is a `422` on `code`, `Too many wrong codes. Please start again.`, after which the right code, a minute on, is the same `422` (not the account's `429`), and the challenge page is the `422` naming `login`.
 - An account is sent three codes in ten minutes, across sign ins: the fourth is a `429` `{ "message", "errors": { "code" } }`. A new sign in ten minutes on is sent one.
 - Sending without a pending login: the `422` naming `login`. For `totp`, or for a user without an emailed code: `404`. Beside an authenticator app, the challenge page shows `totp` with no alternatives, and sending an emailed code is a `404`.
 - Adding one for a password-only account takes no password: `POST /user/authenticators/email-code` answers `200` `{ "status": "enrollment-started", "message", "factor": "email-code", "enrollment": { "length": 8, "sent": true } }` and emails a code. A wrong code is a `422` on `code` (`That didn't work. Check it and try again.`); the right one is `200` `authenticator-added`, with `{ "factor": "email-code", "id", "name": "Email", "createdAt", "lastUsedAt": null, "hint" }` and no `recoveryCodes`, logged as `authenticator_added` without `recovery_codes_generated`. The next sign in asks for it.
@@ -351,6 +386,19 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 - A wrong token: `200` `email-change-invalid` naming `login`, logged as `link_refused` (`meta` `{ "link": "email_change_confirm", "reason": "token" }`), and the right one still works. A change that doesn't exist: `404`, for the page and both posts.
 - `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
 
+### Single sign-on (`sso.test.ts`)
+
+Against the [fake identity provider](#the-fake-identity-provider), as `contract`.
+
+- `GET /login` lists it in `providers`: `[{ "name": "contract", "label": "Contract", "url" }]`, the `url` being `/auth/contract/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`.
+- `GET /auth/contract/redirect`, for JSON: `200` `{ "url" }`, the provider's authorization endpoint with `response_type=code`, the client ID, `redirect_uri` `/auth/contract/callback` on the server, `openid` among the scopes, a 43-character `state`, `nonce` and `code_challenge` (`S256`), and `claims` `{"id_token":{"auth_time":{"essential":true}}}` (its sign ins count from when the user signed in there), with no `max_age`.
+- The callback, `GET /auth/contract/callback?code&state&iss`, for an account a user linked: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["sso"] }`. For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and the challenge page asks for the code. For an account nobody linked: `422` on `email`, as a wrong password.
+- `?remember=1` on the redirect remembers the sign in its callback finishes: the `remembered_session` cookie, and the session listed as `remembered`. Without it, neither.
+- The user said no at the provider: `200` `{ "status": "sso-cancelled", "message", "page": "login", "redirect" }` (the login page), nobody signed in.
+- A callback with another browser's state, or none, is a `422` on `email`. A state works once: the same callback again is a `422` on `provider` for the browser it signed in (signed in, a state it doesn't have fails at once), and a `422` from a fresh browser.
+- Linking, `POST /user/authenticators/sso` `{ "provider": "contract", "password" }`, signed in: for a user without a second factor, a missing or wrong `password` is a `422` on `password`. Otherwise `200` `{ "status": "enrollment-started", "message", "factor": "sso", "enrollment": { "provider": "contract", "url" } }`. The provider's callback then answers `200` `{ "status": "authenticator-added", "message", "redirect", "authenticator": { "factor": "sso", "id", "name": "Contract (address)", "createdAt", "lastUsedAt": null, "provider": "contract", "email" } }`, logged as `authenticator_added`. An account linked to someone else: `422` on `provider`. The same account again: `200` `authenticator-updated` with the address the provider has now. Said no at the provider: `200` `sso-cancelled`.
+- Confirming: a user who signed in through their link 16 minutes ago gets the `423` from `DELETE /user/sessions`. `GET /confirm/sso` shows the link (`authenticator` with `provider`), with `challenge` `{ "provider": "contract", "label": "Contract", "url" }`. That `url`, for JSON, answers `200` `{ "url" }`, asking the provider for a new sign in (`max_age=0`, `prompt=login`) as the address the link has (`login_hint`). Back from it, the callback answers `200` `{ "status": "authenticated", "redirect" }`, and the sessions can be ended. An `auth_time` from an hour ago, or another account at the provider, is a `422` on `email`, and the `423` stays.
+
 ### Logout (`logout.test.ts`)
 
 - `POST /logout`: `204`, no body. The browser is signed out, on a new session, and a copy of its old cookies is signed out too. Other browsers stay signed in.
@@ -361,11 +409,11 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 What the PHP package does that's easy to get wrong:
 
 - **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
-- **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
+- **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device` (and `remembered_session` with "remember me"), all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
-- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, `PUT /user/password`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`. `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
+- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`, and single sign-on's redirects and callback. `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
-- **Emailed codes.** Codes, their guesses and the codes already used are kept on the server, in the cache, never in the session, so a copy of an earlier session gets no new guesses and can't bring a replaced code back. A sign in's are kept by its attempt's ID, an enrollment's by the user. Both implementations key them as the PHP package's `SentCodes` does (`keyring:sent:`, `keyring:spent:` and `keyring:guesses:` with the owner's SHA-1), and hash each code with HMAC-SHA256 keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:one-time-codes`, over `email-code|` and the code.
+- **Emailed codes.** Codes, their guesses and the codes already used are kept on the server, in the cache, never in the session, so a copy of an earlier session gets no new guesses and can't bring a replaced code back. A sign in's are kept by its attempt's ID, an enrollment's by the user. Both implementations use the same keys and JSON as the PHP package's `SentCodes` (`keyring:sent:`, `keyring:spent:` and `keyring:guesses:` with the owner's SHA-1), each cache encoding the value its own way, and hash each code with HMAC-SHA256 keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:one-time-codes`, over `email-code|` and the code.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
 - **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such.

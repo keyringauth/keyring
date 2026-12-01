@@ -9,6 +9,8 @@
 //!   `keyring-contract-app migrate --force` creates its tables.
 //! - `KEYRING_CONTRACT_URL`: its `APP_URL`, the base of the URLs in its
 //!   answers.
+//! - `KEYRING_CONTRACT_IDP`: the issuer of the fake identity provider the
+//!   suite serves, configured as the provider named `contract`.
 
 mod actions;
 mod clock;
@@ -19,6 +21,7 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel_keyring::sso::SsoProvider;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
@@ -51,6 +54,10 @@ fn main() -> ExitCode {
         env.push(("APP_URL", url));
     }
 
+    let idp = std::env::var("KEYRING_CONTRACT_IDP")
+        .ok()
+        .filter(|idp| !idp.is_empty());
+
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
@@ -64,7 +71,7 @@ fn main() -> ExitCode {
                     .verify_emails(),
             );
         })
-        .with_config(|config, _| {
+        .with_config(move |config, _| {
             // Every request comes from 127.0.0.1, so the limit on one address
             // would otherwise be reached by the suite as a whole. The limit
             // on one account still applies.
@@ -80,6 +87,7 @@ fn main() -> ExitCode {
             keyring.features.update_passwords = true;
             keyring.features.manage_authenticators = true;
             keyring.features.email_changes = true;
+            keyring.features.devices = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
@@ -89,6 +97,29 @@ fn main() -> ExitCode {
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
+            // Passkey options and every trip to the identity provider and
+            // back count against one address, so the suite as a whole would
+            // reach the sixty a minute too. Off rather than raised:
+            // laravel-rust's limiter is a token bucket, which a request on a
+            // browser whose clock was moved on (X-Keyring-Test-Clock) would
+            // leave empty for every request after it on the real clock.
+            keyring.limits.login_options = None;
+
+            // The fake identity provider the suite serves
+            // (contract/src/idp.ts), as an OpenID Connect provider named
+            // "contract", as the PHP app has it.
+            keyring.features.sso = true;
+            if let Some(idp) = idp.clone() {
+                keyring.sso.providers.push(SsoProvider {
+                    label: Some("Contract".to_owned()),
+                    ..SsoProvider::oidc(
+                        "contract",
+                        idp,
+                        "keyring-contract",
+                        Some("contract-secret".to_owned()),
+                    )
+                });
+            }
 
             config
                 .mail

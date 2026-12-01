@@ -115,17 +115,27 @@ impl UserProvider for Members {
 /// Unverified users may sign in here: the gate that keeps them out where
 /// registration hides who has an account is off.
 fn members() -> Application {
+    members_with(false)
+}
+
+/// Unverified users are kept out, as the PHP package keeps them out while
+/// its registration hides who has an account.
+fn gated_members() -> Application {
+    members_with(true)
+}
+
+fn members_with(verified_before_sign_in: bool) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
             providers.add(KeyringServiceProvider::<Members>::new().verify_emails());
         })
-        .with_config(|config, _| {
+        .with_config(move |config, _| {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.features.email_verification = true;
-            keyring.registration.verified_before_sign_in = false;
+            keyring.registration.verified_before_sign_in = verified_before_sign_in;
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Members) });
@@ -206,6 +216,44 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_json_path("status", "email-verified")
         .assert_json_path("justNow", true);
     assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = gated_members)]
+async fn an_address_no_longer_verified_ends_the_session_remember_me_would_carry_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the user"))
+        .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/login",
+            json!({ "email": EMAIL, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let record = browser
+        .cookie("remembered_session")
+        .expect("Keyring's remember cookie")
+        .to_owned();
+
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    // Back on "remember me" alone, the session's own cookie gone: the
+    // record its cookie names ends too.
+    browser.drop_cookie(&laravel::config().session.cookie);
+
+    assert!(!browser.signed_in().await);
+    let reason = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {record}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(reason.as_deref(), Some("not_allowed"));
+    assert!(browser.cookie("remembered_session").is_none());
 
     Ok(())
 }

@@ -10,6 +10,7 @@ use laravel::db;
 use laravel::testing::prelude::*;
 
 use self::support::database::{self, Driver};
+use self::support::idp::{self, Idp, Key};
 use self::support::{Browser, MORPH_CLASS, PASSWORD, code, totp, user};
 
 const EMAIL: &str = "taylor@example.test";
@@ -269,6 +270,88 @@ async fn authenticators_added_and_changes_recorded_are_stored_as_the_php_package
     .select()
     .await?;
     assert_as_php_stores(&times(&changes)?);
+
+    Ok(())
+}
+
+fn single_sign_on() -> Application {
+    let app = support::configure(support::idp::configure).create();
+    app.freeze_second();
+    app
+}
+
+/// Send the browser to the provider and back with an ID token for
+/// `taylor`, signed by `key`.
+async fn through_provider(
+    browser: &mut Browser<'_>,
+    provider: &Idp,
+    key: &Key,
+    url: &str,
+) -> laravel::Result<()> {
+    let (state, nonce) = idp::sent_to(url);
+    provider.give(idp::token(
+        key,
+        &json!({ "alg": "ES256", "kid": "k" }),
+        &serde_json::Value::Object(idp::claims(&nonce, "taylor")),
+    ));
+    browser.get(&idp::callback(&state)).await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = single_sign_on)]
+async fn a_link_to_an_identity_provider_is_stored_as_the_php_package_stores_it(
+    app: Application,
+) -> laravel::Result<()> {
+    if database::driver() == Driver::MySql {
+        return Ok(());
+    }
+
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    user(EMAIL).await?;
+
+    // Linked from a session that signed in with the password, which linking
+    // takes.
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    through_provider(&mut browser, &provider, &key, &url).await?;
+    browser
+        .last()
+        .assert_json_path("status", "authenticator-added");
+
+    // Then used to sign in.
+    let mut other = Browser::new(&app, "Browser 2");
+    let url = other
+        .get(&format!("/auth/{}/redirect", idp::NAME))
+        .await
+        .json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    through_provider(&mut other, &provider, &key, &url).await?;
+
+    let linked = db::query!(
+        "SELECT CAST(confirmed_at AS TEXT) AS a, CAST(created_at AS TEXT) AS b,
+            CAST(updated_at AS TEXT) AS c, CAST(last_used_at AS TEXT) AS d
+        FROM keyring_authenticators WHERE factor = 'sso'"
+    )
+    .select()
+    .await?;
+    let stored = times(&linked)?;
+    assert_eq!(stored.len(), 4, "a link that was used: {stored:?}");
+    assert_as_php_stores(&stored);
 
     Ok(())
 }

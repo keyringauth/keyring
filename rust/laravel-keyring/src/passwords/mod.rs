@@ -233,7 +233,7 @@ where
         return Err(invalid("password", HELD));
     }
 
-    let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
+    let idle = sessions::Idle::of(&config);
 
     let written = sessions::holding(&account, || async {
         let Some(stored) = users.find(&user.auth_id()).await? else {
@@ -626,6 +626,15 @@ where
         let removed = laravel::db::query!("DELETE FROM keyring_authenticators WHERE id = {row_id}")
             .delete()
             .await?;
+
+        // Its failures in a row go with it, as the PHP package's model's
+        // `deleted` hook forgets them.
+        laravel::db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND authenticator = {row_id}"
+        )
+        .delete()
+        .await?;
 
         if removed > 0 {
             events::dispatch(events::AuthenticatorRemoved {

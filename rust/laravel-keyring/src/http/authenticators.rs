@@ -29,10 +29,12 @@ use crate::user::IntegerId;
 const AUTHENTICATOR: &str = "factor";
 
 /// On an enrollment begun with a proof that let it past the freeze.
-const PROVED: &str = "keyring.freeze_skipped";
+pub(super) const PROVED: &str = "keyring.freeze_skipped";
 
-/// On an enrollment begun with the password, where adding it takes one.
-const PASSWORD_CONFIRMED: &str = "keyring.password_confirmed";
+/// On an enrollment begun with the password, where adding it takes one. A
+/// link to an identity provider, which its callback finishes, reads it
+/// there.
+pub(super) const PASSWORD_CONFIRMED: &str = "keyring.password_confirmed";
 
 /// The request's fields.
 fn input(request: &Request) -> Map<String, Value> {
@@ -196,6 +198,12 @@ where
 {
     let config = config();
     let user = user.0;
+
+    // Beginning sends codes and does the work of a key's options, so it's
+    // limited as confirming is, where the PHP package leaves it out of its
+    // `keyring` limiter.
+    limit_forms(&user, "keyring.authenticators.store", &config).await?;
+
     let factor = enrollable(&user, &request, &config).await?;
     let input = input(&request);
 
@@ -240,11 +248,19 @@ where
     // Enrolling a code factor sends a code, wherever the user asks for it
     // to go, so it counts toward the account's codes.
     if factor.sends_codes() {
+        crate::codes::sender::<P::User>(&factor, &config).await?;
         crate::codes::sending(&factor, &Account::of(&user, &config)?, &config).await?;
     }
 
-    let begun =
-        enrollment::begin(&factor, &user, &input, &all, &config, request.encrypter()?).await?;
+    let id = laravel::str::random(40);
+
+    // A link to an identity provider sends the user there, and its
+    // callback, which the enrollment's ID ties it to, finishes it.
+    let begun = if factor == Factor::Sso {
+        super::sso::begin_link(&user, &id, &input, &session, &request, &config).await?
+    } else {
+        enrollment::begin(&factor, &user, &input, &all, &config, request.encrypter()?).await?
+    };
 
     let mut state = begun.state;
     state.insert(PROVED.to_owned(), Value::Bool(proved));
@@ -258,7 +274,7 @@ where
     enrollment::put(
         &session,
         &Enrollment {
-            id: laravel::str::random(40),
+            id,
             factor: factor.key().to_owned(),
             state,
             expires_at: unix_now().saturating_add(keep_for),
@@ -298,7 +314,7 @@ where
     // Only one this user began: what it remembers was given by them.
     let Some(enrollment) = enrollment::get(&session, &factor, &enrollment::owner(&user, &config)?)
     else {
-        return Err(invalid(factor.error_key(), enrollment::EXPIRED));
+        return Err(invalid(factor.field(&config.username), enrollment::EXPIRED));
     };
 
     let input = input(&request);
@@ -323,7 +339,7 @@ where
         Ok(None) => {
             changes::refuse_enrollment(&user, &factor, "invalid").await?;
 
-            return Err(invalid(factor.error_key(), enrollment::INVALID));
+            return Err(invalid(factor.field(&config.username), enrollment::INVALID));
         }
         Err(error) => {
             if error.is::<InvalidInput>() {
@@ -337,7 +353,7 @@ where
     // Each enrollment adds its authenticator once, whichever copy of the
     // session it comes back in.
     if !enrollment::claim(&enrollment).await? {
-        return Err(invalid(factor.error_key(), enrollment::EXPIRED));
+        return Err(invalid(factor.field(&config.username), enrollment::EXPIRED));
     }
 
     let added = changes::add(
@@ -366,7 +382,7 @@ where
                 &session,
                 &request,
                 &config,
-                (factor != Factor::Recovery).then_some(&*saved),
+                (factor != Factor::Recovery).then_some((&*saved, None)),
                 sign_out_others(&input),
             )
             .await;
@@ -389,7 +405,7 @@ where
         &session,
         &request,
         &config,
-        (factor != Factor::Recovery).then_some(&added.authenticator),
+        (factor != Factor::Recovery).then_some((&added.authenticator, None)),
         sign_out_others(&input),
     )
     .await?;
@@ -408,14 +424,16 @@ where
 /// package's `added()` and `signOutOthers()` have it: the other sessions
 /// signed out, if asked, and a new sign-in method counted as verified in
 /// this session, which gets one new ID either way. New recovery codes prove
-/// nothing, and a removal adds nothing (`enrolled` is `None`).
-async fn after_change<P>(
+/// nothing, and a removal adds nothing (`enrolled` is `None`). With the new
+/// method comes what it proved, where its factor says more than its kind,
+/// as a link's identity provider does.
+pub(super) async fn after_change<P>(
     users: &P,
     user: &P::User,
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
-    enrolled: Option<&Authenticator>,
+    enrolled: Option<(&Authenticator, Option<crate::login::Proof>)>,
     sign_out_others: bool,
 ) -> laravel::Result<()>
 where
@@ -474,7 +492,7 @@ async fn rotate<U>(
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
-    enrolled: Option<&Authenticator>,
+    enrolled: Option<(&Authenticator, Option<crate::login::Proof>)>,
     now: i64,
 ) -> laravel::Result<()>
 where
@@ -484,8 +502,10 @@ where
     let contested = sessions::rotate(account, session, now).await?;
     super::contested(user, contested, request.encrypter()?).await?;
 
-    if let Some(authenticator) = enrolled {
-        let proof = keyring::verified(authenticator, None, config).proved_now();
+    if let Some((authenticator, proved)) = enrolled {
+        let proof = proved
+            .unwrap_or_else(|| keyring::verified(authenticator, None, config))
+            .proved_now();
         crate::assurance::record(session, &[proof]);
     }
 

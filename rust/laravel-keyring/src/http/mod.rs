@@ -3,6 +3,7 @@
 
 mod authenticators;
 mod challenge;
+mod devices;
 mod email;
 mod forms;
 mod fresh;
@@ -14,6 +15,7 @@ mod passwords;
 mod register;
 mod session;
 mod sessions;
+mod sso;
 mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
@@ -55,23 +57,28 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::DELETE, "/user/devices"),
     (Method::POST, "/user/authenticators/{factor}"),
     (Method::POST, "/user/authenticators/{factor}/confirm"),
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
     (Method::POST, "/email-changes/{change}/confirm"),
+    (Method::GET, "/auth/{provider}/redirect"),
+    (Method::GET, "/auth/{provider}/callback"),
+    (Method::GET, "/confirm/sso/redirect"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
 /// group, which gives them the session, cookies and CSRF check.
-pub(crate) fn routes<P>(route: &mut Router, features: &crate::config::Features)
+pub(crate) fn routes<P>(route: &mut Router, config: &KeyringConfig)
 where
     P: UserProvider,
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let features = features.clone();
+    let features = config.features.clone();
+    let sso = crate::sso::enabled(config);
 
     route.middleware(SecurityHeaders).group(|route| {
         if features.registration {
@@ -103,12 +110,21 @@ where
         route.post("/logout", destroy::<P::User>);
         route.get("/user/sessions", sessions::index::<P::User>);
 
+        if features.devices {
+            route.get("/user/devices", devices::index::<P::User>);
+        }
+
         // Changing how someone is signed in needs a recent verification,
         // as long as `changes_fresh_for` asks for one.
         route
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+
+                if features.devices {
+                    route.delete("/user/devices", devices::destroy_others::<P>);
+                    route.delete("/user/devices/{device}", devices::destroy::<P>);
+                }
                 // Adding, renaming and removing authenticators, the PHP
                 // package's `keyring.authenticators.*` routes, with
                 // `Features::manageAuthenticators()`. Renaming and removing
@@ -160,6 +176,18 @@ where
             );
             route.post("/email-changes/{change}/revert", email::revert::<P>);
         }
+
+        // Signing in with an identity provider, confirming a step-up with
+        // one, and the callback it sends the user back to, once single
+        // sign-on is on and a provider is configured, as the PHP package
+        // registers them. Each answers `404` for a provider that isn't.
+        // Linking is `POST /user/authenticators/sso`, with the other sign-in
+        // methods.
+        if sso {
+            route.get("/auth/{provider}/redirect", sso::redirect::<P>);
+            route.get("/auth/{provider}/callback", sso::callback::<P>);
+            route.get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>);
+        }
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
         route
@@ -168,6 +196,16 @@ where
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
+
+        // The "this wasn't me" link a new-device email carries, opened signed
+        // in or not. Its page changes nothing; its button acts.
+        if features.devices {
+            route.get(
+                "/devices/{device}/report",
+                devices::page_for_link::<P::User>,
+            );
+            route.post("/devices/{device}/report", devices::report::<P>);
+        }
 
         // The verification link is often opened signed out, so its page
         // checks for a user itself.
@@ -247,6 +285,58 @@ fn status(status: &str, message: &str, page: Option<(&str, &str)>) -> Response {
     Json(Value::Object(body)).into_response()
 }
 
+/// A status, as the PHP package's `StatusResponse` answers it, with data of
+/// its own: JSON naming the page it goes to when that's one of Keyring's,
+/// or for a browser that doesn't ask for JSON, a redirect there with the
+/// status flashed.
+fn answer_status(
+    request: &Request,
+    status: &str,
+    message: &str,
+    redirect: Option<String>,
+    data: serde_json::Map<String, Value>,
+) -> Response {
+    let redirect = redirect.map(|to| laravel::url::to(&to));
+
+    if !request.expects_json() {
+        let to = redirect.unwrap_or_else(|| laravel::url::to("/"));
+
+        return Redirect::to(to).with("status", status).into_response();
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert("status".into(), json!(status));
+    body.insert("message".into(), json!(message));
+
+    if let Some(page) = redirect.as_deref().and_then(page_of) {
+        body.insert("page".into(), json!(page));
+    }
+
+    if let Some(redirect) = redirect {
+        body.insert("redirect".into(), json!(redirect));
+    }
+
+    body.extend(data);
+
+    Json(Value::Object(body)).into_response()
+}
+
+/// The name of Keyring's page a URL is, as the PHP package's
+/// `StatusResponse::page()`.
+fn page_of(url: &str) -> Option<&'static str> {
+    [
+        ("/login", "login"),
+        ("/register", "register"),
+        ("/forgot-password", "forgot-password"),
+        ("/email/verify", "verify-email"),
+        (challenge::PAGE, "challenge"),
+        (crate::step_up::CONFIRM_PAGE, "confirm"),
+    ]
+    .into_iter()
+    .find(|(path, _)| laravel::url::to(path) == url)
+    .map(|(_, page)| page)
+}
+
 /// [`status`] with a `redirect` that isn't one of Keyring's pages, when
 /// there is one.
 fn status_to(status: &str, message: &str, redirect: Option<String>) -> Response {
@@ -269,10 +359,17 @@ fn status_message(session: &Session) -> Option<String> {
 
     let message = match status.as_str() {
         "change-password" => "Choose a new password to carry on.",
+        "device-reported" => {
+            "We've signed that device out. We recommend changing your password now."
+        }
+        "device-revoked" => "That device has been signed out.",
         "email-verified" => "Your email address is verified.",
         "password-reset" => "Your password has been reset. Please sign in.",
         "password-updated" => "Your password has been changed.",
         "registered" => "Your account has been created. You can sign in once it's ready.",
+        "sso-cancelled" => "Signing in was cancelled.",
+        "authenticator-added" => "Sign-in method added.",
+        "authenticator-updated" => "Sign-in method updated.",
         "registration-received" => {
             "Thanks for registering. We've emailed that address with what to do next."
         }
@@ -373,14 +470,15 @@ async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel:
         return Ok(home(&config).into_response());
     }
 
-    // Single sign-on isn't ported, so there are no providers to offer.
+    // The identity providers to offer buttons for, once single sign-on is
+    // on.
     Ok(page(
         "login",
         json!({
             "canResetPassword": config.features.reset_passwords,
             "canRegister": config.features.registration,
             "status": status_message(&session),
-            "providers": [],
+            "providers": crate::sso::buttons(&config),
         }),
     ))
 }
@@ -402,7 +500,7 @@ where
         return Ok(home(&config).into_response());
     }
 
-    let (username, password) = credentials_from(&request, &config)?;
+    let (username, password, ticked) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
     let credentials = Credentials::new(&username, &password);
     let device = crate::devices::token(&request, &config);
@@ -422,7 +520,7 @@ where
             // A sign in that was half done in this browser is over.
             attempts::forget(&session);
             let alerts =
-                login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+                login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",
@@ -438,7 +536,7 @@ where
             proved,
             requirement,
         } => {
-            challenge::begin(&session, &config, &user, requirement, proved)?;
+            challenge::begin(&session, &config, &user, requirement, proved, ticked)?;
 
             Ok(challenge::challenged(login::Purpose::Login))
         }
@@ -451,11 +549,12 @@ where
 }
 
 /// The username and password from the form, or a 422 that names each one
-/// that's missing.
+/// that's missing, and whether "remember me" and "don't ask again on this
+/// device" were ticked.
 fn credentials_from(
     request: &Request,
     config: &KeyringConfig,
-) -> laravel::Result<(String, String)> {
+) -> laravel::Result<(String, String, login::Ticked)> {
     let input: serde_json::Map<String, Value> = request.parse()?;
     let field = |name: &str| {
         input
@@ -480,7 +579,9 @@ fn credentials_from(
     }
 
     match (username, password) {
-        (Some(username), Some(password)) => Ok((username, password)),
+        (Some(username), Some(password)) => {
+            Ok((username, password, login::Ticked::from_input(&input)))
+        }
         _ => Err(errors.into()),
     }
 }
@@ -590,12 +691,16 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/devices",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}/confirm",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",
                 "/email-changes/{change}/confirm",
+                "/auth/{provider}/redirect",
+                "/auth/{provider}/callback",
+                "/confirm/sso/redirect",
             ]
         );
         assert!(!uris.contains(&"/logout"));
