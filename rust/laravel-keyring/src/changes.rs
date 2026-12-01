@@ -615,11 +615,16 @@ async fn insert(
         .transpose()?;
     let meta = (!adding.meta.is_empty()).then(|| Value::Object(adding.meta.clone()));
     let transports = (!adding.transports.is_empty()).then(|| json!(adding.transports));
-    let (credential_id, public_key, sign_count, aaguid, attestation) = (
+    // A UUID column on PostgreSQL, text elsewhere: bound as a UUID, which
+    // laravel-rust writes as the column takes it.
+    let aaguid: Option<laravel::str::Uuid> = adding
+        .aaguid
+        .as_deref()
+        .and_then(|aaguid| laravel::str::Uuid::parse_str(aaguid).ok());
+    let (credential_id, public_key, sign_count, attestation) = (
         &adding.credential_id,
         &adding.public_key,
         adding.sign_count,
-        &adding.aaguid,
         &adding.attestation,
     );
 

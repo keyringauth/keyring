@@ -922,7 +922,7 @@ async fn an_established_key_proves_one_change_to_a_frozen_account(
 
     // And the removal freezes the account in turn.
     let changed = db::query!("SELECT changed_at FROM keyring_sign_in_changes")
-        .scalar::<String>()
+        .scalar::<laravel::time::Timestamp>()
         .await?;
     assert!(changed.is_some());
 
@@ -1067,12 +1067,15 @@ async fn an_account_without_a_password_adds_a_factor_on_a_fresh_verification(
         .assert_ok();
 
     // Nothing vouches for who added it, so it's marked.
-    let meta: Value = serde_json::from_str(
-        &db::query!("SELECT meta FROM keyring_authenticators WHERE factor = 'totp'")
-            .scalar::<String>()
-            .await?
-            .unwrap(),
-    )?;
+    // JSON, which some drivers hand back as text.
+    let meta = db::query!("SELECT meta FROM keyring_authenticators WHERE factor = 'totp'")
+        .scalar::<Value>()
+        .await?
+        .unwrap();
+    let meta = match meta {
+        Value::String(text) => serde_json::from_str(&text)?,
+        meta => meta,
+    };
     assert_eq!(meta["added_without_password"], true);
 
     Ok(())
