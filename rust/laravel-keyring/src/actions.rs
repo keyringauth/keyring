@@ -1,6 +1,6 @@
 //! The application's own code that Keyring's flows run, as the PHP
-//! package's action contracts: creating a user, resetting a password and
-//! changing one. Each validates the form and saves; Keyring does everything
+//! package's action contracts: creating a user, resetting a password,
+//! changing one, and changing the email address. Each validates the form and saves; Keyring does everything
 //! around it.
 //!
 //! Give them to [`KeyringServiceProvider`](crate::KeyringServiceProvider),
@@ -78,7 +78,9 @@ pub trait CreatesNewUsers<U>: Send + Sync + 'static {
     /// Whether nobody new can have the address, or `None` to ask the user
     /// provider's `find_for_login`, as by default. Answer for addresses the
     /// provider doesn't find: a soft-deleted account, or one the provider
-    /// keeps out of signing in, still holds its address.
+    /// keeps out of signing in, still holds its address. An address held for
+    /// its owner during an email change is Keyring's to check, and it does,
+    /// whatever this answers.
     fn taken(&self, email: &str) -> impl Future<Output = laravel::Result<Option<bool>>> + Send {
         let _ = email;
         std::future::ready(Ok(None))
@@ -101,6 +103,61 @@ pub trait UpdatesUserPasswords<U>: Send + Sync + 'static {
     /// one, and afterwards signs out their other sessions (unless they asked
     /// not to).
     fn update(&self, user: &U, input: Input) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// Your email changes, as the PHP package's `ValidatesEmailChanges`, with
+/// what the PHP package reads and writes on the model itself: the user's
+/// address, and saving a new one. Keyring runs everything around them.
+pub trait ChangesEmails<U>: Send + Sync + 'static {
+    /// Validate a request to change the address and return the new one,
+    /// failing with `InvalidInput` for a form that isn't right. Keyring
+    /// confirms it with both addresses before it applies, so don't check
+    /// here whether the address is taken: that would tell anyone who asks.
+    fn validate(
+        &self,
+        user: &U,
+        input: Input,
+    ) -> impl Future<Output = laravel::Result<String>> + Send;
+
+    /// The user's address, as it's stored.
+    fn email(&self, user: &U) -> String;
+
+    /// Save `email` as the user's address. `verified` is true when it's a
+    /// new address that has just confirmed, which a user type that verifies
+    /// its address marks as verified (the PHP package sets
+    /// `email_verified_at` when the model has it), and false when an undo
+    /// puts the old address back, which leaves verification as it is.
+    /// Keyring calls it under its lock on the user, inside
+    /// [`protection::changing`](crate::protection), so a
+    /// [`protection::guard`](crate::protection::guard) in your save lets it
+    /// through.
+    ///
+    /// It runs inside Keyring's database transaction, which a write joins
+    /// when it goes through the default connection from the same task, as
+    /// `db::query!` does: write the address that way, so a confirmation that
+    /// fails after it takes the address back with it. Don't call
+    /// [`cancel_email_changes`](crate::cancel_email_changes) from here: it
+    /// takes the lock on the user this runs under, and would wait for it.
+    fn update(
+        &self,
+        user: &U,
+        email: &str,
+        verified: bool,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Whether another account has the address, or `None` to ask the user
+    /// provider's `find_for_login`, as by default. Answer for addresses the
+    /// provider doesn't find: a soft-deleted account still holds its
+    /// address. Addresses held for someone during their own email change
+    /// are Keyring's to check, and it does.
+    fn taken(
+        &self,
+        user: &U,
+        email: &str,
+    ) -> impl Future<Output = laravel::Result<Option<bool>>> + Send {
+        let _ = (user, email);
+        std::future::ready(Ok(None))
+    }
 }
 
 /// Who may sign in as whom, with `features.impersonation`, as the PHP
@@ -219,6 +276,31 @@ impl<U: Sync + 'static, T: UpdatesUserPasswords<U>> ErasedUpdate<U> for T {
     }
 }
 
+trait ErasedEmailChanges<U>: Send + Sync {
+    fn validate<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, String>;
+    fn email(&self, user: &U) -> String;
+    fn update<'a>(&'a self, user: &'a U, email: &'a str, verified: bool) -> Boxed<'a, ()>;
+    fn taken<'a>(&'a self, user: &'a U, email: &'a str) -> Boxed<'a, Option<bool>>;
+}
+
+impl<U: Sync + 'static, T: ChangesEmails<U>> ErasedEmailChanges<U> for T {
+    fn validate<'a>(&'a self, user: &'a U, input: Input) -> Boxed<'a, String> {
+        Box::pin(ChangesEmails::validate(self, user, input))
+    }
+
+    fn email(&self, user: &U) -> String {
+        ChangesEmails::email(self, user)
+    }
+
+    fn update<'a>(&'a self, user: &'a U, email: &'a str, verified: bool) -> Boxed<'a, ()> {
+        Box::pin(ChangesEmails::update(self, user, email, verified))
+    }
+
+    fn taken<'a>(&'a self, user: &'a U, email: &'a str) -> Boxed<'a, Option<bool>> {
+        Box::pin(ChangesEmails::taken(self, user, email))
+    }
+}
+
 /// What Keyring knows of a user type that verifies its email address:
 /// laravel-rust's `MustVerifyEmail`, and its provider's
 /// `mark_email_as_verified`.
@@ -280,6 +362,7 @@ pub(crate) struct Actions<U> {
     reset: Option<Arc<dyn ErasedReset<U>>>,
     update: Option<Arc<dyn ErasedUpdate<U>>>,
     emails: Option<Emails<U>>,
+    email_changes: Option<Arc<dyn ErasedEmailChanges<U>>>,
     impersonation: Option<Arc<dyn ErasedImpersonation<U>>>,
 }
 
@@ -290,6 +373,7 @@ impl<U> Clone for Actions<U> {
             reset: self.reset.clone(),
             update: self.update.clone(),
             emails: self.emails.clone(),
+            email_changes: self.email_changes.clone(),
             impersonation: self.impersonation.clone(),
         }
     }
@@ -302,6 +386,7 @@ impl<U> Default for Actions<U> {
             reset: None,
             update: None,
             emails: None,
+            email_changes: None,
             impersonation: None,
         }
     }
@@ -353,6 +438,57 @@ impl<U: Authenticatable> Actions<U> {
         self.emails.as_ref()
     }
 
+    pub(crate) fn set_email_changes(&mut self, action: impl ChangesEmails<U>)
+    where
+        U: Sync,
+    {
+        self.email_changes = Some(Arc::new(action));
+    }
+
+    /// The user's address as it's stored: the email changes action's, or
+    /// the one the user type verifies, or none that Keyring can read.
+    pub(crate) fn address(&self, user: &U) -> Option<String> {
+        match (&self.email_changes, &self.emails) {
+            (Some(changes), _) => Some(changes.email(user)),
+            (None, Some(emails)) => Some(emails.address(user)),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) async fn validate_email_change(
+        &self,
+        user: &U,
+        input: Input,
+    ) -> laravel::Result<String> {
+        self.email_changes
+            .as_ref()
+            .ok_or_else(missing)?
+            .validate(user, input)
+            .await
+    }
+
+    pub(crate) async fn save_email(
+        &self,
+        user: &U,
+        email: &str,
+        verified: bool,
+    ) -> laravel::Result<()> {
+        self.email_changes
+            .as_ref()
+            .ok_or_else(missing)?
+            .update(user, email, verified)
+            .await
+    }
+
+    /// The email changes action's answer to whether another account has
+    /// the address, if it gives one.
+    pub(crate) async fn email_taken(&self, user: &U, email: &str) -> laravel::Result<Option<bool>> {
+        match &self.email_changes {
+            Some(changes) => changes.taken(user, email).await,
+            None => Ok(None),
+        }
+    }
+
     /// Which of the features that are on have nothing to run, as a message
     /// that says what to add, for the provider to stop the application
     /// booting with.
@@ -370,6 +506,10 @@ impl<U: Authenticatable> Actions<U> {
             (
                 features.update_passwords && self.update.is_none(),
                 "password changes are on, so give KeyringServiceProvider an `UpdatesUserPasswords` with `update_user_passwords_using()`",
+            ),
+            (
+                features.email_changes && self.email_changes.is_none(),
+                "email changes are on, so give KeyringServiceProvider a `ChangesEmails` with `change_emails_using()`",
             ),
             (
                 features.email_verification && self.emails.is_none(),
@@ -435,6 +575,27 @@ fn missing() -> laravel::Error {
     laravel::Error::msg(
         "Keyring: the action for this feature wasn't given to KeyringServiceProvider",
     )
+}
+
+/// How to read a user's address without waiting, for code that can't: the
+/// [`Actions::address`] of the users `U`, kept as a config section the
+/// provider sets, so it's the application's own.
+type ReadAddress<U> = dyn Fn(&U) -> Option<String> + Send + Sync;
+
+pub(crate) struct AddressOf<U>(Arc<ReadAddress<U>>);
+
+impl<U: Authenticatable> AddressOf<U> {
+    pub(crate) fn of(actions: Actions<U>) -> Self {
+        Self(Arc::new(move |user| actions.address(user)))
+    }
+}
+
+/// The user's address as it's stored, when Keyring can read it: see
+/// [`Actions::address`].
+pub(crate) fn address_now<U: Authenticatable>(user: &U) -> Option<String> {
+    laravel::config()
+        .get::<AddressOf<U>>()
+        .and_then(|address| (address.0)(user))
 }
 
 /// The actions for the users `U`, as the provider registered them.

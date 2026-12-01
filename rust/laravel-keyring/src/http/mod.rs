@@ -4,6 +4,7 @@
 mod authenticators;
 mod challenge;
 mod devices;
+mod email;
 mod forms;
 mod fresh;
 mod headers;
@@ -66,6 +67,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
+    (Method::POST, "/email-changes/{change}/confirm"),
     (Method::GET, "/auth/{provider}/redirect"),
     (Method::GET, "/auth/{provider}/callback"),
     (Method::GET, "/confirm/sso/redirect"),
@@ -160,7 +162,35 @@ where
                 if features.update_passwords {
                     route.put("/user/password", passwords::change::<P>);
                 }
+
+                // Asking to change the address, the PHP package's
+                // `keyring.email.store`, with `Features::emailChanges()`.
+                if features.email_changes {
+                    route.post("/user/email", email::store::<P>);
+                }
             });
+
+        if features.email_changes {
+            route.get("/user/email", email::show::<P::User>);
+            // Cancelling the user's change is theirs to do, as asking for
+            // one is: refused while impersonating.
+            route
+                .delete("/user/email", email::destroy::<P::User>)
+                .middleware(RefuseWhileImpersonating);
+
+            // The emailed links, for whoever opens them. The `GET` only
+            // shows a page with a button; the button's `POST` acts.
+            route.get(
+                "/email-changes/{change}/confirm/{token}",
+                email::link_page::<P::User>,
+            );
+            route.post("/email-changes/{change}/confirm", email::confirm::<P>);
+            route.get(
+                "/email-changes/{change}/revert/{token}",
+                email::link_page::<P::User>,
+            );
+            route.post("/email-changes/{change}/revert", email::revert::<P>);
+        }
 
         // Signing in with an identity provider, confirming a step-up with
         // one, and the callback it sends the user back to, once single
@@ -731,6 +761,7 @@ mod tests {
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",
+                "/email-changes/{change}/confirm",
                 "/auth/{provider}/redirect",
                 "/auth/{provider}/callback",
                 "/confirm/sso/redirect",

@@ -51,6 +51,7 @@ pub mod codes;
 pub mod config;
 mod cookies;
 mod devices;
+mod email_changes;
 mod emails;
 mod enrollment;
 pub mod events;
@@ -59,6 +60,7 @@ pub mod impersonation;
 mod login;
 pub mod notifications;
 mod passwords;
+pub mod protection;
 mod provider;
 mod remember;
 pub mod security_log;
@@ -74,10 +76,14 @@ mod user;
 mod verification;
 
 pub use self::actions::{
-    AuthorizesImpersonation, CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords,
+    AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords,
+    UpdatesUserPasswords,
 };
 pub use self::config::KeyringConfig;
 pub use self::devices::prune as prune_devices;
+pub use self::email_changes::{
+    address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,
+};
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;

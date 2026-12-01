@@ -79,7 +79,7 @@ fi
 # crate doesn't pass yet stays off this list until it does, so CI and
 # `bun run test:rust` stay green. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts tests/security-log.test.ts tests/registration.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/email-verification.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/devices.test.ts tests/remember.test.ts tests/sso.test.ts tests/impersonation.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/challenge.test.ts tests/passkey-login.test.ts tests/logout.test.ts tests/sessions.test.ts tests/security-log.test.ts tests/registration.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/email-verification.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/devices.test.ts tests/remember.test.ts tests/sso.test.ts tests/impersonation.test.ts tests/email-changes.test.ts)
 named=
 for argument in "$@"; do
     [[ $argument != -* ]] && named=1

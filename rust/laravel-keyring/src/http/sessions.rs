@@ -372,10 +372,10 @@ where
 }
 
 /// End every session of the user's but `except`, give them a new remember
-/// token and stop trusting their devices, as the PHP package's
-/// `signOutEverywhere()`. The token and the devices are seen to whether or
-/// not the revocation failed, and the revocation's failure is the one
-/// returned. Returns how many sessions ended, which end for `reason`.
+/// token, stop trusting their devices and cancel an email change waiting
+/// for confirmation, as the PHP package's `signOutEverywhere()`. The rest
+/// is seen to whether or not the revocation failed, and the revocation's
+/// failure is the one returned. Returns how many sessions ended, which end for `reason`.
 pub(crate) async fn sign_out_everywhere<P>(
     users: &P,
     user: &P::User,
@@ -412,8 +412,12 @@ where
 
     let distrusted = devices::distrust(account, kept.as_deref()).await;
 
+    // An email change waiting for confirmation is cancelled too, though its
+    // "this wasn't me" link keeps working.
+    let cancelled = crate::email_changes::cancel_holding(account, &super::config()).await;
+
     let revoked = revoked?;
-    cycled.and(distrusted)?;
+    cycled.and(distrusted).and(cancelled)?;
 
     Ok(revoked)
 }

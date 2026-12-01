@@ -257,3 +257,84 @@ async fn an_address_no_longer_verified_ends_the_session_remember_me_would_carry_
 
     Ok(())
 }
+
+struct MemberEmails;
+
+impl laravel_keyring::ChangesEmails<Member> for MemberEmails {
+    async fn validate(
+        &self,
+        _user: &Member,
+        input: laravel_keyring::Input,
+    ) -> laravel::Result<String> {
+        Ok(input["email"].as_str().unwrap_or_default().to_owned())
+    }
+
+    fn email(&self, user: &Member) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, _user: &Member, _email: &str, _verified: bool) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// The application's own verification page, as Keyring's isn't on.
+async fn own_verification_page() -> laravel::http::StatusCode {
+    laravel::http::StatusCode::NO_CONTENT
+}
+
+/// Email changes for a user type that derives `MustVerifyEmail`, without
+/// `verify_emails()`.
+fn members_changing_emails() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers
+                .add(KeyringServiceProvider::<Members>::new().change_emails_using(MemberEmails));
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_changes = true;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            auth.__page(
+                laravel::auth::__PageKind::VerifyEmail,
+                own_verification_page,
+                concat!(file!(), ":", line!()),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/verify-email/{id}/{hash}", own_verification_page);
+            });
+        })
+        .with_migrations(db::migrations!("tests/support/migrations"))
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = members_changing_emails)]
+async fn an_unverified_address_cant_be_changed_whether_or_not_keyring_verifies_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .post("/user/email", json!({ "email": "taylor@new.test" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.email.0",
+            "Please verify your email address before changing it.",
+        );
+
+    Ok(())
+}
