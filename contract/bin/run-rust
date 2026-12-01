@@ -38,6 +38,10 @@ port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0));
 
 export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
 export KEYRING_CONTRACT_URL=http://localhost:$port
+# The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
+# a hash's cost, and the default 12 makes the password tests slow enough on
+# CI's runners to time out, in a debug build especially.
+export BCRYPT_ROUNDS=4
 # The fake identity provider the suite serves (contract/src/idp.ts), which
 # the app is configured to sign in with.
 idp_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
