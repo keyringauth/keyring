@@ -1329,6 +1329,24 @@ pub struct Sessions {
     pub max: Option<u32>,
 }
 
+impl Sessions {
+    /// Register a session registry driver of the application's own under a
+    /// name, as the PHP package's `SessionRegistryManager::extend()`, for
+    /// [`driver`](Self::driver) to pick. One under the name of Keyring's own
+    /// (`"database"` or `"cache"`) is used in its place. Its sessions are
+    /// announced as they end, as Keyring's are. See
+    /// [`registry`](crate::registry) for writing one.
+    pub fn extend(
+        &mut self,
+        name: impl Into<String>,
+        registry: impl crate::registry::SessionRegistry,
+    ) -> &mut Self {
+        self.drivers
+            .insert(name.into(), std::sync::Arc::new(registry));
+        self
+    }
+}
+
 /// The clocks of the levels above AAL1.
 #[derive(Debug, Clone)]
 pub struct Levels {
