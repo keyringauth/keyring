@@ -301,3 +301,27 @@ where
         &[ask(user, &here), ask(user, &unknown)],
     ))
 }
+
+/// [`fresh`], and with a level, that level's requirement as well, as the
+/// PHP package's `StepUp::freshRequirement($request, $level)`.
+pub(crate) async fn fresh_at_level<U>(
+    user: &U,
+    request: &Request,
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    level: Option<u8>,
+) -> laravel::Result<Requirement>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let here = Attempt::here(request, &Account::of(user, config)?, config).await?;
+    let unknown = Attempt::unknown(events::Purpose::Login);
+
+    Ok(Requirement::fresh_at_level(
+        authenticators,
+        config,
+        &[ask(user, &here), ask(user, &unknown)],
+        level,
+    ))
+}

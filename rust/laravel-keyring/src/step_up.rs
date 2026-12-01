@@ -120,6 +120,153 @@ where
     confirmation_required(request).map(Some)
 }
 
+/// What a request that needs a verification from `since` on, and the
+/// session at `level` when one is given, is answered with, as the PHP
+/// package's `StepUp::unlessFresh($request, $since, $level)` behind
+/// `unlessMet()`: the fresh requirement with the level's as well, in one
+/// confirm. When the account can't give both in one confirm, they're asked
+/// in turn: the level first ([`unless_reached`]), then the fresh
+/// verification alone. Without a level it's [`unless_fresh`].
+pub(crate) async fn unless_fresh_at_level<P>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &P::User,
+    since: i64,
+    level: Option<u8>,
+) -> laravel::Result<Option<Response>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let Some(level) = level else {
+        return unless_fresh::<P>(request, session, config, user, since).await;
+    };
+
+    let authenticators = authenticators::load(
+        config,
+        user.auth_id().to_i64()?,
+        user.auth_password().is_some(),
+    )
+    .await?;
+    let requirement =
+        crate::policy::fresh_at_level(user, request, &authenticators, config, Some(level)).await?;
+
+    if verified_since(session, config, since, &requirement, Some(level)).await? {
+        return Ok(None);
+    }
+
+    if !requirement.can_confirm(&authenticators, config) {
+        if let Some(response) = unless_reached::<P>(
+            request,
+            session,
+            config,
+            user,
+            level,
+            Requirement::for_level(level),
+        )
+        .await?
+        {
+            return Ok(Some(response));
+        }
+
+        return unless_fresh::<P>(request, session, config, user, since).await;
+    }
+
+    // Whoever is impersonating the user can't prove anything as them.
+    if crate::impersonation::active(session) {
+        return crate::http::refuse_while_impersonating(request).map(Some);
+    }
+
+    let users = laravel::container::resolve::<P>().await?;
+    begin(session, &*users, config, user, requirement).await?;
+
+    confirmation_required(request).map(Some)
+}
+
+/// Whether [`unless_fresh_at_level`] would let the request through, asked
+/// without starting a confirm, saving the page to come back to, or sending
+/// the user to enroll, as the PHP package's `StepUp::meets()`: `since` is
+/// `None` for a level alone.
+pub(crate) async fn meets<U>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &U,
+    level: Option<u8>,
+    since: Option<i64>,
+) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let Some(since) = since else {
+        let level = level.unwrap_or(1);
+
+        return reached(session, config, level, &Requirement::for_level(level)).await;
+    };
+
+    let authenticators = authenticators::load(
+        config,
+        user.auth_id().to_i64()?,
+        user.auth_password().is_some(),
+    )
+    .await?;
+    let requirement =
+        crate::policy::fresh_at_level(user, request, &authenticators, config, level).await?;
+
+    if verified_since(session, config, since, &requirement, level).await? {
+        return Ok(true);
+    }
+
+    let Some(level) = level else {
+        return Ok(false);
+    };
+
+    // In turn, as a confirm would ask them.
+    Ok(!requirement.can_confirm(&authenticators, config)
+        && reached(session, config, level, &Requirement::for_level(level)).await?
+        && verified_since(
+            session,
+            config,
+            since,
+            &crate::policy::fresh(user, request, &authenticators, config).await?,
+            None,
+        )
+        .await?)
+}
+
+/// Whether the session has reached `level`, and what still counts toward it
+/// meets `requirement`, as the PHP package's `StepUp::reached()`.
+async fn reached(
+    session: &Session,
+    config: &KeyringConfig,
+    level: u8,
+    requirement: &Requirement,
+) -> laravel::Result<bool> {
+    Ok(crate::assurance::level(session, config).await? >= level
+        && requirement.is_met_by(&crate::assurance::counting_toward(session, config, level).await?))
+}
+
+/// Whether the user proved what `requirement` asks at or after `since`, by
+/// when they really proved it, and the session has reached `level` when
+/// one is given, as the PHP package's `StepUp::verifiedSince()`.
+async fn verified_since(
+    session: &Session,
+    config: &KeyringConfig,
+    since: i64,
+    requirement: &Requirement,
+    level: Option<u8>,
+) -> laravel::Result<bool> {
+    if let Some(level) = level
+        && !reached(session, config, level, &Requirement::for_level(level)).await?
+    {
+        return Ok(false);
+    }
+
+    Ok(requirement.is_met_by(&crate::assurance::proved_since(session, since).await?))
+}
+
 /// Begin a confirm for `requirement`, or carry on with the one in progress
 /// when it's for the same requirement, so a page that asks again halfway
 /// through doesn't lose what the user already proved: the PHP package's

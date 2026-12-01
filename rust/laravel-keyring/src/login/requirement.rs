@@ -443,6 +443,19 @@ impl Requirement {
         config: &KeyringConfig,
         policies: &[Self],
     ) -> Self {
+        Self::fresh_at_level(authenticators, config, policies, None)
+    }
+
+    /// [`fresh_with`](Self::fresh_with), and with a level, that level's
+    /// requirement as well, as the PHP package's
+    /// `StepUp::freshRequirement($request, $level)`: a recovery code is
+    /// then taken beside another factor as the level alone would take it.
+    pub(crate) fn fresh_at_level(
+        authenticators: &[Authenticator],
+        config: &KeyringConfig,
+        policies: &[Self],
+        level: Option<u8>,
+    ) -> Self {
         let keyring =
             keyring::freshly_provable(&keyring::without_fallbacks(authenticators), config);
         let policy = policies
@@ -465,6 +478,10 @@ impl Requirement {
                 .contains(&Category::Possession)
         }) {
             requirement = requirement.at_least(&Self::aal1().including_possession());
+        }
+
+        if let Some(level) = level {
+            requirement = requirement.at_least(&Self::for_level(level));
         }
 
         let requirement = requirement.freshly_proved();

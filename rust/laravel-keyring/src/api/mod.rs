@@ -5,6 +5,8 @@
 
 mod assurance;
 mod sessions;
+mod step_up;
 
 pub use self::assurance::{Assurance, SessionAssurance};
 pub use self::sessions::{RegisteredSession, Sessions};
+pub use self::step_up::StepUp;
