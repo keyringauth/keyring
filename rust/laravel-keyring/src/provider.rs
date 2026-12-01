@@ -8,8 +8,8 @@ use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::actions::{
-    Actions, AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails,
-    ResetsUserPasswords, UpdatesUserPasswords,
+    Actions, AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
+    CreatesNewUsers, Emails, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
@@ -84,10 +84,14 @@ pub struct KeyringServiceProvider<P: UserProvider> {
     primaries: Vec<PrimaryFactor<P::User>>,
     policy: Option<std::sync::Arc<PolicyClosure<P::User>>>,
     steps: crate::pipeline::Steps,
+    normalizer: Option<std::sync::Arc<Normalize>>,
+    link_root: Option<std::sync::Arc<Root>>,
     provider: PhantomData<fn() -> P>,
 }
 
 type PolicyClosure<U> = dyn Fn(&U, &crate::policy::Attempt) -> crate::Requirement + Send + Sync;
+type Normalize = dyn Fn(&str) -> String + Send + Sync;
+type Root = dyn Fn() -> String + Send + Sync;
 
 impl<P: UserProvider> KeyringServiceProvider<P> {
     pub fn new() -> Self {
@@ -97,6 +101,8 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
             primaries: Vec::new(),
             policy: None,
             steps: crate::pipeline::Steps::defaults(),
+            normalizer: None,
+            link_root: None,
             provider: PhantomData,
         }
     }
@@ -224,6 +230,62 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Who may be signed in at all, as the PHP package's
+    /// `Keyring::allowSignInWhen()`: a closure given the user, or an
+    /// [`AuthorizesSignIn`]. Asked wherever a session starts or carries on;
+    /// a user it turns away is answered like one that doesn't exist, and a
+    /// session of theirs that makes a request is signed out with every
+    /// other one (`not_allowed`).
+    #[must_use]
+    pub fn allow_sign_in_when(mut self, gate: impl AuthorizesSignIn<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_sign_in(gate);
+        self
+    }
+
+    /// Whether registering signs the new user in, as the PHP package's
+    /// `Keyring::signInAfterRegistering()`: `false`, or a closure given the
+    /// user and the request (a [`SignsInAfterRegistering`]), sends them to
+    /// the login page with the `registered` status instead. Only asked with
+    /// `registration.reveal_taken` on: where registration hides who has an
+    /// account, nobody is signed in by registering.
+    #[must_use]
+    pub fn sign_in_after_registering(mut self, when: impl SignsInAfterRegistering<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_after_registering(when);
+        self
+    }
+
+    /// Normalise usernames the application's own way, as the PHP package's
+    /// `Keyring::normalizeUsernamesUsing()`: keep their case, say, or format
+    /// phone numbers. Used wherever Keyring normalises a typed username or
+    /// address: finding the user for a sign in (before the user provider's
+    /// `find_for_login()`), rate limits, registration, password resets,
+    /// verification, email changes and reserved addresses. Without it,
+    /// usernames are trimmed and lowercased.
+    #[must_use]
+    pub fn normalize_usernames_using(
+        mut self,
+        normalize: impl Fn(&str) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.normalizer = Some(std::sync::Arc::new(normalize));
+        self
+    }
+
+    /// Where emailed links start, in place of `APP_URL`, as the PHP
+    /// package's `Keyring::linkRootUsing()`: for an application on several
+    /// domains, the one this user is on. Don't take it from the request's
+    /// `Host` header, which whoever sends the request controls.
+    #[must_use]
+    pub fn link_root_using(mut self, root: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        self.link_root = Some(std::sync::Arc::new(root));
+        self
+    }
+
     /// The users verify their email addresses, for
     /// `features.email_verification`: their type derives laravel-rust's
     /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
@@ -268,6 +330,16 @@ where
         // The policy closure, read wherever the policy is asked.
         if let Some(policy) = &self.policy {
             config.set(crate::policy::Policy(std::sync::Arc::clone(policy)));
+        }
+        // The application's own way of normalising usernames, and of rooting
+        // emailed links, read wherever Keyring does either.
+        if let Some(normalizer) = &self.normalizer {
+            config.set(crate::login::UsernameNormalizer(std::sync::Arc::clone(
+                normalizer,
+            )));
+        }
+        if let Some(root) = &self.link_root {
+            config.set(crate::emails::LinkRoot(std::sync::Arc::clone(root)));
         }
         // The steps a verification runs through, as the application changed
         // them, and how their risk step carries out what it decides.

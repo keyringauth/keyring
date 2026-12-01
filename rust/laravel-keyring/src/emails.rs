@@ -6,18 +6,41 @@
 //! `EmailAddressInUse` and `EmailChangeNotice`), as a plain-text body and
 //! an HTML one.
 //!
-//! Their links are built from `APP_URL`, never from the request, as the
-//! PHP package's `Url` builds them: a forged `Host` header can't send a
-//! reset link anywhere else.
+//! Their links are built from `APP_URL`, or the application's own
+//! [`link_root_using`](crate::KeyringServiceProvider::link_root_using),
+//! never from the request, as the PHP package's `Url` builds them: a forged
+//! `Host` header can't send a reset link anywhere else.
+
+use std::sync::Arc;
 
 use laravel::mail::{Address, Message};
 
 use crate::config::KeyringConfig;
 
-/// A path on the site, as a full URL from `APP_URL`.
+/// A path on the site, as a full URL from the [link root](link_root).
 pub(crate) fn link(path: &str) -> String {
-    format!("{}{path}", laravel::config().app.url.trim_end_matches('/'))
+    format!("{}{path}", link_root())
 }
+
+/// Where emailed links, and the other links Keyring builds for outside the
+/// request, start, as the PHP package's `Keyring::linkRoot()`: `APP_URL`,
+/// unless the application said otherwise with
+/// [`link_root_using`](crate::KeyringServiceProvider::link_root_using). Never
+/// the request's `Host` header. Without a trailing slash.
+pub fn link_root() -> String {
+    let own = laravel::config()
+        .get::<LinkRoot>()
+        .map(|root| Arc::clone(&root.0));
+
+    match own {
+        Some(root) => root().trim_end_matches('/').to_owned(),
+        None => laravel::config().app.url.trim_end_matches('/').to_owned(),
+    }
+}
+
+/// The application's own link root, kept as a config section the provider
+/// sets.
+pub(crate) struct LinkRoot(pub(crate) Arc<dyn Fn() -> String + Send + Sync>);
 
 /// Laravel's `ResetPassword` notification.
 pub(crate) fn reset_link(url: &str, config: &KeyringConfig) -> Message {

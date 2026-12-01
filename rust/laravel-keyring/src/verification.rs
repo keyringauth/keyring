@@ -128,25 +128,64 @@ fn followed_for<U: Authenticatable>(session: &Session, user: &U, emails: &Emails
 }
 
 /// Whether this user may be signed in, as the PHP package's
-/// `allowsSignIn()`: they've verified their address, where registration
-/// hides who has an account, or this browser followed their link. A user
-/// type that doesn't verify addresses always may.
-pub(crate) async fn allows_sign_in<U>(user: &U, session: Option<&Session>) -> laravel::Result<bool>
+/// `Keyring::allowsSignIn()`: the application's
+/// [`allow_sign_in_when()`](crate::KeyringServiceProvider::allow_sign_in_when)
+/// lets them, and they've verified their address where registration hides
+/// who has an account (a user type that doesn't verify addresses always
+/// has). Give the browser's session to count the verification link it
+/// followed, as Keyring's own sign ins do.
+///
+/// # Errors
+///
+/// When the application's [`AuthorizesSignIn`](crate::AuthorizesSignIn)
+/// fails, or Keyring's service provider wasn't added for the user type.
+pub async fn allows_sign_in<U>(user: &U, session: Option<&Session>) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let actions = actions::of::<U>().await?;
+
+    if config.registration.verified_before_sign_in
+        && let Some(emails) = actions.emails()
+        && !emails.verified(user)
+        && !session.is_some_and(|session| followed_for(session, user, emails))
+    {
+        return Ok(false);
+    }
+
+    actions.allows_sign_in(user).await
+}
+
+/// Whether registering signs this user in, as the PHP package's
+/// `Keyring::signsInAfterRegistering()`, for a registration flow of the
+/// application's own that should follow the same rule: never where
+/// registration hides who has an account, nor for a user
+/// [`allows_sign_in()`] turns away, and otherwise what the application's
+/// [`sign_in_after_registering()`](crate::KeyringServiceProvider::sign_in_after_registering)
+/// says (yes without it).
+///
+/// # Errors
+///
+/// When the application's answer fails, or Keyring's service provider
+/// wasn't added for the user type.
+pub async fn signs_in_after_registering<U>(
+    user: &U,
+    request: &laravel::http::Request,
+) -> laravel::Result<bool>
 where
     U: Authenticatable,
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
 
-    if !config.registration.verified_before_sign_in {
-        return Ok(true);
+    if config.hides_registered_addresses() || !allows_sign_in(user, None).await? {
+        return Ok(false);
     }
 
-    let actions = actions::of::<U>().await?;
-    let Some(emails) = actions.emails() else {
-        return Ok(true);
-    };
-
-    Ok(emails.verified(user) || session.is_some_and(|session| followed_for(session, user, emails)))
+    actions::of::<U>()
+        .await?
+        .signs_in_after_registering(user, request)
+        .await
 }
 
 /// Signing in from a browser that followed the link verifies the address,

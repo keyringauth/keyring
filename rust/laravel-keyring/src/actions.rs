@@ -297,6 +297,149 @@ impl<U: Sync + 'static, T: AuthorizesEnrollment<U>> ErasedEnrollment<U> for T {
     }
 }
 
+/// Who may be signed in at all, as the PHP package's
+/// `Keyring::allowSignInWhen()`: to keep out a banned account, or one nobody
+/// has approved yet. Keyring asks wherever a session starts or carries on:
+/// every factor that can start a sign in, a sign in waiting for its second
+/// factor, "remember me", and each request of a session that's already
+/// signed in. Once the answer is no, that request is signed out and every
+/// other session of the account ends with it (`not_allowed`). An account
+/// that's turned away is answered like one that doesn't exist.
+///
+/// It's asked on every signed-in request, so answer from the user you're
+/// given rather than with a query. A closure `Fn(&U) -> bool` is one:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User { banned: bool, approved: bool }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// use laravel_keyring::KeyringServiceProvider;
+///
+/// KeyringServiceProvider::<Users>::new().allow_sign_in_when(|user: &User| !user.banned);
+/// ```
+///
+/// Keyring only learns an account is kept out when one of its sessions
+/// makes a request: sign the account out with
+/// [`Sessions::sign_out_everywhere()`](crate::Sessions::sign_out_everywhere)
+/// when you set the flag.
+pub trait AuthorizesSignIn<U>: Send + Sync + 'static {
+    /// Whether `user` may be signed in. Only `Ok(true)` lets them.
+    fn allows(&self, user: &U) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+impl<U, F> AuthorizesSignIn<U> for F
+where
+    U: Sync,
+    F: Fn(&U) -> bool + Send + Sync + 'static,
+{
+    fn allows(&self, user: &U) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self(user)))
+    }
+}
+
+trait ErasedSignIn<U>: Send + Sync {
+    fn allows<'a>(&'a self, user: &'a U) -> Boxed<'a, bool>;
+}
+
+impl<U: Sync + 'static, T: AuthorizesSignIn<U>> ErasedSignIn<U> for T {
+    fn allows<'a>(&'a self, user: &'a U) -> Boxed<'a, bool> {
+        Box::pin(AuthorizesSignIn::allows(self, user))
+    }
+}
+
+/// Whether registering signs the new user in, as the PHP package's
+/// `Keyring::signInAfterRegistering()`, for an application whose
+/// registration says when an address is taken (`registration.reveal_taken`):
+/// `false`, or a closure deciding for each user, sends them to the login
+/// page instead (with the `registered` status), say until an admin approves
+/// them. A user [`AuthorizesSignIn`] turns away is never signed in. Where
+/// registration hides who has an account, nobody is signed in by
+/// registering whatever this says.
+///
+/// `true`, `false` and a closure `Fn(&U, &Request) -> bool` are each one:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User { banned: bool, approved: bool }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// use laravel_keyring::KeyringServiceProvider;
+///
+/// KeyringServiceProvider::<Users>::new()
+///     .sign_in_after_registering(|user: &User, _: &laravel::http::Request| user.approved);
+/// ```
+pub trait SignsInAfterRegistering<U>: Send + Sync + 'static {
+    /// Whether registering signs `user` in. Only `Ok(true)` does.
+    fn signs_in(
+        &self,
+        user: &U,
+        request: &laravel::http::Request,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+impl<U: Sync> SignsInAfterRegistering<U> for bool {
+    fn signs_in(
+        &self,
+        _: &U,
+        _: &laravel::http::Request,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(*self))
+    }
+}
+
+impl<U, F> SignsInAfterRegistering<U> for F
+where
+    U: Sync,
+    F: Fn(&U, &laravel::http::Request) -> bool + Send + Sync + 'static,
+{
+    fn signs_in(
+        &self,
+        user: &U,
+        request: &laravel::http::Request,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self(user, request)))
+    }
+}
+
+trait ErasedAfterRegistering<U>: Send + Sync {
+    fn signs_in<'a>(&'a self, user: &'a U, request: &'a laravel::http::Request) -> Boxed<'a, bool>;
+}
+
+impl<U: Sync + 'static, T: SignsInAfterRegistering<U>> ErasedAfterRegistering<U> for T {
+    fn signs_in<'a>(&'a self, user: &'a U, request: &'a laravel::http::Request) -> Boxed<'a, bool> {
+        Box::pin(SignsInAfterRegistering::signs_in(self, user, request))
+    }
+}
+
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
@@ -426,6 +569,8 @@ pub(crate) struct Actions<U> {
     email_changes: Option<Arc<dyn ErasedEmailChanges<U>>>,
     impersonation: Option<Arc<dyn ErasedImpersonation<U>>>,
     enrollment: Option<Arc<dyn ErasedEnrollment<U>>>,
+    sign_in: Option<Arc<dyn ErasedSignIn<U>>>,
+    after_registering: Option<Arc<dyn ErasedAfterRegistering<U>>>,
 }
 
 impl<U> Clone for Actions<U> {
@@ -438,6 +583,8 @@ impl<U> Clone for Actions<U> {
             email_changes: self.email_changes.clone(),
             impersonation: self.impersonation.clone(),
             enrollment: self.enrollment.clone(),
+            sign_in: self.sign_in.clone(),
+            after_registering: self.after_registering.clone(),
         }
     }
 }
@@ -452,6 +599,8 @@ impl<U> Default for Actions<U> {
             email_changes: None,
             impersonation: None,
             enrollment: None,
+            sign_in: None,
+            after_registering: None,
         }
     }
 }
@@ -536,6 +685,42 @@ impl<U: Authenticatable> Actions<U> {
         }
 
         Ok(crate::notifications::address_proven(user))
+    }
+
+    pub(crate) fn set_sign_in(&mut self, gate: impl AuthorizesSignIn<U>)
+    where
+        U: Sync,
+    {
+        self.sign_in = Some(Arc::new(gate));
+    }
+
+    /// The application's answer to whether the user may be signed in, as
+    /// the PHP package's `allowSignInWhen()` closure: yes without one.
+    pub(crate) async fn allows_sign_in(&self, user: &U) -> laravel::Result<bool> {
+        match &self.sign_in {
+            Some(gate) => gate.allows(user).await,
+            None => Ok(true),
+        }
+    }
+
+    pub(crate) fn set_after_registering(&mut self, when: impl SignsInAfterRegistering<U>)
+    where
+        U: Sync,
+    {
+        self.after_registering = Some(Arc::new(when));
+    }
+
+    /// The application's answer to whether registering signs the user in:
+    /// yes without one, as the PHP package's default `true`.
+    pub(crate) async fn signs_in_after_registering(
+        &self,
+        user: &U,
+        request: &laravel::http::Request,
+    ) -> laravel::Result<bool> {
+        match &self.after_registering {
+            Some(when) => when.signs_in(user, request).await,
+            None => Ok(true),
+        }
     }
 
     pub(crate) fn emails(&self) -> Option<&Emails<U>> {

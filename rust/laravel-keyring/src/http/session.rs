@@ -12,7 +12,7 @@ use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::cookies::{self, QueuedCookies};
 use crate::devices;
-use crate::events::ImpersonationEndReason;
+use crate::events::{self, ImpersonationEndReason};
 use crate::impersonation::{self, Ending};
 use crate::login::{self, unix_now};
 use crate::remember;
@@ -253,12 +253,33 @@ where
             .await;
         }
 
-        // Someone Keyring no longer lets sign in, as an address that isn't
-        // verified where registration hides who has an account, isn't left
-        // signed in, whatever kept them so, as the PHP package's `keepOut()`.
-        // The session "remember me" would carry on ends too, or the same
-        // cookies would sign them in again the moment they're let back.
+        // Someone Keyring no longer lets sign in (the application's
+        // `allow_sign_in_when()`, or an address that isn't verified where
+        // registration hides who has an account) isn't left signed in,
+        // whatever kept them so, as the PHP package's `keepOut()`: every
+        // session of theirs ends, with the remember token, trusted devices
+        // and a pending email change, so nothing signs them in again the
+        // moment they're let back. Then this browser is signed out.
         if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
+            let users = laravel::container::resolve::<P>().await?;
+            let count = super::sign_out_everywhere(
+                &*users,
+                &user,
+                &account,
+                None,
+                EndReason::NotAllowed,
+                unix_now(),
+            )
+            .await?;
+
+            if count > 0 {
+                events::dispatch(events::SessionsRevoked {
+                    user: user.clone(),
+                    count,
+                })
+                .await?;
+            }
+
             return kept_out(
                 &auth,
                 &session,

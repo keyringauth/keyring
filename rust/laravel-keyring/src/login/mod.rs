@@ -22,6 +22,7 @@ pub(crate) mod throttle;
 pub(crate) mod totp;
 
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
@@ -70,10 +71,35 @@ impl Credentials {
 
 /// Usernames are matched without regard to case or the spaces around them,
 /// as the PHP package matches them, so `Taylor@Example.com ` is the account
-/// `taylor@example.com`. The user provider then finds that exact name.
+/// `taylor@example.com`, unless the application normalises them its own way
+/// ([`normalize_usernames_using`](crate::KeyringServiceProvider::normalize_usernames_using)).
+/// The user provider then finds that exact name.
 pub(crate) fn normalise_username(username: &str) -> String {
-    username.trim().to_lowercase()
+    let normalizer = laravel::context::Context::current().and_then(|_| {
+        laravel::config()
+            .get::<UsernameNormalizer>()
+            .map(|own| Arc::clone(&own.0))
+    });
+
+    match normalizer {
+        Some(normalize) => normalize(username),
+        None => username.trim().to_lowercase(),
+    }
 }
+
+/// A typed username as Keyring stores and looks it up, as the PHP package's
+/// `Keyring::normalizeUsername()`: trimmed and lowercased, unless the
+/// application normalises them its own way with
+/// [`normalize_usernames_using`](crate::KeyringServiceProvider::normalize_usernames_using).
+/// For a flow of the application's own that should find users as Keyring
+/// does.
+pub fn normalize_username(username: &str) -> String {
+    normalise_username(username)
+}
+
+/// The application's own way of normalising usernames, kept as a config
+/// section the provider sets.
+pub(crate) struct UsernameNormalizer(pub(crate) Arc<dyn Fn(&str) -> String + Send + Sync>);
 
 /// Codes as the user typed them, without the spaces and dashes they're
 /// shown or pasted with, as the PHP package's `normalizeCode()` strips them.

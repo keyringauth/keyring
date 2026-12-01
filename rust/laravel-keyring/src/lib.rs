@@ -86,8 +86,8 @@ mod user;
 mod verification;
 
 pub use self::actions::{
-    AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input,
-    ResetsUserPasswords, UpdatesUserPasswords,
+    AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
+    CreatesNewUsers, Input, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
 };
 pub use self::api::{
     Assurance, RegisteredSession, SessionAssurance, Sessions, StepUp, describe_device, has_factor,
@@ -101,12 +101,14 @@ pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
     address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,
 };
+pub use self::emails::link_root;
 pub use self::events::Verification;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
 pub use self::login::Requirement;
 pub use self::login::clear_account;
+pub use self::login::normalize_username;
 pub use self::login::requirement::Proved;
 pub use self::passwords::rules::PasswordRules;
 pub use self::passwords::{
@@ -117,3 +119,4 @@ pub use self::provider::KeyringServiceProvider;
 pub use self::risk::unlock;
 pub use self::sessions::describe_user_agent;
 pub use self::user::IntegerId;
+pub use self::verification::{allows_sign_in, signs_in_after_registering};

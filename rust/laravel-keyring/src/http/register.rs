@@ -83,6 +83,13 @@ where
     // if a new one is asked for, as Laravel's `Registered` listener mails it.
     send_verification(&user, &config).await?;
 
+    // An application that holds new users back, or keeps them out, sends
+    // them to sign in instead, as the PHP package's
+    // `signsInAfterRegistering()`.
+    if !crate::verification::signs_in_after_registering(&user, &request).await? {
+        return status(&request, "registered", Some(laravel::url::to("/login")));
+    }
+
     // They just chose their password, which counts as knowing it.
     let proved = if user.auth_password().is_some() {
         vec![Proof::new(Factor::Password).proved_now()]
