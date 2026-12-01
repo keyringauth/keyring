@@ -248,7 +248,9 @@ where
 
     let proved = vec![proof];
 
-    let alerts = login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+    let ticked = login::Ticked::from_input(&input);
+    let alerts =
+        login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
     Ok(Json(json!({
         "status": "authenticated",

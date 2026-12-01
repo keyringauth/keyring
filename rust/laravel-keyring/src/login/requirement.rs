@@ -227,7 +227,20 @@ impl Requirement {
     /// (`DetermineRequirement`), so a factor added or taken off during a
     /// sign in counts from the next answer on: see
     /// [`Attempt::determine_requirement`](super::attempts::Attempt::determine_requirement).
+    #[cfg(test)]
     pub(crate) fn sign_in(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
+        Self::sign_in_on(authenticators, config, false)
+    }
+
+    /// What signing in asks of the user from a browser whose device they
+    /// trust, or not: a trusted one is asked `devices.trusted_policy` in
+    /// place of the policy, when it's set, as a PHP policy closure gives
+    /// `$attempt->device()?->isTrusted()` a requirement of its own.
+    pub(crate) fn sign_in_on(
+        authenticators: &[Authenticator],
+        config: &KeyringConfig,
+        trusted: bool,
+    ) -> Self {
         // A factor Keyring can't check proves nothing it can count, so it
         // would limit the requirement to the password. Whatever it is, the
         // user enrolled it to be asked for, so it fails closed instead. Sign
@@ -240,7 +253,12 @@ impl Requirement {
             return Self::aal2();
         }
 
-        Self::requirement_for(authenticators, config, false)
+        let policy = match &config.devices.trusted_policy {
+            Some(policy) if trusted => policy,
+            _ => &config.policy,
+        };
+
+        Self::requirement_for(policy, authenticators, config, false)
     }
 
     /// The policy for this user, as the PHP package's `requirementFor()`:
@@ -248,11 +266,12 @@ impl Requirement {
     /// `if_enrolled`. `no_downgrade` only asks for a key once the account
     /// has an established one.
     fn requirement_for(
+        policy: &Self,
         authenticators: &[Authenticator],
         config: &KeyringConfig,
         reachable: bool,
     ) -> Self {
-        let mut requirement = config.policy.clone();
+        let mut requirement = policy.clone();
 
         if reachable {
             requirement.if_enrolled = true;
@@ -283,7 +302,7 @@ impl Requirement {
     /// factor.
     pub(crate) fn fresh(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
         let keyring = keyring::without_fallbacks(authenticators);
-        let policy = Self::requirement_for(authenticators, config, true);
+        let policy = Self::requirement_for(&config.policy, authenticators, config, true);
 
         // Together they must still be something the account can prove, or
         // it could never add anything again.

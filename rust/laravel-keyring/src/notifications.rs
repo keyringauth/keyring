@@ -473,16 +473,22 @@ where
         .listen(account_locked::<U>);
 }
 
-/// The PHP package's "this wasn't me" link isn't ported (the devices pages
-/// aren't), so the notice has no button.
+/// With the "this wasn't me" button, the device's signed report link.
 async fn new_device<U>(event: Event<events::NewDeviceSignedIn<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
     U::Id: IntegerId,
 {
-    send(&event.user, NoticeKind::NewDevice, With::default(), false).await
+    let with = With {
+        url: Some(event.revoke_url(None)?),
+        ..With::default()
+    };
+
+    send(&event.user, NoticeKind::NewDevice, with, false).await
 }
 
+/// The same notice, with no "this wasn't me" link: there's no device for it
+/// to sign out.
 async fn unrecorded_device<U>(
     event: Event<events::UnrecordedDeviceSignedIn<U>>,
 ) -> laravel::Result<()>

@@ -122,8 +122,8 @@ pub struct KeyringConfig {
 /// to [`KeyringServiceProvider`](crate::KeyringServiceProvider): a feature
 /// that's on without one stops the application booting. Those four start off
 /// here, where the PHP package's config turns them on, since an application
-/// has to write its actions first. Managing authenticators starts off, as in
-/// the PHP package's config.
+/// has to write its actions first. Managing authenticators and devices
+/// start off, as in the PHP package's config.
 #[derive(Debug, Clone, Default)]
 pub struct Features {
     /// `GET` and `POST /register`, through the application's
@@ -149,6 +149,11 @@ pub struct Features {
     /// starts it, until the application has a page for them: without it,
     /// users can't set up a sign-in method beyond their password.
     pub manage_authenticators: bool,
+    /// Devices, `Features::devices()`: the device cookie, `/user/devices`,
+    /// trusted devices and the "this wasn't me" link. Off, as the PHP
+    /// package's config starts it: without it no device is recorded or
+    /// found.
+    pub devices: bool,
 }
 
 /// How registration answers, as the PHP package's `registration` section.
@@ -323,6 +328,23 @@ pub struct Devices {
     /// place of the one seen longest ago, which is signed out everywhere
     /// and forgotten. `None` for no limit.
     pub limit: Option<u32>,
+    /// How long "don't ask again on this device" trusts a device for,
+    /// counted from when it's given: 30 days. `None` never offers it.
+    pub trust_for: Option<Duration>,
+    /// What signing in asks of a user on a device they trust, in place of
+    /// `policy`, as a PHP policy closure gives `$attempt->device()?->isTrusted()`
+    /// its own requirement. `None`, the default, leaves trust doing
+    /// nothing, as the PHP package's does until its policy reads it. A
+    /// fresh verification never takes it.
+    pub trusted_policy: Option<crate::Requirement>,
+    /// How long a "this wasn't me" link works: 7 days.
+    pub report_link_for: Duration,
+    /// How long a signed-out device is kept before pruning forgets it: 30
+    /// days.
+    pub keep_revoked_for: Duration,
+    /// How long a device nobody has signed in from is kept before pruning
+    /// forgets it: 365 days.
+    pub keep_unseen_for: Duration,
 }
 
 /// How passkeys are checked, as the PHP package's `webauthn` section and
@@ -519,6 +541,17 @@ pub struct Sessions {
     /// than carrying on at a lower one, as NIST SP 800-63B-4 (Sec. 5.2) has
     /// it: the PHP package's `sessions.end_on_lapse`.
     pub end_on_lapse: bool,
+    /// After this long unused, a session that ticked "remember me" ends, in
+    /// place of `idle`: 14 days.
+    pub remember_idle: Duration,
+    /// The name of the cookie that ties "remember me" to the session it was
+    /// ticked for. `None` names it `remembered_session`, prefixed over HTTPS
+    /// as the device cookie is.
+    pub remember_cookie: Option<String>,
+    /// For how long after "remember me" brings a session back the browser's
+    /// other requests, sent with the one that used its cookie, join the same
+    /// session: 10 seconds.
+    pub remember_grace: Duration,
 }
 
 /// The clocks of the levels above AAL1.
@@ -620,6 +653,9 @@ impl KeyringConfig {
                     },
                 },
                 end_on_lapse: false,
+                remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
+                remember_cookie: None,
+                remember_grace: Duration::from_secs(10),
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
@@ -640,6 +676,11 @@ impl KeyringConfig {
                 cookie: None,
                 cookie_lifetime: Duration::from_secs(400 * 24 * 60 * 60),
                 limit: Some(50),
+                trust_for: Some(Duration::from_secs(30 * 24 * 60 * 60)),
+                trusted_policy: None,
+                report_link_for: Duration::from_secs(7 * 24 * 60 * 60),
+                keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
+                keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),
             },
             changes_fresh_for: Some(Duration::from_secs(15 * 60)),
             security_log: SecurityLog {

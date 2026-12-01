@@ -306,19 +306,35 @@ pub struct LoggedOut<U> {
     pub user: U,
 }
 
-/// Someone signed in from a device the account hasn't used before.
-///
-/// The PHP package's `revokeUrl()`, the "this wasn't me" link, isn't here:
-/// the devices pages aren't ported.
+/// Someone signed in from a device the account hasn't used before, or
+/// "remember me" brought a session back on one. Keyring emails the user
+/// about it when the `new_device` security email is on.
 #[derive(Clone)]
 pub struct NewDeviceSignedIn<U> {
     pub user: U,
     pub device: Device,
 }
 
+impl<U> NewDeviceSignedIn<U> {
+    /// A signed "this wasn't me" link that signs the device out, as the PHP
+    /// package's `revokeUrl()`: from `APP_URL`, for `devices.report_link_for`
+    /// (7 days), or `days`.
+    ///
+    /// # Errors
+    ///
+    /// Fails when there's no `APP_KEY` to sign it with.
+    pub fn revoke_url(&self, days: Option<u32>) -> laravel::Result<String> {
+        crate::devices::revoke_url(
+            &self.device.id,
+            days,
+            laravel::config().section::<crate::KeyringConfig>(),
+        )
+    }
+}
+
 /// "Remember me" signed in a browser the account hasn't used while it was at
-/// `devices.limit`, so no device was recorded. Keyring's remember me isn't
-/// ported, so nothing dispatches it yet.
+/// `devices.limit`, so no device was recorded, and there's no "this wasn't
+/// me" link to give.
 #[derive(Clone)]
 pub struct UnrecordedDeviceSignedIn<U> {
     pub user: U,
@@ -328,8 +344,8 @@ pub struct UnrecordedDeviceSignedIn<U> {
     pub device: Option<String>,
 }
 
-/// A device was signed out. `reported` when the user said it wasn't them.
-/// The devices pages aren't ported, so nothing dispatches it yet.
+/// A device was signed out. `reported` when the user said it wasn't them,
+/// which is a good moment to ask them to change their password.
 #[derive(Clone)]
 pub struct DeviceRevoked<U> {
     pub user: U,
@@ -350,10 +366,10 @@ pub struct SessionsRevoked<U> {
 #[derive(Clone)]
 pub struct SessionEnded<U> {
     pub user: U,
-    /// `revoked`, `expired`, `idle`, `other_user` or `not_allowed` (an
-    /// address that isn't verified, where registration hides who has an
-    /// account). The PHP package's `reused` and `risk` come with features
-    /// that aren't ported.
+    /// `revoked`, `expired`, `idle`, `other_user`, `reused` (a "remember me"
+    /// cookie used twice) or `not_allowed` (an address that isn't verified,
+    /// where registration hides who has an account). The PHP package's
+    /// `risk` comes with risk signals, which aren't ported.
     pub reason: String,
 }
 
@@ -382,8 +398,8 @@ pub struct SessionContested<U> {
     pub handle: String,
 }
 
-/// A "remember me" cookie was used twice. Keyring's remember me isn't
-/// ported, so nothing dispatches it yet.
+/// A "remember me" cookie was used twice, so the session ended for both
+/// browsers holding it. `session` is where it had got to.
 #[derive(Clone)]
 pub struct RememberMeReused<U> {
     pub user: U,
@@ -392,7 +408,7 @@ pub struct RememberMeReused<U> {
 }
 
 /// "Remember me" signed a browser back in after its session went unused.
-/// Keyring's remember me isn't ported, so nothing dispatches it yet.
+/// `session` is the record it carried on to.
 #[derive(Clone)]
 pub struct SessionResumed<U> {
     pub user: U,
@@ -524,9 +540,9 @@ pub struct ProtectionBypassed {
 #[derive(Clone)]
 pub struct AccessRefused<U> {
     pub user: U,
-    /// What was asked for: `session`, or `email_verification` for a
-    /// verification link that's someone else's. The PHP package's
-    /// `authenticator` and `device` come with features that aren't ported.
+    /// What was asked for: `session`, `device`, `authenticator`, or
+    /// `email_verification` for a verification link that's someone
+    /// else's.
     pub resource: String,
     /// The ID the request sent, whatever it was: for a session, its handle.
     pub id: String,

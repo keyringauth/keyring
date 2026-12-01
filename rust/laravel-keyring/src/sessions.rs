@@ -40,6 +40,8 @@ pub(crate) struct Started<'a> {
     pub user_agent: Option<String>,
     pub now: i64,
     pub expires_at: i64,
+    /// The user ticked "remember me".
+    pub remembered: bool,
 }
 
 /// A record, as the session middleware and the sessions list read it.
@@ -72,9 +74,59 @@ impl Record {
         self.user_id == account.session_user_id() && self.user_type == account.session_kind
     }
 
-    /// Whether the record has gone unused for longer than `idle` by `now`.
-    pub fn idled_out(&self, now: i64, idle: i64) -> bool {
-        now - self.last_activity_at > idle
+    /// Whether the record has gone unused for longer than it may by `now`:
+    /// `idle`'s limit for it, the remembered one's when "remember me" was
+    /// ticked.
+    pub fn idled_out(&self, now: i64, idle: Idle) -> bool {
+        now - self.last_activity_at > idle.limit(self.remembered)
+    }
+
+    /// Whether it ended by timing out, as the PHP package's `timedOut()`
+    /// asks: revoked once it had expired, or had gone unused too long.
+    pub fn timed_out(&self, idle: Idle) -> bool {
+        self.revoked_at.is_some_and(|revoked_at| {
+            self.expires_at <= revoked_at || self.idled_out(revoked_at, idle)
+        })
+    }
+}
+
+/// How long a session may go unused, in seconds, as the PHP package's
+/// `idleLimit()`: `sessions.idle`, or `sessions.remember_idle` for one that
+/// ticked "remember me". Held to the same limit as the rest, "remember me"
+/// would bring nobody back who had been away longer than a session lasts
+/// anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Idle {
+    pub plain: i64,
+    pub remembered: i64,
+}
+
+impl Idle {
+    pub fn of(config: &crate::config::KeyringConfig) -> Self {
+        let seconds =
+            |duration: std::time::Duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX);
+
+        Self {
+            plain: seconds(config.sessions.idle),
+            remembered: seconds(config.sessions.remember_idle),
+        }
+    }
+
+    /// The same limit for both.
+    #[cfg(test)]
+    pub fn flat(seconds: i64) -> Self {
+        Self {
+            plain: seconds,
+            remembered: seconds,
+        }
+    }
+
+    pub fn limit(self, remembered: bool) -> i64 {
+        if remembered {
+            self.remembered
+        } else {
+            self.plain
+        }
     }
 }
 
@@ -174,15 +226,16 @@ async fn insert(started: Started<'_>) -> laravel::Result<String> {
         user_agent,
         now,
         expires_at,
+        remembered,
     } = started;
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
     db::query!(
         "INSERT INTO keyring_sessions
             (id, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
-                last_activity_at, expires_at)
+                last_activity_at, expires_at, remembered)
         VALUES ({id}, {user_id}, {user_type}, {guard}, {device_id}, {assurance}, {ip}, {user_agent},
-            {now}, {now}, {expires_at})"
+            {now}, {now}, {expires_at}, {remembered})"
     )
     .insert()
     .await?;
@@ -210,10 +263,17 @@ pub(crate) enum EndReason {
     LoggedOut,
     SignedOutEverywhere,
     SignedInAgain,
+    /// The device it was on was signed out.
+    DeviceRevoked,
+    /// The device it was on was signed out from the "this wasn't me" link.
+    DeviceReported,
     DeviceLimit,
     Idle,
     Expired,
     OtherUser,
+    /// A "remember me" cookie already used turned up again: two browsers
+    /// held it, so the session ends for both.
+    Reused,
     /// Two requests holding one record each tried to move it, and nothing
     /// says which is the owner's: neither carries on.
     Contested,
@@ -231,10 +291,13 @@ impl EndReason {
             Self::LoggedOut => "logged_out",
             Self::SignedOutEverywhere => "signed_out_everywhere",
             Self::SignedInAgain => "signed_in_again",
+            Self::DeviceRevoked => "device_revoked",
+            Self::DeviceReported => "device_reported",
             Self::DeviceLimit => "device_limit",
             Self::Idle => "idle",
             Self::Expired => "expired",
             Self::OtherUser => "other_user",
+            Self::Reused => "reused",
             Self::Contested => "contested",
             Self::PasswordChanged => "password_changed",
             Self::PasswordReset => "password_reset",
@@ -269,7 +332,11 @@ pub(crate) async fn touch(id: &str, now: i64) -> laravel::Result<()> {
 /// The owner's records that can still be carried on, most recently active
 /// first. One that has idled out is over, though its record only says so
 /// once something comes across it.
-pub(crate) async fn active(account: &Account, now: i64, idle: i64) -> laravel::Result<Vec<Record>> {
+pub(crate) async fn active(
+    account: &Account,
+    now: i64,
+    idle: Idle,
+) -> laravel::Result<Vec<Record>> {
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
     let records = db::query!(
@@ -299,7 +366,7 @@ pub(crate) async fn find_by_handle(
     handle: &str,
     encrypter: &Encrypter,
     now: i64,
-    idle: i64,
+    idle: Idle,
 ) -> laravel::Result<Option<Record>> {
     Ok(active(account, now, idle)
         .await?
@@ -564,6 +631,128 @@ async fn move_record(id: &str, now: i64) -> laravel::Result<Moved> {
     Ok(Moved::Contested(None))
 }
 
+/// Carry a remembered session on to a new record, as the PHP package's
+/// `Sessions::resume()` does when "remember me" brings a browser back: a
+/// copy of the old one, so it keeps the limits and the handle it started
+/// with, with this request's address and browser, at no level (the cookie
+/// proved nothing), and remembered. The old record names the new one but
+/// isn't ended: whatever still holds it is a second browser with the same
+/// cookies, which [`Record::replaced_by`] gives away.
+///
+/// Returns the new record's ID, or `None` when the old one couldn't be
+/// replaced: a request sent alongside used the cookie first, or the session
+/// was just revoked.
+pub(crate) async fn resume(
+    account: &Account,
+    record: &Record,
+    ip: Option<String>,
+    user_agent: Option<String>,
+    now: i64,
+) -> laravel::Result<Option<String>> {
+    let id = record.id.clone();
+    let remembered = true;
+
+    holding(account, || async move {
+        let new = new_id();
+
+        let moved = db::transaction(async |_| {
+            let replaced = db::query!(
+                "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}
+                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
+            )
+            .update()
+            .await?;
+
+            if replaced == 1 {
+                db::query!(
+                    "INSERT INTO keyring_sessions
+                        (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                            authenticated_at, last_activity_at, expires_at, remembered)
+                    SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, 0,
+                        {ip}, {user_agent}, authenticated_at, {now}, expires_at, {remembered}
+                    FROM keyring_sessions WHERE id = {id}"
+                )
+                .insert()
+                .await?;
+            }
+
+            Ok(replaced == 1)
+        })
+        .await?;
+
+        Ok(moved.then_some(new))
+    })
+    .await
+}
+
+/// The record a request may join when the cookie it came with was used up
+/// a moment ago, as the PHP package's `Sessions::overlapped()`: a browser
+/// coming back often sends several requests at once, all with the same
+/// cookie, and the first carries the session on. Only within `grace`
+/// seconds of that, and only for the browser that did, by its user agent:
+/// the same cookie from two browsers is two holders, however close
+/// together.
+pub(crate) async fn overlapped(
+    replaced: &Record,
+    user_agent: Option<&str>,
+    grace: i64,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    let Some(next) = &replaced.replaced_by else {
+        return Ok(None);
+    };
+    let id = &replaced.id;
+    let replaced_at = db::query!("SELECT replaced_at FROM keyring_sessions WHERE id = {id}")
+        .scalar::<Option<i64>>()
+        .await?
+        .flatten()
+        .unwrap_or_default();
+
+    if now - replaced_at >= grace {
+        return Ok(None);
+    }
+
+    Ok(find(next)
+        .await?
+        .filter(|session| session.user_agent.as_deref() == user_agent))
+}
+
+/// End the session a record has become by now, holding the owner's lock so
+/// a move can't slip in between finding it and ending it, as the PHP
+/// package's `Sessions::endLatest()`. Returns the record that ended, or
+/// `None` when there was nothing left to end.
+pub(crate) async fn end_latest(
+    account: &Account,
+    record: &Record,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    holding(account, || async {
+        let Some(latest) = latest(&record.id).await? else {
+            return Ok(None);
+        };
+
+        if latest.revoked_at.is_some() || latest.replaced_by.is_some() || latest.expires_at <= now {
+            return Ok(None);
+        }
+
+        end(&latest.id, reason, now).await?;
+
+        Ok(Some(latest))
+    })
+    .await
+}
+
+/// Point a record at the device it's on, as "remember me" moves a session
+/// to the browser it came back on.
+pub(crate) async fn move_to_device(id: &str, device: Option<&str>) -> laravel::Result<()> {
+    db::query!("UPDATE keyring_sessions SET device_id = {device} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(())
+}
+
 /// A user agent as a name people recognise, like "Firefox on Windows", as
 /// the PHP package's `UserAgent::describe()` names it. `None` when neither
 /// the browser nor the platform is one it knows.
@@ -696,6 +885,7 @@ mod tests {
             user_agent: None,
             now,
             expires_at: now + 3_600,
+            remembered: false,
         })
         .await
     }
@@ -733,7 +923,7 @@ mod tests {
 
         assert!(revoked?);
         assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
-        assert!(active(&owner, now, 7_200).await?.is_empty());
+        assert!(active(&owner, now, Idle::flat(7_200)).await?.is_empty());
 
         Ok(())
     }
@@ -771,7 +961,7 @@ mod tests {
         assert!(waited >= Duration::from_millis(200));
         assert_eq!(moved?.new_record(), None);
         assert_eq!(end_reason(&id).await?.as_deref(), Some("revoked"));
-        assert!(active(&owner, now, 7_200).await?.is_empty());
+        assert!(active(&owner, now, Idle::flat(7_200)).await?.is_empty());
 
         Ok(())
     }
@@ -803,7 +993,7 @@ mod tests {
         };
 
         let (ended, moved) = tokio::join!(signing_out, moving);
-        let left: Vec<String> = active(&owner, now, 7_200)
+        let left: Vec<String> = active(&owner, now, Idle::flat(7_200))
             .await?
             .into_iter()
             .map(|record| record.id)
@@ -841,7 +1031,7 @@ mod tests {
         };
 
         let (ended, moved) = tokio::join!(signing_out, moving);
-        let left: Vec<String> = active(&owner, now, 7_200)
+        let left: Vec<String> = active(&owner, now, Idle::flat(7_200))
             .await?
             .into_iter()
             .map(|record| record.id)
@@ -894,7 +1084,7 @@ mod tests {
         if let Some(successor) = moved?.new_record() {
             assert_eq!(end_reason(&successor).await?.as_deref(), Some("revoked"));
         }
-        assert!(active(&owner, now, 7_200).await?.is_empty());
+        assert!(active(&owner, now, Idle::flat(7_200)).await?.is_empty());
 
         Ok(())
     }
@@ -934,7 +1124,7 @@ mod tests {
         };
         let (held, (moved, ended)) = tokio::join!(hold.run(Table::Sessions, &other), racing);
         held?;
-        let left: Vec<String> = active(&owner, now, 7_200)
+        let left: Vec<String> = active(&owner, now, Idle::flat(7_200))
             .await?
             .into_iter()
             .map(|record| record.id)
@@ -1018,8 +1208,20 @@ mod tests {
             impersonator_id: None,
         };
 
-        assert!(!record.idled_out(160, 60));
-        assert!(record.idled_out(161, 60));
+        assert!(!record.idled_out(160, Idle::flat(60)));
+        assert!(record.idled_out(161, Idle::flat(60)));
+
+        let remembered = Record {
+            remembered: true,
+            ..record.clone()
+        };
+        let idle = Idle {
+            plain: 60,
+            remembered: 600,
+        };
+        assert!(record.idled_out(161, idle));
+        assert!(!remembered.idled_out(161, idle));
+        assert!(remembered.idled_out(701, idle));
         assert_eq!(record.origin(), record.id);
     }
 }

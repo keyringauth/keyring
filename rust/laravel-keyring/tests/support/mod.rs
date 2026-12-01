@@ -218,6 +218,8 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
             config.timebox = std::time::Duration::ZERO;
             // The authenticator routes, which start off.
             config.features.manage_authenticators = true;
+            // Devices, which start off.
+            config.features.devices = true;
             keyring(config);
         })
         .with_services(|app| {

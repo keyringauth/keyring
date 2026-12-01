@@ -48,6 +48,7 @@ pub mod actions;
 mod assurance;
 mod changes;
 pub mod config;
+mod cookies;
 mod devices;
 mod emails;
 mod enrollment;
@@ -57,6 +58,7 @@ mod login;
 pub mod notifications;
 mod passwords;
 mod provider;
+mod remember;
 pub mod security_log;
 mod sessions;
 mod signed;
@@ -70,6 +72,7 @@ mod verification;
 
 pub use self::actions::{CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords};
 pub use self::config::KeyringConfig;
+pub use self::devices::prune as prune_devices;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
