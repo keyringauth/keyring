@@ -332,6 +332,7 @@ pub fn configure_with(
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/own-login", own_login);
+                route.post("/own-logout", own_logout);
                 route.post("/rewrite-pending", rewrite_pending);
                 // A page of the application's that fails.
                 route.get("/broken", broken);
@@ -421,6 +422,14 @@ async fn own_login(
         .ok_or_else(|| laravel::abort(404))?;
 
     auth.login(&user).remember(input.remember).await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An application's own sign out, past Keyring: `Auth::logout` called
+/// directly.
+async fn own_logout(auth: Auth<User>) -> laravel::Result<StatusCode> {
+    auth.logout().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -52,6 +52,7 @@ pub mod codes;
 pub mod config;
 pub mod console;
 mod cookies;
+mod deletion;
 mod devices;
 mod email_changes;
 mod emails;
@@ -89,6 +90,7 @@ pub use self::actions::{
 };
 pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::config::KeyringConfig;
+pub use self::deletion::{user_deleted, user_soft_deleted};
 pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
     address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,

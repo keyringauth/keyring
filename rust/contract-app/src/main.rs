@@ -20,6 +20,7 @@ mod pages;
 mod partner;
 mod policies;
 mod risk;
+mod sign_out;
 mod sign_up;
 mod texts;
 mod users;
@@ -229,6 +230,9 @@ fn main() -> ExitCode {
             routing.web(sign_up::routes);
             // A partner's callback of the app's own, as the PHP app has it.
             routing.web(partner::routes);
+            // Signing out from a route of the app's own, past Keyring, as
+            // the PHP app has it.
+            routing.web(sign_out::routes);
             // Pages of the app's own behind `RequireEnrollment`, as the PHP
             // app has them behind keyring.enrolled: one that needs a second
             // factor, and one that needs a phishing-resistant one.

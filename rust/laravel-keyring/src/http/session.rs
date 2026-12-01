@@ -51,6 +51,11 @@ use crate::user::IntegerId;
 /// out, or making it verify again before anything sensitive. A risk lock
 /// signs out a browser "remember me" would bring back.
 ///
+/// A handler of the application's own that signs the browser out with
+/// `Auth::logout` has its session's record ended once it's done, as
+/// `logged_out`, as the PHP package's `Logout` listener ends it; a browser
+/// that was impersonating someone ends the impersonation too.
+///
 /// It also gives the browser the device cookie a sign in during the request
 /// made for it, and keeps the browser's "remember me" cookie naming the
 /// record its session is on.
@@ -274,13 +279,13 @@ where
                     .await?
                 {
                     Some(response) => Ok(response),
-                    None => Ok(next.run(request).await),
+                    None => hand_on(&auth, &session, request, next).await,
                 };
             }
 
             register(&session, &config, &user, &Visit::of(&request)).await?;
 
-            return Ok(next.run(request).await);
+            return hand_on(&auth, &session, request, next).await;
         };
 
         // The session was recorded, but its record is gone: treated as
@@ -337,8 +342,98 @@ where
             sessions::touch(&record.id, now).await?;
         }
 
-        Ok(next.run(request).await)
+        hand_on(&auth, &session, request, next).await
     }
+}
+
+/// Hand a signed-in request on, then end its record if the application
+/// signed the browser out itself, with `Auth::logout()`, as the PHP package
+/// listens for Laravel's `Logout` event (`Sessions::signedOut()`). The
+/// guard only forgets who is signed in: left at that, the record would stay
+/// good until it timed out, and stay listed. laravel-rust announces no
+/// sign-out, so this looks at the request's `Auth`, which the handler
+/// shares, once the handler is done.
+///
+/// The record ends as `logged_out`. A browser that was impersonating
+/// someone ends the impersonation too: the impersonator's parked session
+/// ends with it, as nobody can come back to it now, and `ImpersonationEnded`
+/// fires with `signed_out`. Neither fails the application's answer: a
+/// registry that can't be reached is reported, as the PHP package rescues
+/// both.
+///
+/// Keyring's own sign-outs have ended the record by the time the guard lets
+/// go, and this finds nothing left to do. A handler that signs the user out
+/// and someone in again isn't seen: the guard holds a user, as the PHP
+/// package's `Login` isn't a sign-out either, though its `Logout` before it
+/// is.
+async fn hand_on<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: Request,
+    next: Next,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    // Read first: signing out empties the session.
+    let recorded = session.get::<String>(sessions::KEY);
+    let parked = impersonation::parked(session);
+    let encrypter = request.encrypter().ok().cloned();
+
+    let response = next.run(request).await;
+
+    if let Some(id) = recorded
+        && let Err(error) = Box::pin(signed_out_by_app(
+            auth,
+            session,
+            &id,
+            parked,
+            encrypter.as_ref(),
+        ))
+        .await
+    {
+        laravel::report(error);
+    }
+
+    Ok(response)
+}
+
+/// [`hand_on`]'s look at what the handler did.
+async fn signed_out_by_app<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    id: &str,
+    parked: Option<impersonation::Parked>,
+    encrypter: Option<&laravel::crypt::Encrypter>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if auth.user().await?.is_some() {
+        return Ok(());
+    }
+
+    // Ended already, by Keyring's own sign-out, or moved on.
+    if !sessions::find(id)
+        .await?
+        .is_some_and(|record| record.revoked_at.is_none() && record.replaced_by.is_none())
+    {
+        return Ok(());
+    }
+
+    // First, as the PHP package's listener has it, and reported rather than
+    // returned, so the record still ends.
+    if let (Some(parked), Some(encrypter)) = (parked, encrypter)
+        && let Err(error) = impersonation::signed_out_of::<U>(parked, session, encrypter).await
+    {
+        laravel::report(error);
+    }
+
+    sessions::end(id, EndReason::LoggedOut, unix_now()).await?;
+
+    Ok(())
 }
 
 /// Cheap mid-session checks, like the session cookie turning up in another
@@ -513,7 +608,7 @@ where
         impersonation::touch(config, session, &record, parked).await?;
     }
 
-    Ok(next.run(request).await)
+    hand_on(auth, session, request, next).await
 }
 
 /// Let "remember me" carry on the session it was ticked for, and nothing
@@ -896,6 +991,8 @@ where
         now,
         expires_at: now.saturating_add(absolute),
         remembered: false,
+        max: config.sessions.max,
+        idle: sessions::Idle::of(config),
     })
     .await?;
 

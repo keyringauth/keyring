@@ -1293,6 +1293,16 @@ pub struct Sessions {
     /// most, and how many timed-out ones it ends at most: 1000. Zero is the
     /// default, and more than 10,000 is 10,000.
     pub sweep_limit: usize,
+    /// How many sessions an account can have at once, as the PHP package's
+    /// `sessions.max`: a sign in beyond that still succeeds, and ends the
+    /// account's session that has gone unused longest (one that has idled
+    /// out first), announced with the reason `session_limit`. Sessions
+    /// someone is impersonating the user in neither count nor end. Refusing
+    /// the sign in instead would let whoever holds an account's sessions
+    /// keep its owner out. `Some(100)`, as it starts: twice `devices.limit`,
+    /// room for each device's session in use and one left behind. `None`
+    /// for no limit; `Some(0)` is taken as `Some(1)`.
+    pub max: Option<u32>,
 }
 
 /// The clocks of the levels above AAL1.
@@ -1403,6 +1413,7 @@ impl KeyringConfig {
                 block: Vec::new(),
                 sweep_every: None,
                 sweep_limit: 1000,
+                max: Some(100),
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,

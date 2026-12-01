@@ -1336,12 +1336,29 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let Some(mut parked) = parked(session) else {
+    let Some(parked) = parked(session) else {
         return Ok(false);
     };
 
+    signed_out_of::<U>(parked, session, request.encrypter()?).await?;
+
+    Ok(true)
+}
+
+/// [`signed_out`], for what was parked as the request came in: the
+/// application's own `Auth::logout()` has emptied the session by the time
+/// the session middleware finds it was signed out, as the PHP package's
+/// `parked($request, orNoted: true)` reads what the request noted.
+pub(crate) async fn signed_out_of<U>(
+    mut parked: Parked,
+    session: &Session,
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
     let accounts = accounts::<U>().await?;
-    let encrypter = request.encrypter()?;
     let impersonator = accounts
         .load(&parked.impersonator, Some(&parked.kind))
         .await?;
@@ -1379,7 +1396,7 @@ where
         events::dispatch(ended(impersonator, user)).await?;
     }
 
-    Ok(true)
+    Ok(())
 }
 
 /// Why the impersonation this request is part of has to end now, if it
