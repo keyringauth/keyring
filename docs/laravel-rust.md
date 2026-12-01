@@ -529,7 +529,7 @@ laravel::Application::configure()
     });
 ```
 
-Your `with_middleware` runs after the provider's, so it lands after `AuthenticateSession`. It also works on a route or a group of your own, as `RequireFreshVerification` does. `RequireEnrollment::<Users>::requiring(Requirement::aal3())` asks for an attested key that stays on its device, and `Requirement::aal2().device_bound()` for any key that does, as `keyring.enrolled:aal3` and `keyring.enrolled:aal2,device-bound`.
+Your `with_middleware` runs after the provider's, so it lands after `AuthenticateSession`. It also works on a route or a group of your own, as `RequireFreshVerification` does, but unlike it, a request without a session (outside the `web` group) goes straight through rather than failing, so keep it in the `web` group. Give one route one `RequireEnrollment`: a route under two with different requirements sends a user who meets the first but not the second to enroll for the second, and the page saved for them only asks for that one. `RequireEnrollment::<Users>::requiring(Requirement::aal3())` asks for an attested key that stays on its device, and `Requirement::aal2().device_bound()` for any key that does, as `keyring.enrolled:aal3` and `keyring.enrolled:aal2,device-bound`.
 
 A JSON request gets the `403` `{ "status": "enroll-first", "message", "redirect" }`, with `enrollment_url` as it's set, and a page visit is sent there with the `enroll-first` status, or gets a `403` without one. Recovery codes and email codes don't count. Guests go through, for the route's own `auth`, and so does a browser impersonating someone. So do Keyring's routes for adding a sign-in method, confirming, sessions and devices, signing out, email verification, changing the password and the `enrollment_url` page. Name anything else your enrollment page calls in `enrollment_except`, as paths.
 
@@ -541,6 +541,8 @@ Who may add a sign-in method at all is Keyring's rule unless you say otherwise: 
 KeyringServiceProvider::<Users>::new()
     .allow_enrollment_when(|user: &User| user.approved_at.is_some());
 ```
+
+An admin without a second factor can still impersonate someone, if your `allow_impersonation_when()` lets them, since starting asks for two factors only as `impersonation.requires_aal2` says and `RequireEnrollment` doesn't stand in front of `POST /impersonate/{user}`. If you require a second factor of admins, check it in `allow_impersonation_when()`.
 
 ### Events
 
@@ -795,7 +797,7 @@ laravel::Application::configure()
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
 - **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
-- **Requiring a second factor.** `RequireEnrollment` lets Keyring's routes through by their paths, and `enrollment_except` takes paths, where the PHP package names routes. The page remembered for `continue` is saved with the middleware's own requirement: there's no `keyring:aal2` on your routes for it to add, as the PHP package does.
+- **Requiring a second factor.** `RequireEnrollment` knows Keyring's routes by the handler of the route the request matched, where the PHP package names them, and `enrollment_except` takes paths, where the PHP package's takes route names. The page remembered for `continue` is saved with the middleware's own requirement: there's no `keyring:aal2` on your routes for it to add, as the PHP package does.
 - **Locks on users.** Every change to a user's sessions, password or sign-in methods takes one cache lock keyed on the user. The PHP package uses a row lock on the user's model.
 - **Pages.** Keyring renders through Inertia only with the crate's `inertia` feature, for a request that ran laravel-rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. A component that doesn't exist isn't checked for. A refused sign in or step-up is laravel-rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with `Errors::render`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.

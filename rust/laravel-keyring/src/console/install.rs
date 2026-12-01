@@ -200,7 +200,7 @@ impl Install {
                 Some("Set support_contact to a page or an address users can reach you at: the emails then say who to contact if something wasn't them".to_owned()),
                 enrolled.then(|| format!("Build your page for adding a sign-in method at {ENROLLMENT_URL}, or point enrollment_url at yours: users are sent there until they have a second factor")),
                 factors.is_empty().then(|| "Users sign in with a password alone. Add --factor to see the config for an authenticator app, passkeys or security keys".to_owned()),
-                (!factors.is_empty() && !enrolled).then(|| "Nothing makes users set up a second factor. To require one, see \"Requiring a Second Factor\" in the \"Policies\" docs".to_owned()),
+                (!factors.is_empty() && !enrolled).then(|| "Nothing makes users set up a second factor. To require one, see \"Requiring a Second Factor\" in the \"Laravel for Rust\" docs".to_owned()),
                 factors.contains(&"email-codes").then(|| "Email codes are an extra step at sign in, not a second factor: a password and an emailed code is still AAL1".to_owned()),
             ]
             .into_iter()
