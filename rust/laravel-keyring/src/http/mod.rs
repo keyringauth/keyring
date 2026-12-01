@@ -172,7 +172,11 @@ where
 
         if features.email_changes {
             route.get("/user/email", email::show::<P::User>);
-            route.delete("/user/email", email::destroy::<P::User>);
+            // Cancelling the user's change is theirs to do, as asking for
+            // one is: refused while impersonating.
+            route
+                .delete("/user/email", email::destroy::<P::User>)
+                .middleware(RefuseWhileImpersonating);
 
             // The emailed links, for whoever opens them. The `GET` only
             // shows a page with a button; the button's `POST` acts.

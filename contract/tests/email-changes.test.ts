@@ -322,4 +322,24 @@ describe('changing the email address', () => {
     expect(refused.status).toBe(429)
     expect(refused.body.errors.email).toEqual([expect.any(String)])
   })
+
+  test('someone impersonating the user can see the change, but not ask for or cancel one', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const secret = await addTotp(admin)
+    const browser = new Browser()
+    expect((await browser.post('/login', { email: admin.email, password: admin.password })).status).toBe(202)
+    expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret.secret) })).status).toBe(200)
+    const user = await createUser({ name: 'Taylor' })
+    expect((await browser.post(`/impersonate/${user.id}`)).status).toBe(200)
+
+    for (const answer of [
+      await browser.post('/user/email', { email: newAddress() }),
+      await browser.delete('/user/email'),
+    ]) {
+      expect(answer.status).toBe(403)
+      expect(answer.body).toEqual({ status: 'impersonating', message: expect.any(String) })
+    }
+
+    expect((await browser.get('/user/email')).body).toEqual({ pending: null })
+  })
 })

@@ -386,6 +386,7 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 - A taken address: the same answer and pending change; the address is mailed "Someone tried to use your email address" with no link, and the current address its notice.
 - A wrong token: `200` `email-change-invalid` naming `login`, logged as `link_refused` (`meta` `{ "link": "email_change_confirm", "reason": "token" }`), and the right one still works. A change that doesn't exist: `404`, for the page and both posts.
 - `DELETE /user/email`: `200` `{ "status": "email-change-cancelled", "message" }`, `pending` is `null`, and the confirm link answers `email-change-invalid`. Changing the password cancels it too.
+- Someone [impersonating](#impersonation-impersonationtestts) the user: `POST` and `DELETE /user/email` are the `403` `{ "status": "impersonating", "message" }`, and `GET /user/email` still answers.
 
 ### Single sign-on (`sso.test.ts`)
 
