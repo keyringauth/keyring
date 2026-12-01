@@ -938,7 +938,7 @@ async fn a_step_to_an_address_of_its_own_added_without_the_password_waits_to_be_
     // checked who added it.
     let row = laravel::str::ulid().to_string().to_lowercase();
     let secret = laravel::crypt::encrypt_string("+15555550111")?;
-    let meta = json!({ "added_without_password": true }).to_string();
+    let meta = json!({ "added_without_password": true });
     let now = laravel::now();
     db::query!(
         "INSERT INTO keyring_authenticators
