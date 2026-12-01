@@ -8,6 +8,7 @@
     - [Registration, Resets and Password Changes](#registration-resets-and-password-changes)
     - [Email Changes](#email-changes)
     - [Email Codes and Code Factors of Your Own](#email-codes-and-code-factors-of-your-own)
+    - [Flow Emails](#flow-emails)
     - [Single Sign-On](#single-sign-on)
     - [Impersonation](#impersonation)
     - [Risk Signals](#risk-signals)
@@ -63,6 +64,7 @@ Compared with the PHP package:
 | Events | Yes | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them, every event. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
 | Security emails | Yes | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
+| Flow emails | Yes | The reset and verification links, the emailed code, `already_registered` and the three email change emails, each replaceable with an email of your own. See [Flow Emails](#flow-emails). |
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
@@ -73,7 +75,7 @@ Compared with the PHP package:
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
-| Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own with `sso.extend()` and an `IdentityProvider`, and `sso::start()` and `sso::complete()` for routes of your own. |
+| Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own with `sso.extend()` and an `IdentityProvider`, built on `OAuth2` or `Oidc` as on `OAuth2Provider` or `OidcProvider`, or on `Google`, `Microsoft` and `GitHub`, and `sso::start()` and `sso::complete()` for routes of your own. |
 | Signing in from your own routes | Yes | `sign_in::attempt()`, as `Keyring::attempt()`, through the pipeline, risk and the policy, and `sign_in::as_user()`, as `SignIn::as()`, for a new account. See [Single Sign-On](#single-sign-on). |
 | Console commands | Yes | `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import fortify` (the two-factor columns and laravel/passkeys' passkeys), and a `keyring:install` that prints the config to set, requiring a second factor by default once there's one to set up. Prune and sweep are scheduled as in the PHP package. See [Console Commands](#console-commands). |
 | Impersonation | Yes, with `features.impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`, with who may impersonate whom given to the provider, the time limit, going back to the impersonator's own session, the refusals while it runs, the sessions list and the log, and `impersonation::impersonate()`, `stop_impersonating()` and `refusal()` for routes of your own. |
@@ -310,7 +312,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-The defaults are eight digits, ten minutes and five wrong guesses. Under six digits, or over ten minutes, stops the application booting. As in the PHP package, a code is sent only when the client posts to `/login/challenge/email-code/send` (or `/confirm/email-code/send`), an account is sent three per factor every ten minutes (`limits.codes`, `limits.codes_per`) in each of three buckets (sign ins from unknown browsers, sign ins from browsers that signed in before, and step-ups and enrollments), codes are kept in the cache as keyed hashes, and an emailed code is a step, never a factor: a password and a code are AAL1. See [Email Codes](factors.md#email-codes) for what turning them on means. The code goes out at once, in Keyring's own email with the PHP package's wording, to the user's `mail_address()`. `email_codes.mail_using` builds your own instead, given a `notifications::VerificationCode`.
+The defaults are eight digits, ten minutes and five wrong guesses. Under six digits, or over ten minutes, stops the application booting. As in the PHP package, a code is sent only when the client posts to `/login/challenge/email-code/send` (or `/confirm/email-code/send`), an account is sent three per factor every ten minutes (`limits.codes`, `limits.codes_per`) in each of three buckets (sign ins from unknown browsers, sign ins from browsers that signed in before, and step-ups and enrollments), codes are kept in the cache as keyed hashes, and an emailed code is a step, never a factor: a password and a code are AAL1. See [Email Codes](factors.md#email-codes) for what turning them on means. The code goes out at once, in Keyring's own email with the PHP package's wording, to the user's `mail_address()`. `email_codes.mail_using` builds your own instead, given a `notifications::VerificationCode`, and so does `notifications.verification_code()`, which goes before it (see [Flow Emails](#flow-emails)).
 
 A code factor of your own, such as a text message, is a `CodeFactor` given to the provider, with a sender that implements `SendsCodes`, as a `CodeFactor` subclass's `deliver()` and `newAuthenticator()`:
 
@@ -358,6 +360,43 @@ CodeFactor::new("sms", "Text message", TextMessage)
 
 Its key is lowercase letters, digits and dashes, none of Keyring's own, and classifies it across the whole process.
 
+### Flow Emails
+
+The emails a flow needs, as [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs) lists them, and the reset and verification links are Keyring's own plain-text and HTML emails, with the PHP package's wording and Laravel's for the two links, until you give one of your own. Each has a method on `notifications`, given a closure that takes what the email says and returns the message, where the PHP package takes a class in `Keyring::notifications()`, or `toMailUsing()` on Laravel's `ResetPassword` and `VerifyEmail`:
+
+| Method | Given | What's in it |
+|---|---|---|
+| `reset_link()` | `ResetLink` | `url`, `token`, `address`, `minutes` (`passwords.expire`), and `user::<User>()` |
+| `verification_link()` | `VerificationLink` | `url` (the signed link), `address`, `minutes` (`verification_expire`), and `user::<User>()` |
+| `already_registered()` | `AlreadyRegistered` | `login_url`, and `reset_url` while password resets are on |
+| `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at` |
+| `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, and `contact` |
+| `email_address_in_use()` | `EmailAddressInUse` | Nothing |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling` and `contact` |
+
+The types are in `laravel_keyring::notifications`, and each one's `message()` is Keyring's own email, to start from:
+
+```rust
+use laravel::mail::Message;
+use laravel_keyring::KeyringConfig;
+
+laravel::Application::configure().with_config(|config, _| {
+    config
+        .section_mut::<KeyringConfig>()
+        .notifications
+        // An email of your own.
+        .reset_link(|link| {
+            Message::new()
+                .subject("Reset your Acme password")
+                .text(format!("Reset it within {} minutes: {}", link.minutes, link.url))
+        })
+        // Keyring's, under a subject of your own.
+        .already_registered(|email| email.message().subject("You already have an Acme account"));
+});
+```
+
+Keyring adds the recipient's address, and a later call replaces an earlier one. The links, the counting, the throttles and what's stored stay as they are. A replacement is always an email on the mail channel, sent when Keyring's would be: the links are queued and the code goes out at once. Only the two links carry the user, as in the PHP package, where the others go to an address with no user. There's no `createUrlUsing()`: to link to a page of your own, use the reset token, and Keyring still checks the link it stores. None of these can be turned off, as a PHP `null` only makes the flow refuse with `MissingNotification`: turn the flow off instead. `notifications.verification_code()` goes before `email_codes.mail_using`, which still works. Each link signs someone in, resets a password or moves an account, so keep it out of your logs: the types' `Debug` leaves the links and the token out.
+
 ### Single Sign-On
 
 Turn on `features.sso` and list the providers in `sso.providers`, built with `SsoProvider::oidc`, `google`, `microsoft` or `github`. Its routes are only registered while there's at least one. The [single sign-on docs](sso.md) describe what to register with each provider, its options and how `freshness` works, and those hold here, with the options as fields of `SsoProvider`. What they say of `Keyring::linkRootUsing()` and `FakeIdentityProvider` doesn't: neither is in the crate. `Keyring::sso()->extend()`, `start()` and `complete()` are below. `?remember` on the redirect remembers the sign in it finishes, as the login form's "remember me" does, and "don't ask again on this device" is ticked on the challenge page, once a second factor brings the sign in to AAL2.
@@ -396,13 +435,13 @@ Each provider's redirect URI is `/auth/{name}/callback` on `APP_URL`, such as `h
 
 Users link accounts from your settings page, with `manage_authenticators` on: `POST /user/authenticators/sso` `{ "provider", "password" }` answers `{ "enrollment": { "provider", "url" } }` to send them to, and the provider's callback finishes it. The password is needed as for any new factor: when the account has one and no established second factor.
 
-A driver of your own, as `Keyring::sso()->extend()` registers one, implements `sso::IdentityProvider`: `name()` (the name it's configured under), `label()`, `supports_reauthentication()` and `freshness()` (`false` and `Never` unless you say otherwise), `authorization_url()` from the `AuthorizationRequest` Keyring made and keeps in the session, and `identify()` from the callback's query string, returning an `Identity` (`Identity::new(request, name, issuer, subject)`, then whichever of the rest the provider says) or failing with an `SsoFailed`. Keyring puts the provider's name and the request it took from the session on the identity, whatever the driver says, and refuses one with no issuer or subject. There's no `OAuth2Provider` to build on, so send the request's `state` and `code_challenge()` and exchange the code with its `code_verifier` yourself, and follow the [checklist](sso-providers.md#writing-your-own). Register it under a driver name, or one of Keyring's to replace that, and configure providers with it. Whatever else it reads goes in the provider's `options`:
+A driver of your own, as `Keyring::sso()->extend()` registers one, implements `sso::IdentityProvider`: `name()` (the name it's configured under), `label()`, `supports_reauthentication()` and `freshness()` (`false` and `Never` unless you say otherwise), `authorization_url()` from the `AuthorizationRequest` Keyring made and keeps in the session, and `identify()` from the callback's query string, returning an `Identity` (`Identity::new(request, name, issuer, subject)`, then whichever of the rest the provider says) or failing with an `SsoFailed`. Keyring puts the provider's name and the request it took from the session on the identity, whatever the driver says, and refuses one with no issuer or subject. Build it on Keyring's own pieces, as [below](#building-on-keyrings-drivers), and follow the [checklist](sso-providers.md#writing-your-own). Register it under a driver name, or one of Keyring's to replace that, and configure providers with it. Whatever else it reads goes in the provider's `options`:
 
 ```rust
 use laravel_keyring::sso::SsoProvider;
 
 let sso = &mut config.section_mut::<KeyringConfig>().sso;
-sso.extend("discord", |provider| Ok(Discord::new(provider)));
+sso.extend("discord", Discord::new);
 sso.providers.push(SsoProvider::custom(
     "discord",
     "discord",
@@ -410,6 +449,161 @@ sso.providers.push(SsoProvider::custom(
     env.get::<String>("DISCORD_CLIENT_SECRET"),
 ));
 ```
+
+#### Building on Keyring's Drivers
+
+Keyring's own drivers are built on pieces in `laravel_keyring::sso` that yours can use too, as the PHP package's are on `OAuth2Provider` and `OidcProvider`. A Rust driver keeps one of them rather than extending a class.
+
+For an OAuth 2.0 provider without OpenID Connect, keep an `OAuth2` and implement `IdentityProvider` with it, as the GitHub driver does. `OAuth2::new()` checks the provider's entry as `OAuth2Provider`'s constructor does (`with_auth_methods()` stands in for `allowedAuthMethods()`), and `default_scopes()` and `default_label()` for `defaultScopes()` and `defaultLabel()`. It handles the state, PKCE, the code exchange and client authentication: `authorization_parameters()` and `authorization_url()` build where to send the user, and `tokens()` checks the callback (`check_callback()`), takes its `code()` and exchanges it (`exchange()`). You pass it the endpoints and read who signed in, usually from the provider's API with `read_api()` and `sso::http()`, Keyring's client, which has short timeouts and follows no redirects. This is the [Discord driver](sso-providers.md#discord):
+
+```rust
+use laravel_keyring::sso::{
+    self, AuthorizationRequest, Identity, IdentityProvider, OAuth2, SsoFailed, SsoFailure,
+    SsoProvider,
+};
+use serde_json::{Map, Value};
+
+pub struct Discord {
+    oauth: OAuth2,
+}
+
+impl Discord {
+    pub fn new(provider: &SsoProvider) -> laravel::Result<Self> {
+        Ok(Self {
+            oauth: OAuth2::new(provider)?
+                .default_scopes(["identify", "email"])
+                .default_label("Discord"),
+        })
+    }
+}
+
+impl IdentityProvider for Discord {
+    fn name(&self) -> &str {
+        self.oauth.name()
+    }
+
+    fn label(&self) -> String {
+        self.oauth.label()
+    }
+
+    async fn authorization_url(&self, request: &AuthorizationRequest) -> laravel::Result<String> {
+        Ok(self.oauth.authorization_url(
+            "https://discord.com/oauth2/authorize",
+            self.oauth.authorization_parameters(request),
+        ))
+    }
+
+    async fn identify(
+        &self,
+        request: &AuthorizationRequest,
+        query: &Map<String, Value>,
+    ) -> laravel::Result<Identity> {
+        // Checks the callback, then exchanges its code with PKCE.
+        let tokens = self
+            .oauth
+            .tokens("https://discord.com/api/oauth2/token", request, query)
+            .await?;
+
+        let user = self
+            .oauth
+            .read_api(
+                sso::http()
+                    .get("https://discord.com/api/v10/users/@me")
+                    .token(tokens.access_token()),
+                "/users/@me",
+            )
+            .await?;
+
+        // The permanent ID, never the username.
+        let Some(id) = user.get("id").and_then(Value::as_str) else {
+            return Err(SsoFailed::because(SsoFailure::Unavailable, "Discord named no account.").into());
+        };
+        let email = user.get("email").and_then(Value::as_str).map(str::to_owned);
+
+        Ok(Identity {
+            // "verified", whether Discord has verified it, and only the boolean.
+            email_verified: email.is_some() && user.get("verified") == Some(&Value::Bool(true)),
+            email,
+            ..Identity::new(request, self.name(), "https://discord.com", id)
+        })
+    }
+}
+```
+
+Its freshness is `never` and it can't be asked for a new sign in, as for `OAuth2Provider`, since `IdentityProvider`'s defaults say so. `read_api()` turns a failed request, an error status or an answer that isn't JSON into `SsoFailure::Unavailable`, naming only what you pass it, so keep the token out of that.
+
+For an OpenID Connect provider, keep an `Oidc` and implement `OpenIdConnect`. `Oidc::new()` checks the entry as `OidcProvider`'s constructor does, and on its own it's the `oidc` driver, with `default_scopes()`, `default_label()` and `default_freshness()`. `OpenIdConnect`'s methods are `OidcProvider`'s override points, each doing what Keyring does unless you say otherwise: `trusts_discovered_issuer()`, `accepts_issuer_parameter()`, `accepted_issuer()`, `trusts_key()`, `takes_claims_parameter()`, `reauthentication_parameters()`, `auth_method()`, `email_verified()` and `identity_from()`. Anything that implements it is an `IdentityProvider`. Where a PHP override calls `parent::`, call Keyring's step in `sso::oidc` (`oidc::identity_from()`, `oidc::verify()`, `oidc::authorization_url()` and the rest). `Google`, `Microsoft` and `GitHub` are public too, so the [Workspace driver](sso.md#custom-drivers) builds on Google's, passing on each hook Google changes:
+
+```rust
+use laravel_keyring::KeyringConfig;
+use laravel_keyring::sso::{
+    AuthorizationRequest, Google, Identity, Oidc, OpenIdConnect, SsoFailed, SsoFailure, Tokens,
+    oidc,
+};
+use serde_json::{Map, Value};
+
+struct Workspace {
+    google: Google,
+    domain: String,
+}
+
+impl OpenIdConnect for Workspace {
+    fn oidc(&self) -> &Oidc {
+        self.google.oidc()
+    }
+
+    // What Google changes, passed on.
+    fn accepted_issuer(&self, claims: &Map<String, Value>, discovered: &str) -> Option<String> {
+        self.google.accepted_issuer(claims, discovered)
+    }
+
+    fn takes_claims_parameter(&self, discovery: &Map<String, Value>) -> bool {
+        self.google.takes_claims_parameter(discovery)
+    }
+
+    fn reauthentication_parameters(&self, max_age: i64) -> Vec<(String, String)> {
+        self.google.reauthentication_parameters(max_age)
+    }
+
+    async fn identity_from(
+        &self,
+        request: &AuthorizationRequest,
+        tokens: &Tokens,
+        query: &Map<String, Value>,
+    ) -> laravel::Result<Identity> {
+        // parent::identityFrom(): the ID token, once it's passed every check.
+        let identity = oidc::identity_from(self, request, tokens, query).await?;
+
+        if identity.claims.get("hd").and_then(Value::as_str) != Some(self.domain.as_str()) {
+            return Err(SsoFailed::because(
+                SsoFailure::InvalidToken,
+                format!("[{}] signed in an account outside the workspace.", self.oidc().name()),
+            )
+            .into());
+        }
+
+        Ok(identity)
+    }
+}
+
+laravel::Application::configure().with_config(|config, _| {
+    let sso = &mut config.section_mut::<KeyringConfig>().sso;
+
+    sso.extend("workspace", |provider| {
+        Ok(Workspace {
+            google: Google::new(provider)?,
+            domain: provider.options.get("domain").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        })
+    });
+
+    // The oidc driver, asking for less.
+    sso.extend("okta", |provider| Ok(Oidc::new(provider)?.default_scopes(["openid", "email"])));
+});
+```
+
+Microsoft's keys are filtered one at a time with `trusts_key()`, where its PHP driver overrides `signedByOneOf()`. The callback's checks, the authorization parameters, the exchange and the private-address guard (`checkCallback()`, `authorizationParameters()`, `exchange()`, `tokens()`, `mayFetch()` and `endpointIn()` in PHP) have no hook: a driver that changes them implements `IdentityProvider` itself, calling the rest of `sso::oidc`'s steps. ID tokens are checked with `oidc::verify()`, as the PHP package's `SignedToken` isn't public here. `oidc::userinfo(&driver, access_token, subject)` reads the discovered userinfo endpoint, behind the private-address guard, and refuses an answer about another subject. The PHP package has no counterpart, so a PHP subclass makes that request itself. `is_secure()`, `is_local()`, `same_host()` and `is_inward()` are the address checks Keyring makes, for the requests your driver makes itself.
+
+#### Your Own Routes for Single Sign-On
 
 `sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do, to [sign people up with a provider](sso.md#signing-up-with-a-provider), say. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back. `sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, as the PHP example's `authenticators()->create()` does, stored under `sso::credential_id()` (`SingleSignOn::credentialId()`) so Keyring's own button signs them in, and dispatching `AuthenticatorAdded`. It refuses a user who already has any sign-in method, a password included, since it skips the password and the freeze adding one asks for, and an account someone already linked.
 
@@ -928,7 +1122,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `sessions.sweep_every` | `None` | How often `keyring:sweep` runs, as `sessions.sweep_every`. `None` or zero leaves it off. Under a minute is a minute, and over 12 hours is 12 hours. |
 | `sessions.sweep_limit` | 1000 | How many sessions one sweep ends, and how many it announces again, at most 10,000 of each. |
 | `prune_at` | `Some("03:00")` | When `keyring:prune` runs each day, in UTC, as laravel-rust's scheduler reads times. One that isn't `HH:MM` stops the application starting. `None` leaves scheduling it to you. |
-| `notifications` | All on but `clone_suspected` | A switch for each security email (`turn_on()` and `turn_off()` by `NoticeKind`, as listing a type or giving it `null` in `Keyring::notifications()`), `mail(kind, ...)` to write one kind's email yourself, as a class of your own for its type, and `mail_using` to write every other notice's. |
+| `notifications` | All on but `clone_suspected` | A switch for each security email (`turn_on()` and `turn_off()` by `NoticeKind`, as listing a type or giving it `null` in `Keyring::notifications()`), `mail(kind, ...)` to write one kind's email yourself, as a class of your own for its type, and `mail_using` to write every other notice's. `reset_link()`, `verification_link()`, `already_registered()`, `confirm_email_change()`, `email_change_notice()`, `email_address_in_use()` and `verification_code()` write a flow's email yourself, as [Flow Emails](#flow-emails) says. |
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
@@ -1072,14 +1266,15 @@ laravel::Application::configure()
 - **A change whose address already moved.** When a confirmation finds the account already has the new address (your `update()` wrote it outside Keyring's transaction, and the claim beside it rolled back), it finishes the change, keeping the old address reserved and the undo working, where the PHP package would cancel it.
 - **Listeners during an undo.** What an undo removed is announced after its transaction commits, so a listener that fails can't take the undo back, as it would in PHP. Its error still answers the request.
 - **Undoing for an account that's gone.** An undo loads the account with your provider's `find()`. A deactivated account it doesn't load gets no address back, and the link answers `email-change-invalid`, where the PHP package puts the address back ready for when the account is restored.
-- **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address. They can't be replaced one by one, as `Keyring::notifications()` does.
+- **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address, unless you give your own (see [Flow Emails](#flow-emails)).
 - **Remember me.** It's carried on as in the PHP package, but a session an application signs in itself with `Auth::login(..).remember(true)` isn't recorded as remembered, as laravel-rust doesn't say a remember cookie was set, so its remember cookie brings nobody back. Any browser signed out, by Keyring when its session runs out too, gives the user a new remember token (see the next point), so "remember me" stops in their other browsers as well.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too. Signing out while impersonating is the exception: it leaves every remember token as it is, as in the PHP package.
 - **Impersonation.** Who may is given to the provider. `->block()` is `sessions.block`. `impersonate()` asks what Keyring's route's middleware would, and returns its answer as `ImpersonationStart::StepUp`. A start from a session record an impersonation that hasn't ended already parked is refused, and ends that impersonation. `ImpersonationRefusal::Myself` stands for `Self`. Starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware, and the confirm for AAL2 asks for both factors afresh, where the PHP package builds on what still counts toward it. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s. A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the `remember_web` cookie as it does, so the admin keeps their session and `remembered_session` without the cookie that would sign them back in once it runs out. Names are the `mail_address()`'s display name, else the address. Your own session data carries over both ways, as in the PHP package.
 - **Pages that also serve guests.** `sessions.continue_as_guest` lists paths, not route names, and the URL a page visit is sent back to keeps its query string in the order it came, where Laravel sorts it.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
 - **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
-- **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
+- **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`, unless you give your own (see [Flow Emails](#flow-emails)). There's no Laravel `Registered` or `Verified` event to send them through.
+- **Flow emails.** Each is replaced with a closure on `notifications`, such as `notifications.reset_link(|link| ...)`, given what the email says, rather than a notification class or `toMailUsing()`, so it's always an email. There's no `createUrlUsing()`: the closure gets Keyring's link, and the reset token for a page of your own. None can be turned off, where a PHP app's `null` makes the flow refuse with `MissingNotification`: turn the flow off instead. Only the two links carry the user, as in the PHP package. The code's email has two hooks: `notifications.verification_code()` goes before `email_codes.mail_using`.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
 - **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config. An authenticator app is set up with `factors.totp`'s digest and issuer (SHA-1 and the application's name by default) and the user's mail address as the account. Attestation roots are trusted for every model unless `webauthn.trusts` gives each model its own.
 - **Requiring a second factor.** `RequireEnrollment` knows Keyring's routes by the handler of the route the request matched, where the PHP package names them, and `enrollment_except` takes paths, where the PHP package's takes route names. The page remembered for `continue` is saved with the middleware's own requirement: a `RequireAssurance` on the same route isn't added to it, as the PHP package adds the route's `keyring:aal2`, because laravel-rust doesn't let a middleware see the route's other middleware, so a user can be sent to enroll a second time for the route's `RequireAssurance`.
@@ -1090,9 +1285,9 @@ laravel::Application::configure()
 - **User IDs.** They're integers. Each application has one user type.
 - **Risk.** Signals are values in `risk.signals`, with their options as fields, and `risk.respond` is a plain function that can't capture anything. `risk::enforce()` takes your user provider's type (`enforce::<Users>(&user, &risk, checkpoint)`), and `Assessment::of_step()` (in a pipeline step) or `Assessment::for_user()` (anywhere else) builds the assessment `risk::assess()` takes. Locks are in the default cache store, as there's no `risk.store`. A reason names a duration in its largest whole unit (`15m`), where the PHP package writes the config's text.
 - **Policies and the pipeline.** The policy closure goes to the provider, not `Keyring::require()`. Pipeline steps are values, not class names the container builds, and only run between `VerifyFactor` and `CompleteAttempt`. A step can fail a verification but not lock it out, and `dangerously_replace()` and `dangerously_remove()` only take `EnsureNotRiskLocked` and `DetermineRequirement`. The steps don't run for a factor checked inside another request (the password that removes the last second factor), as the PHP package's `FactorCheck` doesn't run them either. `RequireAssurance`'s confirm asks for the level afresh, and its `aal1()` takes no recovery code alone, a tightening of the PHP package's `keyring:aal1`.
-- **Security emails.** Each is Keyring's own plain-text and HTML email. One kind's email is replaced with a closure given the notice, `notifications.mail(kind, ...)`, rather than a notification class, so it's always an email, and `notifications.mail_using` replaces every other kind's. The emails a flow needs (`confirm_email_change`, `email_change_notice`, `email_address_in_use` and `already_registered`) are always Keyring's own, and the emailed code's is replaced with `email_codes.mail_using`. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
-- **Single sign-on.** Providers are `SsoProvider` values. A driver of your own is an `IdentityProvider` registered with `sso.extend()`, given the provider's `SsoProvider` (with what else it reads in `options`), and there's no `OAuth2Provider` or `OidcProvider` to build it on. `sso::start()` and `sso::complete()` take the session, and answer `404` for a provider that isn't configured. `sso::start()` refuses `login`, `link` and `confirm` as purposes, and an identity from your driver is given its provider's name and request and refused without an issuer or subject. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
+- **Security emails.** Each is Keyring's own plain-text and HTML email. One kind's email is replaced with a closure given the notice, `notifications.mail(kind, ...)`, rather than a notification class, so it's always an email, and `notifications.mail_using` replaces every other kind's. The emails a flow needs aren't kinds: each is replaced with a method of its own (see [Flow Emails](#flow-emails)). An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
+- **Single sign-on.** Providers are `SsoProvider` values. A driver of your own is an `IdentityProvider` registered with `sso.extend()`, given the provider's `SsoProvider` (with what else it reads in `options`). It keeps an `OAuth2` or an `Oidc` rather than extending `OAuth2Provider` or `OidcProvider`, with default scopes, label and freshness as builder methods, and an `OpenIdConnect` hook is given the discovered issuer or discovery document rather than reading it. A driver built on `Google` or another of Keyring's passes each of its hooks on itself. `checkCallback()`, `authorizationParameters()`, `exchange()`, `tokens()`, `mayFetch()` and `endpointIn()` have no hook, `SignedToken` isn't public (use `oidc::verify()`), and `oidc::userinfo()` has no PHP counterpart and doesn't read a JWT answer. `sso::start()` and `sso::complete()` take the session, and answer `404` for a provider that isn't configured. `sso::start()` refuses `login`, `link` and `confirm` as purposes, and an identity from your driver is given its provider's name and request and refused without an issuer or subject. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
-- **Code factors.** A factor is named by its key wherever it's kept, so how your code factor is classified (the categories it proves, one per user or many) goes with its key across the process: two applications in one process can't classify one key differently. Its settings are your application's own. More than 18 digits, or no wrong guesses allowed, stops the application booting, beyond the PHP package's bounds. Beginning an enrollment (`POST /user/authenticators/{factor}`) is under `limits.forms`, where the PHP package doesn't limit it. Yours proves the same categories for every one of its authenticators, where a PHP `categories()` is given the authenticator, and one that proves none stops the application booting. Its own `limits()` replace those of the four per-minute and in-a-row limits it gives, where a PHP `limits()` returns any limits at all. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
+- **Code factors.** A factor is named by its key wherever it's kept, so how your code factor is classified (the categories it proves, one per user or many) goes with its key across the process: two applications in one process can't classify one key differently. Its settings are your application's own. More than 18 digits, or no wrong guesses allowed, stops the application booting, beyond the PHP package's bounds. Beginning an enrollment (`POST /user/authenticators/{factor}`) is under `limits.forms`, where the PHP package doesn't limit it. Yours proves the same categories for every one of its authenticators, where a PHP `categories()` is given the authenticator, and one that proves none stops the application booting. Its own `limits()` replace those of the four per-minute and in-a-row limits it gives, where a PHP `limits()` returns any limits at all. Codes are kept in the default cache store. The email code's email is replaced with `notifications.verification_code()` or `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
 
 For what laravel-rust would need to match the PHP package exactly, see [What laravel-rust Would Need](../rust/laravel-keyring/README.md#what-laravel-rust-would-need).
