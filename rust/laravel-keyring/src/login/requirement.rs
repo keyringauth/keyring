@@ -390,7 +390,7 @@ impl Requirement {
     /// with `reachable`, limited to what they can meet as if it said
     /// `if_enrolled`. `no_downgrade` only asks for a key once the account
     /// has an established one.
-    fn requirement_for(
+    pub(crate) fn requirement_for(
         policy: &Self,
         authenticators: &[Authenticator],
         config: &KeyringConfig,

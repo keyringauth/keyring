@@ -46,7 +46,7 @@ pub(crate) use self::impersonation::step_up_to_start;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub(crate) use self::passkey::sign_in_with_passkey;
 pub use self::respond::{
-    KeyringResponse, MissingPage, pull_intended, result, status_message, wants_json,
+    KeyringResponse, MissingPage, pull_intended, render, result, status_message, wants_json,
 };
 pub(crate) use self::respond::{previous_url, respond};
 pub use self::session::AuthenticateSession;

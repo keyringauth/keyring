@@ -1,0 +1,56 @@
+//! Small counterparts of the PHP package's `Keyring` facade: naming a
+//! browser as Keyring names one, and which factors the application has.
+
+use crate::config::KeyringConfig;
+use crate::login::Factor;
+
+/// A user agent as a name people recognise, like "Firefox on Windows", as
+/// the PHP package's `Keyring::describeDevice()` names it wherever Keyring
+/// names a browser: by the application's describer
+/// ([`Devices::describe_using`](crate::config::Devices::describe_using))
+/// when it gave one, else Keyring's own reading
+/// ([`describe_user_agent`](crate::describe_user_agent)). `None` for no
+/// user agent, or one neither can name. A describer that panics is
+/// reported and gives no name, and a name is cut to 255 characters.
+pub fn describe_device(user_agent: Option<&str>) -> Option<String> {
+    crate::sessions::describe_device(user_agent)
+}
+
+/// Whether the application has the factor with this key, such as `totp`,
+/// as the PHP package's `Keyring::hasFactor()`: every factor the crate
+/// knows, but security keys only once `webauthn.security_keys` is set,
+/// emailed codes once `email_codes` is, and a code factor of the
+/// application's own once it's given to the provider.
+pub fn has_factor(key: &str) -> bool {
+    config().registers(&Factor::from_key(key))
+}
+
+/// The keys of the factors the application has, as the PHP package's
+/// `Keyring::registered()` lists them: those [`has_factor`] says it has.
+pub fn registered_factors() -> Vec<String> {
+    let config = config();
+
+    [
+        Factor::Password,
+        Factor::Totp,
+        Factor::Recovery,
+        Factor::Passkey,
+        Factor::SecurityKey,
+        Factor::EmailCode,
+        Factor::Sso,
+    ]
+    .into_iter()
+    .chain(
+        config
+            .code_factors
+            .iter()
+            .map(|settings| Factor::Code(settings.key.clone())),
+    )
+    .filter(|factor| config.registers(factor))
+    .map(|factor| factor.key().to_owned())
+    .collect()
+}
+
+fn config() -> KeyringConfig {
+    laravel::config().section::<KeyringConfig>().clone()
+}
