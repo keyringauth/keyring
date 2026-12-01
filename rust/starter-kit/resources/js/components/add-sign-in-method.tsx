@@ -97,14 +97,17 @@ function Enroll({ factor, needsPassword, onDone }: { factor: string, needsPasswo
   async function confirm(started: Record<string, any>) {
     setBusy(true)
     const { result, errors } = await attempt(() => confirmEnrollment(factor, started, {
-      ...(code && { code }),
+      // Emailed codes come as "2124 0585", and are pasted that way.
+      ...(code && { code: code.replace(/\s+/g, '') }),
       ...(named && name && { name }),
     }))
     setBusy(false)
     setErrors(errors ?? {})
 
     if (result) {
-      onDone({ ...result, recoveryCodes: result.recoveryCodes ?? (factor === 'recovery' ? started.codes : undefined) })
+      // New recovery codes were shown before they were confirmed, so only
+      // the ones another factor came with are shown now.
+      onDone(result)
     }
   }
 

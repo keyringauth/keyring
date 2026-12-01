@@ -15,7 +15,12 @@ export async function attempt<T>(request: () => Promise<T>): Promise<{ result?: 
   try {
     return { result: await request() }
   } catch (error) {
-    if (error instanceof KeyringRequestError && error.status === 423 && typeof error.data?.redirect === 'string') {
+    // A `403` `enroll-first` means the account has to add a second factor
+    // before it goes on (`RequireEnrollment`): the page that does that.
+    const elsewhere = error instanceof KeyringRequestError
+      && (error.status === 423 || (error.status === 403 && error.data?.status === 'enroll-first'))
+
+    if (error instanceof KeyringRequestError && elsewhere && typeof error.data?.redirect === 'string') {
       router.visit(error.data.redirect)
       return {}
     }

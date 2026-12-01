@@ -53,9 +53,18 @@ export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail |
         {pendingEmail && (
           <div className="max-w-md space-y-3 rounded-md border bg-card p-4 text-sm">
             <p>
-              Waiting for <strong>{pendingEmail.email}</strong> to be confirmed
-              {pendingEmail.needsCurrentConfirmation && ', and for your current address to confirm the change'},
-              until {formatDate(pendingEmail.expiresAt)}.
+              {pendingEmail.confirmed ? (
+                <>
+                  <strong>{pendingEmail.email}</strong> is confirmed. Waiting for your current address to confirm the
+                  change too
+                </>
+              ) : (
+                <>
+                  Waiting for <strong>{pendingEmail.email}</strong> to be confirmed
+                  {pendingEmail.needsCurrentConfirmation && ', and for your current address to confirm the change'}
+                </>
+              )}
+              , until {formatDate(pendingEmail.expiresAt)}. The links are in your email.
             </p>
             <Button variant="secondary" onClick={() => router.delete('/user/email', { preserveScroll: true })}>Cancel the change</Button>
           </div>

@@ -45,6 +45,12 @@ export default function Sessions() {
     void load()
   }, [load])
 
+  // A session's `device` is the ID of the device it's on, so its name
+  // comes from the devices list.
+  function describe(session: Session): string {
+    return devices?.find(device => device.id === session.device)?.description ?? session.name ?? 'Unknown browser'
+  }
+
   async function change(request: () => Promise<unknown>, signsOut = false) {
     const { result, errors } = await attempt(request)
     setError(errors?.message ?? null)
@@ -71,7 +77,7 @@ export default function Sessions() {
               <li key={session.id} className="flex flex-wrap items-center gap-3 p-4">
                 <div className="min-w-0 flex-1 text-sm">
                   <p className="font-medium">
-                    {session.impersonated ? `Support (${session.impersonator?.name ?? 'someone'})` : session.device ?? session.name ?? 'Unknown browser'}
+                    {session.impersonated ? `Support (${session.impersonator?.name ?? 'someone'})` : describe(session)}
                     {session.current && <span className="ml-2 text-xs text-success">This browser</span>}
                   </p>
                   <p className="text-xs text-muted">
