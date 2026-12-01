@@ -205,17 +205,7 @@ async fn by_id(id: &str) -> laravel::Result<Option<Link>> {
 }
 
 fn find(rows: Vec<db::AnyRow>) -> laravel::Result<Option<Link>> {
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
-
-    Ok(Some(Link {
-        authenticator: Authenticator::from_row(row)?,
-        owner_type: row.try_get("authenticatable_type")?,
-        owner_id: row.try_get("authenticatable_id")?,
-        created_at: row.try_get("created_at")?,
-        last_used_at: row.try_get("last_used_at")?,
-    }))
+    Ok(find_all(rows)?.into_iter().next())
 }
 
 /// What a sign in or a confirm with the link counts for: the strictest of
@@ -374,6 +364,68 @@ pub(crate) async fn bring_up_to_date(
     }
 
     Ok(())
+}
+
+/// Unlink every account at a provider linked to the user, one by one, so
+/// each is logged and announced as a removal, as the PHP package's
+/// `PasswordChanges::unlinkIdentityProviders()` does on a password reset:
+/// each stands in for the password, so one an intruder linked would still
+/// let them in after it. Even while single sign-on is off: a link left
+/// behind would come back with it. Their failures in a row go with them.
+pub(crate) async fn unlink_all<U>(config: &KeyringConfig, user: &U) -> laravel::Result<()>
+where
+    U: laravel::auth::Authenticatable,
+    U::Id: crate::user::IntegerId,
+{
+    use crate::user::IntegerId as _;
+
+    let (kind, id) = (&config.authenticatable_type, user.auth_id().to_i64()?);
+    let links = find_all(
+        db::query!(
+            "SELECT id, authenticatable_type, authenticatable_id, factor, name, secret, meta, is_default,
+                credential_id, transports, created_at, last_used_at
+            FROM keyring_authenticators
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'"
+        )
+        .select()
+        .await?,
+    )?;
+
+    for link in links {
+        let link_id = &link.authenticator.id;
+
+        db::query!("DELETE FROM keyring_authenticators WHERE id = {link_id}")
+            .delete()
+            .await?;
+        db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND authenticator = {link_id}"
+        )
+        .delete()
+        .await?;
+
+        crate::events::dispatch(crate::events::AuthenticatorRemoved {
+            user: user.clone(),
+            authenticator: crate::events::Authenticator::from(&link.authenticator),
+        })
+        .await?;
+    }
+
+    Ok(())
+}
+
+fn find_all(rows: Vec<db::AnyRow>) -> laravel::Result<Vec<Link>> {
+    rows.iter()
+        .map(|row| {
+            Ok(Link {
+                authenticator: Authenticator::from_row(row)?,
+                owner_type: row.try_get("authenticatable_type")?,
+                owner_id: row.try_get("authenticatable_id")?,
+                created_at: row.try_get("created_at")?,
+                last_used_at: row.try_get("last_used_at")?,
+            })
+        })
+        .collect()
 }
 
 /// The link as it is now, after [`bring_up_to_date`].

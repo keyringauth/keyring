@@ -244,3 +244,37 @@ async fn the_flows_are_only_there_once_they_are_turned_on(app: Application) -> l
 
     Ok(())
 }
+
+#[laravel::test(app = resets)]
+async fn a_reset_unlinks_every_identity_provider_and_keeps_second_factors(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    support::idp::link(id, "taylor").await?;
+    support::totp(id, support::MORPH_CLASS).await?;
+    php_reset_link(EMAIL, 60).await?;
+
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_ok();
+
+    // A link stands in for the password, so one an intruder added goes with
+    // it. The authenticator app stays: a reset only proves the address.
+    let factors: Vec<String> = db::query!("SELECT factor FROM keyring_authenticators")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("factor"))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(factors, ["totp"]);
+
+    let removed = db::query!(
+        "SELECT COUNT(*) FROM keyring_events WHERE type = 'authenticator_removed' AND factor = 'sso'"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(removed, Some(1));
+
+    Ok(())
+}

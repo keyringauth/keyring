@@ -355,17 +355,10 @@ where
         let stored = users.find(&user.auth_id()).await.ok().flatten();
 
         if stored.is_some_and(|stored| hash_of(&stored) != before) {
-            let signed_out = crate::http::sign_out_everywhere(
-                users,
-                user,
-                &account,
-                None,
-                EndReason::PasswordReset,
-                unix_now(),
-            )
-            .await;
+            let mut failures = Failures::default();
+            signed_out_after_reset(users, user, &account, &config, &mut failures).await;
 
-            if let Err(signed_out) = signed_out {
+            if let Err(signed_out) = failures.into_result() {
                 laravel::report(signed_out);
             }
         }
@@ -398,17 +391,7 @@ where
         failures.note(holds::restore(&saved, &account).await);
     }
 
-    failures.note(
-        crate::http::sign_out_everywhere(
-            users,
-            &saved,
-            &account,
-            None,
-            EndReason::PasswordReset,
-            unix_now(),
-        )
-        .await,
-    );
+    signed_out_after_reset(users, &saved, &account, &config, &mut failures).await;
     failures.note(crate::login::clear_account(&saved).await);
 
     failures.into_result()?;
@@ -419,4 +402,36 @@ where
     .await?;
 
     Ok(saved)
+}
+
+/// What a reset takes away once the password is saved, as the PHP
+/// package's `signOutAfterReset()`: the accounts at identity providers
+/// linked to it, then every session, then the links once more. The links go
+/// first, so a sign in with one that's under way either lands before the
+/// sign-out, which ends it, or finds the link gone, and again once no
+/// session is left to add another. Each is tried whatever happened to the
+/// one before.
+async fn signed_out_after_reset<P>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+    config: &crate::config::KeyringConfig,
+    failures: &mut Failures,
+) where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    failures.note(crate::sso::flow::unlink_all(config, user).await);
+    failures.note(
+        crate::http::sign_out_everywhere(
+            users,
+            user,
+            account,
+            None,
+            EndReason::PasswordReset,
+            unix_now(),
+        )
+        .await,
+    );
+    failures.note(crate::sso::flow::unlink_all(config, user).await);
 }
