@@ -617,8 +617,8 @@ where
     send(&event.user, NoticeKind::CloneSuspected, with, false).await
 }
 
-/// The account stays locked until its limits are cleared. Password resets
-/// aren't ported, so there's no reset form for the notice to link to.
+/// The account stays locked until its limits are cleared, so the notice
+/// links to the reset form while password resets are on.
 ///
 /// It's said in the middle of a refused sign in, which has to take as long
 /// for an account as for a name nobody has. With the `sync` queue the email
@@ -631,10 +631,19 @@ where
     U::Id: IntegerId,
 {
     let user = event.user.clone();
+    // The account stays locked until its password is reset, so the notice
+    // carries the way to the reset form when the application has one.
+    let with = With {
+        url: config()
+            .features
+            .reset_passwords
+            .then(|| crate::emails::link("/forgot-password")),
+        ..With::default()
+    };
 
-    laravel::task::background(async move {
-        send(&user, NoticeKind::AccountLocked, With::default(), false).await
-    })
+    laravel::task::background(
+        async move { send(&user, NoticeKind::AccountLocked, with, false).await },
+    )
 }
 
 #[cfg(test)]
