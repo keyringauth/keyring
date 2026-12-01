@@ -225,8 +225,9 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
     }
 
     /// Change the steps a verification runs through, as the PHP package's
-    /// `Keyring::pipeline()`: add steps of the application's own, or
-    /// replace or remove the ones that aren't mandatory. See
+    /// `Keyring::pipeline()`: add steps of the application's own, replace
+    /// or remove the ones that aren't mandatory, or dangerously replace or
+    /// remove the risk lock and the requirement. See
     /// [`pipeline`](crate::pipeline). A change Keyring refuses stops the
     /// application booting, with the reason.
     #[must_use]
@@ -386,6 +387,7 @@ where
         if let Some(refused) = self.steps.refused().first() {
             return Err(laravel::Error::msg(format!("Keyring: {refused}")));
         }
+        crate::pipeline::warn_dangerously_changed(&self.steps);
 
         crate::urls::check(&config)?;
         if let Some(totp) = &config.factors.totp {

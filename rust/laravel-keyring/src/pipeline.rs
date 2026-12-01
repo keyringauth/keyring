@@ -17,8 +17,33 @@
 //! An application adds steps of its own with
 //! [`KeyringServiceProvider::pipeline`](crate::KeyringServiceProvider::pipeline),
 //! and may replace or remove [`RESOLVE_DEVICE`] and [`ASSESS_RISK`]. The
-//! others are what Keyring's guarantees rest on, and a change to one of
-//! them stops the application booting.
+//! others are what Keyring's guarantees rest on: `replace()` or `remove()`
+//! on one stops the application booting.
+//!
+//! To take out [`ENSURE_NOT_RISK_LOCKED`] or [`DETERMINE_REQUIREMENT`]
+//! anyway, as the PHP package's `dangerouslyReplace()` and
+//! `dangerouslyRemove()` do, use [`Steps::dangerously_replace`] or
+//! [`Steps::dangerously_remove`]. What the step checked is then up to the
+//! application: Keyring logs a warning as it boots, and
+//! [`dangerously_changed_steps`] lists the step, for a test to acknowledge.
+//! A replacement for the risk lock looks with
+//! [`risk::is_locked`](crate::risk::is_locked) and marks that it did
+//! ([`Context::risk_lock_checked`]); one for the requirement sets
+//! [`Context::requirement`], from
+//! [`policy::requirement_for`](crate::policy::requirement_for) say. A sign
+//! in whose replacement sets none is asked of the policy as Keyring asks
+//! it.
+//!
+//! [`ENSURE_NOT_THROTTLED`], [`VERIFY_FACTOR`] and [`COMPLETE_ATTEMPT`] can't
+//! be taken out even dangerously here: they're fixed places in Keyring's own
+//! code around the steps, not steps (see [`Steps::dangerously_replace`]).
+//!
+//! Before a verification goes on, Keyring checks that the risk lock was
+//! looked at for it, unless its step was dangerously changed. If not, as
+//! when a step of the application's own took back the mark, it logs an
+//! error, dispatches [`VerificationRefused`](crate::events::VerificationRefused)
+//! (a `verification_refused` entry in the security log) and refuses it as a
+//! wrong proof, as the PHP package's `CompleteAttempt` does.
 //!
 //! ```no_run
 //! # #[derive(Clone)] struct User;
@@ -190,6 +215,28 @@ const MANDATORY: [&str; 5] = [
     COMPLETE_ATTEMPT,
 ];
 
+/// The mandatory checks that are fixed places in Keyring's own code rather
+/// than steps it runs, so not even `dangerously_replace()` and
+/// `dangerously_remove()` can take them out, each with why.
+const FIXED: [(&str, &str); 3] = [
+    (
+        ENSURE_NOT_THROTTLED,
+        "its rate limits are asked before the proof is checked and settled by how the \
+        verification went, around everything after it, which a step that runs once and \
+        answers can't do",
+    ),
+    (
+        VERIFY_FACTOR,
+        "it identifies the user and checks the proof, before there's anyone for a step to \
+        run for",
+    ),
+    (
+        COMPLETE_ATTEMPT,
+        "it signs the user in or confirms them, with Keyring's own session, remember me and \
+        device handling",
+    ),
+];
+
 /// What a step says about the verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flow {
@@ -244,6 +291,13 @@ pub struct Context<'a> {
     /// What the user must prove, once [`DETERMINE_REQUIREMENT`] has run: a
     /// sign in's from the policy, a confirm's what it was started with.
     pub requirement: Option<Requirement>,
+    /// Whether the risk lock was looked at for this verification, as the
+    /// PHP package's `Context::$riskLockChecked`: [`ENSURE_NOT_RISK_LOCKED`]
+    /// sets it, and so does a step that dangerously replaces it. A
+    /// verification that gets through the steps without it is refused (see
+    /// [`VerificationRefused`](crate::events::VerificationRefused)), unless
+    /// that step was dangerously changed.
+    pub risk_lock_checked: bool,
     user: &'a (dyn Any + Send + Sync),
     pub(crate) account: Account,
     /// The attempt as the risk signals see it, from when the steps began.
@@ -258,6 +312,7 @@ impl Debug for Context<'_> {
             .field("identifying", &self.identifying)
             .field("attempt", &self.attempt)
             .field("requirement", &self.requirement)
+            .field("risk_lock_checked", &self.risk_lock_checked)
             .finish_non_exhaustive()
     }
 }
@@ -294,6 +349,7 @@ impl<'a> Context<'a> {
             identifying,
             attempt,
             requirement: None,
+            risk_lock_checked: false,
             user,
             account: Account::of(user, &config)?,
             seen,
@@ -336,12 +392,14 @@ impl Debug for Entry {
 /// closure given to
 /// [`KeyringServiceProvider::pipeline`](crate::KeyringServiceProvider::pipeline).
 /// A change Keyring refuses, naming a step that isn't there, touching a
-/// mandatory one, or putting one of the application's own outside the
-/// steps it can run in, stops the application booting with the reason.
+/// mandatory one without `dangerously`, or putting one of the application's
+/// own outside the steps it can run in, stops the application booting with
+/// the reason.
 #[derive(Debug, Clone)]
 pub struct Steps {
     steps: Vec<Entry>,
     refused: Vec<String>,
+    dangerously_changed: Vec<String>,
 }
 
 impl Default for Steps {
@@ -367,6 +425,7 @@ impl Steps {
             .map(Entry::Builtin)
             .collect(),
             refused: Vec::new(),
+            dangerously_changed: Vec::new(),
         }
     }
 
@@ -414,9 +473,71 @@ impl Steps {
         self
     }
 
+    /// Put `step` in place of the step named `existing` even if it's
+    /// mandatory, giving up the check it performs, as the PHP package's
+    /// `dangerouslyReplace()`. Keyring logs a warning as it boots, and
+    /// [`dangerously_changed_steps`] lists `existing` for a test to
+    /// acknowledge. What it checked is then up to `step`: see the
+    /// [module](self) for what one that replaces [`ENSURE_NOT_RISK_LOCKED`]
+    /// or [`DETERMINE_REQUIREMENT`] does.
+    ///
+    /// [`ENSURE_NOT_THROTTLED`], [`VERIFY_FACTOR`] and [`COMPLETE_ATTEMPT`]
+    /// are refused even here, which stops the application booting: they
+    /// aren't steps Keyring runs in order but fixed places in its own code
+    /// around them. The rate limits are asked before the proof and settled
+    /// by how everything after it went, the proof is what finds the user a
+    /// step runs for, and completing signs the user in with Keyring's own
+    /// session handling, where a [`Step`] runs once, after the proof, and
+    /// answers.
+    #[must_use]
+    pub fn dangerously_replace(mut self, existing: &str, step: impl Step) -> Self {
+        let Some(index) = self.index_of(existing) else {
+            return self;
+        };
+
+        if self.refuse_fixed(existing) {
+            return self;
+        }
+
+        self.steps[index] = Entry::Custom(Arc::new(step));
+        self.dangerously_changed.push(existing.to_owned());
+        self.check_placed(index);
+        self
+    }
+
+    /// Take out the step named `existing` even if it's mandatory, giving up
+    /// the check it performs, as the PHP package's `dangerouslyRemove()`.
+    /// As [`dangerously_replace`](Self::dangerously_replace), and refused
+    /// for the same steps.
+    #[must_use]
+    pub fn dangerously_remove(mut self, existing: &str) -> Self {
+        let Some(index) = self.index_of(existing) else {
+            return self;
+        };
+
+        if self.refuse_fixed(existing) {
+            return self;
+        }
+
+        self.steps.remove(index);
+        self.dangerously_changed.push(existing.to_owned());
+        self
+    }
+
     /// The steps' names, in order, as the PHP package's `Keyring::steps()`.
     pub fn names(&self) -> Vec<&str> {
         self.steps.iter().map(Entry::name).collect()
+    }
+
+    /// The steps taken out with
+    /// [`dangerously_replace`](Self::dangerously_replace) or
+    /// [`dangerously_remove`](Self::dangerously_remove), in the order they
+    /// were, as the PHP package's `Steps::dangerouslyChanged()`.
+    pub fn dangerously_changed(&self) -> Vec<&str> {
+        self.dangerously_changed
+            .iter()
+            .map(String::as_str)
+            .collect()
     }
 
     /// The changes refused, each with why: the application doesn't boot
@@ -448,17 +569,36 @@ impl Steps {
     }
 
     fn refuse_mandatory(&mut self, step: &str) -> bool {
-        let mandatory = MANDATORY.contains(&step);
-
-        if mandatory {
-            self.refused.push(format!(
-                "Step [{step}] is mandatory: without it a security check stops running. \
-                It can't be replaced or removed here (the PHP package's dangerouslyReplace() \
-                and dangerouslyRemove() aren't ported)."
-            ));
+        if !MANDATORY.contains(&step) {
+            return false;
         }
 
-        mandatory
+        self.refused.push(match fixed(step) {
+            Some(why) => format!(
+                "Step [{step}] is mandatory: without it a security check stops running. \
+                It can't be replaced or removed here, even dangerously: {why}."
+            ),
+            None => format!(
+                "Step [{step}] is mandatory: without it a security check stops running. \
+                Use dangerously_replace() or dangerously_remove() if you really mean to give \
+                that check up."
+            ),
+        });
+
+        true
+    }
+
+    /// Refuse a dangerous change to a check that's fixed in Keyring's code.
+    fn refuse_fixed(&mut self, step: &str) -> bool {
+        let Some(why) = fixed(step) else {
+            return false;
+        };
+
+        self.refused.push(format!(
+            "Step [{step}] can't be dangerously replaced or removed here: {why}."
+        ));
+
+        true
     }
 
     /// A step of the application's own only runs once the proof is right
@@ -498,6 +638,15 @@ impl Steps {
     }
 }
 
+/// Why a mandatory check can't be taken out even dangerously, for one
+/// that's a fixed place in Keyring's code.
+fn fixed(step: &str) -> Option<&'static str> {
+    FIXED
+        .iter()
+        .find(|(name, _)| *name == step)
+        .map(|(_, why)| *why)
+}
+
 /// The pipeline as the application changed it, kept as a config section
 /// the provider sets.
 pub(crate) struct Pipeline(pub(crate) Steps);
@@ -511,6 +660,38 @@ fn steps() -> Steps {
 /// The steps' names, in order, as the PHP package's `Keyring::steps()`.
 pub fn names() -> Vec<String> {
     steps().names().into_iter().map(str::to_owned).collect()
+}
+
+/// The steps the application took out with [`Steps::dangerously_replace`]
+/// or [`Steps::dangerously_remove`], as the PHP package's
+/// `Keyring::dangerouslyChangedSteps()`. The PHP package's conformance
+/// suite fails until each is acknowledged in
+/// `keyringAcknowledgedDangerousSteps()`; here a test of the application's
+/// own asserts this lists only the ones it gave up on purpose.
+pub fn dangerously_changed_steps() -> Vec<String> {
+    steps()
+        .dangerously_changed()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Log a warning for each step the application dangerously changed, as
+/// the PHP package's `Keyring::pipeline()` does: once, as Keyring boots.
+pub(crate) fn warn_dangerously_changed(steps: &Steps) {
+    let mut warned: Vec<&str> = Vec::new();
+
+    for step in steps.dangerously_changed() {
+        if warned.contains(&step) {
+            continue;
+        }
+
+        tracing::warn!(
+            target: "keyring",
+            "Keyring's [{step}] pipeline step was dangerously removed or replaced, so the security check it performs is off."
+        );
+        warned.push(step);
+    }
 }
 
 /// Run the steps between a right proof and completing the attempt, in
@@ -533,8 +714,9 @@ where
     U::Id: IntegerId,
 {
     let login = context.attempt.purpose == events::Purpose::Login;
+    let steps = steps();
 
-    for entry in steps().between() {
+    for entry in steps.between() {
         let flow = match entry {
             Entry::Builtin(RESOLVE_DEVICE) => {
                 // As the PHP package's `ResolveDevice`: once per attempt,
@@ -548,6 +730,8 @@ where
                 Flow::Next
             }
             Entry::Builtin(ENSURE_NOT_RISK_LOCKED) => {
+                context.risk_lock_checked = true;
+
                 if login && risk::locked(&context.account).await? {
                     Flow::Fail
                 } else {
@@ -578,7 +762,47 @@ where
         }
     }
 
+    let skipped = skipped_checks(&context, &steps);
+
+    if !skipped.is_empty() {
+        tracing::error!(
+            target: "keyring",
+            "Keyring refused to complete a verification because these steps did not run before it: {}",
+            skipped.join(", ")
+        );
+        events::dispatch(events::VerificationRefused {
+            user: user.clone(),
+            attempt: events::Attempt {
+                purpose: context.attempt.purpose,
+                verifications: context.attempt.verifications.clone(),
+            },
+            factor: context.factor.clone(),
+            skipped,
+        })
+        .await?;
+
+        return Ok(None);
+    }
+
     Ok(Some(context))
+}
+
+/// The final gate, as the PHP package's `CompleteAttempt::skippedChecks()`:
+/// however the steps were arranged, the checks they make must have been
+/// made for this verification, unless their step was dangerously changed.
+///
+/// The PHP package's also checks that the rate limits were asked and the
+/// proof was checked. Here both are fixed places in Keyring's code before
+/// the steps run at all, so they always were by now.
+fn skipped_checks(context: &Context<'_>, steps: &Steps) -> Vec<String> {
+    let given_up = steps.dangerously_changed();
+    let mut skipped = Vec::new();
+
+    if !context.risk_lock_checked && !given_up.contains(&ENSURE_NOT_RISK_LOCKED) {
+        skipped.push(ENSURE_NOT_RISK_LOCKED.to_owned());
+    }
+
+    skipped
 }
 
 /// The `AssessRisk` step, as the PHP package's: the signals run once per
@@ -686,6 +910,79 @@ mod tests {
             assert_eq!(removed.refused().len(), 1, "{step}");
             assert_eq!(removed.names(), Steps::defaults().names());
         }
+    }
+
+    #[test]
+    fn the_mandatory_steps_that_are_steps_can_be_dangerously_replaced_or_removed() {
+        let steps = Steps::defaults()
+            .dangerously_replace(ENSURE_NOT_RISK_LOCKED, Mine)
+            .dangerously_remove(DETERMINE_REQUIREMENT);
+
+        assert!(steps.refused().is_empty(), "{:?}", steps.refused());
+        assert_eq!(
+            steps.names(),
+            [
+                ENSURE_NOT_THROTTLED,
+                VERIFY_FACTOR,
+                RESOLVE_DEVICE,
+                "Mine",
+                ASSESS_RISK,
+                COMPLETE_ATTEMPT,
+            ]
+        );
+        assert_eq!(
+            steps.dangerously_changed(),
+            [ENSURE_NOT_RISK_LOCKED, DETERMINE_REQUIREMENT]
+        );
+    }
+
+    #[test]
+    fn a_step_that_isnt_mandatory_is_listed_when_dangerously_changed() {
+        let steps = Steps::defaults().dangerously_remove(ASSESS_RISK);
+
+        assert!(steps.refused().is_empty());
+        assert_eq!(steps.dangerously_changed(), [ASSESS_RISK]);
+        assert!(
+            Steps::defaults()
+                .remove(ASSESS_RISK)
+                .dangerously_changed()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_checks_fixed_in_keyrings_code_are_refused_even_dangerously() {
+        for (step, _) in FIXED {
+            for steps in [
+                Steps::defaults().dangerously_replace(step, Mine),
+                Steps::defaults().dangerously_remove(step),
+            ] {
+                assert_eq!(steps.refused().len(), 1, "{step}: {:?}", steps.refused());
+                assert!(steps.refused()[0].contains("can't be dangerously"));
+                assert_eq!(steps.names(), Steps::defaults().names());
+                assert!(steps.dangerously_changed().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_mandatory_step_says_whether_it_can_be_given_up_dangerously() {
+        assert!(
+            Steps::defaults().remove(ENSURE_NOT_RISK_LOCKED).refused()[0]
+                .contains("Use dangerously_replace() or dangerously_remove()")
+        );
+        assert!(
+            Steps::defaults().remove(ENSURE_NOT_THROTTLED).refused()[0]
+                .contains("even dangerously")
+        );
+    }
+
+    #[test]
+    fn a_dangerous_change_to_a_step_that_isnt_there_is_refused() {
+        let steps = Steps::defaults().dangerously_remove("Nowhere");
+
+        assert_eq!(steps.refused(), ["Step [Nowhere] is not in the pipeline."]);
+        assert!(steps.dangerously_changed().is_empty());
     }
 
     #[test]

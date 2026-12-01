@@ -38,10 +38,8 @@
 //! read from it instead: the factor, and for [`FactorFailed`] the username
 //! that was typed.
 //!
-//! Every event the PHP package dispatches has a type here except those of
-//! features that aren't ported and whose payload is a model of their own:
-//! `VerificationRefused` (the steps of a pipeline). The crate README says
-//! which are dispatched.
+//! Every event the PHP package dispatches has a type here. The crate README
+//! says which are dispatched.
 
 use serde::Serialize;
 
@@ -592,6 +590,21 @@ pub struct CloneSuspected<U> {
     /// Whose passkey it is: the PHP package's `authenticator->user()`.
     pub user: U,
     pub authenticator: Authenticator,
+}
+
+/// A sign in or step-up was refused, right proof and all, because a check
+/// that has to run for every verification hadn't: the pipeline was
+/// arranged so a request got past it (see [`crate::pipeline`]). A check
+/// whose step was dangerously replaced or removed is never asked for.
+#[derive(Clone)]
+pub struct VerificationRefused<U> {
+    pub user: U,
+    /// The attempt, with this verification recorded.
+    pub attempt: Attempt,
+    /// The factor's key.
+    pub factor: String,
+    /// The steps that didn't run, by name, such as `EnsureNotRiskLocked`.
+    pub skipped: Vec<String>,
 }
 
 /// A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or

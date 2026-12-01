@@ -1078,6 +1078,7 @@ where
         .listen(enrollment_refused::<U>)
         .listen(authenticator_removal_refused::<U>)
         .listen(link_refused::<U>)
+        .listen(verification_refused::<U>)
         .listen(impersonation_ended::<U>)
         .listen(email_change_requested::<U>)
         .listen(email_changed::<U>)
@@ -1533,6 +1534,23 @@ where
             .factor(&*event.authenticator.factor)
             .meta("name", json!(event.authenticator.name))
             .meta("reason", json!(event.reason)),
+        None,
+    )
+    .await;
+}
+
+/// The steps that didn't run, by name, as the PHP package keeps their class
+/// names without the namespace.
+async fn verification_refused<U>(event: Event<events::VerificationRefused<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    record_refusal(
+        Entry::new("verification_refused")
+            .user(&event.user)
+            .factor(&*event.factor)
+            .meta("skipped", json!(event.skipped)),
         None,
     )
     .await;
