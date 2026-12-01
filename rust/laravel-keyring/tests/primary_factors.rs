@@ -297,6 +297,14 @@ async fn a_partners_token_signs_its_account_in(app: Application) -> laravel::Res
 }
 
 #[laravel::test(app = app)]
+async fn it_is_listed_among_the_registered_factors(_app: Application) -> laravel::Result<()> {
+    assert!(laravel_keyring::has_factor("partner"));
+    assert!(laravel_keyring::registered_factors().contains(&"partner".to_owned()));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_wrong_token_is_refused_on_its_field(app: Application) -> laravel::Result<()> {
     let id = user("taylor@example.test").await?;
     let mut browser = Browser::new(&app, "Browser 1");

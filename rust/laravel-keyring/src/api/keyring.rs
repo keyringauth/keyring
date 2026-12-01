@@ -46,6 +46,12 @@ pub fn registered_factors() -> Vec<String> {
             .iter()
             .map(|settings| Factor::Code(settings.key.clone())),
     )
+    .chain(
+        config
+            .primary_factors
+            .iter()
+            .map(|settings| Factor::Primary(settings.key.clone())),
+    )
     .filter(|factor| config.registers(factor))
     .map(|factor| factor.key().to_owned())
     .collect()
