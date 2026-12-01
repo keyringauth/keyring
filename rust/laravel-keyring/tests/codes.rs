@@ -15,7 +15,9 @@ use laravel::db;
 use laravel::mail::Message;
 use laravel::testing::prelude::*;
 use laravel_keyring::KeyringServiceProvider;
-use laravel_keyring::codes::{CodeFactor, Input, NewAuthenticator, Recipient, SendsCodes};
+use laravel_keyring::codes::{
+    Category, CodeFactor, FactorLimits, Input, NewAuthenticator, Recipient, SendsCodes,
+};
 use laravel_keyring::config::EmailCodes;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -109,6 +111,12 @@ fn texting() -> Application {
 
 /// Give the user a `text` authenticator sending to `phone`. Returns its ID.
 async fn phone(id: i64, phone: &str) -> laravel::Result<String> {
+    authenticator_of(id, "text", phone).await
+}
+
+/// Give the user an authenticator of a code factor sending to `phone`.
+/// Returns its ID.
+async fn authenticator_of(id: i64, factor: &str, phone: &str) -> laravel::Result<String> {
     let row = laravel::str::ulid().to_string().to_lowercase();
     let secret = laravel::crypt::encrypt_string(phone)?;
     let now = laravel::now();
@@ -117,7 +125,7 @@ async fn phone(id: i64, phone: &str) -> laravel::Result<String> {
         "INSERT INTO keyring_authenticators
             (id, authenticatable_type, authenticatable_id, factor, name, secret, confirmed_at,
                 created_at, updated_at)
-        VALUES ({row}, {MORPH_CLASS}, {id}, 'text', 'Phone', {secret}, {now}, {now}, {now})"
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Phone', {secret}, {now}, {now}, {now})"
     )
     .insert()
     .await?;
@@ -455,7 +463,7 @@ async fn emailed_codes_too_short_or_too_long_lived_stop_the_application_booting(
 #[tokio::test]
 async fn an_applications_code_factor_needs_a_key_and_safe_codes_of_its_own() {
     type Provide = fn(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>;
-    let refused: [(Provide, &str); 6] = [
+    let refused: [(Provide, &str); 7] = [
         (
             |provider| provider.code_factor(CodeFactor::new("totp", "Phone", TextMessage)),
             "one of Keyring's own factors or routes",
@@ -491,6 +499,14 @@ async fn an_applications_code_factor_needs_a_key_and_safe_codes_of_its_own() {
                     .code_factor(CodeFactor::new("guessless", "Phone", TextMessage).max_guesses(0))
             },
             "no wrong guesses",
+        ),
+        (
+            |provider| {
+                provider.code_factor(
+                    CodeFactor::new("proves-nothing", "Phone", TextMessage).categories([]),
+                )
+            },
+            "proves no category",
         ),
     ];
 
@@ -1355,4 +1371,108 @@ async fn without_devices_adding_a_step_forgets_browsers_that_signed_in_without_i
     app: Application,
 ) -> laravel::Result<()> {
     adding_a_step_forgets_the_browsers_that_signed_in_without_it(&app).await
+}
+
+/// A code factor that proves something the user is, and nothing they have,
+/// with two steps as the policy.
+fn face_codes() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.policy = laravel_keyring::Requirement::steps(2),
+        |provider| {
+            provider.code_factor(
+                CodeFactor::new("face", "Face", TextMessage)
+                    .expire_after(Duration::from_secs(300))
+                    .categories([Category::Inherence]),
+            )
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = face_codes)]
+async fn a_code_factor_proves_the_categories_it_says(app: Application) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550120";
+    let id = user(EMAIL).await?;
+    authenticator_of(id, "face", NUMBER).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/face/send", json!({}))
+        .await
+        .assert_ok();
+    browser
+        .post(
+            "/login/challenge/face",
+            json!({ "code": sent_to(NUMBER)[0].code }),
+        )
+        .await
+        .assert_ok();
+
+    // Two kinds, which the policy asked for, but nothing the user has, so
+    // AAL1, where a code factor that says nothing is something they have
+    // and makes it AAL2.
+    assert_eq!(
+        db::query!("SELECT assurance FROM keyring_sessions")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    Ok(())
+}
+
+/// A code factor with limits of its own: two answers a minute for an
+/// account, where `limits.per_account` allows five.
+fn capped_codes() -> Application {
+    let app = support::configure_with(
+        |_| {},
+        |provider| {
+            provider.code_factor(
+                CodeFactor::new("capped", "Phone", TextMessage)
+                    .expire_after(Duration::from_secs(300))
+                    .limits(FactorLimits {
+                        per_ip: None,
+                        per_account: 2,
+                        consecutive: None,
+                        consecutive_elsewhere: None,
+                    }),
+            )
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = capped_codes)]
+async fn a_code_factor_can_have_limits_of_its_own(app: Application) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550121";
+    let id = user(EMAIL).await?;
+    authenticator_of(id, "capped", NUMBER).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/capped/send", json!({}))
+        .await
+        .assert_ok();
+    let code = sent_to(NUMBER)[0].code.clone();
+
+    for _ in 0..2 {
+        browser
+            .post("/login/challenge/capped", json!({ "code": "00000000" }))
+            .await
+            .assert_unprocessable();
+    }
+
+    // The third in the minute is refused, the right code too.
+    browser
+        .post("/login/challenge/capped", json!({ "code": code }))
+        .await
+        .assert_status(429);
+
+    Ok(())
 }

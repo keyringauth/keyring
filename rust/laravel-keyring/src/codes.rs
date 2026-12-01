@@ -88,8 +88,9 @@ use subtle::ConstantTimeEq;
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
+pub use crate::login::factor::Category;
 use crate::login::throttle::rate;
-use crate::login::{Factor, Refusal, normalise_code, unix_now};
+use crate::login::{Categories, Factor, Refusal, normalise_code, unix_now};
 use crate::sessions::keyed_hash;
 use crate::user::IntegerId;
 
@@ -215,10 +216,12 @@ pub(crate) struct Settings {
     /// Wrong guesses allowed per sign in or enrollment, however many codes
     /// it sends.
     pub max_guesses: u32,
-    /// Whether its codes go to an address a password alone can read, so it
-    /// proves `Category::Address` and isn't a factor, rather than something
-    /// the user has.
-    pub address: bool,
+    /// What it proves: something the user has unless it says otherwise, or
+    /// for codes that go to an address a password alone can read,
+    /// `Category::Address`, which isn't a factor.
+    pub categories: Categories,
+    /// Its own rate limits on answers, in place of `limits`' for it.
+    pub limits: Option<FactorLimits>,
     /// Whether a user may have more than one.
     pub multiple: bool,
 }
@@ -262,6 +265,16 @@ impl Settings {
         if self.max_guesses < 1 {
             return Err(laravel::Error::msg(format!(
                 "The [{}] factor allows no wrong guesses, so no code could ever be typed.",
+                self.key
+            )));
+        }
+
+        // An answer that proves nothing would still be a step a policy
+        // could count.
+        if self.categories == Categories::default() {
+            return Err(laravel::Error::msg(format!(
+                "The [{}] factor proves no category. Give it at least one, such as \
+                 Category::Possession for a code sent to a device the user holds.",
                 self.key
             )));
         }
@@ -318,7 +331,8 @@ impl<U: Sync + 'static> CodeFactor<U> {
                 length: 8,
                 ttl: MAX_TTL,
                 max_guesses: 5,
-                address: false,
+                categories: Categories::of([Category::Possession]),
+                limits: None,
                 multiple: true,
             },
             sender: Arc::new(sender),
@@ -355,8 +369,32 @@ impl<U: Sync + 'static> CodeFactor<U> {
     /// would, and one added without it isn't asked for until it's
     /// established.
     #[must_use]
-    pub fn sent_to_an_address(mut self) -> Self {
-        self.settings.address = true;
+    pub fn sent_to_an_address(self) -> Self {
+        self.categories([Category::Address])
+    }
+
+    /// What its answers prove, in place of something the user has
+    /// (`[Category::Possession]`), as a PHP `CodeFactor` subclass's own
+    /// `categories()`. With [`Category::Address`] among them, it's a step to
+    /// an address of its own, as [`sent_to_an_address`](Self::sent_to_an_address)
+    /// says. Something the user is only counts beside something they have,
+    /// for a check a device they hold made, as [`Category`] says. One that
+    /// proves nothing at all stops the application booting.
+    #[must_use]
+    pub fn categories(mut self, categories: impl IntoIterator<Item = Category>) -> Self {
+        self.settings.categories = Categories::of(categories);
+        self
+    }
+
+    /// Rate limits of its own on the answers to it, in place of `limits`'
+    /// `per_ip`, `per_account`, `consecutive` and `consecutive_elsewhere`,
+    /// as a PHP `CodeFactor` subclass's own `limits()`: a factor whose codes
+    /// cost money to send may want fewer, say. They count under its own
+    /// key, as every factor's do. Limits on sending (`limits.codes`) and on
+    /// wrong guesses (`max_guesses`) are apart from these.
+    #[must_use]
+    pub fn limits(mut self, limits: FactorLimits) -> Self {
+        self.settings.limits = Some(limits);
         self
     }
 
@@ -403,20 +441,65 @@ impl<U> Clone for CodeFactors<U> {
 }
 
 /// What a code factor's key says about it wherever it's read, a session's
-/// proofs among them, where only the key is kept: whether its codes go to
-/// an address, and whether a user may have more than one.
+/// proofs among them, where only the key is kept: what it proves, and
+/// whether a user may have more than one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Traits {
-    pub address: bool,
+    pub categories: Categories,
     pub multiple: bool,
 }
 
 impl Settings {
     fn traits(&self) -> Traits {
         Traits {
-            address: self.address,
+            categories: self.categories,
             multiple: self.multiple,
         }
+    }
+}
+
+/// A code factor's own rate limits on the answers to it, for
+/// [`CodeFactor::limits`]: each in place of the [`Limits`](crate::config::Limits)
+/// field of the same name, for this factor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactorLimits {
+    /// Answers a minute from one IP address. `None` for no limit.
+    pub per_ip: Option<u32>,
+    /// Answers a minute for one account.
+    pub per_account: u32,
+    /// Wrong answers in a row on one authenticator, however slowly they
+    /// come, after which it's refused until it's set up again. `None` for
+    /// no cap.
+    pub consecutive: Option<u32>,
+    /// How many of those browsers the account hasn't signed in from may
+    /// make. `None` lets them make all of them.
+    pub consecutive_elsewhere: Option<u32>,
+}
+
+/// The rate limits a factor's answers count under: a code factor's own,
+/// where it has them, in place of `limits`' fields of the same names.
+pub(crate) fn limits_for<'a>(
+    factor: &Factor,
+    config: &'a KeyringConfig,
+) -> std::borrow::Cow<'a, crate::config::Limits> {
+    let own = match factor {
+        Factor::Code(key) => config
+            .code_factors
+            .iter()
+            .find(|settings| &settings.key == key)
+            .and_then(|settings| settings.limits),
+        _ => None,
+    };
+
+    match own {
+        Some(own) => std::borrow::Cow::Owned(crate::config::Limits {
+            per_ip: own.per_ip,
+            per_account: own.per_account,
+            consecutive: own.consecutive,
+            consecutive_elsewhere: own.consecutive_elsewhere,
+            ..config.limits.clone()
+        }),
+        None => std::borrow::Cow::Borrowed(&config.limits),
     }
 }
 
@@ -539,7 +622,8 @@ pub(crate) fn settings(factor: &Factor, config: &KeyringConfig) -> Option<Settin
             length: email.length,
             ttl: email.expire_after,
             max_guesses: email.max_guesses,
-            address: true,
+            categories: Categories::of([Category::Address]),
+            limits: None,
             multiple: false,
         }),
         Factor::Code(key) => config
@@ -1186,7 +1270,8 @@ mod tests {
             length: 8,
             ttl: MAX_TTL,
             max_guesses: 5,
-            address: false,
+            categories: Categories::of([Category::Possession]),
+            limits: None,
             multiple: true,
         };
 
@@ -1255,7 +1340,8 @@ mod tests {
             length: 4,
             ttl: MAX_TTL,
             max_guesses: 5,
-            address: false,
+            categories: Categories::of([Category::Possession]),
+            limits: None,
             multiple: true,
         };
 
@@ -1274,7 +1360,7 @@ mod tests {
         // The same key as an address is refused, and the first stays.
         assert!(
             register(&Settings {
-                address: true,
+                categories: Categories::of([Category::Address]),
                 ..settings
             })
             .is_err()
@@ -1282,7 +1368,7 @@ mod tests {
         assert_eq!(
             traits("unit-taken"),
             Some(Traits {
-                address: false,
+                categories: Categories::of([Category::Possession]),
                 multiple: true
             })
         );

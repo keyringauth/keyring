@@ -30,7 +30,7 @@ use laravel::http::{Request, header};
 use laravel::session::Session;
 
 pub(crate) use self::attempts::Purpose;
-pub(crate) use self::factor::{Category, Factor, Proof, assurance};
+pub(crate) use self::factor::{Categories, Category, Factor, Proof, assurance};
 #[cfg(feature = "testing")]
 pub use self::passkeys::PasskeyRecord;
 pub(crate) use self::passkeys::check_origins;

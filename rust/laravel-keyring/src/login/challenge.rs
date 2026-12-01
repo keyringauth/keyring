@@ -118,8 +118,10 @@ where
 
     let account = Account::of(user, config)?;
     let cleared = throttle::cleared(&account.key()).await?;
+    // A code factor of the application's own may have limits of its own.
+    let settings = crate::codes::limits_for(factor, config);
     let limits = throttle::challenge_limits(
-        &config.limits,
+        &settings,
         factor,
         ip,
         &account,
@@ -165,7 +167,7 @@ where
 
     let outcome = throttle::run(
         limits,
-        &config.limits,
+        &settings,
         factor,
         async || {
             // Who the provider vouched for, which has to be the link's
