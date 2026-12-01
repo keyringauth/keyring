@@ -1,0 +1,622 @@
+//! Single sign-on's flows past what the contract suite reaches: the redirect
+//! URI whatever the request's host, the routes while it's off, the cap on
+//! sign ins a browser has going, endpoints on private addresses, callbacks
+//! that come back late or to nothing, each freshness on a confirm, links
+//! that race or fail after they're saved, and redirects from a provider.
+
+mod support;
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use laravel::Application;
+use laravel::db;
+use laravel::testing::prelude::*;
+use laravel_keyring::KeyringConfig;
+use laravel_keyring::sso::{SsoFreshness, SsoProvider};
+use serde_json::{Value, json};
+
+use self::support::idp::{self, Idp, Key};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, user};
+
+const EMAIL: &str = "taylor@example.test";
+const SUBJECT: &str = "taylor";
+
+fn with(configure: impl FnOnce(&mut KeyringConfig) + 'static) -> Application {
+    let app = support::configure(move |keyring| {
+        idp::configure(keyring);
+        configure(keyring);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+fn sso() -> Application {
+    with(|_| {})
+}
+
+fn es256() -> Value {
+    json!({ "alg": "ES256", "kid": "k" })
+}
+
+/// Where the redirect sends the browser.
+async fn away(browser: &mut Browser<'_>, path: &str) -> String {
+    browser.get(path).await.json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Back from the provider to the URL it was sent with, signed in there as
+/// `subject`, with the claims changed as `change` says.
+async fn back(
+    browser: &mut Browser<'_>,
+    provider: &Idp,
+    key: &Key,
+    url: &str,
+    subject: &str,
+    change: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
+    let (state, nonce) = idp::sent_to(url);
+    let mut claims = idp::claims(&nonce, subject);
+    change(&mut claims);
+    provider.give(idp::token(key, &es256(), &Value::Object(claims)));
+    browser.get(&idp::callback(&state)).await;
+}
+
+/// A user who linked an account at the provider, signed in through it.
+async fn signed_in_through_link<'a>(
+    app: &'a Application,
+    provider: &Idp,
+    key: &Key,
+) -> Browser<'a> {
+    let id = user(EMAIL).await.expect("the user");
+    idp::link(id, SUBJECT).await.expect("the link");
+    let mut browser = Browser::new(app, "Browser 1");
+    let url = away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut browser, provider, key, &url, SUBJECT, |_| {}).await;
+    browser.last().assert_ok();
+
+    browser
+}
+
+fn at_app_url() -> Application {
+    let app = support::configure(idp::configure)
+        .with_envs([("APP_URL", "https://app.example.test")])
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = at_app_url)]
+async fn the_redirect_uri_is_app_urls_whatever_host_the_request_names(
+    app: Application,
+) -> laravel::Result<()> {
+    let _provider = Idp::serve(Vec::new());
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let url = browser
+        .send(
+            app.get(format!("/auth/{}/redirect", idp::NAME))
+                .header("host", "evil.example"),
+        )
+        .await
+        .json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let redirect_uri = url::Url::parse(&url)
+        .expect("a URL")
+        .query_pairs()
+        .find(|(key, _)| key == "redirect_uri")
+        .map(|(_, value)| value.into_owned());
+
+    assert_eq!(
+        redirect_uri.as_deref(),
+        Some("https://app.example.test/auth/idp/callback")
+    );
+
+    Ok(())
+}
+
+fn off() -> Application {
+    with(|keyring| keyring.features.sso = false)
+}
+
+fn without_providers() -> Application {
+    let app = support::configure(|keyring| keyring.features.sso = true).create();
+    app.freeze_second();
+    app
+}
+
+async fn assert_routes_missing(app: &Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, "Browser 1");
+
+    browser.get("/auth/idp/redirect").await.assert_not_found();
+    browser
+        .get("/auth/idp/callback?state=x")
+        .await
+        .assert_not_found();
+    browser
+        .get("/login")
+        .await
+        .assert_json_path("props.providers", json!([]));
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser
+        .get("/confirm/sso/redirect")
+        .await
+        .assert_not_found();
+    browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = off)]
+async fn the_routes_arent_there_while_single_sign_on_is_off(
+    app: Application,
+) -> laravel::Result<()> {
+    assert_routes_missing(&app).await
+}
+
+#[laravel::test(app = without_providers)]
+async fn the_routes_arent_there_without_a_provider(app: Application) -> laravel::Result<()> {
+    assert_routes_missing(&app).await
+}
+
+#[laravel::test(app = sso)]
+async fn a_browser_keeps_five_sign_ins_going_at_most(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let mut urls = Vec::new();
+    for _ in 0..6 {
+        urls.push(away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await);
+    }
+
+    // The oldest made way for the sixth.
+    back(&mut browser, &provider, &key, &urls[0], SUBJECT, |_| {}).await;
+    browser.last().assert_unprocessable();
+
+    back(&mut browser, &provider, &key, &urls[1], SUBJECT, |_| {}).await;
+    browser.last().assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_token_endpoint_on_a_private_address_is_refused(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve_with_token_at(vec![key.jwk("k")], "https://10.0.0.5/token");
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let url = away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_unprocessable();
+    provider
+        .http
+        .assert_not_sent(|request| request.url().contains("10.0.0.5"));
+
+    Ok(())
+}
+
+fn private_endpoints() -> Application {
+    with(|keyring| keyring.sso.providers[0].private_endpoints = true)
+}
+
+#[laravel::test(app = private_endpoints)]
+async fn private_endpoints_lets_a_provider_name_one(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve_with_token_at(vec![key.jwk("k")], "https://10.0.0.5/token");
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let url = away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_ok();
+
+    Ok(())
+}
+
+/// Send a signed-in browser's step-up back to the link's provider: the URL
+/// the provider is sent.
+async fn confirm_at_provider(browser: &mut Browser<'_>) -> String {
+    let page = browser.get("/confirm/sso").await.json();
+    let away_to = url::Url::parse(
+        page["props"]["challenge"]["url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .expect("the link's redirect");
+    let path = format!("{}?{}", away_to.path(), away_to.query().unwrap_or_default());
+
+    away(browser, &path).await
+}
+
+#[laravel::test(app = sso)]
+async fn a_late_callback_goes_back_to_what_it_was_for(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let mut browser = signed_in_through_link(&app, &provider, &key).await;
+
+    let url = confirm_at_provider(&mut browser).await;
+
+    // A state nobody knows, while a confirm is in progress: most likely
+    // that, so the confirm page again.
+    let (state, _) = idp::sent_to(&url);
+    browser
+        .get(&idp::callback(&format!("{state}-other")))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.email.0",
+            "Your sign in timed out. Please start again.",
+        );
+
+    // The confirm's own callback, after its ten minutes: the confirm page.
+    app.travel(Duration::from_secs(11 * 60));
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+    browser.last().assert_unprocessable().assert_json_path(
+        "errors.email.0",
+        "Your sign in timed out. Please start again.",
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_late_link_or_an_unknown_state_says_so_on_the_provider(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // Nothing in progress: the provider failed.
+    browser
+        .get(&idp::callback("nobody-knows-this"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.provider.0",
+            "We couldn't sign you in with Idp. Please try again.",
+        );
+
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    app.travel(Duration::from_secs(11 * 60));
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_unprocessable().assert_json_path(
+        "errors.provider.0",
+        "Setting this up took too long. Please start again.",
+    );
+
+    Ok(())
+}
+
+fn round_trip() -> Application {
+    with(|keyring| keyring.sso.providers[0].freshness = Some(SsoFreshness::RoundTrip))
+}
+
+#[laravel::test(app = round_trip)]
+async fn a_round_trip_confirms_however_old_the_sign_in_there_is(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let mut browser = signed_in_through_link(&app, &provider, &key).await;
+    app.travel(Duration::from_secs(16 * 60));
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    let url = confirm_at_provider(&mut browser).await;
+    // Nothing asks for a new sign in there.
+    assert!(!url.contains("max_age") && !url.contains("prompt=login"));
+
+    let now = laravel::now().timestamp().as_second();
+    back(&mut browser, &provider, &key, &url, SUBJECT, |claims| {
+        claims.insert("auth_time".into(), json!(now - 60 * 60));
+    })
+    .await;
+    browser
+        .last()
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    browser.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+fn never() -> Application {
+    with(|keyring| keyring.sso.providers[0].freshness = Some(SsoFreshness::Never))
+}
+
+#[laravel::test(app = never)]
+async fn a_provider_that_is_never_fresh_is_never_a_recent_verification(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let mut browser = signed_in_through_link(&app, &provider, &key).await;
+
+    // Signed in a moment ago, and still not a recent verification.
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    // So the confirm page asks for the password, and never offers the link.
+    let page = browser.get("/confirm").await.json();
+    assert_eq!(page["props"]["factor"], "password");
+    assert!(
+        page["props"]["alternatives"]
+            .as_array()
+            .is_none_or(|alternatives| alternatives.iter().all(|option| option["factor"] != "sso"))
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_link_that_loses_a_race_for_the_account_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    user(EMAIL).await?;
+    let other = user("someone@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+
+    // Someone else's link of the account, saved while this one was at the
+    // provider and not confirmed yet: only the unique index turns this away.
+    let (row, credential, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        idp::credential_id(SUBJECT),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {other}, 'sso', 'Idp', {credential}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_unprocessable().assert_json_path(
+        "errors.provider.0",
+        "That Idp account couldn't be linked. Please try again, or use another account.",
+    );
+
+    Ok(())
+}
+
+async fn failing_listener(
+    _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
+) -> laravel::Result<()> {
+    Err(laravel::Error::msg("the application's listener is down"))
+}
+
+fn with_a_failing_listener() -> Application {
+    let app = support::configure(idp::configure)
+        .with_events(|events, _| {
+            events.listen(failing_listener);
+        })
+        .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_a_failing_listener)]
+async fn a_link_whose_listener_fails_still_moves_the_session_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": idp::NAME, "password": PASSWORD }),
+        )
+        .await
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let before = browser.session_cookie();
+
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_status(500);
+    assert_ne!(browser.session_cookie(), before);
+    assert!(browser.signed_in().await);
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(1));
+
+    Ok(())
+}
+
+/// A provider on this machine, over plain HTTP, whose token endpoint and
+/// key set answer with a redirect to where the real ones are: how many
+/// requests reached those.
+struct Redirecting {
+    issuer: String,
+    reached: Arc<Mutex<Vec<String>>>,
+}
+
+fn redirecting(
+    token_redirects: bool,
+    keys_redirect: bool,
+    key: &Key,
+    id_token: Arc<Mutex<Option<String>>>,
+) -> Redirecting {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let issuer = format!(
+        "http://127.0.0.1:{}",
+        listener.local_addr().expect("its address").port()
+    );
+    let reached: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (served, seen) = (issuer.clone(), reached.clone());
+    let jwk = key.jwk("k");
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().expect("the stream"));
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_err() {
+                continue;
+            }
+            // Past the headers; the body isn't read.
+            let mut header = String::new();
+            while reader.read_line(&mut header).is_ok_and(|read| read > 2) {
+                header.clear();
+            }
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            seen.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(path.clone());
+
+            let redirect = |to: &str| {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {served}{to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            };
+            let body = |json: Value| {
+                let json = json.to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                )
+            };
+
+            let answer = match path.as_str() {
+                "/.well-known/openid-configuration" => body(json!({
+                    "issuer": served,
+                    "authorization_endpoint": format!("{served}/authorize"),
+                    "token_endpoint": format!("{served}/token"),
+                    "jwks_uri": format!("{served}/jwks"),
+                })),
+                "/token" if token_redirects => redirect("/real-token"),
+                "/jwks" if keys_redirect => redirect("/real-jwks"),
+                "/token" | "/real-token" => body(json!({
+                    "access_token": "a",
+                    "id_token": id_token.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+                })),
+                _ => body(json!({ "keys": [jwk] })),
+            };
+            let _ = (&stream).write_all(answer.as_bytes());
+        }
+    });
+
+    Redirecting { issuer, reached }
+}
+
+/// A sign in through the redirecting provider, as `idp` is configured.
+async fn through_redirects(token_redirects: bool, keys_redirect: bool) -> laravel::Result<()> {
+    let key = Key::es256(3);
+    let id_token: Arc<Mutex<Option<String>>> = Arc::default();
+    let server = redirecting(token_redirects, keys_redirect, &key, id_token.clone());
+    let app = support::configure({
+        let issuer = server.issuer.clone();
+        move |keyring| {
+            keyring.features.sso = true;
+            keyring
+                .sso
+                .providers
+                .push(SsoProvider::oidc("local", issuer, idp::CLIENT_ID, None));
+        }
+    })
+    .create();
+
+    app.scope(async || {
+        let id = user(EMAIL).await?;
+        let (row, now) = (laravel::str::ulid().to_string().to_lowercase(), laravel::now());
+        let credential = format!(
+            "sso:{}",
+            hex::encode(<sha2::Sha256 as sha2::Digest>::digest(format!("{}\0{SUBJECT}", server.issuer).as_bytes()))
+        );
+        db::query!(
+            "INSERT INTO keyring_authenticators
+                (id, authenticatable_type, authenticatable_id, factor, name, credential_id, meta,
+                    confirmed_at, created_at, updated_at)
+            VALUES ({row}, {MORPH_CLASS}, {id}, 'sso', 'Local', {credential}, '{{\"provider\":\"local\"}}', {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        let mut browser = Browser::new(&app, "Browser 1");
+        let url = away(&mut browser, "/auth/local/redirect").await;
+        let (state, nonce) = idp::sent_to(&url);
+        let mut claims = idp::claims(&nonce, SUBJECT);
+        claims.insert("iss".into(), json!(server.issuer));
+        *id_token.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(idp::token(&key, &es256(), &Value::Object(claims)));
+        browser.get(&format!("/auth/local/callback?code=c&state={state}")).await;
+
+        browser.last().assert_unprocessable();
+        assert!(!browser.signed_in().await);
+
+        let reached = server.reached.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(
+            !reached.iter().any(|path| path.starts_with("/real-")),
+            "a redirect was followed: {reached:?}"
+        );
+
+        laravel::Result::Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_endpoint_that_redirects_is_never_followed() -> laravel::Result<()> {
+    through_redirects(true, false).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_set_that_redirects_is_never_followed() -> laravel::Result<()> {
+    through_redirects(false, true).await
+}

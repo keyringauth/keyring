@@ -112,6 +112,11 @@ pub struct Idp {
 impl Idp {
     /// The provider, publishing the keys given.
     pub fn serve(keys: Vec<Value>) -> Self {
+        Self::serve_with_token_at(keys, &format!("{ISSUER}/token"))
+    }
+
+    /// The provider, with discovery naming its token endpoint at `token`.
+    pub fn serve_with_token_at(keys: Vec<Value>, token: &str) -> Self {
         let keys = Arc::new(Mutex::new(keys));
         let next: Arc<Mutex<Option<String>>> = Arc::default();
         let key_reads: Arc<Mutex<u32>> = Arc::default();
@@ -126,7 +131,7 @@ impl Idp {
                 json!({
                     "issuer": ISSUER,
                     "authorization_endpoint": format!("{ISSUER}/authorize"),
-                    "token_endpoint": format!("{ISSUER}/token"),
+                    "token_endpoint": token,
                     "jwks_uri": format!("{ISSUER}/jwks"),
                     "claims_parameter_supported": true,
                 }),
@@ -135,7 +140,7 @@ impl Idp {
                 *reads.lock().unwrap_or_else(PoisonError::into_inner) += 1;
                 json!({ "keys": published.lock().unwrap_or_else(PoisonError::into_inner).clone() })
             })
-            .with("https://idp.test/token", move |request: &Request| {
+            .with(token, move |request: &Request| {
                 let form: Vec<(String, String)> = url::form_urlencoded::parse(request.body())
                     .into_owned()
                     .collect();

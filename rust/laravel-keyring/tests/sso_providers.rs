@@ -19,10 +19,45 @@ const EMAIL: &str = "taylor@example.test";
 const CONSUMERS: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const TENANT: &str = "72f988bf-86f1-41af-91ab-2d7cd011db47";
 
+/// What each accepted identity said of its address, by subject: the tests
+/// run side by side, each with subjects of its own.
+static ACCEPTED: Mutex<Vec<(String, Option<String>, bool)>> = Mutex::new(Vec::new());
+
+async fn accepted(
+    event: laravel::event::Event<laravel_keyring::events::ProviderIdentityAccepted<support::User>>,
+) -> laravel::Result<()> {
+    let identity = &event.identity;
+    ACCEPTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push((
+            identity.subject.clone(),
+            identity.email.clone(),
+            identity.email_verified,
+        ));
+
+    Ok(())
+}
+
+/// The address the provider said the subject has, and whether it vouched
+/// for it.
+fn address_of(subject: &str) -> Option<(Option<String>, bool)> {
+    ACCEPTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .rev()
+        .find(|(accepted, _, _)| accepted == subject)
+        .map(|(_, email, verified)| (email.clone(), *verified))
+}
+
 fn with(provider: SsoProvider) -> Application {
     let app = support::configure(move |keyring| {
         keyring.features.sso = true;
         keyring.sso.providers.push(provider);
+    })
+    .with_events(|events, _| {
+        events.listen(accepted);
     })
     .create();
     app.freeze_second();
@@ -338,6 +373,209 @@ async fn github_says_who_its_user_is_through_its_api(app: Application) -> larave
             .await?[0]
             .try_get("meta")?;
     assert_eq!(meta.unwrap()["email"], "octo@example.test");
+
+    Ok(())
+}
+
+fn single_tenant() -> Application {
+    with(SsoProvider::microsoft(
+        "microsoft",
+        Some(TENANT.to_uppercase()),
+        "client",
+        Some("secret".into()),
+    ))
+}
+
+#[laravel::test(app = single_tenant)]
+async fn a_single_tenant_takes_its_own_issuer_and_vouches_with_xms_edov(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(4);
+    let next = Arc::default();
+    let issuer = format!("https://login.microsoftonline.com/{TENANT}/v2.0");
+    // A key that says another tenant's issuer: with one tenant's own
+    // discovery, Microsoft's per-key issuer isn't read.
+    let mut keyed = key.jwk("k");
+    keyed["issuer"] = json!("https://login.microsoftonline.com/someone-else/v2.0");
+    let _http = oidc(
+        &format!("https://login.microsoftonline.com/{TENANT}/v2.0"),
+        &issuer,
+        vec![keyed],
+        &next,
+    );
+    link("microsoft", &issuer, "single").await?;
+
+    let claims = |verified: Option<bool>| {
+        let issuer = issuer.clone();
+        move |nonce: &str| {
+            let mut claims = json!({ "iss": issuer, "tid": TENANT, "sub": "single", "aud": "client", "iat": now(), "exp": now() + 300, "nonce": nonce, "email": "single@contoso.test", "email_verified": true });
+            if let Some(verified) = verified {
+                claims["xms_edov"] = json!(verified);
+            }
+            claims
+        }
+    };
+
+    // email_verified is no proof at Microsoft: only xms_edov is.
+    let mut browser = sign_in(&app, "microsoft", &next, &key, claims(None)).await;
+    browser.last().assert_ok();
+    assert!(browser.signed_in().await);
+    assert_eq!(
+        address_of("single"),
+        Some((Some("single@contoso.test".into()), false))
+    );
+
+    sign_in(&app, "microsoft", &next, &key, claims(Some(true)))
+        .await
+        .last()
+        .assert_ok();
+    assert_eq!(
+        address_of("single"),
+        Some((Some("single@contoso.test".into()), true))
+    );
+
+    // Another tenant's issuer isn't this one's.
+    let other = format!("https://login.microsoftonline.com/{CONSUMERS}/v2.0");
+    let browser = sign_in(&app, "microsoft", &next, &key, |nonce: &str| {
+        json!({ "iss": other, "tid": CONSUMERS, "sub": "single", "aud": "client", "iat": now(), "exp": now() + 300, "nonce": nonce })
+    })
+    .await;
+    browser.last().assert_unprocessable();
+
+    Ok(())
+}
+
+#[laravel::test(app = single_tenant)]
+async fn a_confirm_at_microsoft_without_auth_time_says_what_to_add(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(4);
+    let next = Arc::default();
+    let issuer = format!("https://login.microsoftonline.com/{TENANT}/v2.0");
+    let _http = oidc(
+        &format!("https://login.microsoftonline.com/{TENANT}/v2.0"),
+        &issuer,
+        vec![key.jwk("k")],
+        &next,
+    );
+    link("microsoft", &issuer, "confirming").await?;
+    let claims = |auth_time: bool| {
+        let issuer = issuer.clone();
+        move |nonce: &str| {
+            let mut claims = json!({ "iss": issuer, "tid": TENANT, "sub": "confirming", "aud": "client", "iat": now(), "exp": now() + 300, "nonce": nonce });
+            if auth_time {
+                claims["auth_time"] = json!(now() - 10);
+            }
+            claims
+        }
+    };
+
+    let mut browser = sign_in(&app, "microsoft", &next, &key, claims(true)).await;
+    browser.last().assert_ok();
+    app.travel(std::time::Duration::from_secs(16 * 60));
+
+    let page = browser.get("/confirm/sso").await.json();
+    let away = url::Url::parse(
+        page["props"]["challenge"]["url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .expect("the link's redirect");
+    let url = browser
+        .get(&format!(
+            "{}?{}",
+            away.path(),
+            away.query().unwrap_or_default()
+        ))
+        .await
+        .json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let query: Map<String, Value> = url::Url::parse(&url)
+        .expect("a URL")
+        .query_pairs()
+        .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
+        .collect();
+    // Microsoft is asked with prompt=login, not max_age.
+    assert_eq!(query["prompt"], "login");
+    assert!(!query.contains_key("max_age"));
+
+    let made = claims(false)(query["nonce"].as_str().unwrap_or_default());
+    *next.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(token(&key, &json!({ "alg": "ES256", "kid": "k" }), &made));
+    browser
+        .get(&format!(
+            "/auth/microsoft/callback?code=c&state={}",
+            query["state"].as_str().unwrap_or_default()
+        ))
+        .await
+        .assert_unprocessable();
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    Ok(())
+}
+
+/// A GitHub that granted these scopes, with this primary address.
+fn github_api(id: i64, scope: &'static str, verified: bool) -> HttpFake {
+    client::fake()
+        .prevent_stray_requests()
+        .with(
+            "https://github.com/login/oauth/access_token",
+            client::response().json(json!({ "access_token": "gho", "scope": scope })),
+        )
+        .with(
+            "https://api.github.com/user/emails",
+            json!([{ "email": "octo@example.test", "primary": true, "verified": verified }]),
+        )
+        .with(
+            "https://api.github.com/user",
+            json!({ "id": id, "login": "octocat", "name": null, "email": "public@example.test" }),
+        )
+}
+
+async fn sign_in_at_github(app: &Application) -> Browser<'_> {
+    let mut browser = Browser::new(app, "Browser");
+    let query = redirect(&mut browser, "github").await;
+    let state = query["state"].as_str().unwrap_or_default().to_owned();
+    browser
+        .get(&format!("/auth/github/callback?code=c&state={state}"))
+        .await;
+
+    browser
+}
+
+#[laravel::test(app = github)]
+async fn github_without_the_email_scope_keeps_the_public_address_unverified(
+    app: Application,
+) -> laravel::Result<()> {
+    let http = github_api(7, "read:user", true);
+    link("github", "https://github.com", "7").await?;
+
+    sign_in_at_github(&app).await.last().assert_ok();
+
+    assert_eq!(
+        address_of("7"),
+        Some((Some("public@example.test".into()), false))
+    );
+    http.assert_not_sent(|request| request.url().ends_with("/user/emails"));
+
+    Ok(())
+}
+
+#[laravel::test(app = github)]
+async fn githubs_unverified_primary_address_isnt_vouched_for(
+    app: Application,
+) -> laravel::Result<()> {
+    let _http = github_api(8, "user:email", false);
+    link("github", "https://github.com", "8").await?;
+
+    sign_in_at_github(&app).await.last().assert_ok();
+
+    assert_eq!(
+        address_of("8"),
+        Some((Some("octo@example.test".into()), false))
+    );
 
     Ok(())
 }
