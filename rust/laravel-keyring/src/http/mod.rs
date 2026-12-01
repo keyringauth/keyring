@@ -4,8 +4,10 @@
 
 mod authenticators;
 mod challenge;
+mod detours;
 mod devices;
 mod email;
+mod enrolled;
 mod forms;
 mod fresh;
 mod headers;
@@ -30,6 +32,8 @@ use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
+pub(crate) use self::detours::forget as forget_detours;
+pub use self::enrolled::RequireEnrollment;
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
@@ -48,6 +52,32 @@ use crate::login::{self, Credentials, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
 use crate::timebox::Timebox;
 use crate::user::IntegerId;
+
+/// Save where the request was going for a user sent to enroll, as the PHP
+/// package's `Detours::remember()` with `Detours::ENROLLMENT`: see
+/// [`step_up::enroll_first`](crate::step_up::enroll_first).
+pub(crate) fn remember_detour<U>(
+    session: &Session,
+    request: &Request,
+    user: &U,
+    config: &KeyringConfig,
+    url: Option<String>,
+    requirement: Option<&crate::login::Requirement>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    detours::remember(
+        session,
+        request,
+        user,
+        config,
+        detours::ENROLLMENT,
+        url,
+        requirement,
+    )
+}
 
 /// The routes that take the session lock, as the PHP package's routes call
 /// `->block()` on them: they read and then write Keyring's session state, so

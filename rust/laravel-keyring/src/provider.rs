@@ -8,8 +8,8 @@ use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
 use crate::actions::{
-    Actions, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    Actions, AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Emails,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
@@ -149,6 +149,22 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         P::User: Sync,
     {
         self.actions.set_impersonation(gate);
+        self
+    }
+
+    /// Who may add a sign-in method, as the PHP package's
+    /// `Keyring::allowEnrollmentWhen()`: a closure given the user, or an
+    /// [`AuthorizesEnrollment`]. It replaces Keyring's own rule, that a user
+    /// type deriving `MustVerifyEmail` has verified its address, and that
+    /// with `features.registration` on, addresses are verified at all
+    /// (without it, enrolling is an error that says what to change). Only
+    /// give one that checks the account is really its owner's.
+    #[must_use]
+    pub fn allow_enrollment_when(mut self, gate: impl AuthorizesEnrollment<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_enrollment(gate);
         self
     }
 

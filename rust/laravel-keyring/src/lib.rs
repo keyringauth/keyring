@@ -80,8 +80,8 @@ mod user;
 mod verification;
 
 pub use self::actions::{
-    AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input, ResetsUserPasswords,
-    UpdatesUserPasswords,
+    AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input,
+    ResetsUserPasswords, UpdatesUserPasswords,
 };
 pub use self::config::KeyringConfig;
 pub use self::devices::prune as prune_devices;

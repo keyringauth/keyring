@@ -129,6 +129,10 @@ where
     let current =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?;
 
+    // Whether the confirm was one the user was sent to, rather than a visit
+    // of their own: only then does `url.intended` say what it was for.
+    let sent = current.is_some();
+
     let (mut attempt, user) = match (current, &who) {
         (Some(found), _) => found,
         (None, Who::User(user)) => (
@@ -167,7 +171,18 @@ where
                 &config.username,
                 UNAVAILABLE,
             )),
-            Purpose::Confirm => step_up::enroll_first(request, &config),
+            // Once enrolled, they carry on to the page the confirm was for,
+            // if they were sent here for one: on a visit of their own,
+            // `url.intended` is whatever someone last left in it. It's
+            // handed back once the account can meet what the confirm asks.
+            Purpose::Confirm => step_up::enroll_first(
+                request,
+                session,
+                &config,
+                &user,
+                if sent { confirming_for(session) } else { None },
+                Some(&attempt.requirement),
+            ),
         };
     }
 
@@ -833,4 +848,14 @@ where
     // session ID mustn't share the progress, as the PHP package's
     // `CompleteAttempt` regenerates it.
     session.regenerate()
+}
+
+/// The page a confirm was for, as the PHP package's `confirmingFor()`:
+/// `url.intended` when it's on this site, which is left for the confirm to
+/// use, or forgotten when it isn't.
+fn confirming_for(session: &Session) -> Option<String> {
+    let url = super::pull_intended(session)?;
+    session.put("url.intended", url.clone());
+
+    Some(url)
 }

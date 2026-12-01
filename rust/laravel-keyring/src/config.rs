@@ -130,7 +130,15 @@ pub struct KeyringConfig {
     /// path or a full URL. It's the `redirect` of the `403` `enroll-first`
     /// answer, and a browser that doesn't ask for JSON is sent there with
     /// the status. `None` answers that browser with a `403`.
+    /// [`RequireEnrollment`](crate::http::RequireEnrollment) always lets
+    /// the page through.
     pub enrollment_url: Option<String>,
+    /// Paths of the application's own a user who still has to enroll may
+    /// reach meanwhile, past
+    /// [`RequireEnrollment`](crate::http::RequireEnrollment), as the PHP
+    /// package's `enrollment_except` (which names routes): anything the
+    /// enrollment page calls. A `*` matches anything, as in `/api/settings/*`.
+    pub enrollment_except: Vec<String>,
     /// How Keyring's pages render for a browser that doesn't ask for JSON,
     /// as the PHP package's `pages` setting and `Keyring::page()`.
     pub pages: Pages,
@@ -1183,6 +1191,7 @@ impl KeyringConfig {
             password_change_url: None,
             password_change_except: Vec::new(),
             enrollment_url: None,
+            enrollment_except: Vec::new(),
             pages: Pages::default(),
             responses: Responses::default(),
             email_changes: EmailChanges {

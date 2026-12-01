@@ -101,6 +101,25 @@ pub(crate) fn get(session: &Session, factor: &Factor, owner: &str) -> Option<Enr
     }
 }
 
+/// Whether the user may add a sign-in method: the application's
+/// `allow_enrollment_when()`, or Keyring's own rule. See
+/// `Actions::allows_enrollment()`.
+pub(crate) async fn allowed<U>(user: &U, config: &KeyringConfig) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+{
+    crate::actions::of::<U>()
+        .await?
+        .allows_enrollment(user, config)
+        .await
+}
+
+/// Forget every enrollment in progress, as a new sign in does: they were
+/// begun by whoever was signed in before.
+pub(crate) fn forget_all(session: &Session) {
+    session.forget(KEY);
+}
+
 pub(crate) fn forget(session: &Session, factor: &Factor) {
     session.forget(&key(factor));
 }

@@ -1,26 +1,19 @@
 //! Keeping a user who has to choose a new password on the page where they
 //! do, as the PHP package's `RequirePasswordChange` middleware, and where
-//! they were going when it stopped them, as its `Detours`.
+//! they were going when it stopped them, as its `Detours` (see
+//! [`detours`](super::detours)).
 
 use std::marker::PhantomData;
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Method, Middleware, Next, Request, Response, header};
+use laravel::http::{Method, Middleware, Next, Request, Response};
 use laravel::session::Session;
-use serde::{Deserialize, Serialize};
 
 use super::config;
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::passwords::holds;
 use crate::user::IntegerId;
-
-/// Where a held user was going, as the PHP package's
-/// `Detours::PASSWORD_CHANGE`.
-const DETOUR: &str = "keyring.continue_after_password_change";
-
-/// Seconds a saved page stays worth going back to.
-const LIFETIME: i64 = 3600;
 
 /// Keeps a user held until they choose a new password
 /// ([`require_password_change`](crate::require_password_change)) to the
@@ -99,7 +92,15 @@ where
 
         // Saved here rather than in the answer, so the new password carries
         // them on to it.
-        remember(&session, &request, &user, &config)?;
+        super::detours::remember(
+            &session,
+            &request,
+            &user,
+            &config,
+            super::detours::PASSWORD_CHANGE,
+            None,
+            None,
+        )?;
 
         required(&request, &config)
     }
@@ -206,109 +207,4 @@ fn required(request: &Request, config: &KeyringConfig) -> laravel::Result<Respon
             redirect: config.password_change_url.clone(),
         },
     )
-}
-
-#[derive(Serialize, Deserialize)]
-struct Detour {
-    url: String,
-    user: serde_json::Value,
-    at: i64,
-}
-
-/// Save where this request was going, as the PHP package's
-/// `Detours::remember()`: only for a page the browser navigated to (a `GET`
-/// it says is a top-level navigation, not one asking for JSON), and not one
-/// of Keyring's own pages, which are no place to come back to.
-fn remember<U: Authenticatable>(
-    session: &Session,
-    request: &Request,
-    user: &U,
-    config: &KeyringConfig,
-) -> laravel::Result<()> {
-    let navigation = request.method() == Method::GET
-        && !request.expects_json()
-        && request.header("sec-fetch-mode") == Some("navigate")
-        && matches!(request.header("sec-fetch-dest"), None | Some("document"))
-        && !request
-            .header("sec-purpose")
-            .is_some_and(|purpose| purpose.to_ascii_lowercase().starts_with("prefetch"));
-
-    // Keyring's own pages, and the ones its emailed links open.
-    let own = [
-        "/login",
-        "/register",
-        "/forgot-password",
-        "/reset-password",
-        "/email/verify",
-        "/email/verification-notification",
-        "/logout",
-        "/confirm",
-        "/user/sessions",
-        "/user/password",
-        "/user/authenticators",
-        "/user/devices",
-        "/user/email",
-    ];
-    let path = request.path();
-
-    if !navigation
-        || own
-            .iter()
-            .any(|own| path == *own || path.starts_with(&format!("{own}/")))
-        || config
-            .password_change_url
-            .as_deref()
-            .is_some_and(|url| path_of(url) == path)
-    {
-        return Ok(());
-    }
-
-    let url = match request.uri().query() {
-        Some(query) => laravel::url::to(&format!("{path}?{query}")),
-        None => laravel::url::to(path),
-    };
-
-    session.put(
-        DETOUR,
-        Detour {
-            url,
-            user: serde_json::to_value(user.auth_id())?,
-            at: laravel::now().timestamp().as_second(),
-        },
-    );
-
-    Ok(())
-}
-
-/// The page saved by [`remember`], if it's still one to go to for the
-/// signed-in user: theirs, on this site, from the last hour. It's forgotten
-/// either way.
-pub(super) fn pull_detour<U: Authenticatable>(
-    session: &Session,
-    request: &Request,
-    user: &U,
-    _config: &KeyringConfig,
-) -> laravel::Result<Option<String>> {
-    let Some(saved) = session.pull::<Detour>(DETOUR) else {
-        return Ok(None);
-    };
-
-    let age = laravel::now().timestamp().as_second() - saved.at;
-    let origin = request
-        .header(header::HOST)
-        .map(|_| laravel::url::to("/"))
-        .unwrap_or_default();
-    let own = |root: &str| {
-        let root = root.trim_end_matches('/');
-        !root.is_empty()
-            && (saved.url == root
-                || saved.url.starts_with(&format!("{root}/"))
-                || saved.url.starts_with(&format!("{root}?")))
-    };
-
-    let carry_on = saved.user == serde_json::to_value(user.auth_id())?
-        && (0..=LIFETIME).contains(&age)
-        && (own(&origin) || own(&laravel::config().app.url));
-
-    Ok(carry_on.then_some(saved.url))
 }
