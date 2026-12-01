@@ -64,6 +64,10 @@ pub(crate) fn sign(path: &str, query: &[(&str, String)], expires: i64) -> larave
 /// absolute: false)`: `query` is the query string exactly as it came, whose
 /// parameters but `signature` are what was signed, in the order they came.
 pub(crate) fn check(path: &str, query: Option<&str>, now: i64) -> Result<(), Refused> {
+    check_with(&keys(), path, query, now)
+}
+
+fn check_with(keys: &[Vec<u8>], path: &str, query: Option<&str>, now: i64) -> Result<(), Refused> {
     let mut signature = String::new();
     let mut expires = None;
     let mut signed = Vec::new();
@@ -85,7 +89,7 @@ pub(crate) fn check(path: &str, query: Option<&str>, now: i64) -> Result<(), Ref
     let original = format!("{path}?{signed}");
     let original = original.trim_end_matches('?');
 
-    let correct = keys().iter().any(|key| {
+    let correct = keys.iter().any(|key| {
         bool::from(
             signature
                 .as_bytes()
@@ -202,6 +206,44 @@ mod tests {
             signature(b"base64:a2V5", "/email/verify/1/abc?expires=1767225600"),
             "a9bf1ebc67ad861e292ff5228fd72b685eaed2dad101edce5352c74098f43a76"
         );
+    }
+
+    /// A link Laravel signed for `/email/verify/7/abc`, worked out with PHP
+    /// for the key `base64:a2V5`.
+    const PHP_LINK: &str = "expires=1767225600&signature=b7a30261cea96a382340c817eee20b278c9f03ca2db59dfc938394dbb55277f0";
+
+    fn keys() -> Vec<Vec<u8>> {
+        vec![b"base64:a2V5".to_vec()]
+    }
+
+    #[test]
+    fn a_link_laravel_signed_is_good_until_it_runs_out() {
+        let path = "/email/verify/7/abc";
+
+        assert_eq!(
+            check_with(&keys(), path, Some(PHP_LINK), 1_767_225_600),
+            Ok(())
+        );
+        assert_eq!(
+            check_with(&keys(), path, Some(PHP_LINK), 1_767_225_601),
+            Err(Refused::Expired)
+        );
+        // Another key's, as after it's rotated out, or another path's.
+        assert_eq!(
+            check_with(&[b"base64:b3RoZXI=".to_vec()], path, Some(PHP_LINK), 0),
+            Err(Refused::Signature)
+        );
+        assert_eq!(
+            check_with(&keys(), "/email/verify/8/abc", Some(PHP_LINK), 0),
+            Err(Refused::Signature)
+        );
+        // A later expiry than the one signed.
+        let extended = PHP_LINK.replace("1767225600", "1767229200");
+        assert_eq!(
+            check_with(&keys(), path, Some(&extended), 0),
+            Err(Refused::Signature)
+        );
+        assert_eq!(check_with(&keys(), path, None, 0), Err(Refused::Signature));
     }
 
     #[test]

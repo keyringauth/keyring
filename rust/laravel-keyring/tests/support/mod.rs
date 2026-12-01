@@ -17,8 +17,12 @@ use laravel::hash::PasswordHash;
 use laravel::http::{Request, StatusCode};
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
+use laravel::validation::InvalidInput;
 use laravel_keyring::http::RequireFreshVerification;
-use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+use laravel_keyring::{
+    CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, ResetsUserPasswords,
+    UpdatesUserPasswords,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -107,6 +111,88 @@ impl UserProvider for Users {
     }
 }
 
+/// The tests' account actions: an address and a password of at least
+/// eight characters, confirmed, and nothing more.
+pub struct Accounts;
+
+impl Accounts {
+    fn password(input: &Input) -> laravel::Result<String> {
+        let password = input
+            .get("password")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        if password.chars().count() < 8 {
+            return Err(InvalidInput::new()
+                .with(
+                    "password",
+                    "The password field must be at least 8 characters.",
+                )
+                .into());
+        }
+        if input.get("password_confirmation").and_then(Value::as_str) != Some(password) {
+            return Err(InvalidInput::new()
+                .with(
+                    "password",
+                    "The password field confirmation does not match.",
+                )
+                .into());
+        }
+
+        Ok(password.to_owned())
+    }
+
+    async fn save(user: &User, input: &Input) -> laravel::Result<()> {
+        let hash = laravel::hash::make(Self::password(input)?).await?;
+
+        Users.update_password(user, &hash).await
+    }
+}
+
+impl CreatesNewUsers<User> for Accounts {
+    async fn validate(&self, input: Input) -> laravel::Result<Input> {
+        if input
+            .get("email")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            return Err(InvalidInput::new()
+                .with("email", "The email field is required.")
+                .into());
+        }
+        Self::password(&input)?;
+
+        Ok(input)
+    }
+
+    async fn create(&self, input: Input) -> laravel::Result<User> {
+        let email = input["email"].as_str().unwrap_or_default().to_lowercase();
+        let hash = laravel::hash::make(Self::password(&input)?).await?;
+        let hash = hash.as_str();
+
+        db::query!("INSERT INTO users (email, password) VALUES ({email}, {hash})")
+            .insert()
+            .await?;
+
+        Users
+            .find_for_login(&email)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("the new user wasn't saved"))
+    }
+}
+
+impl ResetsUserPasswords<User> for Accounts {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        Self::save(user, &input).await
+    }
+}
+
+impl UpdatesUserPasswords<User> for Accounts {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        Self::save(user, &input).await
+    }
+}
+
 pub fn app() -> Application {
     configure(|_| {}).create()
 }
@@ -117,7 +203,13 @@ pub fn configure(keyring: impl FnOnce(&mut KeyringConfig) + 'static) -> Applicat
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
-            providers.add(KeyringServiceProvider::<Users>::new());
+            // The account actions, for a test that turns their features on.
+            providers.add(
+                KeyringServiceProvider::<Users>::new()
+                    .create_users_using(Accounts)
+                    .reset_user_passwords_using(Accounts)
+                    .update_user_passwords_using(Accounts),
+            );
         })
         .with_config(move |config, _| {
             let config = config.section_mut::<KeyringConfig>();
@@ -522,6 +614,11 @@ impl<'a> Browser<'a> {
 
     pub async fn post(&mut self, uri: &str, body: Value) -> &TestResponse {
         let request = self.app.post(uri).json(body);
+        self.send(request).await
+    }
+
+    pub async fn put(&mut self, uri: &str, body: Value) -> &TestResponse {
+        let request = self.app.put(uri).json(body);
         self.send(request).await
     }
 
