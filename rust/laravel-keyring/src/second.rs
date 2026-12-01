@@ -133,6 +133,22 @@ pub trait ChecksProofs<U>: Send + Sync + 'static {
         request: &Request,
         input: &Input,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// What the challenge and confirm pages need to answer it, under
+    /// `challenge`, as the PHP package's `challenge()`. It's asked on every
+    /// load of the page, so it must be safe to repeat. `None`, the default,
+    /// for nothing, which is sent as an empty list, as the PHP package
+    /// writes an empty array.
+    fn challenge(
+        &self,
+        user: &U,
+        authenticator: &Authenticator,
+        request: &Request,
+    ) -> impl Future<Output = laravel::Result<Option<Map<String, Value>>>> + Send {
+        let _ = (user, authenticator, request);
+
+        std::future::ready(Ok(None))
+    }
 }
 
 /// Adding a factor of the application's own, as the PHP package's
@@ -213,9 +229,24 @@ pub(crate) trait ErasedChecks<U>: Send + Sync {
         request: &'a Request,
         input: &'a Input,
     ) -> Boxed<'a, bool>;
+    fn challenge<'a>(
+        &'a self,
+        user: &'a U,
+        authenticator: &'a Authenticator,
+        request: &'a Request,
+    ) -> Boxed<'a, Option<Map<String, Value>>>;
 }
 
 impl<U: Sync + 'static, T: ChecksProofs<U>> ErasedChecks<U> for T {
+    fn challenge<'a>(
+        &'a self,
+        user: &'a U,
+        authenticator: &'a Authenticator,
+        request: &'a Request,
+    ) -> Boxed<'a, Option<Map<String, Value>>> {
+        Box::pin(ChecksProofs::challenge(self, user, authenticator, request))
+    }
+
     fn verify<'a>(
         &'a self,
         user: &'a U,
@@ -448,6 +479,29 @@ pub(crate) async fn verify<U: Sync + 'static>(
             None => Ok(false),
         },
         _ => Ok(false),
+    }
+}
+
+/// What a second factor of the application's own gives the challenge page,
+/// if the factor is one and gives anything.
+pub(crate) async fn challenge<U: Sync + 'static>(
+    factor: &Factor,
+    user: &U,
+    authenticator: &Authenticator,
+    request: &Request,
+) -> laravel::Result<Option<Map<String, Value>>> {
+    let Factor::Second(key) = factor else {
+        return Ok(None);
+    };
+
+    match find::<U>(key).await? {
+        Some(registered) => {
+            registered
+                .factor
+                .challenge(user, authenticator, request)
+                .await
+        }
+        None => Ok(None),
     }
 }
 

@@ -80,6 +80,21 @@ impl ChecksProofs<User> for HardwareToken {
             })
             .await
     }
+
+    async fn challenge(
+        &self,
+        _user: &User,
+        token: &Authenticator,
+        _request: &Request,
+    ) -> laravel::Result<Option<Map<String, Value>>> {
+        let serial = token.secret.clone().unwrap_or_default();
+        let last_four = serial[serial.len().saturating_sub(4)..].to_owned();
+
+        Ok(Some(Map::from_iter([(
+            "serial".to_owned(),
+            json!(last_four),
+        )])))
+    }
 }
 
 impl Enrolls<User> for HardwareToken {
@@ -291,7 +306,10 @@ async fn a_token_is_added_by_its_owner_and_then_asked_for_at_sign_in(
     page.assert_ok()
         .assert_json_path("props.factor", "hardware-token")
         .assert_json_path("props.authenticator.name", "Desk token");
-    assert_eq!(page.json()["props"]["challenge"], json!([]));
+    assert_eq!(
+        page.json()["props"]["challenge"],
+        json!({ "serial": serial[serial.len() - 4..] })
+    );
 
     next.post(
         "/login/challenge/hardware-token",
