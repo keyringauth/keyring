@@ -244,3 +244,141 @@ async fn the_flows_are_only_there_once_they_are_turned_on(app: Application) -> l
 
     Ok(())
 }
+
+fn change_form(current: &str, new: &str) -> serde_json::Value {
+    json!({ "current_password": current, "password": new, "password_confirmation": new })
+}
+
+#[laravel::test(app = resets)]
+async fn the_current_password_again_is_refused_before_anything_changes(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let before = the_user().await?.password.expect("a password");
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .put("/user/password", change_form(PASSWORD, PASSWORD))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.password.0",
+            "That is your current password. Choose another.",
+        );
+
+    assert_eq!(the_user().await?.password, Some(before));
+    assert!(browser.signed_in().await);
+    assert!(elsewhere.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_new_password_bcrypt_would_cut_short_is_refused(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .put("/user/password", change_form(PASSWORD, &"a".repeat(80)))
+        .await
+        .assert_unprocessable()
+        .assert_json_path("errors.password.0", "The password is too long. It can take up 72 bytes: that's 72 plain letters, digits and symbols, and fewer with accented letters, other alphabets or emoji.");
+
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form("with a \0 in it"))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.password.0",
+            "The password can't contain a null character.",
+        );
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn passwords_are_compared_in_nfc(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // "é" as one code point, then as "e" and a combining accent.
+    browser
+        .put(
+            "/user/password",
+            change_form(PASSWORD, "caf\u{e9} au lait please"),
+        )
+        .await
+        .assert_ok();
+
+    Browser::new(&app, "Browser 2")
+        .sign_in(EMAIL, "cafe\u{301} au lait please")
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn other_sessions_end_as_password_changed_even_when_asked_to_stay(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let mut form = change_form(PASSWORD, NEW_PASSWORD);
+    form["sign_out_others"] = json!(false);
+    browser.put("/user/password", form).await.assert_ok();
+
+    let reasons = db::query!(
+        "SELECT end_reason FROM keyring_sessions WHERE revoked_at IS NOT NULL AND replaced_by IS NULL"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| row.try_get::<String>("end_reason"))
+    .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(reasons, ["password_changed"]);
+    assert!(browser.signed_in().await);
+    assert!(!elsewhere.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
+async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let kind = support::MORPH_CLASS;
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ({row}, {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    php_reset_link(EMAIL, 0).await?;
+
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_ok();
+
+    let left = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(left, Some(0));
+
+    Ok(())
+}
