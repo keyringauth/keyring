@@ -624,6 +624,15 @@ where
             .delete()
             .await?;
 
+        // Its failures in a row go with it, as the PHP package's model's
+        // `deleted` hook forgets them.
+        laravel::db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND authenticator = {row_id}"
+        )
+        .delete()
+        .await?;
+
         if removed > 0 {
             events::dispatch(events::AuthenticatorRemoved {
                 user: user.clone(),

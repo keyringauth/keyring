@@ -28,6 +28,7 @@ use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
@@ -113,13 +114,27 @@ class ContractServiceProvider extends ServiceProvider
         if (is_string($url = getenv('KEYRING_CONTRACT_URL'))) {
             config(['app.url' => $url]);
         }
+
+        // The fake identity provider the suite serves (contract/src/idp.ts),
+        // as an OpenID Connect provider named "contract".
+        if (is_string($idp = getenv('KEYRING_CONTRACT_IDP')) && $idp !== '') {
+            config(['keyring.sso.providers' => [
+                'contract' => [
+                    'driver' => 'oidc',
+                    'name' => 'Contract',
+                    'issuer' => $idp,
+                    'client_id' => 'keyring-contract',
+                    'client_secret' => 'contract-secret',
+                ],
+            ]]);
+        }
     }
 
     public function boot(): void
     {
         // A full install: the usual sign-in methods, and the actions
         // registered like the published provider does.
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()]);
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
@@ -134,6 +149,9 @@ class ContractServiceProvider extends ServiceProvider
             self::SIGNALS,
             array_keys(self::SIGNALS),
         ));
+        // Someone whose name starts with "Admin" may sign in as anyone whose
+        // name doesn't, as the Rust app has it.
+        Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.
@@ -181,6 +199,13 @@ class ContractServiceProvider extends ServiceProvider
                     ? Limit::perMinute(10000)->by((string) $request->ip())->response(new TooManyAttempts('keyring'))
                     : Limit::perMinute(6)->by('user:'.$user->getMorphClass().':'.$user->getAuthIdentifier())->response(new TooManyAttempts('keyring'));
             });
+
+            // Passkey options and every trip to the identity provider and
+            // back count against one address, so the suite as a whole would
+            // reach the sixty a minute too.
+            $limiter->for('keyring-login-options', fn (Request $request) => Limit::perMinute(10000)
+                ->by((string) $request->ip())
+                ->response(new TooManyAttempts('keyring-login-options')));
         });
     }
 

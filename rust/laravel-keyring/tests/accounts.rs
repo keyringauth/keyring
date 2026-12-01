@@ -368,6 +368,16 @@ async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result
     )
     .insert()
     .await?;
+    // A failure in a row on the link, which goes with it.
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, created_at, updated_at)
+        VALUES ('f', {kind}, {id}, 'sso', {row}, 1, 0, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    support::totp(id, kind).await?;
     php_reset_link(EMAIL, 0).await?;
 
     Browser::new(&app, "Browser 1")
@@ -375,10 +385,19 @@ async fn a_reset_unlinks_identity_providers(app: Application) -> laravel::Result
         .await
         .assert_ok();
 
-    let left = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+    // A second factor stays: a reset only proves the address.
+    let factors: Vec<String> = db::query!("SELECT factor FROM keyring_authenticators")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("factor"))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(factors, ["totp"]);
+
+    let counted = db::query!("SELECT COUNT(*) FROM keyring_failure_counts WHERE factor = 'sso'")
         .scalar::<i64>()
         .await?;
-    assert_eq!(left, Some(0));
+    assert_eq!(counted, Some(0));
 
     Ok(())
 }

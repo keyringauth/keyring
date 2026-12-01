@@ -41,8 +41,8 @@
 //! Every event the PHP package dispatches has a type here except those of
 //! features that aren't ported and whose payload is a model of their own:
 //! `EmailChangeRequested`, `EmailChanged`, `EmailChangeReverted` (a pending
-//! change), `ProviderIdentityAccepted` (an identity provider's identity)
-//! and `VerificationRefused` (the steps of a pipeline). Types for features that aren't ported yet are defined for
+//! change) and `VerificationRefused` (the steps of a pipeline). Types for
+//! features that aren't ported yet are defined for
 //! the slices that port them, and nothing dispatches them so far: the crate
 //! README says which.
 
@@ -92,8 +92,17 @@ pub struct Verification {
     /// When Keyring checked it, in seconds since the epoch.
     pub at: i64,
     /// What kinds of factor it proved: `knowledge`, `possession`,
-    /// `inherence`.
+    /// `inherence`, or `address` for a step that isn't a factor, such as an
+    /// emailed code.
     pub categories: Vec<&'static str>,
+    /// When the user really proved it, for a sign in at an identity
+    /// provider that said when (`auth_time`): `Some(0)` when it should have
+    /// said and didn't, `None` when it's `at`.
+    pub authenticated_at: Option<i64>,
+    /// What an identity provider said of how the user signed in there, its
+    /// `amr` and `acr`, which count toward nothing.
+    pub provider_amr: Vec<String>,
+    pub provider_acr: Option<String>,
 }
 
 impl From<&Proof> for Verification {
@@ -108,6 +117,9 @@ impl From<&Proof> for Verification {
                 .iter()
                 .map(|category| category.key())
                 .collect(),
+            authenticated_at: proof.authenticated_at,
+            provider_amr: proof.provider_amr.clone(),
+            provider_acr: proof.provider_acr.clone(),
         }
     }
 }
@@ -443,6 +455,27 @@ pub struct EveryoneSignedOut {
     pub at: i64,
 }
 
+/// An identity provider's account was accepted as the user's link: for a
+/// sign in (`login`) or a confirm (`confirm`) once the account it vouched
+/// for matched the link, and for a link (`link`) once it was added or
+/// brought up to date. It carries everything the provider said, such as how
+/// the user signed in there (`identity.amr`, `identity.acr`), which Keyring
+/// counts toward nothing.
+///
+/// It fires as the provider's proof is accepted, before the rest of the
+/// sign in: a second factor may still be asked for. An account nobody
+/// linked fires nothing. The identity's request holds the state, nonce and
+/// PKCE verifier of a request that's spent; a listener that keeps it can
+/// call [`Identity::without_secrets`](crate::sso::Identity::without_secrets).
+#[derive(Clone)]
+pub struct ProviderIdentityAccepted<U> {
+    pub user: U,
+    pub authenticator: Authenticator,
+    pub identity: crate::sso::Identity,
+    /// `login`, `confirm` or `link`.
+    pub purpose: String,
+}
+
 /// The user added a sign-in method: confirmed an enrollment of anything but
 /// recovery codes.
 #[derive(Clone)]
@@ -612,8 +645,8 @@ impl ImpersonationEndReason {
     }
 }
 
-/// Someone signed in as another user. Impersonation isn't ported, so
-/// nothing dispatches it yet.
+/// Someone signed in as another user, once its start is logged on both
+/// accounts.
 #[derive(Clone)]
 pub struct ImpersonationStarted<U> {
     pub impersonator: U,
@@ -622,8 +655,11 @@ pub struct ImpersonationStarted<U> {
     pub handle: String,
 }
 
-/// An impersonation ended. Impersonation isn't ported, so nothing
-/// dispatches it yet.
+/// An impersonation ended, announced once by whichever request ended it.
+/// `impersonator` is `None` once they're deleted, and `user` once they
+/// can't be loaded; `handle` is `None` only when nothing says which session
+/// it was. A start that failed (`Failed`, only ever in the security log)
+/// fires none.
 #[derive(Clone)]
 pub struct ImpersonationEnded<U> {
     pub impersonator: Option<U>,

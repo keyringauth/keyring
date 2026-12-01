@@ -7,6 +7,7 @@
 
 pub mod attestation;
 pub mod database;
+pub mod idp;
 pub mod passkey;
 
 use laravel::Application;

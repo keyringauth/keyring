@@ -61,6 +61,11 @@ pub struct KeyringConfig {
     /// reset the password too, so an emailed code is a step at sign in and
     /// never a second factor: it counts toward no assurance level.
     pub email_codes: Option<EmailCodes>,
+    /// The application's own code factors, as the provider was given them
+    /// with [`code_factor`](crate::KeyringServiceProvider::code_factor):
+    /// the provider writes them, so this application's factors are its own
+    /// even where another in the process has others.
+    pub(crate) code_factors: Vec<crate::codes::Settings>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -123,6 +128,12 @@ pub struct KeyringConfig {
     /// Risk signals and what to do about them, as the PHP package's `risk`
     /// section and `Keyring::risk()`.
     pub risk: RiskSettings,
+    /// Single sign-on's identity providers, the PHP package's `sso`
+    /// section, for `features.sso`.
+    pub sso: crate::sso::SsoConfig,
+    /// Signing in as another user, the PHP package's `impersonation`
+    /// section, for `features.impersonation`.
+    pub impersonation: Impersonation,
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -163,6 +174,59 @@ pub struct Features {
     /// package's config starts it: without it no device is recorded or
     /// found.
     pub devices: bool,
+    /// Signing in with an identity provider from `sso.providers`, linking
+    /// an account there and confirming a step-up through it: the PHP
+    /// package's `SingleSignOn` factor. Its routes are only registered
+    /// while `sso.providers` lists a provider too, and linking, `POST
+    /// /user/authenticators/sso`, needs `manage_authenticators`.
+    pub sso: bool,
+    /// Signing in as another user and coming back, `POST /impersonate/{user}`
+    /// and `POST` or `DELETE /impersonate`: `Features::impersonation()`.
+    /// Nobody may impersonate anyone until the application says who may,
+    /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
+    /// Off, as the PHP package's config starts it.
+    pub impersonation: bool,
+}
+
+/// Signing in as another user, as the PHP package's `impersonation`
+/// section has it.
+#[derive(Debug, Clone)]
+pub struct Impersonation {
+    /// How long an impersonation lasts before it ends by itself and the
+    /// browser goes back: an hour. `sessions.absolute` caps it.
+    pub lifetime: Duration,
+    /// Whether the user's sessions list shows the impersonated session, with
+    /// who is in it. Hidden, it still ends with the user's other sessions.
+    pub show_in_sessions: bool,
+    /// Whether [`activity`](crate::security_log::activity) shows the
+    /// `impersonation_started` and `impersonation_ended` entries. They're
+    /// written either way.
+    pub show_in_activity: bool,
+    /// What starting asks of the impersonator's session, the PHP package's
+    /// `middleware`, by default `['keyring:aal2', 'keyring.fresh:15m']`:
+    /// AAL2 reached, and the strongest the account can give proved within
+    /// `fresh_for`. `false` and `None` ask for nothing more, as an empty
+    /// list does.
+    pub requires_aal2: bool,
+    pub fresh_for: Option<Duration>,
+    /// Where starting goes, `home` when `None`.
+    pub redirect_url: Option<String>,
+    /// Where stopping, or running out, goes back to, `home` when `None`.
+    pub return_url: Option<String>,
+}
+
+impl Default for Impersonation {
+    fn default() -> Self {
+        Self {
+            lifetime: Duration::from_secs(60 * 60),
+            show_in_sessions: true,
+            show_in_activity: true,
+            requires_aal2: true,
+            fresh_for: Some(Duration::from_secs(15 * 60)),
+            redirect_url: None,
+            return_url: None,
+        }
+    }
 }
 
 /// How registration answers, as the PHP package's `registration` section.
@@ -489,7 +553,10 @@ impl KeyringConfig {
             crate::login::Factor::Other(_) => false,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
-            crate::login::Factor::Code(key) => crate::codes::registered(key).is_some(),
+            crate::login::Factor::Code(key) => self
+                .code_factors
+                .iter()
+                .any(|settings| &settings.key == key),
             _ => true,
         }
     }
@@ -618,9 +685,10 @@ pub struct Limits {
     pub codes: u32,
     pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
-    /// address, sending another link, confirming an authenticator, a proof's
-    /// options, removing an authenticator) from one signed-in user: the
-    /// signed-in half of the PHP package's `keyring` limiter, six a minute.
+    /// address, sending another link, beginning and confirming an
+    /// authenticator, a proof's options, removing an authenticator) from one
+    /// signed-in user: the signed-in half of the PHP package's `keyring`
+    /// limiter, six a minute, which the PHP package doesn't put on beginning.
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
@@ -771,6 +839,7 @@ impl KeyringConfig {
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
             email_codes: None,
+            code_factors: Vec::new(),
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),
@@ -855,6 +924,8 @@ impl KeyringConfig {
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,
             password_change_except: Vec::new(),
+            sso: crate::sso::SsoConfig::default(),
+            impersonation: Impersonation::default(),
         }
     }
 

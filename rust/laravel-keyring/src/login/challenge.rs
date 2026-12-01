@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::attempts::Attempt;
 use super::authenticators::Authenticator;
-use super::factor::Factor;
+use super::factor::{Factor, Proof};
 use super::passkeys::Checked;
 use super::throttle::{self, Throttled};
 use super::{Refusal, passkeys, recovery, totp};
@@ -70,6 +70,10 @@ pub(crate) struct Answer<'a, U> {
     /// Whether the browser is one the account has signed in from, which
     /// counts apart under the rate limits.
     pub known: bool,
+    /// Who an identity provider's callback vouched for, for a single
+    /// sign-on link confirming a step-up. Its proof comes with the
+    /// callback, never in the input.
+    pub identity: Option<&'a crate::sso::Identity>,
 }
 
 /// Check an answer for the attempt, under the factor's rate limits, and
@@ -93,6 +97,7 @@ where
         ip,
         encrypter,
         known,
+        identity,
     } = answer;
 
     attempt.determine_requirement(authenticators, config);
@@ -141,6 +146,10 @@ where
     // sign in has to start again.
     let exhausted = std::sync::atomic::AtomicBool::new(false);
     let (attempt_id, attempt_expires_at) = (attempt.id.clone(), attempt.expires_at);
+    let user_id = attempt.user_id;
+    // What a single sign-on link proved, which its callback says rather
+    // than its factor.
+    let sso_proof: std::sync::Mutex<Option<Proof>> = std::sync::Mutex::default();
 
     // A right answer to a sign in whose account is under a risk lock, which
     // fails without being a wrong answer.
@@ -159,6 +168,47 @@ where
         &config.limits,
         factor,
         async || {
+            // Who the provider vouched for, which has to be the link's
+            // account, from a confirm started for this user and this link,
+            // as the PHP package's `SingleSignOn::verify()` checks. It has no
+            // rules: there's nothing in the input to check.
+            if *factor == Factor::Sso {
+                let (Some(identity), Some(authenticator)) = (identity, authenticator) else {
+                    return Ok(None);
+                };
+                let credential = crate::sso::credential_id(&identity.issuer, &identity.subject);
+
+                if authenticator.credential_id.as_deref() != Some(credential.as_str()) {
+                    return Ok(None);
+                }
+
+                let proof = if purpose == super::Purpose::Confirm {
+                    if !crate::sso::flow::confirmed_by(config, identity, user_id, authenticator) {
+                        return Ok(None);
+                    }
+
+                    crate::sso::flow::proved_by_confirm(config, authenticator, identity)
+                } else {
+                    crate::sso::flow::proved_by(config, authenticator, identity)
+                };
+
+                crate::sso::flow::bring_up_to_date(config, authenticator, identity, true).await?;
+
+                events::dispatch(events::ProviderIdentityAccepted {
+                    user: user.clone(),
+                    authenticator: events::Authenticator::from(authenticator),
+                    identity: identity.clone(),
+                    purpose: events::Purpose::from(purpose).key().to_owned(),
+                })
+                .await?;
+
+                *sso_proof
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof);
+
+                return Ok(Some((authenticator, None)));
+            }
+
             if factor.is_key() {
                 let checked = key(
                     attempt,
@@ -239,10 +289,14 @@ where
                         exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
 
+                    if valid {
+                        super::authenticators::mark_used(authenticator).await?;
+                    }
+
                     valid
                 }
                 // Checked above, or never offered: see `answers_challenges()`.
-                Factor::Passkey | Factor::SecurityKey | Factor::Other(_) => false,
+                Factor::Passkey | Factor::SecurityKey | Factor::Sso | Factor::Other(_) => false,
             };
 
             lock.unless_locked(right.then_some((authenticator, None)))
@@ -309,7 +363,11 @@ where
         }
     };
 
-    let proof = super::keyring::verified(authenticator, asserted, config);
+    let proof = sso_proof
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_else(|| super::keyring::verified(authenticator, asserted, config));
     attempt.record(proof.clone());
 
     events::dispatch(events::FactorVerified {
@@ -553,6 +611,7 @@ where
             ip: request.ip(),
             encrypter: request.encrypter()?,
             known,
+            identity: None,
         },
         config,
     )
@@ -589,7 +648,12 @@ mod tests {
     fn options<'a>(proved: &[Proof], keyring: &'a [Authenticator]) -> Vec<&'a Authenticator> {
         let config = KeyringConfig::default();
 
-        Requirement::sign_in(keyring, &config).options(proved, keyring, &config)
+        Requirement::sign_in(keyring, &config).options(
+            proved,
+            keyring,
+            &config,
+            crate::login::Purpose::Login,
+        )
     }
 
     fn authenticator(id: &str, factor: Factor, secret: Option<&str>) -> Authenticator {

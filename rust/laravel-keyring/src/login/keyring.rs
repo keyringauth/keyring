@@ -32,8 +32,19 @@ pub(crate) fn would_prove(authenticator: &Authenticator, config: &KeyringConfig)
             .is_some_and(|profile| profile.require_user_verification)
             || meta("user_verified") == Some(true));
 
+    // A single sign-on link whose provider's sign ins are never fresh, or
+    // that isn't configured, proves it at `Proof::UNKNOWN`, as the PHP
+    // package's `SingleSignOn::wouldProve()`: toward a level, never a fresh
+    // verification.
+    let never_fresh = *factor == Factor::Sso
+        && matches!(
+            crate::sso::freshness_of(config, authenticator.link_provider()),
+            None | Some(crate::sso::SsoFreshness::Never)
+        );
+
     Proof {
         user_verified,
+        authenticated_at: never_fresh.then_some(Proof::UNKNOWN),
         device_bound: factor.is_key() && meta("backup_eligible") == Some(false),
         attested: factor.is_key()
             && profile
@@ -124,6 +135,20 @@ pub(crate) fn established(
     authenticators
         .iter()
         .filter(|authenticator| is_established(authenticator, config))
+        .cloned()
+        .collect()
+}
+
+/// The authenticators that can be proved recently, as the PHP package's
+/// `UserKeyring::freshlyProvable()`: not a single sign-on link whose sign
+/// ins are never fresh.
+pub(crate) fn freshly_provable(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+) -> Vec<Authenticator> {
+    authenticators
+        .iter()
+        .filter(|authenticator| !would_prove(authenticator, config).never_recent())
         .cloned()
         .collect()
 }

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, RFC_3339, signInWithPassword } from '../src/flows'
 import { addRecoveryCodes, addTotp, createUser, securityLog, type User } from '../src/hooks'
+import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
 // Managing authenticators under /user/authenticators: adding one (begin,
@@ -268,6 +269,19 @@ describe('renaming and choosing the default', () => {
 
     expectError(await browser.patch(`/user/authenticators/${codes}`, { default: true }), 'default', 'The default field is prohibited.')
   })
+
+  test('a link to an identity provider is never the default', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+    const begun = await browser.post('/user/authenticators/sso', { provider: PROVIDER, password: user.password })
+    expect(begun.status).toBe(200)
+    const subject = `default-${crypto.randomUUID()}`
+    const linked = await browser.get(signIn(begun.body.enrollment.url, { subject, email: `${subject}@idp.test` }))
+    expect(linked.status).toBe(200)
+
+    expectError(await browser.patch(`/user/authenticators/${linked.body.authenticator.id}`, { default: true }), 'default', 'The default field is prohibited.')
+  })
 })
 
 describe('removing an authenticator', () => {
@@ -354,6 +368,8 @@ describe('the freeze', () => {
 
     expectError(await browser.delete(`/user/authenticators/${id}`, { proof: { factor: 'passkey', credential: await passkey.assert(other) } }), 'proof', 'That didn\'t prove it\'s you. Try again.')
 
+    // A minute on: the form routes take six requests a minute.
+    browser.travel(61)
     const options = await browser.post('/user/authenticators/passkey/proof-options', { action: 'remove', target: id })
 
     expect(options.status).toBe(200)

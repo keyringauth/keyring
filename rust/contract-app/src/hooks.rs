@@ -130,10 +130,16 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
     .await;
 
     match inserted {
-        Ok(_) => Ok(
-            Response::new(Json(json!({ "email": email, "password": password })))
-                .with_status(StatusCode::CREATED),
-        ),
+        Ok(_) => {
+            let id = db::query!("SELECT id FROM users WHERE email = {email}")
+                .scalar::<i64>()
+                .await?;
+
+            Ok(Response::new(Json(
+                json!({ "id": id, "email": email, "password": password }),
+            ))
+            .with_status(StatusCode::CREATED))
+        }
         // Another request took the address between the check and the insert.
         Err(error) if db::is_unique_violation(&error) => Ok(conflict()),
         Err(error) => Err(error),

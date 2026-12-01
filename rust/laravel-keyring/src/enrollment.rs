@@ -126,8 +126,13 @@ pub(crate) async fn claim(enrollment: &Enrollment) -> laravel::Result<bool> {
     .await
 }
 
-/// Whether the factor is one users can add themselves here.
+/// Whether the factor is one users can add themselves here. A link to an
+/// identity provider is, once single sign-on is on with a provider.
 pub(crate) fn enrollable(factor: &Factor, config: &KeyringConfig) -> bool {
+    if *factor == Factor::Sso {
+        return crate::sso::enabled(config);
+    }
+
     config.registers(factor)
         && matches!(
             factor,
@@ -331,45 +336,33 @@ pub(crate) fn validate(factor: &Factor, input: &Map<String, Value>) -> laravel::
     let mut errors = InvalidInput::new();
 
     match factor {
-        Factor::Totp => match input.get("code") {
-            None | Some(Value::Null) => {
-                errors.add("code", "The code field is required.");
+        // Required text no longer than the factor's rule takes: 16
+        // characters for an authenticator app, 32 for a code factor.
+        Factor::Totp | Factor::EmailCode | Factor::Code(_) => {
+            let max = factor.max_input().unwrap_or(usize::MAX);
+
+            match input.get("code") {
+                None | Some(Value::Null) => {
+                    errors.add("code", "The code field is required.");
+                }
+                Some(Value::String(code)) if code.is_empty() => {
+                    errors.add("code", "The code field is required.");
+                }
+                Some(Value::String(code)) if code.chars().count() > max => {
+                    errors.add(
+                        "code",
+                        format!("The code field must not be greater than {max} characters."),
+                    );
+                }
+                Some(Value::String(_)) => {}
+                Some(_) => {
+                    errors.add("code", "The code field must be a string.");
+                }
             }
-            Some(Value::String(code)) if code.is_empty() => {
-                errors.add("code", "The code field is required.");
-            }
-            Some(Value::String(code)) if code.chars().count() > 16 => {
-                errors.add(
-                    "code",
-                    "The code field must not be greater than 16 characters.",
-                );
-            }
-            Some(Value::String(_)) => {}
-            Some(_) => {
-                errors.add("code", "The code field must be a string.");
-            }
-        },
+        }
         Factor::Passkey | Factor::SecurityKey => {
             crate::login::challenge::credential(input)?;
         }
-        Factor::EmailCode | Factor::Code(_) => match input.get("code") {
-            None | Some(Value::Null) => {
-                errors.add("code", "The code field is required.");
-            }
-            Some(Value::String(code)) if code.is_empty() => {
-                errors.add("code", "The code field is required.");
-            }
-            Some(Value::String(code)) if code.chars().count() > 32 => {
-                errors.add(
-                    "code",
-                    "The code field must not be greater than 32 characters.",
-                );
-            }
-            Some(Value::String(_)) => {}
-            Some(_) => {
-                errors.add("code", "The code field must be a string.");
-            }
-        },
         _ => {}
     }
 

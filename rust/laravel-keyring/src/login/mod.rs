@@ -169,11 +169,24 @@ impl Refusal {
 }
 
 /// What the risk signals made of a sign in once its first factor was right,
-/// for its attempt to keep.
-#[derive(Debug, Clone, Default)]
+/// for its attempt to keep. Only [`assess_risk`] makes one, so a sign in
+/// can't wait for its second factor without having been assessed.
+#[derive(Debug, Clone)]
 pub(crate) struct Assessed {
-    pub findings: Vec<crate::risk::Finding>,
-    pub step_up: bool,
+    findings: Vec<crate::risk::Finding>,
+    step_up: bool,
+}
+
+impl Assessed {
+    /// What the signals found.
+    pub(crate) fn findings(&self) -> &[crate::risk::Finding] {
+        &self.findings
+    }
+
+    /// Whether risk asked for another factor.
+    pub(crate) fn step_up(&self) -> bool {
+        self.step_up
+    }
 }
 
 /// The steps between a first factor that's right and the requirement, as
@@ -368,7 +381,7 @@ where
             let trusted = devices::trusted(device, &Account::of(&user, config)?).await?;
             let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
             // Risk asked for more.
-            let requirement = if assessed.step_up {
+            let requirement = if assessed.step_up() {
                 requirement.stepped_up(&authenticators, config)
             } else {
                 requirement

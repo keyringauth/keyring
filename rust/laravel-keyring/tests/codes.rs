@@ -269,6 +269,14 @@ async fn a_password_and_an_emailed_code_sign_in_at_aal1(app: Application) -> lar
             .await?,
         Some(1)
     );
+    // And the authenticator was used, as the PHP package's `markAsUsed()`.
+    assert!(
+        db::query!("SELECT last_used_at FROM keyring_authenticators WHERE id = {row}")
+            .scalar::<Option<laravel::time::Timestamp>>()
+            .await?
+            .flatten()
+            .is_some()
+    );
 
     Ok(())
 }
@@ -445,17 +453,438 @@ async fn emailed_codes_too_short_or_too_long_lived_stop_the_application_booting(
 
 #[tokio::test]
 async fn an_applications_code_factor_needs_a_key_and_safe_codes_of_its_own() {
-    let refused: [fn(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>; 3] = [
-        |provider| provider.code_factor(CodeFactor::new("totp", "Phone", TextMessage)),
-        |provider| provider.code_factor(CodeFactor::new("Not A Key", "Phone", TextMessage)),
-        |provider| provider.code_factor(CodeFactor::new("short", "Phone", TextMessage).length(4)),
+    type Provide = fn(KeyringServiceProvider<Users>) -> KeyringServiceProvider<Users>;
+    let refused: [(Provide, &str); 6] = [
+        (
+            |provider| provider.code_factor(CodeFactor::new("totp", "Phone", TextMessage)),
+            "one of Keyring's own factors or routes",
+        ),
+        (
+            |provider| provider.code_factor(CodeFactor::new("Not A Key", "Phone", TextMessage)),
+            "lowercase letters, digits and dashes",
+        ),
+        (
+            |provider| {
+                provider.code_factor(CodeFactor::new("short", "Phone", TextMessage).length(4))
+            },
+            "shorter than 6 digits",
+        ),
+        (
+            |provider| {
+                provider.code_factor(
+                    CodeFactor::new("lasting", "Phone", TextMessage)
+                        .expire_after(Duration::from_secs(601)),
+                )
+            },
+            "longer than 600 seconds",
+        ),
+        (
+            |provider| {
+                provider.code_factor(CodeFactor::new("long", "Phone", TextMessage).length(19))
+            },
+            "at most 18 digits",
+        ),
+        (
+            |provider| {
+                provider
+                    .code_factor(CodeFactor::new("guessless", "Phone", TextMessage).max_guesses(0))
+            },
+            "no wrong guesses",
+        ),
     ];
 
-    for provider in refused {
+    for (provider, reason) in refused {
         let app = support::configure_with(|_| {}, provider).create();
 
         let error = app.boot().await.expect_err("these can't boot");
 
-        assert!(error.to_string().contains("code"), "{error}");
+        assert!(error.to_string().contains(reason), "{error}");
     }
+}
+
+/// Give the user an emailed code. Returns its ID.
+async fn email_code(id: i64) -> laravel::Result<String> {
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    let now = laravel::now();
+
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+/// The codes the mail fake has seen, oldest first.
+fn emailed_codes(mail: &laravel::mail::MailFake) -> Vec<String> {
+    mail.sent::<Message>()
+        .iter()
+        .filter(|sent| sent.subject() == "Your verification code")
+        .map(|sent| code_in(sent.text().unwrap_or_default()))
+        .collect()
+}
+
+/// A wrong code of the length.
+fn wrong(code: &str) -> String {
+    if code.starts_with('0') {
+        "1".repeat(code.len())
+    } else {
+        "0".repeat(code.len())
+    }
+}
+
+fn error(answer: &laravel::testing::TestResponse, field: &str) -> String {
+    answer.json()["errors"][field][0]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[laravel::test(app = emailed)]
+async fn an_enrollments_code_expires_after_ten_minutes(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser
+        .post("/user/authenticators/email-code", json!({}))
+        .await
+        .assert_ok();
+    let code = emailed_codes(&mail)[0].clone();
+
+    // The enrollment lasts 15 minutes, its code ten.
+    app.travel(Duration::from_secs(10 * 60 + 1));
+
+    let late = browser
+        .post(
+            "/user/authenticators/email-code/confirm",
+            json!({ "code": code }),
+        )
+        .await;
+    late.assert_unprocessable();
+    assert_eq!(
+        error(late, "code"),
+        "That didn't work. Check it and try again."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = texting)]
+async fn an_applications_code_expires_when_it_says(app: Application) -> laravel::Result<()> {
+    const NUMBER: &str = "+15555550106";
+    let id = user(EMAIL).await?;
+    phone(id, NUMBER).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/text/send", json!({}))
+        .await
+        .assert_ok();
+    let code = sent_to(NUMBER)[0].code.clone();
+
+    // Five minutes, as `expire_after` says, well inside the pending login.
+    app.travel(Duration::from_secs(5 * 60 + 1));
+
+    browser
+        .post("/login/challenge/text", json!({ "code": code }))
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn five_wrong_guesses_across_resends_end_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    email_code(id).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_ok();
+    let first = emailed_codes(&mail)[0].clone();
+
+    for _ in 0..3 {
+        let answer = browser
+            .post(
+                "/login/challenge/email-code",
+                json!({ "code": wrong(&first) }),
+            )
+            .await;
+        assert_eq!(
+            error(answer, "code"),
+            "That didn't work. Check it and try again."
+        );
+    }
+
+    // A new code brings no new guesses.
+    browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_ok();
+    let second = emailed_codes(&mail)[1].clone();
+
+    let fourth = browser
+        .post(
+            "/login/challenge/email-code",
+            json!({ "code": wrong(&second) }),
+        )
+        .await;
+    assert_eq!(
+        error(fourth, "code"),
+        "That didn't work. Check it and try again."
+    );
+
+    let fifth = browser
+        .post(
+            "/login/challenge/email-code",
+            json!({ "code": wrong(&second) }),
+        )
+        .await;
+    fifth.assert_unprocessable();
+    assert_eq!(
+        error(fifth, "code"),
+        "Too many wrong codes. Please start again."
+    );
+
+    // A copy of the session from before it ran out doesn't know, and
+    // sending finds out: nothing goes out, and the sign in starts again.
+    browser
+        .post(
+            "/rewrite-pending",
+            json!({ "field": "exhausted", "value": false }),
+        )
+        .await
+        .assert_status(204);
+
+    let send = browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await;
+    send.assert_unprocessable()
+        .assert_json_path("page", "login");
+    assert_eq!(
+        error(send, "email"),
+        "Too many wrong codes. Please start again."
+    );
+    assert_eq!(emailed_codes(&mail).len(), 2);
+
+    browser
+        .get("/login/challenge")
+        .await
+        .assert_unprocessable()
+        .assert_json_path("page", "login");
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn an_account_is_sent_exactly_its_limit_of_codes_at_once(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    email_code(id).await?;
+    let mail = laravel::mail::fake();
+    let mut browsers: Vec<Browser<'_>> = (1..=5)
+        .map(|number| Browser::new(&app, &format!("Browser {number}")))
+        .collect();
+
+    for browser in &mut browsers {
+        browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    }
+
+    let [first, second, third, fourth, fifth] = &mut browsers[..] else {
+        unreachable!("five browsers");
+    };
+    let send = json!({});
+    let answers = tokio::join!(
+        first.post("/login/challenge/email-code/send", send.clone()),
+        second.post("/login/challenge/email-code/send", send.clone()),
+        third.post("/login/challenge/email-code/send", send.clone()),
+        fourth.post("/login/challenge/email-code/send", send.clone()),
+        fifth.post("/login/challenge/email-code/send", send.clone()),
+    );
+    let statuses = [
+        answers.0.status().as_u16(),
+        answers.1.status().as_u16(),
+        answers.2.status().as_u16(),
+        answers.3.status().as_u16(),
+        answers.4.status().as_u16(),
+    ];
+
+    assert_eq!(
+        statuses.iter().filter(|status| **status == 200).count(),
+        3,
+        "{statuses:?}"
+    );
+    assert_eq!(
+        statuses.iter().filter(|status| **status == 429).count(),
+        2,
+        "{statuses:?}"
+    );
+    assert_eq!(emailed_codes(&mail).len(), 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn another_applications_code_factor_is_no_factor_here(
+    app: Application,
+) -> laravel::Result<()> {
+    // Another application in the process with a `text` factor.
+    let _other = texting();
+    let id = user(EMAIL).await?;
+    email_code(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    browser
+        .post("/login/challenge/text/send", json!({}))
+        .await
+        .assert_not_found();
+    browser
+        .post(
+            "/user/authenticators/text",
+            json!({ "phone": "+15555550107" }),
+        )
+        .await;
+    assert!(sent_to("+15555550107").is_empty());
+
+    Ok(())
+}
+
+/// A factor of letters to an address, one per user.
+fn lettering() -> Application {
+    let app = support::configure_with(
+        |_| {},
+        |provider| {
+            provider.code_factor(
+                CodeFactor::new("letter", "Letter", TextMessage)
+                    .expire_after(Duration::from_secs(300))
+                    .sent_to_an_address()
+                    .one_per_user(),
+            )
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = lettering)]
+async fn a_factor_sent_to_an_address_is_a_step_and_one_per_user_replaces(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    for number in ["+15555550108", "+15555550109"] {
+        // A step, so adding one takes no password.
+        browser
+            .post("/user/authenticators/letter", json!({ "phone": number }))
+            .await
+            .assert_ok();
+        let code = sent_to(number)[0].code.clone();
+
+        let added = browser
+            .post(
+                "/user/authenticators/letter/confirm",
+                json!({ "code": code }),
+            )
+            .await;
+        added.assert_ok();
+        // And comes with no recovery codes.
+        assert!(added.json().get("recoveryCodes").is_none());
+    }
+
+    // The second took the first's place.
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'letter'")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    let mut next = Browser::new(&app, "Browser 2");
+    next.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    next.post("/login/challenge/letter/send", json!({}))
+        .await
+        .assert_ok();
+    let code = sent_to("+15555550109")[1].code.clone();
+    next.post("/login/challenge/letter", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    // A password and a letter are AAL1.
+    assert_eq!(
+        db::query!("SELECT MAX(assurance) FROM keyring_sessions")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    Ok(())
+}
+
+/// Emailed codes, with two steps as the policy.
+fn two_steps() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.email_codes = Some(EmailCodes::as_extra_step());
+        keyring.policy = laravel_keyring::Requirement::steps(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = two_steps)]
+async fn two_steps_as_the_policy_take_a_password_and_an_emailed_code(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    email_code(id).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_status(202)
+        .assert_json_path("page", "challenge");
+    browser
+        .get("/login/challenge")
+        .await
+        .assert_ok()
+        .assert_json_path("props.factor", "email-code");
+    browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_ok();
+    browser
+        .post(
+            "/login/challenge/email-code",
+            json!({ "code": emailed_codes(&mail)[0] }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    assert_eq!(
+        db::query!("SELECT assurance FROM keyring_sessions")
+            .scalar::<i64>()
+            .await?,
+        Some(1)
+    );
+
+    Ok(())
 }

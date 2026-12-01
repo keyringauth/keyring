@@ -322,6 +322,11 @@ pub(crate) struct Visitor {
     /// The address itself, which the refusal limits count by.
     pub real_ip: Option<String>,
     pub user_agent: Option<String>,
+    /// The user this request's browser is impersonating, or was until the
+    /// request ended it: the address and browser are the impersonator's,
+    /// so they're left off that user's entries, as the PHP package's
+    /// `aboutImpersonated()` leaves them.
+    pub impersonated: Option<i64>,
 }
 
 #[derive(Debug, Default)]
@@ -342,6 +347,7 @@ pub(crate) async fn note_request(request: &Request) {
             .header(header::USER_AGENT)
             .map(|agent| agent.chars().take(500).collect::<String>())
             .filter(|agent| !agent.is_empty()),
+        impersonated: None,
     };
 
     *current()
@@ -349,6 +355,20 @@ pub(crate) async fn note_request(request: &Request) {
         .0
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(visitor);
+}
+
+/// Note that the request's browser is impersonating this user, by ID, for
+/// the rest of the request.
+pub(crate) async fn note_impersonated(user: i64) {
+    if let Some(visitor) = current()
+        .await
+        .0
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_mut()
+    {
+        visitor.impersonated = Some(user);
+    }
 }
 
 /// The request this is written in, if it's one.
@@ -448,6 +468,25 @@ impl Prepared {
         let config = config();
         let visitor = visitor().await;
 
+        // Written about a user someone is impersonating, or the start or
+        // end of that: the request is the impersonator's, so its address
+        // and browser are theirs, and are left off. The start and end say
+        // so with their `role`. The impersonator's own entries keep them.
+        let impersonated = if matches!(
+            entry.event_type.as_str(),
+            "impersonation_started" | "impersonation_ended"
+        ) {
+            entry.meta.get("role").and_then(Value::as_str) == Some("impersonated")
+        } else {
+            visitor.impersonated.is_some()
+                && entry.owner.as_ref().map(|(_, id)| *id) == visitor.impersonated
+        };
+        let (ip, user_agent) = if impersonated {
+            (None, None)
+        } else {
+            (visitor.ip, visitor.user_agent)
+        };
+
         Self {
             id: next_id(),
             severity: entry
@@ -457,8 +496,8 @@ impl Prepared {
             event_type: entry.event_type,
             factor: entry.factor,
             device: entry.device,
-            ip: visitor.ip,
-            user_agent: visitor.user_agent,
+            ip,
+            user_agent,
             request_id: request_id(&config),
             meta: (!entry.meta.is_empty()).then_some(Value::Object(entry.meta)),
             created_at: crate::time::whole_seconds(laravel::now().timestamp()),
@@ -738,16 +777,27 @@ where
 /// the user's real sign ins off their page. A type with a character
 /// outside ASCII is passed over too: the PHP package's `Collation::fold()`
 /// transliterates those, which isn't ported, so one could be a spelling of
-/// Keyring's own. Impersonation isn't ported, so
-/// `impersonation.show_in_activity` adds nothing.
+/// Keyring's own. Plus the impersonation types when
+/// `impersonation.show_in_activity` is off: the one way to leave out any of
+/// Keyring's, and the application's alone to take.
 pub fn unlisted_activity_types() -> Vec<String> {
     let keyrings: Vec<String> = TYPES.iter().map(|kind| fold(kind)).collect();
+    let config = config();
+    let impersonation = if config.impersonation.show_in_activity {
+        Vec::new()
+    } else {
+        vec![
+            "impersonation_started".to_owned(),
+            "impersonation_ended".to_owned(),
+        ]
+    };
 
-    config()
+    config
         .security_log
         .unlisted
         .into_iter()
         .filter(|kind| kind.is_ascii() && !keyrings.contains(&fold(kind)))
+        .chain(impersonation)
         .collect()
 }
 
@@ -1027,7 +1077,8 @@ where
         .listen(access_refused::<U>)
         .listen(enrollment_refused::<U>)
         .listen(authenticator_removal_refused::<U>)
-        .listen(link_refused::<U>);
+        .listen(link_refused::<U>)
+        .listen(impersonation_ended::<U>);
 }
 
 async fn authenticated<U>(event: Event<events::Authenticated<U>>)
@@ -1457,6 +1508,39 @@ where
     }
 
     record_refusal(entry, None).await;
+}
+
+/// On both accounts, as it started (the start is logged where it happens,
+/// before the browser changes hands), but for one that can no longer be
+/// loaded, deleted say: then on the other's alone. `role` says which of
+/// them the entry's account was.
+async fn impersonation_ended<U>(event: Event<events::ImpersonationEnded<U>>)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let id = |user: &Option<U>| {
+        user.as_ref()
+            .and_then(|user| user.auth_id().to_i64().ok())
+            .map(|id| id.to_string())
+    };
+    let entry = |owner: &U, role: &str| {
+        Entry::new("impersonation_ended")
+            .user(owner)
+            .meta("impersonator", json!(id(&event.impersonator)))
+            .meta("user", json!(id(&event.user)))
+            .meta("reason", event.reason.key())
+            .meta("returned", event.returned)
+            .meta("role", role)
+    };
+
+    if let Some(impersonator) = &event.impersonator {
+        record(entry(impersonator, "impersonator")).await;
+    }
+
+    if let Some(user) = &event.user {
+        record(entry(user, "impersonated")).await;
+    }
 }
 
 #[cfg(test)]

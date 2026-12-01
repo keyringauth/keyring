@@ -20,6 +20,8 @@ async function hook<T>(path: string, body: Record<string, unknown>, status = 201
 }
 
 export interface User {
+  /** The user's ID, as a route like `/impersonate/{user}` takes it. */
+  id: number
   email: string
   password: string
 }
@@ -90,7 +92,7 @@ export interface LoggedEvent {
 }
 
 /** The user's security log, oldest first. */
-export async function securityLog(user: User): Promise<LoggedEvent[]> {
+export async function securityLog(user: Pick<User, 'email'> & Partial<User>): Promise<LoggedEvent[]> {
   return (await hook<{ events: LoggedEvent[] }>('/security-log', { email: user.email }, 200)).events
 }
 

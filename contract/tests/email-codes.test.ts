@@ -85,6 +85,12 @@ describe('signing in with an emailed code', () => {
     expect(answer.status).toBe(200)
     expect(answer.body).toEqual({ status: 'authenticated', redirect: expect.any(String), alerts: [] })
     expect(await signedIn(browser)).toBe(true)
+
+    // The code marked the method used.
+    const renamed = await browser.patch(`/user/authenticators/${page.body.props.authenticator.id}`, { name: 'Inbox' })
+
+    expect(renamed.status).toBe(200)
+    expect(renamed.body.authenticator).toMatchObject({ factor: 'email-code', name: 'Inbox', lastUsedAt: expect.stringMatching(RFC_3339) })
   })
 
   test('a wrong code is a 422 on "code", and spaces and dashes in the right one are ignored', async () => {
@@ -140,10 +146,13 @@ describe('signing in with an emailed code', () => {
     expect(last.status).toBe(422)
     expect(last.body.errors.code).toEqual(['Too many wrong codes. Please start again.'])
 
-    // Not even the right code finishes it now.
+    // Not even the right code finishes it now: out of guesses, a minute on
+    // so the account's five answers a minute don't refuse it first.
+    browser.travel(61)
     const right = await browser.post('/login/challenge/email-code', { code })
 
-    expect(right.status).not.toBe(200)
+    expect(right.status).toBe(422)
+    expect(right.body.errors.code).toEqual(['Too many wrong codes. Please start again.'])
     expect(await signedIn(browser)).toBe(false)
 
     const page = await browser.get('/login/challenge')
@@ -281,7 +290,9 @@ describe('adding and removing an emailed code', () => {
     expect(last.status).toBe(422)
     expect(last.body.errors.code).toEqual(['Too many wrong codes. Please try again in 15 minutes.'])
 
-    // Starting again keeps the count, so no code is sent for it.
+    // Starting again keeps the count, so no code is sent for it. A minute
+    // on: the form routes take six requests a minute.
+    browser.travel(61)
     const again = await browser.post('/user/authenticators/email-code', {})
 
     expect(again.status).toBe(422)

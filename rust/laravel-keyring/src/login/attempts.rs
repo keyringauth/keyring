@@ -174,7 +174,7 @@ impl Attempt {
         config: &KeyringConfig,
     ) -> Vec<&'a Authenticator> {
         self.requirement
-            .options(&self.verifications, authenticators, config)
+            .options(&self.verifications, authenticators, config, self.purpose)
     }
 
     /// Whether what it has proved meets its requirement.

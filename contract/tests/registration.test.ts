@@ -51,7 +51,9 @@ describe('registering', () => {
   })
 
   test('a password bcrypt would cut short is refused', async () => {
-    const answer = await new Browser().post('/register', form(newAddress(), 'a'.repeat(80)))
+    // Not a letter hex has: a password made up of the address, a UUID,
+    // would be refused for that too.
+    const answer = await new Browser().post('/register', form(newAddress(), 'x'.repeat(80)))
 
     expect(answer.status).toBe(422)
     expect(answer.body.errors.password).toEqual([expect.any(String)])

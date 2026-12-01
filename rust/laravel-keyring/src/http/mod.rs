@@ -8,12 +8,14 @@ mod forms;
 mod fresh;
 mod headers;
 mod hold;
+mod impersonation;
 mod lock;
 mod passkey;
 mod passwords;
 mod register;
 mod session;
 mod sessions;
+mod sso;
 mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
@@ -28,8 +30,11 @@ use serde_json::{Value, json};
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
+pub use self::impersonation::RefuseWhileImpersonating;
+pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
+pub(crate) use self::session::{reused, say};
 pub(crate) use self::sessions::{contested, sign_out_everywhere};
 use crate::config::KeyringConfig;
 use crate::login::{self, Credentials, Outcome, Refusal, attempts};
@@ -61,17 +66,24 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::PATCH, "/user/authenticators/{factor}"),
     (Method::DELETE, "/user/authenticators/{factor}"),
     (Method::PUT, "/user/password"),
+    (Method::GET, "/auth/{provider}/redirect"),
+    (Method::GET, "/auth/{provider}/callback"),
+    (Method::GET, "/confirm/sso/redirect"),
+    (Method::POST, "/impersonate/{user}"),
+    (Method::POST, "/impersonate"),
+    (Method::DELETE, "/impersonate"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
 /// group, which gives them the session, cookies and CSRF check.
-pub(crate) fn routes<P>(route: &mut Router, features: &crate::config::Features)
+pub(crate) fn routes<P>(route: &mut Router, config: &KeyringConfig)
 where
     P: UserProvider,
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let features = features.clone();
+    let features = config.features.clone();
+    let sso = crate::sso::enabled(config);
 
     route.middleware(SecurityHeaders).group(|route| {
         if features.registration {
@@ -95,11 +107,13 @@ where
         route.post("/login/challenge/{factor}", challenge::verify::<P>);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
         // The same challenge machinery, for a signed-in user confirming it's
-        // them. The PHP package's `keyring.not-impersonating` on these is
-        // left off: impersonation isn't ported.
-        route.get("/confirm/{factor?}", challenge::confirm_show::<P>);
-        route.post("/confirm/{factor}", challenge::confirm_verify::<P>);
-        route.post("/confirm/{factor}/send", challenge::confirm_send::<P>);
+        // them. A browser impersonating someone can't prove anything as
+        // them.
+        route.middleware(RefuseWhileImpersonating).group(|route| {
+            route.get("/confirm/{factor?}", challenge::confirm_show::<P>);
+            route.post("/confirm/{factor}", challenge::confirm_verify::<P>);
+            route.post("/confirm/{factor}/send", challenge::confirm_send::<P>);
+        });
         route.post("/logout", destroy::<P::User>);
         route.get("/user/sessions", sessions::index::<P::User>);
 
@@ -108,8 +122,10 @@ where
         }
 
         // Changing how someone is signed in needs a recent verification,
-        // as long as `changes_fresh_for` asks for one.
+        // as long as `changes_fresh_for` asks for one, and is refused to a
+        // browser impersonating them, whatever `changes_fresh_for` says.
         route
+            .middleware(RefuseWhileImpersonating)
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
@@ -145,10 +161,25 @@ where
                     route.put("/user/password", passwords::change::<P>);
                 }
             });
+
+        // Signing in with an identity provider, confirming a step-up with
+        // one, and the callback it sends the user back to, once single
+        // sign-on is on and a provider is configured, as the PHP package
+        // registers them. Each answers `404` for a provider that isn't.
+        // Linking is `POST /user/authenticators/sso`, with the other sign-in
+        // methods.
+        if sso {
+            route.get("/auth/{provider}/redirect", sso::redirect::<P>);
+            route.get("/auth/{provider}/callback", sso::callback::<P>);
+            route
+                .get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>)
+                .middleware(RefuseWhileImpersonating);
+        }
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
         route
             .middleware(sessions::OnlyHandles)
+            .middleware(RefuseWhileImpersonating)
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
@@ -172,11 +203,30 @@ where
                 "/email/verify/{id}/{hash}",
                 verification::page_for_link::<P::User>,
             );
-            route.post("/email/verify/{id}/{hash}", verification::verify::<P::User>);
-            route.post(
-                "/email/verification-notification",
-                verification::send::<P::User>,
-            );
+            // Following it, and sending another, are the user's to do, so
+            // both are refused while impersonating.
+            route.middleware(RefuseWhileImpersonating).group(|route| {
+                route.post("/email/verify/{id}/{hash}", verification::verify::<P::User>);
+                route.post(
+                    "/email/verification-notification",
+                    verification::send::<P::User>,
+                );
+            });
+        }
+
+        // Signing in as another user takes what `impersonation` asks, by
+        // default two factors proved in the last 15 minutes, and isn't
+        // offered to a browser that's impersonating already. Stopping is
+        // for anyone who is.
+        if features.impersonation {
+            route
+                .middleware(RefuseWhileImpersonating)
+                .middleware(impersonation::ImpersonationGate::<P>::new())
+                .group(|route| {
+                    route.post("/impersonate/{user}", impersonation::store::<P>);
+                });
+            route.post("/impersonate", impersonation::destroy::<P>);
+            route.delete("/impersonate", impersonation::destroy::<P>);
         }
     });
 }
@@ -242,6 +292,58 @@ fn status(status: &str, message: &str, page: Option<(&str, &str)>) -> Response {
     Json(Value::Object(body)).into_response()
 }
 
+/// A status, as the PHP package's `StatusResponse` answers it, with data of
+/// its own: JSON naming the page it goes to when that's one of Keyring's,
+/// or for a browser that doesn't ask for JSON, a redirect there with the
+/// status flashed.
+fn answer_status(
+    request: &Request,
+    status: &str,
+    message: &str,
+    redirect: Option<String>,
+    data: serde_json::Map<String, Value>,
+) -> Response {
+    let redirect = redirect.map(|to| laravel::url::to(&to));
+
+    if !request.expects_json() {
+        let to = redirect.unwrap_or_else(|| laravel::url::to("/"));
+
+        return Redirect::to(to).with("status", status).into_response();
+    }
+
+    let mut body = serde_json::Map::new();
+    body.insert("status".into(), json!(status));
+    body.insert("message".into(), json!(message));
+
+    if let Some(page) = redirect.as_deref().and_then(page_of) {
+        body.insert("page".into(), json!(page));
+    }
+
+    if let Some(redirect) = redirect {
+        body.insert("redirect".into(), json!(redirect));
+    }
+
+    body.extend(data);
+
+    Json(Value::Object(body)).into_response()
+}
+
+/// The name of Keyring's page a URL is, as the PHP package's
+/// `StatusResponse::page()`.
+fn page_of(url: &str) -> Option<&'static str> {
+    [
+        ("/login", "login"),
+        ("/register", "register"),
+        ("/forgot-password", "forgot-password"),
+        ("/email/verify", "verify-email"),
+        (challenge::PAGE, "challenge"),
+        (crate::step_up::CONFIRM_PAGE, "confirm"),
+    ]
+    .into_iter()
+    .find(|(path, _)| laravel::url::to(path) == url)
+    .map(|(_, page)| page)
+}
+
 /// [`status`] with a `redirect` that isn't one of Keyring's pages, when
 /// there is one.
 fn status_to(status: &str, message: &str, redirect: Option<String>) -> Response {
@@ -272,6 +374,14 @@ fn status_message(session: &Session) -> Option<String> {
         "password-reset" => "Your password has been reset. Please sign in.",
         "password-updated" => "Your password has been changed.",
         "registered" => "Your account has been created. You can sign in once it's ready.",
+        "sso-cancelled" => "Signing in was cancelled.",
+        "impersonating" => impersonation::IMPERSONATING,
+        "impersonation-ended" => impersonation::ENDED,
+        "impersonation-refused" => crate::impersonation::REFUSED,
+        "impersonation-started" => impersonation::STARTED,
+        "not-impersonating" => impersonation::NOT_IMPERSONATING,
+        "authenticator-added" => "Sign-in method added.",
+        "authenticator-updated" => "Sign-in method updated.",
         "registration-received" => {
             "Thanks for registering. We've emailed that address with what to do next."
         }
@@ -372,14 +482,15 @@ async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel:
         return Ok(home(&config).into_response());
     }
 
-    // Single sign-on isn't ported, so there are no providers to offer.
+    // The identity providers to offer buttons for, once single sign-on is
+    // on.
     Ok(page(
         "login",
         json!({
             "canResetPassword": config.features.reset_passwords,
             "canRegister": config.features.registration,
             "status": status_message(&session),
-            "providers": [],
+            "providers": crate::sso::buttons(&config),
         }),
     ))
 }
@@ -510,12 +621,35 @@ fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
 
 /// `POST /logout`: end the session's record and sign the browser out, which
 /// moves it to a new session for the guest that's left.
-async fn destroy<U: Authenticatable>(
+async fn destroy<U>(
     user: Authenticated<U>,
     auth: Auth<U>,
     session: Session,
-) -> laravel::Result<Response> {
-    login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
+    request: Request,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if crate::impersonation::active(&session) {
+        // The impersonator's parked session ends with this one, and only
+        // this browser is signed out: the user's "remember me" token is
+        // left alone, as the cookies are the impersonator's.
+        let ended = crate::impersonation::signed_out::<U>(&session, &request).await;
+        let signed_out = crate::impersonation::sign_out_browser(
+            &session,
+            &request,
+            None,
+            EndReason::LoggedOut,
+            login::unix_now(),
+        )
+        .await;
+
+        ended?;
+        signed_out?;
+    } else {
+        login::sign_out(&auth, &session, EndReason::LoggedOut).await?;
+    }
 
     crate::events::dispatch(crate::events::LoggedOut { user: user.0 }).await?;
 
@@ -611,6 +745,12 @@ mod tests {
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}",
                 "/user/password",
+                "/auth/{provider}/redirect",
+                "/auth/{provider}/callback",
+                "/confirm/sso/redirect",
+                "/impersonate/{user}",
+                "/impersonate",
+                "/impersonate",
             ]
         );
         assert!(!uris.contains(&"/logout"));

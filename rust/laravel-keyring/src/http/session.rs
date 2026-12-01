@@ -12,6 +12,8 @@ use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::cookies::{self, QueuedCookies};
 use crate::devices;
+use crate::events::ImpersonationEndReason;
+use crate::impersonation::{self, Ending};
 use crate::login::{self, unix_now};
 use crate::remember;
 use crate::risk::{Assessment, Checkpoint};
@@ -158,6 +160,7 @@ where
         let before = session.id();
         // Read first: a guard that lets the user go empties the session.
         let recorded = session.get::<String>(sessions::KEY);
+        let parked = impersonation::parked(&session);
         let user = auth.user().await?;
         let recalled = user.is_some() && session.id() != before;
 
@@ -171,6 +174,34 @@ where
         }
 
         let Some(user) = user else {
+            // Impersonating a user the guard let go of, deleted say, or
+            // whose password changed: what's parked isn't left for the next
+            // sign in on this session to go back with. It ends, and the
+            // browser is signed out.
+            if parked.is_some() {
+                let current = match &recorded {
+                    Some(id) => sessions::find(id).await?,
+                    None => None,
+                };
+                // Boxed, as every impersonation step here: the middleware's
+                // own future stays small for the requests that aren't one.
+                let reason = Box::pin(impersonation::end(
+                    Ending {
+                        auth: &auth,
+                        session: &session,
+                        request: &request,
+                        queued: None,
+                        parked,
+                        current,
+                        user: None,
+                    },
+                    ImpersonationEndReason::Revoked,
+                ))
+                .await?;
+
+                return Ok(super::impersonation::ended(&request, &session, reason));
+            }
+
             // A session Keyring recorded whose user the guard let go of:
             // laravel-rust's guard signs out every session made before the
             // password changed, by a fingerprint of its hash, without
@@ -201,6 +232,20 @@ where
 
         let account = Account::of(&user, &config)?;
         let idle = Idle::of(&config);
+        let current = match session.get::<String>(sessions::KEY) {
+            Some(id) => sessions::find(&id).await?,
+            None => None,
+        };
+
+        // A browser that's impersonating someone is held to the
+        // impersonation, in place of what the user's own sessions are: it
+        // ends, back to the impersonator, rather than signing anyone out.
+        if parked.is_some() || current.as_ref().is_some_and(Record::is_impersonated) {
+            return Box::pin(impersonating(
+                &auth, &session, request, next, &config, &account, user, parked, current,
+            ))
+            .await;
+        }
 
         // Someone Keyring no longer lets sign in, as an address that isn't
         // verified where registration hides who has an account, isn't left
@@ -239,7 +284,7 @@ where
 
         // The session was recorded, but its record is gone: treated as
         // signed out rather than started over with a new window.
-        let Some(record) = sessions::find(&id).await? else {
+        let Some(record) = current.filter(|record| record.id == id) else {
             return sign_out(&auth, &session, &request, &user, EndReason::Revoked).await;
         };
 
@@ -405,6 +450,67 @@ where
     }
 
     sign_out(auth, session, request, user, reason).await
+}
+
+/// Carry on impersonating, or end it, as the PHP package's `impersonating()`:
+/// once it has run for `impersonation.lifetime`, its session was ended, the
+/// impersonator's own one has, or the impersonator may no longer
+/// impersonate the user. Nothing here counts as the user's own activity:
+/// there's no level the user signed in at to lapse.
+#[allow(clippy::too_many_arguments)]
+async fn impersonating<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: Request,
+    next: Next,
+    config: &KeyringConfig,
+    account: &Account,
+    user: U,
+    parked: Option<impersonation::Parked>,
+    current: Option<Record>,
+) -> laravel::Result<Response>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    // The address and browser are the impersonator's, so they're left off
+    // the user's log entries.
+    crate::security_log::note_impersonated(account.id).await;
+
+    let ending = impersonation::ending(
+        config,
+        request.encrypter()?,
+        parked.as_ref(),
+        current.as_ref(),
+        &user,
+    )
+    .await?;
+
+    if let Some(reason) = ending {
+        let reason = impersonation::end(
+            Ending {
+                auth,
+                session,
+                request: &request,
+                queued: None,
+                parked,
+                current,
+                user: Some(user),
+            },
+            reason,
+        )
+        .await?;
+
+        return Ok(super::impersonation::ended(&request, session, reason));
+    }
+
+    // `ending` found both, or it would have ended it.
+    if let (Some(parked), Some(record)) = (parked, current) {
+        crate::assurance::touch(session, config);
+        impersonation::touch(config, session, &record, parked).await?;
+    }
+
+    Ok(next.run(request).await)
 }
 
 /// Let "remember me" carry on the session it was ticked for, and nothing
@@ -620,7 +726,7 @@ where
 ///
 /// The remember token is left as it is here; signing this browser out
 /// changes it anyway, as every sign out does (see `login::sign_out`).
-async fn reused<U: Authenticatable>(
+pub(crate) async fn reused<U: Authenticatable>(
     user: &U,
     account: &Account,
     record: &Record,
@@ -652,7 +758,7 @@ async fn reused<U: Authenticatable>(
 }
 
 /// Say a reuse [`reused`] found, if it found one.
-async fn say<U: Authenticatable>(
+pub(crate) async fn say<U: Authenticatable>(
     said: Option<crate::events::RememberMeReused<U>>,
 ) -> laravel::Result<()> {
     match said {
@@ -827,6 +933,8 @@ mod tests {
             remembered: false,
             origin: None,
             impersonator_id: None,
+            impersonator_type: None,
+            impersonator_session: None,
         }
     }
 

@@ -96,6 +96,14 @@ pub(crate) async fn sync(
     config: &KeyringConfig,
 ) -> laravel::Result<()> {
     let name = cookie_name(config);
+
+    // The browser's cookie is the impersonator's while it impersonates
+    // someone, and names their parked session: it's left as it is, and
+    // moves with their record when they come back.
+    if crate::impersonation::active(session) {
+        return Ok(());
+    }
+
     let current = session
         .get::<String>(sessions::KEY)
         .filter(|_| session.get::<bool>(REMEMBERED) == Some(true));

@@ -13,12 +13,16 @@
 //! kind, so an emailed code, which isn't a factor, can still be asked for
 //! without being taken for one.
 //!
-//! Not ported: categories of the application's own, and freshness that a
-//! factor can't vouch for (an identity provider's sign ins). Nothing ported
-//! needs them.
+//! A fresh verification only counts what can say the user proved it
+//! recently ([`Requirement::freshly_proved`]): not a sign in through an
+//! identity provider that couldn't say when.
+//!
+//! Not ported: categories of the application's own. Nothing ported needs
+//! them.
 
 use serde::{Deserialize, Serialize};
 
+use super::attempts::Purpose;
 use super::authenticators::Authenticator;
 use super::factor::{Category, Factor, Proof, categories_in};
 use super::keyring;
@@ -79,6 +83,11 @@ pub struct Requirement {
     /// for someone whose key is lost.
     #[serde(default)]
     pub(crate) phishing_resistance_exceptions: Vec<String>,
+    /// Whether only what can say the user proved it recently counts, as the
+    /// PHP package's `freshlyProved()`: not a sign in through an identity
+    /// provider that couldn't say when ([`Proof::UNKNOWN`]).
+    #[serde(default)]
+    pub(crate) fresh: bool,
 }
 
 fn yes() -> bool {
@@ -99,6 +108,18 @@ impl Requirement {
             no_downgrade: false,
             downgrade_exceptions: Vec::new(),
             phishing_resistance_exceptions: Vec::new(),
+            fresh: false,
+        }
+    }
+
+    /// The same, counting only what was proved recently, as the PHP
+    /// package's `freshlyProved()`: for a fresh verification, so the confirm
+    /// page doesn't offer what could never meet it.
+    #[must_use]
+    pub(crate) fn freshly_proved(self) -> Self {
+        Self {
+            fresh: true,
+            ..self
         }
     }
 
@@ -334,9 +355,11 @@ impl Requirement {
     /// `StepUp::freshRequirement()`: the strongest combination the account
     /// can give, at least what signing in would ask, and something they have
     /// whenever they have one. A recovery code only counts beside another
-    /// factor.
+    /// factor. Only what a confirm can prove recently counts: not a link at
+    /// an identity provider whose sign ins are never fresh.
     pub(crate) fn fresh(authenticators: &[Authenticator], config: &KeyringConfig) -> Self {
-        let keyring = keyring::without_fallbacks(authenticators);
+        let keyring =
+            keyring::freshly_provable(&keyring::without_fallbacks(authenticators), config);
         let policy = Self::requirement_for(&config.policy, authenticators, config, true);
 
         // Together they must still be something the account can prove, or
@@ -354,6 +377,8 @@ impl Requirement {
         }) {
             requirement = requirement.at_least(&Self::aal1().including_possession());
         }
+
+        let requirement = requirement.freshly_proved();
 
         if requirement.factors < 2 {
             requirement.without_recovery_codes()
@@ -394,6 +419,20 @@ impl Requirement {
     /// chose to offer it, and it's all there is. An attested key is only
     /// asked for when they can also give the factor that counts beside it.
     pub(crate) fn limited_to(&self, provable: &[Proof]) -> Self {
+        // A fresh one never counts what can't be recent, toward a key it
+        // asks for or anything else.
+        let recent: Vec<Proof>;
+        let provable = if self.fresh {
+            recent = provable
+                .iter()
+                .filter(|proof| !proof.never_recent())
+                .cloned()
+                .collect();
+            recent.as_slice()
+        } else {
+            provable
+        };
+
         let limited = Self {
             phishing_resistant: self.phishing_resistant
                 && provable.iter().any(|proof| proof.phishing_resistant),
@@ -530,15 +569,18 @@ impl Requirement {
             },
             accepts_recovery_codes: self.accepts_recovery_codes && other.accepts_recovery_codes,
             if_enrolled: self.if_enrolled,
+            fresh: self.fresh || other.fresh,
         }
     }
 
-    /// The proofs it counts: all of them, or all but recovery codes, and
-    /// for an attested key, only that key's and what the user doesn't hold.
+    /// The proofs it counts: all of them, or all but recovery codes, for an
+    /// attested key, only that key's and what the user doesn't hold, and
+    /// for a fresh one, only those that can say when they were proved.
     fn counted(&self, proved: &[Proof]) -> Vec<Proof> {
         proved
             .iter()
             .filter(|proof| self.accepts_recovery_codes || proof.factor != Factor::Recovery)
+            .filter(|proof| !self.fresh || !proof.never_recent())
             .filter(|proof| {
                 !self.attested_key
                     || is_attested_key(proof)
@@ -572,14 +614,15 @@ impl Requirement {
 
     /// The authenticators that would bring an attempt closer to meeting it,
     /// in the order they're offered, as the PHP package's
-    /// `UserKeyring::usefulFor()`: not one already proved, one the confirm
-    /// page can check, and a set of recovery codes only when spending a code
-    /// could finish it.
+    /// `UserKeyring::usefulFor()`: not one already proved, one the page for
+    /// `purpose` can ask for ([`answers`]), and a set of recovery codes only
+    /// when spending a code could finish it.
     pub(crate) fn options<'a>(
         &self,
         proved: &[Proof],
         authenticators: &'a [Authenticator],
         config: &KeyringConfig,
+        purpose: Purpose,
     ) -> Vec<&'a Authenticator> {
         let used = |authenticator: &Authenticator| {
             proved.iter().any(|proof| {
@@ -591,14 +634,20 @@ impl Requirement {
             .iter()
             .filter(|authenticator| !used(authenticator))
             .filter(|authenticator| {
-                authenticator.factor.answers_challenges() && authenticator.usable()
+                answers(authenticator, purpose, config) && authenticator.usable()
             })
             .filter(|authenticator| {
                 self.would_progress(proved, &keyring::would_prove(authenticator, config))
             })
             .filter(|authenticator| {
                 authenticator.factor != Factor::Recovery
-                    || self.code_could_finish(proved, authenticator, authenticators, config)
+                    || self.code_could_finish(
+                        proved,
+                        authenticator,
+                        authenticators,
+                        config,
+                        purpose,
+                    )
             })
             .collect()
     }
@@ -612,11 +661,12 @@ impl Requirement {
         set: &Authenticator,
         authenticators: &[Authenticator],
         config: &KeyringConfig,
+        purpose: Purpose,
     ) -> bool {
         let mut all = proved.to_vec();
         all.push(keyring::would_prove(set, config));
         all.extend(
-            askable(authenticators, config)
+            askable(authenticators, config, purpose)
                 .into_iter()
                 .filter(|proof| !proof.categories().contains(&Category::Possession)),
         );
@@ -632,8 +682,25 @@ impl Requirement {
         authenticators: &[Authenticator],
         config: &KeyringConfig,
     ) -> bool {
-        self.is_met_by(&askable(authenticators, config))
+        self.is_met_by(&askable(authenticators, config, Purpose::Confirm))
     }
+}
+
+/// Whether the page for `purpose` can ask for the authenticator, as the PHP
+/// package's `UserKeyring::answers()`: anything but a factor whose proof is
+/// who it identified, like an identity provider. A confirm can still send
+/// the user back to the provider of a single sign-on link, while that
+/// provider is configured.
+pub(crate) fn answers(
+    authenticator: &Authenticator,
+    purpose: Purpose,
+    config: &KeyringConfig,
+) -> bool {
+    authenticator.factor.answers_challenges()
+        || (purpose == Purpose::Confirm
+            && authenticator.factor == Factor::Sso
+            && crate::sso::enabled(config)
+            && crate::sso::freshness_of(config, authenticator.link_provider()).is_some())
 }
 
 /// How many of the kinds are authentication factors, which are the ones
@@ -650,12 +717,16 @@ fn is_attested_key(proof: &Proof) -> bool {
     proof.phishing_resistant && proof.device_bound && proof.attested
 }
 
-/// What the confirm page could ask for: what each authenticator it can
-/// check would prove.
-fn askable(authenticators: &[Authenticator], config: &KeyringConfig) -> Vec<Proof> {
+/// What the page for `purpose` could ask for: what each authenticator it
+/// can check would prove.
+fn askable(
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    purpose: Purpose,
+) -> Vec<Proof> {
     authenticators
         .iter()
-        .filter(|authenticator| authenticator.factor.answers_challenges() && authenticator.usable())
+        .filter(|authenticator| answers(authenticator, purpose, config) && authenticator.usable())
         .map(|authenticator| keyring::would_prove(authenticator, config))
         .collect()
 }
@@ -709,7 +780,7 @@ mod tests {
         }
 
         requirement
-            .options(proved, &keyring, &config)
+            .options(proved, &keyring, &config, Purpose::Login)
             .into_iter()
             .find(|option| option.factor != Factor::Recovery)
             .map(|option| option.factor.clone())
@@ -812,7 +883,7 @@ mod tests {
         assert!(!requirement.is_met_by(&proved_password()));
         assert!(
             requirement
-                .options(&proved_password(), &keyring, &config)
+                .options(&proved_password(), &keyring, &config, Purpose::Login)
                 .is_empty()
         );
     }
@@ -828,7 +899,7 @@ mod tests {
         );
         assert_eq!(
             Requirement::fresh(&keyring, &config),
-            Requirement::aal2().if_enrolled()
+            (Requirement::aal2().if_enrolled()).freshly_proved()
         );
     }
 
@@ -839,10 +910,12 @@ mod tests {
 
         assert_eq!(
             requirement,
-            Requirement::aal1_without_recovery_codes().if_enrolled()
+            Requirement::aal1_without_recovery_codes()
+                .if_enrolled()
+                .freshly_proved()
         );
         assert_eq!(
-            ids(&requirement.options(&[], &[password()], &config)),
+            ids(&requirement.options(&[], &[password()], &config, Purpose::Login)),
             ["password"]
         );
     }
@@ -860,7 +933,7 @@ mod tests {
         assert_eq!(requirement.factors, 2);
         assert!(requirement.possession && requirement.accepts_recovery_codes);
         assert_eq!(
-            ids(&requirement.options(&[], &keyring, &config)),
+            ids(&requirement.options(&[], &keyring, &config, Purpose::Login)),
             ["app", "password", "codes"]
         );
 
@@ -868,7 +941,7 @@ mod tests {
         assert!(!requirement.is_met_by(&app));
         // The code stands in for the app, so it's no help after it.
         assert_eq!(
-            ids(&requirement.options(&app, &keyring, &config)),
+            ids(&requirement.options(&app, &keyring, &config, Purpose::Login)),
             ["password"]
         );
 
@@ -898,11 +971,13 @@ mod tests {
 
         assert_eq!(
             requirement,
-            Requirement::aal1_without_recovery_codes().if_enrolled()
+            Requirement::aal1_without_recovery_codes()
+                .if_enrolled()
+                .freshly_proved()
         );
         assert!(!requirement.is_met_by(&[Proof::by(Factor::Recovery, "codes")]));
         assert_eq!(
-            ids(&requirement.options(&[], &keyring, &config)),
+            ids(&requirement.options(&[], &keyring, &config, Purpose::Login)),
             ["password"]
         );
     }
@@ -917,7 +992,10 @@ mod tests {
         ];
         let requirement = Requirement::fresh(&keyring, &config);
 
-        assert_eq!(ids(&requirement.options(&[], &keyring, &config)), ["key"]);
+        assert_eq!(
+            ids(&requirement.options(&[], &keyring, &config, Purpose::Login)),
+            ["key"]
+        );
     }
 
     #[test]
@@ -970,7 +1048,7 @@ mod tests {
         let requirement = Requirement::sign_in(&keyring, &config);
 
         assert_eq!(
-            ids(&requirement.options(&proved_password(), &keyring, &config)),
+            ids(&requirement.options(&proved_password(), &keyring, &config, Purpose::Login)),
             ["app"]
         );
         // Nor does it stand in for one.
@@ -1054,7 +1132,12 @@ mod tests {
             Proof::by(Factor::Recovery, "codes")
         ]));
         assert_eq!(
-            ids(&requirement.options(&[Proof::new(Factor::Password)], &keyring, &config)),
+            ids(&requirement.options(
+                &[Proof::new(Factor::Password)],
+                &keyring,
+                &config,
+                Purpose::Login
+            )),
             ["key", "codes"]
         );
     }
@@ -1141,7 +1224,7 @@ mod tests {
         // The app isn't offered: it's a downgrade. The recovery code is the
         // exception.
         assert_eq!(
-            ids(&requirement.options(&password_proved, &keyring, &config)),
+            ids(&requirement.options(&password_proved, &keyring, &config, Purpose::Login)),
             ["key", "codes"]
         );
 
@@ -1194,5 +1277,40 @@ mod tests {
             user_verified: true,
             ..Proof::by(Factor::Passkey, "key")
         }]));
+    }
+
+    #[test]
+    fn a_fresh_requirement_ignores_a_proof_that_cant_say_when() {
+        let link = Proof {
+            at: 1_700_000_000,
+            authenticated_at: Some(Proof::UNKNOWN),
+            ..Proof::by(Factor::Sso, "link")
+        };
+
+        assert!(Requirement::aal1().is_met_by(std::slice::from_ref(&link)));
+        assert!(!Requirement::aal1().freshly_proved().is_met_by(&[link]));
+    }
+
+    #[test]
+    fn a_step_up_leaves_out_a_link_that_can_never_be_fresh() {
+        let config = KeyringConfig::default();
+        // No password, a link whose provider isn't configured (so never
+        // fresh) and an authenticator app.
+        let keyring = [
+            authenticator("link", Factor::Sso),
+            authenticator("app", Factor::Totp),
+        ];
+
+        let requirement = Requirement::fresh(&keyring, &config);
+
+        // The link would make two factors, which a confirm could never
+        // prove recently: the app alone is asked for.
+        assert_eq!(requirement.factors, 1);
+        assert!(requirement.possession && requirement.fresh);
+        assert!(requirement.is_met_by(&[Proof::by(Factor::Totp, "app")]));
+        assert_eq!(
+            ids(&requirement.options(&[], &keyring, &config, Purpose::Confirm)),
+            ["app"]
+        );
     }
 }

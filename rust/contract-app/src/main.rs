@@ -9,6 +9,8 @@
 //!   `keyring-contract-app migrate --force` creates its tables.
 //! - `KEYRING_CONTRACT_URL`: its `APP_URL`, the base of the URLs in its
 //!   answers.
+//! - `KEYRING_CONTRACT_IDP`: the issuer of the fake identity provider the
+//!   suite serves, configured as the provider named `contract`.
 
 mod actions;
 mod clock;
@@ -20,6 +22,7 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel_keyring::sso::SsoProvider;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
 use crate::actions::{CreateNewUser, ResetUserPassword, UpdateUserPassword};
@@ -52,6 +55,10 @@ fn main() -> ExitCode {
         env.push(("APP_URL", url));
     }
 
+    let idp = std::env::var("KEYRING_CONTRACT_IDP")
+        .ok()
+        .filter(|idp| !idp.is_empty());
+
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
@@ -61,10 +68,15 @@ fn main() -> ExitCode {
                     .create_users_using(CreateNewUser)
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
-                    .verify_emails(),
+                    .verify_emails()
+                    // As the PHP app: someone whose name starts with "Admin"
+                    // may sign in as anyone whose name doesn't.
+                    .allow_impersonation_when(|impersonator: &User, user: &User| {
+                        impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
+                    }),
             );
         })
-        .with_config(|config, _| {
+        .with_config(move |config, _| {
             // Every request comes from 127.0.0.1, so the limit on one address
             // would otherwise be reached by the suite as a whole. The limit
             // on one account still applies.
@@ -80,6 +92,7 @@ fn main() -> ExitCode {
             keyring.features.update_passwords = true;
             keyring.features.manage_authenticators = true;
             keyring.features.devices = true;
+            keyring.features.impersonation = true;
             // The forms' limit on one address, out of the way for the same
             // reason, as the PHP app raises it. The limit on one signed-in
             // user still applies.
@@ -97,6 +110,29 @@ fn main() -> ExitCode {
             // Each risk signal only for a request that names it in
             // X-Keyring-Test-Signals, as in the PHP app.
             keyring.risk.signals = risk::signals();
+            // Passkey options and every trip to the identity provider and
+            // back count against one address, so the suite as a whole would
+            // reach the sixty a minute too. Off rather than raised:
+            // laravel-rust's limiter is a token bucket, which a request on a
+            // browser whose clock was moved on (X-Keyring-Test-Clock) would
+            // leave empty for every request after it on the real clock.
+            keyring.limits.login_options = None;
+
+            // The fake identity provider the suite serves
+            // (contract/src/idp.ts), as an OpenID Connect provider named
+            // "contract", as the PHP app has it.
+            keyring.features.sso = true;
+            if let Some(idp) = idp.clone() {
+                keyring.sso.providers.push(SsoProvider {
+                    label: Some("Contract".to_owned()),
+                    ..SsoProvider::oidc(
+                        "contract",
+                        idp,
+                        "keyring-contract",
+                        Some("contract-secret".to_owned()),
+                    )
+                });
+            }
 
             config
                 .mail

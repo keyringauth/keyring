@@ -1264,3 +1264,49 @@ async fn a_request_step_up_keeps_a_session_signed_in_at_no_level(
 
     Ok(())
 }
+
+fn locking_with_sso() -> Application {
+    with_config(vec![Arc::new(Always(10))], |keyring| {
+        support::idp::configure(keyring);
+        keyring.risk.respond = Some(lock_on_any_finding);
+    })
+}
+
+#[laravel::test(app = locking_with_sso)]
+async fn a_lock_refuses_a_sign_in_at_an_identity_provider(app: Application) -> laravel::Result<()> {
+    use self::support::idp::{self, Idp, Key};
+
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("old")]);
+    let id = user(EMAIL).await?;
+    idp::link(id, "taylor").await?;
+
+    // The password placed the lock, and went ahead.
+    let mut owner = Browser::new(&app, "Browser 1");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let events = event::fake().only::<FactorFailed<User>>();
+    let mut browser = Browser::new(&app, "Browser 2");
+    let url = browser
+        .get(&format!("/auth/{}/redirect", idp::NAME))
+        .await
+        .assert_ok()
+        .json()["url"]
+        .as_str()
+        .expect("the URL to send the browser to")
+        .to_owned();
+    let (state, nonce) = idp::sent_to(&url);
+    provider.give(idp::token(
+        &key,
+        &json!({ "alg": "ES256", "typ": "JWT", "kid": "old" }),
+        &Value::Object(idp::claims(&nonce, "taylor")),
+    ));
+
+    let status = browser.get(&idp::callback(&state)).await.status();
+    assert_ne!(status, 200);
+    assert!(!browser.signed_in().await);
+    // Refused after the provider's answer was right: no wrong answer to say.
+    events.assert_not_dispatched::<FactorFailed<User>>();
+
+    Ok(())
+}

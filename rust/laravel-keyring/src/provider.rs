@@ -7,7 +7,10 @@ use laravel::foundation::ServiceProvider;
 use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
-use crate::actions::{Actions, CreatesNewUsers, Emails, ResetsUserPasswords, UpdatesUserPasswords};
+use crate::actions::{
+    Actions, AuthorizesImpersonation, CreatesNewUsers, Emails, ResetsUserPasswords,
+    UpdatesUserPasswords,
+};
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
 use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
@@ -126,6 +129,19 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         self
     }
 
+    /// Who may sign in as whom, for `features.impersonation`, as the PHP
+    /// package's `Keyring::allowImpersonationWhen()`: a closure given the
+    /// impersonator and the user, or an [`AuthorizesImpersonation`]. Until
+    /// it's given one, nobody may impersonate anyone.
+    #[must_use]
+    pub fn allow_impersonation_when(mut self, gate: impl AuthorizesImpersonation<P::User>) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_impersonation(gate);
+        self
+    }
+
     /// The users verify their email addresses, for
     /// `features.email_verification`: their type derives laravel-rust's
     /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
@@ -152,7 +168,13 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     fn config(&self, config: &mut Config, env: &Env) {
-        config.set(KeyringConfig::from_env(env));
+        let mut keyring = KeyringConfig::from_env(env);
+        keyring.code_factors = self
+            .codes
+            .iter()
+            .map(|factor| factor.settings.clone())
+            .collect();
+        config.set(keyring);
     }
 
     // A setting that can't work stops the application at startup, as the PHP
@@ -164,6 +186,15 @@ where
         crate::login::registration::check_settings(&config)?;
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
+
+        // As the PHP package's `checkImpersonationLifetime()`: one that
+        // lasts no time at all would end every impersonation as it began.
+        if config.features.impersonation && config.impersonation.lifetime.is_zero() {
+            return Err(laravel::Error::msg(
+                "Keyring: impersonation.lifetime is zero. Set it to a duration longer than nothing, such as an hour.",
+            ));
+        }
+
         self.actions.check(&config)
     }
 
@@ -171,16 +202,18 @@ where
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
         app.instance(self.actions.clone());
-        // Known by their keys from here on, wherever a factor is read.
+        app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
+        // Known by their keys from here on, wherever a factor is read. One
+        // that's refused stops the application booting, with the reason.
         for factor in &self.codes {
-            crate::codes::register(&factor.settings);
+            let _ = crate::codes::register(&factor.settings);
         }
         app.instance(CodeFactors(std::sync::Arc::new(self.codes.clone())));
         // The routes of the features that are on, as the config has them
         // once the application's `with_config` has run.
-        let features = app.config().section::<KeyringConfig>().features.clone();
+        let config = app.config().section::<KeyringConfig>().clone();
         app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &features));
+            .web(move |route| crate::http::routes::<P>(route, &config));
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
