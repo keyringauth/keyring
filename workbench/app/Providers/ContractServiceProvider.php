@@ -11,18 +11,26 @@ use App\Actions\Keyring\ValidateEmailChange;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
+use Illuminate\Cache\RateLimiter;
+use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Http\Request;
+use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Illuminate\Support\Str;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\Support\TooManyAttempts;
 use RuntimeException;
+use Symfony\Component\Mime\Address;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
@@ -104,6 +112,45 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/recovery-codes', [TestHooksController::class, 'recoveryCodes']);
             Route::post('/passkeys', [TestHooksController::class, 'passkey']);
             Route::post('/security-log', [TestHooksController::class, 'securityLog']);
+            Route::post('/mail', [TestHooksController::class, 'mail']);
+            Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
         });
+
+        // Every email the array mailer is given, kept in a file next to the
+        // database for the mail hook: the built-in server forgets the
+        // mailer's own list at the end of each request.
+        Event::listen(MessageSent::class, function (MessageSent $event) {
+            $message = $event->message;
+
+            file_put_contents(self::mailPath(), json_encode([
+                'to' => array_map(fn (Address $address) => Str::lower($address->getAddress()), $message->getTo()),
+                'subject' => $message->getSubject(),
+                'text' => $message->getTextBody(),
+                'html' => $message->getHtmlBody(),
+            ]).PHP_EOL, FILE_APPEND | LOCK_EX);
+        });
+
+        // Every request comes from 127.0.0.1, so the form routes' limit on
+        // one address would be reached by the suite as a whole, as the
+        // sign-in limit would. Keyring's own "keyring" limiter, with the
+        // address's raised out of the way. A signed-in user's six a minute
+        // still apply.
+        $this->callAfterResolving(RateLimiter::class, function (RateLimiter $limiter) {
+            $limiter->for('keyring', function (Request $request) {
+                $user = Auth::guard(config('keyring.guard'))->user();
+
+                return $user === null
+                    ? Limit::perMinute(10000)->by((string) $request->ip())->response(new TooManyAttempts('keyring'))
+                    : Limit::perMinute(6)->by('user:'.$user->getMorphClass().':'.$user->getAuthIdentifier())->response(new TooManyAttempts('keyring'));
+            });
+        });
+    }
+
+    /**
+     * Where the contract app keeps the email it sends: next to its database.
+     */
+    public static function mailPath(): string
+    {
+        return getenv('KEYRING_CONTRACT_DATABASE').'.mail';
     }
 }

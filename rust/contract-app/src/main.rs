@@ -10,8 +10,10 @@
 //! - `KEYRING_CONTRACT_URL`: its `APP_URL`, the base of the URLs in its
 //!   answers.
 
+mod actions;
 mod clock;
 mod hooks;
+mod mail;
 mod users;
 
 use std::process::ExitCode;
@@ -19,8 +21,10 @@ use std::process::ExitCode;
 use laravel::Application;
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 
+use crate::actions::{CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::clock::{APP, MoveClock};
-use crate::users::Users;
+use crate::users::{User, Users};
+use laravel::config::mail::MailerConfig;
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -32,10 +36,9 @@ fn main() -> ExitCode {
         ("DB_CONNECTION", "sqlite".to_owned()),
         ("SESSION_DRIVER", "database".to_owned()),
         ("CACHE_STORE", "database".to_owned()),
-        // Nothing is ever emailed. laravel-rust has no mailer that keeps mail
-        // in memory, as the PHP app's `array` mailer does, so anything sent
-        // would only be written to the log.
-        ("MAIL_MAILER", "log".to_owned()),
+        // Nothing is ever emailed: the app's own mailer keeps it in a file
+        // for the mail hook (see `mail.rs`).
+        ("MAIL_MAILER", "capture".to_owned()),
         // Keyring queues its security emails, so they go out as the request
         // runs, as the PHP app's sync queue sends them.
         ("QUEUE_CONNECTION", "sync".to_owned()),
@@ -51,7 +54,14 @@ fn main() -> ExitCode {
     let app = Application::configure()
         .with_envs(env)
         .with_providers(|providers| {
-            providers.add(KeyringServiceProvider::<Users>::new());
+            // Every feature, with the actions the PHP app's stubs are.
+            providers.add(
+                KeyringServiceProvider::<Users>::new()
+                    .create_users_using(CreateNewUser)
+                    .reset_user_passwords_using(ResetUserPassword)
+                    .update_user_passwords_using(UpdateUserPassword)
+                    .verify_emails(),
+            );
         })
         .with_config(|config, _| {
             // Every request comes from 127.0.0.1, so the limit on one address
@@ -62,12 +72,30 @@ fn main() -> ExitCode {
             // The PHP contract app's user model, so the two write the same
             // rows.
             keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();
+            // Every feature on, as in the PHP app.
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = true;
+            keyring.features.email_verification = true;
+            keyring.features.update_passwords = true;
+            // The forms' limit on one address, out of the way for the same
+            // reason, as the PHP app raises it. The limit on one signed-in
+            // user still applies.
+            keyring.limits.guest_forms = Some(10_000);
+
+            config
+                .mail
+                .add_mailer("capture", MailerConfig::custom("capture"));
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Users) });
+            app.mail()
+                .extend("capture", async |_app, _definition| Ok(mail::Capture));
         })
         .with_auth(|auth, _| {
             auth.session::<Users>();
+            // The verification link's page, which laravel-rust needs marked
+            // for a user type that derives `MustVerifyEmail`.
+            laravel_keyring::http::verification_page::<User>(auth);
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_middleware(|middleware, _| {

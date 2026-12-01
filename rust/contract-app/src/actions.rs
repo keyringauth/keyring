@@ -1,0 +1,143 @@
+//! The contract app's account actions, as the PHP contract app's published
+//! stubs (`stubs/app/Actions/Keyring`) are: validate the form and save.
+//! Their password rules are the ones the suite reaches: required, a
+//! confirmation that matches, and the PHP package's 15 characters for an
+//! account without a second factor, up to 128. The PHP stubs' lists of
+//! common passwords and words from the account aren't ported; the suite's
+//! passwords pass them.
+
+use laravel::auth::UserProvider;
+use laravel::db;
+use laravel::validation::InvalidInput;
+use laravel_keyring::{CreatesNewUsers, Input, ResetsUserPasswords, UpdatesUserPasswords};
+use serde_json::Value;
+
+use crate::hooks::stored_now;
+use crate::users::{User, Users};
+
+pub struct CreateNewUser;
+
+impl CreatesNewUsers<User> for CreateNewUser {
+    async fn validate(&self, mut input: Input) -> laravel::Result<Input> {
+        if let Some(Value::String(email)) = input.get("email") {
+            let email = email.trim().to_lowercase();
+            input.insert("email".into(), Value::String(email));
+        }
+
+        let mut errors = InvalidInput::new();
+        let name = text(&input, "name", &mut errors, 255);
+        let email = text(&input, "email", &mut errors, 255);
+
+        if let Some(email) = &email
+            && !email
+                .split_once('@')
+                .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'))
+        {
+            errors.add("email", "The email field must be a valid email address.");
+        }
+
+        let password = password(&input, &mut errors);
+
+        if !errors.is_empty() {
+            return Err(errors.into());
+        }
+
+        let mut validated = Input::new();
+        validated.insert("name".into(), Value::from(name));
+        validated.insert("email".into(), Value::from(email));
+        validated.insert("password".into(), Value::from(password));
+
+        Ok(validated)
+    }
+
+    async fn create(&self, input: Input) -> laravel::Result<User> {
+        let name = input["name"].as_str().unwrap_or_default();
+        let email = input["email"].as_str().unwrap_or_default();
+        let hash = laravel::hash::make(input["password"].as_str().unwrap_or_default()).await?;
+        let (hash, now) = (hash.as_str(), stored_now());
+
+        db::query!(
+            "INSERT INTO users (name, email, password, created_at, updated_at)
+            VALUES ({name}, {email}, {hash}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        Users
+            .find_for_login(email)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("the new user wasn't saved"))
+    }
+}
+
+pub struct ResetUserPassword;
+
+impl ResetsUserPasswords<User> for ResetUserPassword {
+    async fn reset(&self, user: &User, input: Input) -> laravel::Result<()> {
+        save(user, &input).await
+    }
+}
+
+pub struct UpdateUserPassword;
+
+impl UpdatesUserPasswords<User> for UpdateUserPassword {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        save(user, &input).await
+    }
+}
+
+async fn save(user: &User, input: &Input) -> laravel::Result<()> {
+    let mut errors = InvalidInput::new();
+    let password = password(input, &mut errors);
+
+    let Some(password) = password.filter(|_| errors.is_empty()) else {
+        return Err(errors.into());
+    };
+
+    let hash = laravel::hash::make(&password).await?;
+
+    Users.update_password(user, &hash).await
+}
+
+fn text(input: &Input, field: &str, errors: &mut InvalidInput, max: usize) -> Option<String> {
+    match input.get(field) {
+        Some(Value::String(value)) if !value.trim().is_empty() => {
+            if value.chars().count() > max {
+                errors.add(
+                    field,
+                    format!("The {field} field must not be greater than {max} characters."),
+                );
+            }
+            Some(value.clone())
+        }
+        Some(Value::String(_)) | None | Some(Value::Null) => {
+            errors.add(field, format!("The {field} field is required."));
+            None
+        }
+        Some(_) => {
+            errors.add(field, format!("The {field} field must be a string."));
+            None
+        }
+    }
+}
+
+/// The new password's rules.
+fn password(input: &Input, errors: &mut InvalidInput) -> Option<String> {
+    let password = text(input, "password", errors, 128)?;
+
+    if password.chars().count() < 15 {
+        errors.add(
+            "password",
+            "The password field must be at least 15 characters.",
+        );
+    }
+
+    if input.get("password_confirmation").and_then(Value::as_str) != Some(password.as_str()) {
+        errors.add(
+            "password",
+            "The password field confirmation does not match.",
+        );
+    }
+
+    Some(password)
+}

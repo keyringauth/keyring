@@ -19,7 +19,64 @@ pub fn routes(route: &mut Router) {
         route.post("/recovery-codes", add_recovery_codes);
         route.post("/passkeys", add_passkey);
         route.post("/security-log", security_log);
+        route.post("/mail", mail);
+        route.post("/password-hold", password_hold);
     });
+}
+
+/// `POST /_keyring-test/mail`: the email sent to an address, oldest first,
+/// as the contract app's mailer kept it.
+async fn mail(request: Request) -> laravel::Result<Response> {
+    let input: Owner = request.parse()?;
+    let Some(email) = input.email.map(|email| email.to_lowercase()) else {
+        return Err(InvalidInput::new()
+            .with("email", "The email field is required.")
+            .into());
+    };
+
+    let kept = std::fs::read_to_string(crate::mail::path()).unwrap_or_default();
+    let mail: Vec<Value> = kept
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|sent| {
+            sent["to"]
+                .as_array()
+                .is_some_and(|to| to.iter().any(|to| to.as_str() == Some(email.as_str())))
+        })
+        .map(|sent| json!({ "subject": sent["subject"], "text": sent["text"], "html": sent["html"] }))
+        .collect();
+
+    Ok(Response::new(Json(json!({ "mail": mail }))))
+}
+
+#[derive(Deserialize)]
+struct Hold {
+    email: Option<String>,
+    reason: Option<String>,
+}
+
+/// `POST /_keyring-test/password-hold`: hold the user until they choose a
+/// new password, as `Keyring::requirePasswordChange()` does.
+async fn password_hold(request: Request) -> laravel::Result<Response> {
+    let input: Hold = request.parse()?;
+    let Some(email) = input.email.map(|email| email.to_lowercase()) else {
+        return Err(InvalidInput::new()
+            .with("email", "The email field is required.")
+            .into());
+    };
+
+    let Some(user) =
+        laravel::auth::UserProvider::find_for_login(&crate::users::Users, &email).await?
+    else {
+        return Ok(
+            Response::new(Json(json!({ "message": "No user has that address." })))
+                .with_status(StatusCode::NOT_FOUND),
+        );
+    };
+
+    let held = laravel_keyring::require_password_change(&user, input.reason.as_deref()).await?;
+
+    Ok(Response::new(Json(json!({ "held": held }))).with_status(StatusCode::CREATED))
 }
 
 #[derive(Deserialize)]
@@ -369,7 +426,7 @@ async fn security_log(request: Request) -> laravel::Result<Response> {
 }
 
 /// Now, as the PHP app's SQLite file stores times: `Y-m-d H:i:s` in UTC.
-fn stored_now() -> String {
+pub fn stored_now() -> String {
     laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 

@@ -76,3 +76,77 @@ export interface LoggedEvent {
 export async function securityLog(user: User): Promise<LoggedEvent[]> {
   return (await hook<{ events: LoggedEvent[] }>('/security-log', { email: user.email }, 200)).events
 }
+
+/** One email, as the contract app's mailer kept it. */
+export interface SentMail {
+  subject: string
+  text: string | null
+  html: string | null
+}
+
+/**
+ * The email sent to an address, oldest first. The address needn't have an
+ * account. Some email goes out after the answer, so this waits up to two
+ * seconds for there to be at least `count`.
+ */
+export async function mailTo(email: string, count = 1): Promise<SentMail[]> {
+  let mail: SentMail[] = []
+
+  for (let attempt = 0; attempt < 40; attempt++) {
+    mail = (await hook<{ mail: SentMail[] }>('/mail', { email }, 200)).mail
+
+    if (mail.length >= count) {
+      break
+    }
+
+    await Bun.sleep(50)
+  }
+
+  return mail
+}
+
+/**
+ * The first link in an email that starts with `path` on the server, such as
+ * `/reset-password/`, as a path and query the suite can request.
+ */
+export function linkIn(mail: SentMail, path: string): string | null {
+  const body = `${mail.text ?? ''}\n${mail.html ?? ''}`
+  const base = baseUrl().replace(/\/$/, '')
+
+  for (const match of body.matchAll(/https?:\/\/[^\s"'<>)\]]+/g)) {
+    const url = new URL(match[0].replaceAll('&amp;', '&'))
+
+    if (url.origin === new URL(base).origin && url.pathname.startsWith(path)) {
+      return url.pathname + url.search
+    }
+  }
+
+  return null
+}
+
+/**
+ * The newest link starting with `path` in the email sent to an address,
+ * waiting up to two seconds for one to arrive.
+ */
+export async function latestLinkTo(email: string, path: string): Promise<string | null> {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const mail = (await hook<{ mail: SentMail[] }>('/mail', { email }, 200)).mail
+    const links = mail.map(sent => linkIn(sent, path)).filter(link => link !== null)
+
+    if (links.length > 0) {
+      return links[links.length - 1]!
+    }
+
+    await Bun.sleep(50)
+  }
+
+  return null
+}
+
+/**
+ * Hold the user until they choose a new password, as
+ * `Keyring::requirePasswordChange()` does. Answers whether they're held.
+ */
+export async function requirePasswordChange(user: User, reason?: string): Promise<boolean> {
+  return (await hook<{ held: boolean }>('/password-hold', { email: user.email, reason })).held
+}

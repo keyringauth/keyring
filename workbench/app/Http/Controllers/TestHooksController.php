@@ -13,6 +13,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Keyring\Facades\Keyring;
 use Keyring\Factors\RecoveryCodes;
 use Keyring\Models\Authenticator;
 use Keyring\WebAuthn\Ceremonies;
@@ -22,6 +23,7 @@ use Symfony\Component\Uid\Uuid;
 use Webauthn\CredentialRecord;
 use Webauthn\TrustPath\EmptyTrustPath;
 use Workbench\App\Models\User;
+use Workbench\App\Providers\ContractServiceProvider;
 
 /**
  * The contract suite's way in: what a test needs set up before it can talk
@@ -178,6 +180,37 @@ class TestHooksController
             ]);
 
         return new JsonResponse(['events' => $events]);
+    }
+
+    /**
+     * The email sent to an address, oldest first, as the listener in
+     * ContractServiceProvider kept it. A read, so a 200. The address needn't
+     * have an account: registering one that's free mails it before there is.
+     */
+    public function mail(Request $request): JsonResponse
+    {
+        $email = Str::lower($request->validate(['email' => ['required', 'string']])['email']);
+        $kept = @file_get_contents(ContractServiceProvider::mailPath());
+
+        $mail = collect(explode("\n", is_string($kept) ? $kept : ''))
+            ->filter()
+            ->map(fn (string $line) => json_decode($line, true))
+            ->filter(fn (mixed $sent) => is_array($sent) && in_array($email, $sent['to'] ?? [], true))
+            ->map(fn (array $sent) => ['subject' => $sent['subject'], 'text' => $sent['text'], 'html' => $sent['html']])
+            ->values();
+
+        return new JsonResponse(['mail' => $mail]);
+    }
+
+    /**
+     * Hold the user until they choose a new password.
+     */
+    public function passwordHold(Request $request): JsonResponse
+    {
+        $user = $this->owner($request);
+        $reason = $request->validate(['reason' => ['nullable', 'string']])['reason'] ?? null;
+
+        return new JsonResponse(['held' => Keyring::requirePasswordChange($user, $reason)], 201);
     }
 
     /**
