@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
+import { baseUrl } from '../src/config'
 import { confirm, signedIn, signInWithPassword } from '../src/flows'
 import { createUser, mailTo, requirePasswordChange, securityLog, type User } from '../src/hooks'
 
@@ -184,4 +185,67 @@ describe('a password hold', () => {
 
     expect((await browser.post('/logout')).status).toBe(204)
   })
+})
+
+describe('carrying on after a password hold', () => {
+  const url = (path: string) => baseUrl() + path
+
+  /** A page the browser navigated to, as a browser sends `Sec-Fetch-*` for one. */
+  function navigate(browser: Browser, path: string) {
+    return browser.visit('GET', path, undefined, { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' })
+  }
+
+  async function held(): Promise<{ user: User, browser: Browser }> {
+    const user = await createUser()
+    await requirePasswordChange(user)
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    return { user, browser }
+  }
+
+  test('the change answers the page the hold stopped the browser on as its redirect', async () => {
+    const { user, browser } = await held()
+
+    expect((await navigate(browser, '/enrolled?tab=billing')).headers.get('location')).toBe(url('/settings/password'))
+
+    const changed = await browser.put('/user/password', change(user))
+
+    expect(changed.status).toBe(200)
+    expect(changed.body).toEqual({ status: 'password-updated', message: expect.any(String), redirect: url('/enrolled?tab=billing') })
+  }, 30_000)
+
+  test('a page visit is sent on to it', async () => {
+    const { user, browser } = await held()
+
+    await navigate(browser, '/enrolled')
+
+    const changed = await browser.visit('PUT', '/user/password', change(user) as Record<string, string>)
+
+    expect([302, 303]).toContain(changed.status)
+    expect(changed.headers.get('location')).toBe(url('/enrolled'))
+  }, 30_000)
+
+  test('it\'s kept through a wrong current password, for the try that works', async () => {
+    const { user, browser } = await held()
+
+    await navigate(browser, '/enrolled')
+
+    expect((await browser.put('/user/password', { ...change(user), current_password: 'not the password' })).status).toBe(422)
+
+    expect((await browser.put('/user/password', change(user))).body.redirect).toBe(url('/enrolled'))
+  }, 30_000)
+
+  test('nothing saved, a fetch() or Keyring\'s own page goes nowhere new', async () => {
+    const { user, browser } = await held()
+
+    // Neither a fetch() nor a page of Keyring's own is a place to come back to.
+    await browser.get('/enrolled')
+    await navigate(browser, '/user/sessions')
+
+    const changed = await browser.put('/user/password', change(user))
+
+    expect(changed.status).toBe(200)
+    expect(changed.body.redirect).toBeUndefined()
+  }, 30_000)
 })

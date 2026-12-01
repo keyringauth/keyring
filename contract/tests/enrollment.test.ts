@@ -175,3 +175,18 @@ describe('carrying on afterwards', () => {
     expect((await addApp(browser, second.password)).continue).toBeUndefined()
   })
 })
+
+describe('a browser impersonating someone', () => {
+  test('goes through, as it can\'t add anything for them', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const { secret } = await addTotp(admin)
+    const user = await createUser({ name: 'Taylor' })
+    const browser = new Browser()
+
+    expect((await browser.post('/login', { email: admin.email, password: admin.password })).status).toBe(202)
+    expect((await browser.post('/login/challenge/totp', { code: await codeFor(browser, secret) })).status).toBe(200)
+    expect((await browser.post(`/impersonate/${user.id}`)).status).toBe(200)
+
+    expect((await browser.get('/enrolled')).status).toBe(200)
+  })
+})
