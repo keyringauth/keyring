@@ -78,7 +78,9 @@ pub trait CreatesNewUsers<U>: Send + Sync + 'static {
     /// Whether nobody new can have the address, or `None` to ask the user
     /// provider's `find_for_login`, as by default. Answer for addresses the
     /// provider doesn't find: a soft-deleted account, or one the provider
-    /// keeps out of signing in, still holds its address.
+    /// keeps out of signing in, still holds its address. An address held for
+    /// its owner during an email change is Keyring's to check, and it does,
+    /// whatever this answers.
     fn taken(&self, email: &str) -> impl Future<Output = laravel::Result<Option<bool>>> + Send {
         let _ = email;
         std::future::ready(Ok(None))
