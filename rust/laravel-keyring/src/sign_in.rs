@@ -47,6 +47,14 @@ pub enum SignInWith {
     /// `remember`: say it here, from data the application kept with
     /// [`sso::start()`](crate::sso::start), say.
     Sso { identity: Identity, remember: bool },
+    /// The primary factor with this key, read from the request as `POST
+    /// /login/{key}` reads it: a first factor of the application's own
+    /// ([`crate::primary`]), such as a partner's callback whose token the
+    /// request carries, as the PHP package's `Keyring::attempt($request,
+    /// 'partner')`. `password` and `passkey` sign in as above. A `404` for
+    /// a factor that can't start a sign in, or that this application
+    /// doesn't have.
+    Factor(String),
 }
 
 impl std::fmt::Debug for SignInWith {
@@ -59,6 +67,7 @@ impl std::fmt::Debug for SignInWith {
                 .field("provider", &identity.provider)
                 .field("remember", remember)
                 .finish_non_exhaustive(),
+            Self::Factor(key) => formatter.debug_tuple("Factor").field(key).finish(),
         }
     }
 }
@@ -80,7 +89,9 @@ impl std::fmt::Debug for SignInWith {
 ///
 /// A refusal is an error, as the PHP package throws a
 /// `ValidationException`: a `422` with the message on the username field
-/// for a wrong answer or an account nobody linked (or on `passkey`), which
+/// for a wrong answer or an account nobody linked (or on `credential` for a
+/// passkey, and on a first factor of the application's own's first
+/// identifying field, else its error key), which
 /// sends a browser back with it, and a `429` for a lockout. Turn it into a
 /// redirect of your own where the request came from elsewhere, such as a
 /// provider. Anything that fails on the way is returned too.
@@ -320,6 +331,9 @@ where
                     Ok(response) => Ok(response),
                     Err(refusal) => Err(crate::http::refused(&config.username, &refusal)),
                 }
+            }
+            SignInWith::Factor(key) => {
+                crate::http::sign_in_with_key::<P>(auth, &*users, session, request, &key).await
             }
         }
     })
