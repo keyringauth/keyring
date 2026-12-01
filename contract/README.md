@@ -81,7 +81,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props.
 - Every feature on, registration among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones. Their password rules differ between the two apps (the PHP app's are `PasswordRules::for()`, the Rust app's only ask for 15 to 128 characters, confirmed), so the suite's new passwords are long passphrases both take, and its refused one is five characters.
-- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp` and `recovery`.
+- The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp`, `recovery` and `email-code` (emailed codes as a step at sign in, the PHP package's `EmailCode::asExtraStep()`: eight digits, ten minutes, five wrong guesses).
 - The default policy: a second factor once the user has one, where a passkey that verified the user counts as two.
 - `home` is `/dashboard`.
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
@@ -125,7 +125,21 @@ Gives the user an authenticator app, confirmed, as if they'd set it up. The user
 { "secret": "JBSWY3DPEHPK3PXP...", "algorithm": "SHA1", "digits": 6, "period": 30 }
 ```
 
-The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user. With `addedDaysAgo` (a whole number, 0 to 3650) it's added that many days ago, so the account has had it long enough to be established; this and the next two hooks take it.
+The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user. With `addedDaysAgo` (a whole number, 0 to 3650) it's added that many days ago, so the account has had it long enough to be established; this and the next three hooks take it.
+
+### `POST /_keyring-test/email-code`
+
+Gives the user an emailed code as a sign-in method (`email-code`), confirmed, as if they'd added it. The user is then asked for a code after their password, unless they have a second factor.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+
+```json
+{ "id": "01jd..." }
+```
+
+`id` is the authenticator's ID, for a test that removes it. The codes it's sent arrive through the [mail hook](#post-_keyring-testmail). `addedDaysAgo` dates it, as for an authenticator app.
 
 ### `POST /_keyring-test/recovery-codes`
 
@@ -169,7 +183,7 @@ The email sent to an address, oldest first. The address needn't have an account.
 { "mail": [{ "subject": "Reset Password Notification", "text": "...", "html": "..." }] }
 ```
 
-`text` and `html` are the bodies, either of which may be `null`. Tests read links from them, such as `/reset-password/...` and `/email/verify/...`, as full URLs on the app. Some email goes out after the answer that caused it, so `mailTo()` in `src/hooks.ts` waits up to two seconds for it.
+`text` and `html` are the bodies, either of which may be `null`. Tests read links from them, such as `/reset-password/...` and `/email/verify/...`, as full URLs on the app, and emailed codes, from an email with the subject `Your verification code` whose text has the code in bold in groups of four, as `**1234 5678**` (or its HTML as `<strong>1234 5678</strong>`). Some email goes out after the answer that caused it, so `mailTo()` in `src/hooks.ts` waits up to two seconds for it.
 
 ### `POST /_keyring-test/password-hold`
 
@@ -278,6 +292,21 @@ Every route needs a verification from the last 15 minutes: more than that after 
 - The freeze: a user with an app and codes they've had for a while adds a passkey, and then removing the app is a `422` on `authenticator` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`, and so is renaming it. The new passkey can be removed.
 - A user with an app and a passkey they've had for a while signs in with the passkey and adds a second app. Removing the first app is refused with `frozen.skip` `["passkey"]`. `POST /user/authenticators/passkey/proof-options` `{ "action": "remove", "target" }` answers `options` whose `allowCredentials` is that passkey. Its answer to options for another change is a `422` on `proof`; its answer to these, as `proof` `{ "factor": "passkey", "credential" }`, removes the app.
 - Proof options from a factor with nothing established are a `422` on `proof`, and a `rename` without `name` a `422` on `name`.
+### Email codes (`email-codes.test.ts`)
+
+A user with a password and an emailed code ([email code hook](#post-_keyring-testemail-code)), whose codes the tests read from the [mail hook](#post-_keyring-testmail):
+
+- The password answers `202` naming the challenge page, which shows `email-code`: `{ "factor": "email-code", "id", "name": "Email", "hint" }`, where `hint` is the address's first character, `•••@` and its domain, with `challenge` `{ "length": 8, "sent": false, "expiresAt": null }`. Showing the page sends nothing.
+- `POST /login/challenge/email-code/send`: `200` `{ "status": "code-sent", "message" }`, and one email with an eight-digit code. The page then has `sent` `true` and `expiresAt` RFC 3339. The code signs in (`200` `authenticated`); spaces and dashes in it are ignored. A wrong one is a `422` on `code`, and the sign in can go on.
+- Sending again replaces the code: the old one is a `422`, the new one signs in, and then works no more, in another sign in too.
+- The fifth wrong code is a `422` on `code`, `Too many wrong codes. Please start again.`, after which the right code doesn't sign in, and the challenge page is the `422` naming `login`.
+- An account is sent three codes in ten minutes, across sign ins: the fourth is a `429` `{ "message", "errors": { "code" } }`. A new sign in ten minutes on is sent one.
+- Sending without a pending login: the `422` naming `login`. For `totp`, or for a user without an emailed code: `404`. Beside an authenticator app, the challenge page shows `totp` with no alternatives, and sending an emailed code is a `404`.
+- Adding one for a password-only account takes no password: `POST /user/authenticators/email-code` answers `200` `{ "status": "enrollment-started", "message", "factor": "email-code", "enrollment": { "length": 8, "sent": true } }` and emails a code. A wrong code is a `422` on `code` (`That didn't work. Check it and try again.`); the right one is `200` `authenticator-added`, with `{ "factor": "email-code", "id", "name": "Email", "createdAt", "lastUsedAt": null, "hint" }` and no `recoveryCodes`, logged as `authenticator_added` without `recovery_codes_generated`. The next sign in asks for it.
+- Five wrong codes stop the enrollment: the fifth, and beginning again, are a `422` on `code`, `Too many wrong codes. Please try again in 15 minutes.`, with no new code sent, and five `enrollment_refused`.
+- `DELETE /user/authenticators/{id}` removes it without the password (`200` `authenticator-removed`, logged), and the next sign in is the password alone.
+- A step-up 16 minutes on asks for the password (`202`), then shows `email-code` on the confirm page with its `hint` and `sent` `false`; `POST /confirm/email-code/send` sends one, and it confirms (`200` `authenticated`).
+
 ### Registration (`registration.test.ts`)
 
 - `GET /register`: `200` `{ "page": "register", "props": {} }`, and the login page's `canRegister` and `canResetPassword` are `true`.
@@ -323,6 +352,7 @@ What the PHP package does that's easy to get wrong:
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
 - **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, `PUT /user/password`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`. `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
+- **Emailed codes.** Codes, their guesses and the codes already used are kept on the server, in the cache, never in the session, so a copy of an earlier session gets no new guesses and can't bring a replaced code back. A sign in's are kept by its attempt's ID, an enrollment's by the user. Both implementations key them as the PHP package's `SentCodes` does (`keyring:sent:`, `keyring:spent:` and `keyring:guesses:` with the owner's SHA-1), and hash each code with HMAC-SHA256 keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:one-time-codes`, over `email-code|` and the code.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
 - **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such.

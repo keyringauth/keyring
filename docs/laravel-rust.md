@@ -6,6 +6,7 @@
 - [Installing It](#installing-it)
 - [Registering It](#registering-it)
     - [Registration, Resets and Password Changes](#registration-resets-and-password-changes)
+    - [Email Codes and Code Factors of Your Own](#email-codes-and-code-factors-of-your-own)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
@@ -38,11 +39,13 @@ Compared with the PHP package:
 | Authenticator apps | Yes | Signing in with a code, and adding one, SHA-1 only. |
 | Recovery codes | Yes | Signing in with one, the challenge page's `remaining` and `replace`, and making a new set. |
 | Passkeys | Yes, ES256 and RS256 keys | Signing in alone, or as a second factor, and adding one. EdDSA isn't, as [the caveats](#caveats) say. |
+| Email codes | Yes, with `email_codes` | `EmailCodes::as_extra_step()`, as `EmailCode::asExtraStep()`: sending (`/login/challenge/email-code/send`), signing in, step-up and adding one, a step that's never a factor. See [Email Codes](#email-codes-and-code-factors-of-your-own). |
+| Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
 | Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
 | Sessions and devices | Yes | Listing sessions, ending one or every other one, and the `known_device` cookie. The devices pages and trusted devices aren't ported. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
-| Policies | One requirement | `KeyringConfig::policy`, a `Requirement` with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`. A closure per user isn't ported. |
+| Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`. A closure per user isn't ported. |
 | Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. The types of features that aren't ported are defined, and nothing dispatches them yet. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
 | Security emails | Yes, for what's ported | `new_device`, `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed` and `recovery_codes_generated`, queued through laravel-rust's notifications. |
@@ -54,7 +57,6 @@ Compared with the PHP package:
 
 Not yet:
 
-- Email codes.
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
 - Changing the email address.
 - Single sign-on.
@@ -200,6 +202,53 @@ Reset links are kept in the `password_reset_tokens` table a new Laravel app has,
 
 The provider adds Keyring's migrations, routes and middleware, and its listeners for its own events, which write the security log and queue the security emails. Run the application's `migrate` command to create the tables. The contract app does this with `keyring-contract-app migrate --force`. Run a queue worker for the emails, or use the `sync` queue connection.
 
+### Email Codes and Code Factors of Your Own
+
+Email codes start off, as in the PHP package, where `EmailCode::asExtraStep()` has to be registered. Turn them on with `email_codes`:
+
+```rust
+use laravel_keyring::config::EmailCodes;
+
+laravel::Application::configure().with_config(|config, _| {
+    config.section_mut::<laravel_keyring::KeyringConfig>().email_codes = Some(EmailCodes {
+        length: 6,
+        expire_after: std::time::Duration::from_secs(5 * 60),
+        ..EmailCodes::as_extra_step()
+    });
+});
+```
+
+The defaults are eight digits, ten minutes and five wrong guesses. Under six digits, or over ten minutes, stops the application booting. As in the PHP package, a code is sent only when the client posts to `/login/challenge/email-code/send` (or `/confirm/email-code/send`), an account is sent three per factor every ten minutes (`limits.codes`, `limits.codes_per`), codes are kept in the cache as keyed hashes, and an emailed code is a step, never a factor: a password and a code are AAL1. See [Email Codes](factors.md#email-codes) for what turning them on means. The code goes out at once, in Keyring's own email with the PHP package's wording, to the user's `mail_address()`. `email_codes.mail_using` builds your own instead, given a `notifications::VerificationCode`.
+
+A code factor of your own, such as a text message, is a `CodeFactor` given to the provider, with a sender that implements `SendsCodes`, as a `CodeFactor` subclass's `deliver()` and `newAuthenticator()`:
+
+```rust
+use laravel_keyring::codes::{CodeFactor, Input, NewAuthenticator, Recipient, SendsCodes};
+
+struct TextMessage;
+
+impl SendsCodes<User> for TextMessage {
+    async fn deliver(&self, _user: &User, to: &Recipient, code: &str) -> laravel::Result<()> {
+        let number = to.secret.as_deref().unwrap_or_default();
+        laravel::sms::to(number).send(format!("Your sign-in code is {code}")).await?;
+
+        Ok(())
+    }
+
+    // Collect the number as the user adds the factor. Validate it here.
+    async fn new_authenticator(&self, _user: &User, input: &Input) -> laravel::Result<NewAuthenticator> {
+        let phone = input.get("phone").and_then(|phone| phone.as_str()).unwrap_or_default();
+
+        Ok(NewAuthenticator { secret: Some(phone.to_owned()), ..NewAuthenticator::default() })
+    }
+}
+
+KeyringServiceProvider::<Users>::new()
+    .code_factor(CodeFactor::new("sms", "Text message", TextMessage).length(6));
+```
+
+It gets the same routes, rules and limits as email codes under its own key, with `length`, `expire_after` and `max_guesses` of its own. It counts as something the user has, so a password and a code are AAL2 and the first one comes with recovery codes, unless `sent_to_an_address()` makes it a step like an emailed code. `one_per_user()` keeps a user to one. Its key is lowercase letters, digits and dashes, none of Keyring's own, and names it across the whole process.
+
 ### The Two User Types
 
 The PHP package writes a user's type in two places, and the crate has a setting for each:
@@ -286,6 +335,8 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `passwords.min_without_mfa` | 15 | The shortest password that can stand alone once the last second factor is removed. |
 | `pending_logins` | 10 minutes | How long a password can wait for its second factor. |
 | `totp_window` | 1 | `0` or `1` only. A larger value stops the application booting. |
+| `email_codes` | `None` | Email codes, off until set: `EmailCodes::as_extra_step()`, with `length` (8, at least 6), `expire_after` (ten minutes at most), `max_guesses` (5) and `mail_using`. |
+| `limits.codes`, `codes_per` | 3, ten minutes | How many codes an account is sent for one factor, across sign ins, step-ups and enrollments. |
 | `changes_fresh_for` | 15 minutes | How recent a verification must be to end sessions on Keyring's routes. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
 | `devices.cookie` | `None` | The device cookie's name. `None` gives `known_device` over plain HTTP, and a `__Host-` or `__Secure-` prefixed name over HTTPS. |
 | `devices.cookie_lifetime` | 400 days | |
@@ -361,7 +412,7 @@ The `@keyringjs/keyring` package should work with the crate unchanged, since it 
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the enrollments and freeze proofs already used, the session changes and form limiters, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
@@ -399,5 +450,6 @@ laravel::Application::configure()
 - **User IDs.** They're integers. Each application has one user type.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. The new-device email has no "this wasn't me" button, as the devices pages aren't ported. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
+- **Code factors.** A factor is named by its key wherever it's kept, so your code factor's key is the process's: two applications in one process can't give one key different settings. Yours is something the user has or, with `sent_to_an_address()`, an address, where a PHP `CodeFactor` subclass can return any categories, and it can't set limits of its own. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
 
 For what laravel-rust would need to match the PHP package exactly, see [What laravel-rust Would Need](../rust/laravel-keyring/README.md#what-laravel-rust-would-need).
