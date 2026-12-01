@@ -45,16 +45,23 @@
 //! ```
 //!
 //! `if_enrolled()` and `no_downgrade()` work the same when a closure returns
-//! them. The closure has to cope with no device and no risk: Keyring also
-//! asks it when a user removes an authenticator, to check what's left, and
-//! twice for a fresh verification (`RequireFreshVerification`), once about
-//! this browser and once about one nothing is known of, where the stricter
-//! answer stands, so a trusted device gets no discount. Risk is always
-//! `None` there.
+//! them. The closure is synchronous, as the PHP package's is: everything it
+//! can look at (the device, the risk) is loaded before it's asked, so look
+//! up anything else from the user alone. It has to cope with no device and
+//! no risk: Keyring also asks it when a user removes an authenticator, to
+//! check what's left, and twice for a fresh verification
+//! (`RequireFreshVerification`), once about this browser and once about one
+//! nothing is known of, where the stricter answer stands, so a trusted
+//! device gets no discount. Risk is always `None` there.
+//!
+//! In a sign in it's asked once per factor proved, after the proof, as the
+//! PHP package's `DetermineRequirement` step asks it: the challenge page
+//! offers what the last answer decided, and doesn't ask again.
 
 use std::sync::Arc;
 
 use laravel::auth::Authenticatable;
+use laravel::http::Request;
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -84,6 +91,7 @@ pub struct Attempt {
     /// a second factor whatever the policy answers.
     pub step_up: bool,
     device: Option<Device>,
+    device_id: Option<String>,
     device_resolved: bool,
 }
 
@@ -99,42 +107,57 @@ impl Attempt {
             risk: None,
             step_up: false,
             device: None,
+            device_id: None,
             device_resolved: false,
         }
     }
 
-    /// The user's device for this browser, signed out or not, as the PHP
-    /// package's `Attempt::device()`: `None` for a browser the account
-    /// hasn't signed in from, or before the device was looked for.
-    /// `Device::is_trusted()` says whether the user ticked "don't ask again
-    /// on this device" and the trust hasn't run out.
+    /// The user's device for this browser, as the PHP package's
+    /// `Attempt::device()`: `None` for a browser the account hasn't signed
+    /// in from, before the device was looked for, or once the device has
+    /// been signed out or forgotten. `Device::is_trusted()` says whether the
+    /// user ticked "don't ask again on this device" and the trust hasn't run
+    /// out.
     pub fn device(&self) -> Option<&Device> {
         self.device.as_ref()
+    }
+
+    /// The ID of the device the browser was found to be, which stays when
+    /// the device itself is signed out or forgotten meanwhile.
+    pub fn device_id(&self) -> Option<&str> {
+        self.device_id.as_deref()
     }
 
     /// Whether the browser is one the account hasn't signed in from, as
     /// the PHP package's `Attempt::isNewDevice()`: only once the device was
     /// looked for and none was found.
     pub fn is_new_device(&self) -> bool {
-        self.device_resolved && self.device.is_none()
+        self.device_resolved && self.device_id.is_none()
     }
 
-    /// Note the browser's device, once it's been looked for.
-    pub(crate) fn resolve_device(&mut self, device: Option<Device>) {
+    /// Whether the browser's device has been looked for.
+    pub fn device_resolved(&self) -> bool {
+        self.device_resolved
+    }
+
+    /// Note the browser's device once it's been looked for, `None` for a
+    /// new one, as the PHP package's `Attempt::resolveDevice()`: for a step
+    /// that replaces [`RESOLVE_DEVICE`](crate::pipeline::RESOLVE_DEVICE),
+    /// with [`find_device`] or a lookup of its own.
+    pub fn resolve_device(&mut self, device: Option<Device>) {
+        self.device_id = device.as_ref().map(|device| device.id.clone());
         self.device = device;
         self.device_resolved = true;
     }
 
-    /// Whether the browser's device has been looked for.
-    pub(crate) fn device_resolved(&self) -> bool {
-        self.device_resolved
-    }
-
     /// The attempt a stored sign in or confirm is, with its device loaded
     /// again, so trust taken away meanwhile counts at once, as the PHP
-    /// package's `Attempt::device()` loads it each time it's asked.
+    /// package's `Attempt::device()` loads it each time it's asked. Only the
+    /// owner's device that hasn't been signed out is shown; the ID stays
+    /// either way, so the browser isn't taken for a new one.
     pub(crate) async fn of_stored(
         attempt: &crate::login::attempts::Attempt,
+        account: &Account,
         config: &KeyringConfig,
     ) -> laravel::Result<Self> {
         let mut seen = Self {
@@ -151,15 +174,17 @@ impl Attempt {
                 .map(|findings| Risk::new(findings.clone(), &config.risk.levels)),
             step_up: attempt.step_up,
             device: None,
+            device_id: None,
             device_resolved: false,
         };
 
         if attempt.device_resolved {
-            let device = match &attempt.device {
-                Some(id) => crate::devices::by_id(id).await?,
+            seen.device_resolved = true;
+            seen.device_id.clone_from(&attempt.device);
+            seen.device = match &attempt.device {
+                Some(id) => crate::devices::owned(account, id).await?,
                 None => None,
             };
-            seen.resolve_device(device);
         }
 
         Ok(seen)
@@ -169,22 +194,51 @@ impl Attempt {
     /// proved: what a fresh verification asks the policy about, beside an
     /// [`unknown`](Self::unknown) one.
     pub(crate) async fn here(
-        token: Option<&str>,
+        request: &Request,
         account: &Account,
         config: &KeyringConfig,
     ) -> laravel::Result<Self> {
         let mut here = Self::unknown(events::Purpose::Login);
-        let device = if config.features.devices {
-            match crate::devices::find(token, account).await? {
-                Some(id) => crate::devices::by_id(&id).await?,
-                None => None,
-            }
-        } else {
-            None
-        };
-        here.resolve_device(device);
+        here.resolve_device(device_of(request, account, config).await?);
 
         Ok(here)
+    }
+}
+
+/// The user's device for the browser that sent `request`, as the PHP
+/// package's `DeviceManager::find()`: `None` for one they haven't signed in
+/// from, or with `features.devices` off. What the `ResolveDevice` step
+/// notes, for a step that replaces it.
+///
+/// # Errors
+///
+/// When the user's ID isn't an integer Keyring can store, or the database
+/// fails.
+pub async fn find_device<U>(request: &Request, user: &U) -> laravel::Result<Option<Device>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = Account::of(user, &config)?;
+
+    device_of(request, &account, &config).await
+}
+
+pub(crate) async fn device_of(
+    request: &Request,
+    account: &Account,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Device>> {
+    if !config.features.devices {
+        return Ok(None);
+    }
+
+    let token = crate::devices::token(request, config);
+
+    match crate::devices::find(token.as_deref(), account).await? {
+        Some(id) => crate::devices::owned(account, &id).await,
+        None => Ok(None),
     }
 }
 
@@ -210,37 +264,9 @@ pub fn ask<U: Authenticatable>(user: &U, attempt: &Attempt) -> Requirement {
     }
 }
 
-/// Ask the policy again what a sign in needs, with the account's
-/// authenticators as they are now and its device as it is now, as the PHP
-/// package's `DetermineRequirement` does with every verification: one
-/// added or taken off since the password counts from here on, and so does
-/// trust given or taken away. A confirm keeps the requirement it was
-/// started with. One risk stepped up stays raised.
-pub(crate) async fn determine<U>(
-    attempt: &mut crate::login::attempts::Attempt,
-    user: &U,
-    authenticators: &[Authenticator],
-    config: &KeyringConfig,
-) -> laravel::Result<()>
-where
-    U: Authenticatable,
-    U::Id: IntegerId,
-{
-    if attempt.purpose != crate::login::Purpose::Login {
-        return Ok(());
-    }
-
-    let seen = Attempt::of_stored(attempt, config).await?;
-    let asked = ask(user, &seen);
-    attempt.requirement =
-        Requirement::sign_in_with(authenticators, config, &asked, attempt.step_up);
-
-    Ok(())
-}
-
-/// What signing in asks of a user whose first factor was just proved, with
-/// what the steps after it found: as [`determine`], for an attempt that
-/// isn't stored yet.
+/// What signing in asks of a user once a factor was just proved, with what
+/// the steps after it found, as the PHP package's `DetermineRequirement`:
+/// the policy asked, with the account's authenticators as they are now.
 pub(crate) fn sign_in<U: Authenticatable>(
     user: &U,
     seen: &Attempt,
@@ -258,7 +284,7 @@ pub(crate) fn sign_in<U: Authenticatable>(
 /// least the strongest the account can give.
 pub(crate) async fn fresh<U>(
     user: &U,
-    token: Option<&str>,
+    request: &Request,
     authenticators: &[Authenticator],
     config: &KeyringConfig,
 ) -> laravel::Result<Requirement>
@@ -266,7 +292,7 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let here = Attempt::here(token, &Account::of(user, config)?, config).await?;
+    let here = Attempt::here(request, &Account::of(user, config)?, config).await?;
     let unknown = Attempt::unknown(events::Purpose::Login);
 
     Ok(Requirement::fresh_with(

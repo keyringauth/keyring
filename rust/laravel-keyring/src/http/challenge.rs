@@ -151,7 +151,6 @@ where
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    crate::policy::determine(&mut attempt, &user, &authenticators, &config).await?;
     let options = attempt.options(&authenticators, &config);
 
     // Nothing the user has can finish it, and coming back here would only
@@ -603,7 +602,7 @@ where
     let config = config();
     let purpose = who.purpose();
 
-    let Some((mut attempt, user)) =
+    let Some((attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
         return expired(request, session, &config, &who, EXPIRED).await;
@@ -623,7 +622,6 @@ where
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    crate::policy::determine(&mut attempt, &user, &authenticators, &config).await?;
     let options = attempt.options(&authenticators, &config);
 
     // The one the request names, the one the page showed, or the only one
@@ -802,7 +800,7 @@ where
     attempt.trust_device = ticked.trust;
     attempt.risk = passed.findings();
     attempt.step_up = passed.attempt().step_up;
-    attempt.device = passed.attempt().device().map(|device| device.id.clone());
+    attempt.device = passed.attempt().device_id().map(str::to_owned);
     attempt.device_resolved = passed.attempt().device_resolved();
     attempts::save(session, &attempt)?;
 

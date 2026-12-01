@@ -138,13 +138,12 @@ where
     )
     .await?;
 
-    let Some((mut attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
+    let Some((attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
         return failed(&request, CONFIRM_PAGE, &config.username, EXPIRED);
     };
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
-    crate::policy::determine(&mut attempt, &user, &authenticators, &config).await?;
 
     let options: Vec<&Authenticator> = attempt
         .options(&authenticators, &config)
@@ -646,11 +645,10 @@ where
     // The link a confirm was started with, while the attempt it was started
     // for is the one in progress and still offers it.
     let confirming = match current {
-        Some((mut attempt, _)) if Some(attempt.id.as_str()) == pending.data_str("attempt") => {
+        Some((attempt, _)) if Some(attempt.id.as_str()) == pending.data_str("attempt") => {
             let authenticators =
                 authenticators::load(config, attempt.user_id, user.auth_password().is_some())
                     .await?;
-            crate::policy::determine(&mut attempt, user, &authenticators, config).await?;
 
             let link = attempt
                 .options(&authenticators, config)

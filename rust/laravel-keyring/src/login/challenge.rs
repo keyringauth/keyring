@@ -108,8 +108,6 @@ where
         steps,
     } = answer;
 
-    crate::policy::determine(attempt, user, authenticators, config).await?;
-
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
     let options = attempt.options(authenticators, config);
@@ -167,7 +165,7 @@ where
         request,
         factor,
         before: &before,
-        seen: crate::policy::Attempt::of_stored(attempt, config).await?,
+        seen: crate::policy::Attempt::of_stored(attempt, &account, config).await?,
         stored: attempt.requirement.clone(),
         user,
         authenticators,
@@ -404,7 +402,7 @@ where
             attempt.step_up = seen.step_up;
         }
         attempt.device_resolved = seen.device_resolved();
-        attempt.device = seen.device().map(|device| device.id.clone());
+        attempt.device = seen.device_id().map(str::to_owned);
     }
 
     events::dispatch(events::FactorVerified {
@@ -475,7 +473,7 @@ where
         seen.verifications.push(events::Verification::from(&proof));
 
         let context =
-            crate::pipeline::Context::new(self.request, self.factor.key(), false, seen, self.user);
+            crate::pipeline::Context::new(self.request, self.factor.key(), false, seen, self.user)?;
         let ran = crate::pipeline::run(
             context,
             self.user,

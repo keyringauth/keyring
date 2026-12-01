@@ -246,7 +246,7 @@ where
         attempt.remember = remember;
 
         let context =
-            crate::pipeline::Context::new(request, proof.factor.key(), true, attempt, user);
+            crate::pipeline::Context::new(request, proof.factor.key(), true, attempt, user)?;
         let Some(context) =
             crate::pipeline::run(context, user, authenticators, None, config, Some(session))
                 .await?

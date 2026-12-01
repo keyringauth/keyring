@@ -48,8 +48,7 @@ where
         user.auth_password().is_some(),
     )
     .await?;
-    let token = crate::devices::token(request, config);
-    let requirement = crate::policy::fresh(user, token.as_deref(), &authenticators, config).await?;
+    let requirement = crate::policy::fresh(user, request, &authenticators, config).await?;
 
     if requirement.is_met_by(&crate::assurance::proved_since(session, since).await?) {
         return Ok(None);

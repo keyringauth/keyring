@@ -90,7 +90,7 @@ pub(crate) struct Attempt {
     #[serde(default)]
     pub exhausted: bool,
     /// What it has to meet. A sign in's is the policy's, asked again with
-    /// each answer ([`crate::policy::determine`]); a confirm's is what
+    /// each answer (the `DetermineRequirement` step); a confirm's is what
     /// the step-up asked for, and stays.
     #[serde(default = "Requirement::aal2", deserialize_with = "requirement")]
     pub requirement: Requirement,

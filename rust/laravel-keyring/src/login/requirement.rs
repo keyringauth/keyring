@@ -4,10 +4,13 @@
 //! be phished, can't leave its device, or that its maker vouched for. A
 //! passkey that verified the user is two kinds at once.
 //!
-//! One requirement serves both attempts: a sign in, which the policy decides
-//! ([`Requirement::sign_in`], `KeyringConfig::policy`), and a confirm
-//! (step-up), which asks for the strongest the account can give
-//! ([`Requirement::fresh`]).
+//! One requirement serves both attempts: a sign in, which the policy
+//! decides after each factor proved ([`Requirement::sign_in_with`], given
+//! what [`crate::policy::ask`] answered), and a confirm (step-up), which
+//! asks for the strongest the account can give
+//! ([`Requirement::fresh_with`], given what the policy answered about this
+//! browser and about one nothing is known of), or the level
+//! `RequireAssurance` asks for.
 //!
 //! "Factors" counts kinds of authentication factor; "steps" counts every
 //! kind, so an emailed code, which isn't a factor, can still be asked for
@@ -280,8 +283,8 @@ impl Requirement {
     ///
     /// The PHP package asks it again on every answer
     /// (`DetermineRequirement`), so a factor added or taken off during a
-    /// sign in counts from the next answer on: see
-    /// [`crate::policy::determine`].
+    /// sign in counts from the next answer on, in the pipeline's
+    /// `DETERMINE_REQUIREMENT` step.
     pub(crate) fn sign_in_with(
         authenticators: &[Authenticator],
         config: &KeyringConfig,
