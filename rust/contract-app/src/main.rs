@@ -17,6 +17,7 @@ mod clock;
 mod hooks;
 mod mail;
 mod risk;
+mod texts;
 mod users;
 
 use std::process::ExitCode;
@@ -76,6 +77,9 @@ fn main() -> ExitCode {
                     .update_user_passwords_using(UpdateUserPassword)
                     .change_emails_using(ChangeEmail)
                     .verify_emails()
+                    // A step sent to an address of its own, `text`, as the
+                    // PHP app registers `TextMessage`.
+                    .code_factor(texts::factor())
                     // As the PHP app: someone whose name starts with "Admin"
                     // may sign in as anyone whose name doesn't.
                     .allow_impersonation_when(|impersonator: &User, user: &User| {

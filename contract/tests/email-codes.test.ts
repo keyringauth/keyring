@@ -187,6 +187,37 @@ describe('signing in with an emailed code', () => {
     expect((await later.post('/login/challenge/email-code/send')).status).toBe(200)
   })
 
+  test('sign ins from browsers nobody has signed in from can\'t use up the codes of the owner\'s own browser', async () => {
+    // A browser the owner signed in from before codes were asked for: it
+    // keeps its device cookie when it signs out.
+    const user = await createUser()
+    const owner = new Browser()
+    await signInWithPassword(owner, user)
+    expect((await owner.post('/logout')).status).toBe(204)
+    await addEmailCode(user)
+
+    // Someone with the password but not the inbox uses up the account's
+    // codes for every browser it doesn't know.
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const stranger = new Browser()
+      await passwordStep(stranger, user)
+
+      expect((await stranger.post('/login/challenge/email-code/send')).status).toBe(200)
+    }
+
+    const stranger = new Browser()
+    await passwordStep(stranger, user)
+
+    expect((await stranger.post('/login/challenge/email-code/send')).status).toBe(429)
+
+    // The owner's browser has three of its own, and finishes signing in.
+    await passwordStep(owner, user)
+    const code = await sendCode(owner, user, '/login/challenge/email-code', 4)
+
+    expect((await owner.post('/login/challenge/email-code', { code })).status).toBe(200)
+    expect(await signedIn(owner)).toBe(true)
+  })
+
   test('asking for a code without a pending sign in is a 422 naming the login page', async () => {
     const browser = new Browser()
 

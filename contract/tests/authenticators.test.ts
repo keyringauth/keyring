@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, RFC_3339, signInWithPassword } from '../src/flows'
-import { addRecoveryCodes, addTotp, createUser, securityLog, type User } from '../src/hooks'
+import { addRecoveryCodes, addTotp, codesTo, createUser, latestCodeTo, securityLog, type User } from '../src/hooks'
 import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
@@ -154,6 +154,41 @@ describe('adding an authenticator app', () => {
 
     expect(answer.status).toBe(423)
     expect(answer.body.page).toBe('confirm')
+  })
+})
+
+// `text` is each contract app's own code factor: a step sent to an address
+// of its own, as a text message to a number given when it's added would be.
+// Its "number" is an email address, so the mail hook reads its codes.
+describe('adding a step sent to an address of its own', () => {
+  test('a password-only account gives its password for it, as for a first second factor', async () => {
+    const user = await createUser()
+    const number = `text-${crypto.randomUUID()}@texts.test`
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    // A copy of the session has the fresh verification but not the
+    // password, and would choose where every sign in's code goes.
+    expectError(await browser.post('/user/authenticators/text', { phone: number }), 'password', 'Enter your password to add this sign-in method.')
+    expect(await codesTo(number, 0)).toEqual([])
+
+    const begun = await browser.post('/user/authenticators/text', { phone: number, password: user.password })
+
+    expect(begun.status).toBe(200)
+    expect(begun.body.enrollment).toEqual({ length: 8, sent: true })
+
+    const added = await browser.post('/user/authenticators/text/confirm', { code: await latestCodeTo(number) })
+
+    expect(added.status).toBe(200)
+    expect(added.body.authenticator).toMatchObject({ factor: 'text', name: 'Text message' })
+    // A step, not a factor, so no recovery codes come with it.
+    expect(added.body.recoveryCodes).toBeUndefined()
+
+    // The owner added it with the password, so it's asked for at once.
+    const next = new Browser()
+
+    expect((await next.post('/login', { email: user.email, password: user.password })).status).toBe(202)
+    expect((await next.get('/login/challenge')).body.props.factor).toBe('text')
   })
 })
 

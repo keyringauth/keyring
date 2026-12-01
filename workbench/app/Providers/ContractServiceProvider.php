@@ -37,6 +37,7 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
+use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
@@ -135,8 +136,10 @@ class ContractServiceProvider extends ServiceProvider
     public function boot(): void
     {
         // A full install: the usual sign-in methods, and the actions
-        // registered like the published provider does.
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class]);
+        // registered like the published provider does. Plus `text`, a step
+        // sent to an address of its own (Workbench\App\Factors\TextMessage),
+        // which only a user who adds one ever sees.
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class, TextMessage::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
