@@ -719,6 +719,26 @@ async fn the_application_can_name_devices_its_own_way(app: Application) -> larav
         .unwrap();
     assert_eq!(current["name"], "MyApp for iOS");
 
+    // And the security log's new device entry.
+    let logged: Vec<(String, Value)> =
+        db::query!("SELECT type, meta FROM keyring_events WHERE type = 'new_device'")
+            .select()
+            .await?
+            .iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<String>("type")?,
+                    serde_json::from_str(&row.try_get::<String>("meta")?)?,
+                ))
+            })
+            .collect::<laravel::Result<_>>()?;
+    assert!(
+        logged
+            .iter()
+            .any(|(kind, meta)| kind == "new_device" && meta["device"] == "MyApp for iOS"),
+        "{logged:?}"
+    );
+
     Ok(())
 }
 

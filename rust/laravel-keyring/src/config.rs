@@ -826,7 +826,9 @@ impl Devices {
     /// weak [risk signal](crate::risk::signals::SessionFingerprintChanged).
     /// It runs in the middle of a sign in, so one that panics is reported
     /// and gives no name, and a name longer than 255 characters is cut to
-    /// fit, so neither fails the sign in.
+    /// fit, so neither fails the sign in. A panic is only caught where it
+    /// unwinds: built with `panic = "abort"`, it stops the process, so
+    /// return `None` rather than panic.
     ///
     /// ```no_run
     /// # fn configure() -> laravel::foundation::ApplicationBuilder {
