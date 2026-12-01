@@ -228,6 +228,8 @@ pub fn configure_with(
             config.timebox = std::time::Duration::ZERO;
             // The authenticator routes, which start off.
             config.features.manage_authenticators = true;
+            // Devices, which start off.
+            config.features.devices = true;
             keyring(config);
         })
         .with_services(|app| {
@@ -241,6 +243,8 @@ pub fn configure_with(
             routing.web(|route| {
                 route.post("/own-login", own_login);
                 route.post("/rewrite-pending", rewrite_pending);
+                // A page of the application's that fails.
+                route.get("/broken", broken);
                 // An application's own route that needs a verification from
                 // the last five minutes, such as deleting the account.
                 route
@@ -262,6 +266,10 @@ pub fn configure_with(
             });
         })
         .refresh_database()
+}
+
+async fn broken() -> laravel::Result<StatusCode> {
+    Err(laravel::Error::msg("the page is broken"))
 }
 
 async fn danger() -> StatusCode {
@@ -591,6 +599,23 @@ impl<'a> Browser<'a> {
             .iter()
             .find(|(held, _)| held == name)
             .map(|(_, value)| value.as_str())
+    }
+
+    /// Every cookie the browser holds, by name.
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        self.jar.clone()
+    }
+
+    /// Hold a cookie, as a browser given it some other way would: copied
+    /// from another, or kept from before.
+    pub fn hold(&mut self, name: &str, value: &str) {
+        self.jar.retain(|(held, _)| held != name);
+        self.jar.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Drop a cookie, as a browser whose session cookie ran out does.
+    pub fn drop_cookie(&mut self, name: &str) {
+        self.jar.retain(|(held, _)| held != name);
     }
 
     /// Keep the cookies an answer set, and drop the ones it removed.

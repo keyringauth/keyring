@@ -23,8 +23,8 @@ use crate::login::{self, SignInRecord, unix_now};
 use crate::sessions::{self, EndReason};
 use crate::user::IntegerId;
 
-fn idle(config: &KeyringConfig) -> i64 {
-    i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX)
+fn idle(config: &KeyringConfig) -> sessions::Idle {
+    sessions::Idle::of(config)
 }
 
 /// `GET /user/sessions`: where the user is signed in, as the PHP package's
@@ -275,6 +275,30 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
+    sign_out_others(
+        user,
+        &*users,
+        &session,
+        &request,
+        "keyring.sessions.destroy-others",
+    )
+    .await
+}
+
+/// Sign out everywhere but here, for the route named `route`: `DELETE
+/// /user/sessions`, or `DELETE /user/devices`, which does the same under
+/// another name, as the PHP package's `DeviceController::destroyOthers()`.
+pub(super) async fn sign_out_others<P>(
+    user: Authenticated<P::User>,
+    users: &P,
+    session: &Session,
+    request: &Request,
+    route: &str,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     let config = config();
     let now = unix_now();
     let account = Account::of(&*user, &config)?;
@@ -287,15 +311,15 @@ where
             user.auth_id().to_i64()?
         ),
         &*user,
-        &session,
-        "keyring.sessions.destroy-others",
+        session,
+        route,
         now,
     )
     .await?;
 
     let current = session.get::<String>(sessions::KEY);
     let signed_out = sign_out_everywhere(
-        &*users,
+        users,
         &user,
         &account,
         current.as_deref(),
@@ -303,7 +327,7 @@ where
         now,
     )
     .await;
-    let rotated = sessions::rotate(&account, &session, now).await;
+    let rotated = sessions::rotate(&account, session, now).await;
 
     let count = signed_out?;
     contested(&*user, rotated?, request.encrypter()?).await?;

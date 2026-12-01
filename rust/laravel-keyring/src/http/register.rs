@@ -87,7 +87,16 @@ where
     };
 
     attempts::forget(&session);
-    let alerts = login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+    let alerts = login::complete(
+        &auth,
+        &session,
+        &request,
+        &config,
+        &user,
+        &proved,
+        login::Ticked::default(),
+    )
+    .await?;
 
     Ok(Json(json!({
         "status": "authenticated",

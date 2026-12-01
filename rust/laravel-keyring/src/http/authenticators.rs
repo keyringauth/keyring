@@ -198,6 +198,12 @@ where
 {
     let config = config();
     let user = user.0;
+
+    // Beginning sends codes and does the work of a key's options, so it's
+    // limited as confirming is, where the PHP package leaves it out of its
+    // `keyring` limiter.
+    limit_forms(&user, "keyring.authenticators.store", &config).await?;
+
     let factor = enrollable(&user, &request, &config).await?;
     let input = input(&request);
 
@@ -242,6 +248,7 @@ where
     // Enrolling a code factor sends a code, wherever the user asks for it
     // to go, so it counts toward the account's codes.
     if factor.sends_codes() {
+        crate::codes::sender::<P::User>(&factor, &config).await?;
         crate::codes::sending(&factor, &Account::of(&user, &config)?, &config).await?;
     }
 

@@ -10,98 +10,71 @@
 //! with a token of Keyring's own making, never one the browser sent, and the
 //! accounts already on the browser move to the new token with it.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
-use laravel::cookie::{Cookie, SameSite};
+use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
-use laravel::http::{Request, Response, header};
+use laravel::http::{Request, header};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
-use crate::sessions::describe_device;
+use crate::cookies;
+use crate::events;
+use crate::sessions::{EndReason, describe_device};
+use crate::user::IntegerId;
 
 /// The cookie's name without a prefix, as the PHP package names it: for
 /// what it does, so it doesn't tell anyone what the app runs.
 const COOKIE: &str = "known_device";
 
-/// The device cookie a sign in gave the browser, for
-/// [`AuthenticateSession`](crate::http::AuthenticateSession) to attach to the
-/// response: laravel-rust only lets its own code queue a cookie from outside
-/// the handler that returns the response.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct QueuedCookie(Arc<Mutex<Option<Cookie>>>);
-
-impl QueuedCookie {
-    fn queue(&self, cookie: Cookie) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(cookie);
-    }
-
-    /// Give the browser the cookie queued, if any.
-    pub fn attach_to(&self, response: Response) -> Response {
-        let queued = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-
-        match queued {
-            Some(cookie) => response.with_cookie(cookie),
-            None => response,
-        }
-    }
-}
-
 /// The cookie's name: the app's own when it set one, or `known_device` with
 /// the prefix the app's setup allows, as the PHP package's `Cookies::name()`
-/// gives it. A browser only takes a `__Host-` cookie that's `Secure`, for
-/// the whole site and from this host alone; one shared with subdomains, or
-/// kept to a path, can only be `__Secure-`. Over plain HTTP it keeps its
-/// plain name.
+/// gives it.
 pub(crate) fn cookie_name(config: &KeyringConfig) -> String {
     name_for(config, &laravel::config())
 }
 
 fn name_for(config: &KeyringConfig, app: &laravel::config::Config) -> String {
-    if let Some(name) = &config.devices.cookie {
-        return name.clone();
-    }
-
-    if !secure(app) {
-        COOKIE.to_owned()
-    } else if domain(app).is_none() && path(app) == "/" {
-        format!("__Host-{COOKIE}")
-    } else {
-        format!("__Secure-{COOKIE}")
-    }
-}
-
-/// Whether the app is served over HTTPS, as the settings say rather than the
-/// request: the name depends on it, so it has to be the same every time.
-fn secure(app: &laravel::config::Config) -> bool {
-    app.session.secure == Some(true) || app.app.url.to_lowercase().starts_with("https://")
-}
-
-/// The path the session cookie is kept to, `/` when it's left empty, as the
-/// PHP package's `Cookies::path()`.
-fn path(app: &laravel::config::Config) -> &str {
-    match app.session.path.as_str() {
-        "" => "/",
-        path => path,
-    }
-}
-
-/// The domain the session cookie is shared with, if any: an empty one is
-/// none, as the PHP package's `blank()` takes it.
-fn domain(app: &laravel::config::Config) -> Option<&str> {
-    app.session
-        .domain
-        .as_deref()
-        .filter(|domain| !domain.is_empty())
+    cookies::name_for(config.devices.cookie.as_deref(), COOKIE, app)
 }
 
 /// The token the browser holds, if it holds one that could be a token: 40
-/// characters, as the PHP package makes them.
+/// characters, as the PHP package makes them. With devices off there's
+/// none, so no device is ever found.
 pub(crate) fn token(request: &Request, config: &KeyringConfig) -> Option<String> {
-    request
-        .cookie(&cookie_name(config))
-        .filter(|token| token.len() == 40)
+    presented(request, config).map(|presented| presented.token)
+}
+
+/// A token the browser sent, and whether it came under the cookie's name
+/// from before the app was served over HTTPS.
+struct Presented {
+    token: String,
+    earlier: bool,
+}
+
+/// The browser's token, under today's name or, when it holds nothing
+/// there, the name it was given before the app was served over HTTPS, as
+/// the PHP package's `earlierToken()` reads it. The earlier one finds the
+/// devices that have it, and is never the token of a new one.
+fn presented(request: &Request, config: &KeyringConfig) -> Option<Presented> {
+    if !config.features.devices {
+        return None;
+    }
+
+    let name = cookie_name(config);
+    let token = |value: Option<String>| value.filter(|token| token.len() == 40);
+
+    if let Some(token) = token(request.cookie(&name)) {
+        return Some(Presented {
+            token,
+            earlier: false,
+        });
+    }
+
+    token(cookies::earlier(request, &name)).map(|token| Presented {
+        token,
+        earlier: true,
+    })
 }
 
 fn hash(token: &str) -> String {
@@ -175,23 +148,73 @@ pub(crate) async fn known(
     Ok(find_since(token, account, since).await?.is_some())
 }
 
-/// Record a sign in from this browser, and return its device's ID, as the
-/// PHP package's `DeviceManager::signIn()` does. A browser the account
-/// hasn't signed in from gets a device and a new token, and so does one
-/// whose sign in proved a second factor: neither a new device nor a proved
-/// factor may rest on a token the browser could have been handed. The
-/// cookie for a new token is queued on the request, for the response.
+/// Whether the owner's device for this browser is one they trust, as the
+/// PHP package's `Device::isTrusted()`: not signed out, and trusted until a
+/// time still to come.
+pub(crate) async fn trusted(token: Option<&str>, account: &Account) -> laravel::Result<bool> {
+    let Some(token) = token else {
+        return Ok(false);
+    };
+    let (hash, kind, id, now) = (hash(token), &account.kind, account.id, crate::time::now());
+
+    let found = db::query!(
+        "SELECT id FROM keyring_devices
+        WHERE token_hash = {hash} AND authenticatable_type = {kind} AND authenticatable_id = {id}
+            AND revoked_at IS NULL AND trusted_until IS NOT NULL AND trusted_until > {now}"
+    )
+    .select()
+    .await?;
+
+    Ok(!found.is_empty())
+}
+
+/// What a sign in proved, for [`sign_in`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Proved {
+    /// It proved a second factor: the browser gets a new token.
+    pub second_factor: bool,
+    /// The user asked to trust the device, and the sign in earned it.
+    pub trust: bool,
+    /// It proved anything at all. "Remember me" coming back proves
+    /// nothing, so it never makes room under `devices.limit`.
+    pub anything: bool,
+}
+
+/// Record a sign in from this browser, and return its device, as the PHP
+/// package's `DeviceManager::signIn()` does, or `None` when devices are off.
+/// A browser the account hasn't signed in from gets a device and a new
+/// token, and so does one whose sign in proved a second factor: neither a
+/// new device, nor trust, nor a proved factor may rest on a token the
+/// browser could have been handed. The cookie for a new token is queued on
+/// the request, for the response. One found by the cookie from before the
+/// app was served over HTTPS gets its token back under today's name.
 ///
 /// A new device past `devices.limit` takes the place of the one seen longest
-/// ago, which is signed out everywhere and forgotten.
+/// ago, which is signed out everywhere and forgotten. A sign in that proved
+/// nothing never does: on an account at the limit, a browser it hasn't used
+/// gets no device (`None`).
 pub(crate) async fn sign_in(
     request: &Request,
     config: &KeyringConfig,
     account: &Account,
-    proved_second_factor: bool,
-) -> laravel::Result<SignedIn> {
-    let presented = token(request, config);
-    let found = find_since(presented.as_deref(), account, None).await?;
+    proved: Proved,
+) -> laravel::Result<Option<SignedIn>> {
+    if !config.features.devices {
+        return Ok(None);
+    }
+
+    let presented = presented(request, config);
+    let found = find_since(
+        presented.as_ref().map(|presented| presented.token.as_str()),
+        account,
+        None,
+    )
+    .await?;
+
+    if found.is_none() && !proved.anything && at_limit(config, account).await? {
+        return Ok(None);
+    }
+
     let now = crate::time::now();
     let name = describe_device(request.header(header::USER_AGENT));
     let user_agent = request
@@ -212,12 +235,19 @@ pub(crate) async fn sign_in(
 
     // A new device always gets a token of its own making, and a proved
     // second factor a fresh one.
-    let token = (new || proved_second_factor).then(new_token);
+    let token = (new || proved.second_factor).then(new_token);
     // Found before anything is written, so a browser that couldn't be given
     // the new token isn't moved to it.
-    let queued = match &token {
-        Some(_) => Some(queued(request)?),
-        None => None,
+    let queued = cookies::queued(request)?;
+    // Counted from when it's given, as the PHP package's `trust_for`.
+    let trusted_until = match config.devices.trust_for {
+        Some(trust_for) if proved.second_factor && proved.trust => Some(crate::time::stored(
+            laravel::now()
+                .timestamp()
+                .saturating_add(trust_for)
+                .map_err(|error| laravel::Error::msg(error.to_string()))?,
+        )),
+        _ => None,
     };
 
     if let Some(token) = &token {
@@ -226,7 +256,7 @@ pub(crate) async fn sign_in(
         // Everyone signed in on this browser moves to the new token with
         // it, or the cookie would stop matching their devices.
         if let Some(presented) = &presented {
-            let old = hash(presented);
+            let old = hash(&presented.token);
 
             db::query!(
                 "UPDATE keyring_devices SET token_hash = {fresh}, updated_at = {now}
@@ -242,9 +272,9 @@ pub(crate) async fn sign_in(
             db::query!(
                 "INSERT INTO keyring_devices
                     (id, authenticatable_type, authenticatable_id, token_hash, name, user_agent, ip,
-                        first_seen_at, last_seen_at, created_at, updated_at)
+                        first_seen_at, last_seen_at, trusted_until, created_at, updated_at)
                 VALUES ({id}, {kind}, {user}, {fresh}, {name}, {user_agent}, {ip},
-                    {now}, {now}, {now}, {now})"
+                    {now}, {now}, {trusted_until}, {now}, {now})"
             )
             .insert()
             .await?;
@@ -252,29 +282,83 @@ pub(crate) async fn sign_in(
     }
 
     if !new {
+        // The device's own token, by its ID as well as by the old token
+        // above, so it's on the new one however it was found.
+        let fresh = token.as_deref().map(hash);
+
         db::query!(
             "UPDATE keyring_devices
-            SET name = {name}, user_agent = {user_agent}, ip = {ip}, last_seen_at = {now}, updated_at = {now}
+            SET name = {name}, user_agent = {user_agent}, ip = {ip}, last_seen_at = {now},
+                token_hash = COALESCE({fresh}, token_hash), updated_at = {now}
             WHERE id = {id}"
         )
         .update()
         .await?;
+
+        if let Some(trusted_until) = trusted_until {
+            db::query!(
+                "UPDATE keyring_devices SET trusted_until = {trusted_until} WHERE id = {id}"
+            )
+            .update()
+            .await?;
+        }
     }
 
-    if let (Some(queued), Some(token)) = (queued, token) {
-        queued.queue(make(config, &laravel::config(), token));
+    match (token, presented) {
+        (Some(token), _) => queue_cookie(&queued, request, config, token),
+        // Found by the cookie from before the app was served over HTTPS:
+        // the browser gets its token back under today's name.
+        (None, Some(presented)) if presented.earlier => {
+            queue_cookie(&queued, request, config, presented.token);
+        }
+        _ => {}
     }
 
-    if new {
+    if new && proved.anything {
         forget_oldest(config, account, &id).await?;
     }
 
-    Ok(SignedIn {
+    Ok(Some(SignedIn {
         id,
         new,
         name,
         created_at,
-    })
+    }))
+}
+
+/// Give the browser the device cookie, and take back the one it held under
+/// the name from before the app was served over HTTPS.
+fn queue_cookie(
+    queued: &cookies::QueuedCookies,
+    request: &Request,
+    config: &KeyringConfig,
+    token: String,
+) {
+    cookies::queue(
+        queued,
+        &cookies::Sent::of(request),
+        &cookie_name(config),
+        token,
+        config.devices.cookie_lifetime,
+    );
+}
+
+/// Whether the account already has `devices.limit` devices, or more.
+async fn at_limit(config: &KeyringConfig, account: &Account) -> laravel::Result<bool> {
+    let Some(limit) = config.devices.limit else {
+        return Ok(false);
+    };
+    let (kind, id) = (&account.kind, account.id);
+
+    let count = db::query!(
+        "SELECT COUNT(*) FROM keyring_devices
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND revoked_at IS NULL"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or_default();
+
+    Ok(count >= i64::from(limit))
 }
 
 /// The device a sign in was recorded on.
@@ -293,40 +377,19 @@ fn new_token() -> String {
     laravel::str::random(40)
 }
 
-/// Where the cookie for a new token goes, for
-/// [`AuthenticateSession`](crate::http::AuthenticateSession) to give the
-/// browser. Without it on the request the browser would keep a token the
-/// table no longer has, so that's an error rather than a cookie dropped.
-fn queued(request: &Request) -> laravel::Result<QueuedCookie> {
-    request.extension::<QueuedCookie>().cloned().ok_or_else(|| {
-        laravel::Error::msg(
-            "the device cookie can't be given to the browser: AuthenticateSession isn't running \
-            on this route, so add it to the route's middleware",
-        )
-    })
-}
-
-/// The device cookie, made as the PHP package's `Cookies::make()` makes it:
-/// `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain,
-/// and `Secure` wherever the app is served over HTTPS. Where the settings
-/// don't say so, `Secure` is left to the session's setting, as Laravel
-/// leaves it.
-fn make(config: &KeyringConfig, app: &laravel::config::Config, token: String) -> Cookie {
-    let cookie = Cookie::new(name_for(config, app), token)
-        .max_age(config.devices.cookie_lifetime)
-        .path(path(app).to_owned())
-        .http_only(true)
-        .same_site(SameSite::Lax);
-    let cookie = match domain(app) {
-        Some(domain) => cookie.domain(domain.to_owned()),
-        None => cookie,
-    };
-
-    if secure(app) {
-        cookie.secure(true)
-    } else {
-        cookie
-    }
+/// The device cookie, as [`sign_in`] gives it.
+#[cfg(test)]
+fn make(
+    config: &KeyringConfig,
+    app: &laravel::config::Config,
+    token: String,
+) -> laravel::cookie::Cookie {
+    cookies::make(
+        &name_for(config, app),
+        token,
+        config.devices.cookie_lifetime,
+        app,
+    )
 }
 
 /// Keep an account to `devices.limit` devices: every one past it but the new
@@ -401,6 +464,289 @@ pub(crate) async fn distrust(account: &Account, except: Option<&str>) -> laravel
     .await?;
 
     Ok(())
+}
+
+/// A device as the devices list and its routes read it.
+#[derive(Debug, Clone)]
+pub(crate) struct Device {
+    pub id: String,
+    pub authenticatable_type: String,
+    pub authenticatable_id: i64,
+    pub name: Option<String>,
+    pub ip: Option<String>,
+    pub location: Option<Value>,
+    pub last_seen_at: Option<laravel::time::Timestamp>,
+    pub trusted_until: Option<laravel::time::Timestamp>,
+    pub revoked_at: Option<laravel::time::Timestamp>,
+}
+
+impl Device {
+    fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            authenticatable_type: row.try_get("authenticatable_type")?,
+            authenticatable_id: row.try_get("authenticatable_id")?,
+            name: row.try_get("name")?,
+            ip: row.try_get("ip")?,
+            location: match row.try_get::<Option<Value>>("location")? {
+                Some(Value::String(text)) => serde_json::from_str(&text).ok(),
+                Some(Value::Null) | None => None,
+                Some(location) => Some(location),
+            },
+            last_seen_at: row.try_get("last_seen_at")?,
+            trusted_until: row.try_get("trusted_until")?,
+            revoked_at: row.try_get("revoked_at")?,
+        })
+    }
+
+    /// Whether it's trusted, as the PHP package's `Device::isTrusted()`: not
+    /// signed out, and trusted until a time still to come.
+    pub fn is_trusted(&self) -> bool {
+        self.revoked_at.is_none()
+            && self
+                .trusted_until
+                .is_some_and(|until| until > laravel::now().timestamp())
+    }
+
+    /// "Firefox on Windows near Manchester", as the PHP package's
+    /// `Device::description()`: its name, or "Unknown device", and the
+    /// place its location names, when it has one. Locations aren't looked
+    /// up here, so only a device the PHP side recorded has one.
+    pub fn description(&self) -> String {
+        let name = self
+            .name
+            .clone()
+            .unwrap_or_else(|| "Unknown device".to_owned());
+        let place = self.location.as_ref().and_then(|location| {
+            ["city", "region", "country"]
+                .iter()
+                .find_map(|key| location.get(key).and_then(Value::as_str))
+                .filter(|place| !place.is_empty())
+        });
+
+        match place {
+            Some(place) => format!("{name} near {place}"),
+            None => name,
+        }
+    }
+
+    /// The device as an event names it.
+    pub fn event(&self) -> events::Device {
+        events::Device {
+            id: self.id.clone(),
+            name: self.name.clone(),
+        }
+    }
+}
+
+/// The device with this ID, whoever's it is and whatever its state, as the
+/// report link finds it.
+pub(crate) async fn by_id(id: &str) -> laravel::Result<Option<Device>> {
+    let rows = db::query!("SELECT id, authenticatable_type, authenticatable_id, name, ip, location, last_seen_at, trusted_until, revoked_at FROM keyring_devices WHERE id = {id}")
+        .select()
+        .await?;
+
+    rows.first().map(Device::from_row).transpose()
+}
+
+/// The owner's device with this ID, if it hasn't been signed out.
+pub(crate) async fn owned(account: &Account, id: &str) -> laravel::Result<Option<Device>> {
+    let (kind, user) = (&account.kind, account.id);
+    let rows = db::query!(
+        "SELECT id, authenticatable_type, authenticatable_id, name, ip, location, last_seen_at, trusted_until, revoked_at FROM keyring_devices
+        WHERE id = {id} AND authenticatable_type = {kind} AND authenticatable_id = {user}
+            AND revoked_at IS NULL"
+    )
+    .select()
+    .await?;
+
+    rows.first().map(Device::from_row).transpose()
+}
+
+/// The user's devices that haven't been signed out, most recently seen
+/// first, as the PHP package's `DeviceManager::list()` answers them: each
+/// with whether it's this browser and how many sessions are on it.
+pub(crate) async fn list(
+    request: &Request,
+    config: &KeyringConfig,
+    account: &Account,
+    sessions: &[crate::sessions::Record],
+) -> laravel::Result<Vec<Value>> {
+    let current = find(token(request, config).as_deref(), account).await?;
+    let (kind, user) = (&account.kind, account.id);
+    let rows = db::query!(
+        "SELECT id, authenticatable_type, authenticatable_id, name, ip, location, last_seen_at, trusted_until, revoked_at FROM keyring_devices
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {user} AND revoked_at IS NULL
+        ORDER BY last_seen_at DESC"
+    )
+    .select()
+    .await?;
+
+    rows.iter()
+        .map(|row| {
+            let device = Device::from_row(row)?;
+            let count = sessions
+                .iter()
+                .filter(|session| session.device_id.as_deref() == Some(device.id.as_str()))
+                .count();
+
+            Ok(json!({
+                "id": device.id,
+                "name": device.name,
+                "description": device.description(),
+                "ip": device.ip,
+                "location": device.location,
+                "lastActiveAt": device
+                    .last_seen_at
+                    .and_then(|seen| crate::http::iso8601(seen.as_second())),
+                "trusted": device.is_trusted(),
+                "current": current.as_deref() == Some(device.id.as_str()),
+                "sessions": count,
+            }))
+        })
+        .collect()
+}
+
+/// Sign the device out everywhere and stop trusting it, as the PHP
+/// package's `DeviceManager::revoke()`: its sessions end, for
+/// `device_reported` when the user said it wasn't them and `device_revoked`
+/// otherwise, the owner gets a new remember token, and
+/// [`DeviceRevoked`](events::DeviceRevoked) says so. The token is changed
+/// even when ending the sessions fails part way, and that failure is the one
+/// returned. `user` is the device's owner, when the provider can still load
+/// them: without one, its sessions still end, and there's no token to change
+/// or anyone to tell.
+pub(crate) async fn revoke<P>(
+    users: &P,
+    user: Option<&P::User>,
+    account: &Account,
+    device: &Device,
+    reported: bool,
+) -> laravel::Result<()>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let (id, now) = (&device.id, crate::time::now());
+
+    db::query!(
+        "UPDATE keyring_devices SET revoked_at = {now}, trusted_until = NULL, updated_at = {now}
+        WHERE id = {id}"
+    )
+    .update()
+    .await?;
+
+    let reason = if reported {
+        EndReason::DeviceReported
+    } else {
+        EndReason::DeviceRevoked
+    };
+    // Whether or not the owner can still be loaded: the sessions on it are
+    // the device's, and a deactivated account may be let back.
+    let ended =
+        crate::sessions::end_on_devices(account, &[id.as_str()], reason, crate::login::unix_now())
+            .await;
+
+    let Some(user) = user else {
+        return ended.map(|_| ());
+    };
+
+    // So no "remember me" cookie brings a session on the device back.
+    let cycled = cycle_remember_token(users, user).await;
+
+    ended?;
+    cycled?;
+
+    events::dispatch(events::DeviceRevoked {
+        user: user.clone(),
+        device: device.event(),
+        reported,
+    })
+    .await
+}
+
+/// Give the user a new remember token, as the PHP package's
+/// `cycleRememberToken()`: only a user who has one gets a new one.
+pub(crate) async fn cycle_remember_token<P: UserProvider>(
+    users: &P,
+    user: &P::User,
+) -> laravel::Result<()> {
+    match user.remember_token() {
+        Some(_) => {
+            users
+                .update_remember_token(user, &laravel::str::random(60))
+                .await
+        }
+        None => Ok(()),
+    }
+}
+
+/// The device's owner, through the provider, when the device is one of its
+/// users': the same `authenticatable_type`.
+pub(crate) async fn owner<P>(
+    users: &P,
+    config: &KeyringConfig,
+    device: &Device,
+) -> laravel::Result<Option<P::User>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    if device.authenticatable_type != config.authenticatable_type {
+        return Ok(None);
+    }
+
+    users
+        .find(&<P::User as Authenticatable>::Id::from_i64(
+            device.authenticatable_id,
+        )?)
+        .await
+}
+
+/// A signed link to the device's "this wasn't me" page, as the PHP
+/// package's `Device::revokeUrl()`: relative to the site as Laravel signs
+/// it, so either side checks it, from `APP_URL`, for `report_link_for` or
+/// `days`.
+pub(crate) fn revoke_url(
+    id: &str,
+    days: Option<u32>,
+    config: &KeyringConfig,
+) -> laravel::Result<String> {
+    let lasts = match days {
+        Some(days) => i64::from(days) * 24 * 60 * 60,
+        None => i64::try_from(config.devices.report_link_for.as_secs()).unwrap_or(i64::MAX / 2),
+    };
+    let expires = crate::login::unix_now().saturating_add(lasts);
+
+    Ok(crate::emails::link(&crate::signed::sign(
+        &format!("/devices/{id}/report"),
+        &[],
+        expires,
+    )?))
+}
+
+/// Forget devices signed out longer ago than `keep_revoked_for`, or not
+/// seen for `keep_unseen_for`, as the PHP package's `Device::prunable()`
+/// lets `keyring:prune` find them. Returns how many were forgotten.
+pub async fn prune(config: &KeyringConfig) -> laravel::Result<u64> {
+    let before = |kept: std::time::Duration| -> laravel::Result<_> {
+        Ok(crate::time::stored(
+            laravel::now()
+                .timestamp()
+                .checked_sub(kept)
+                .map_err(|error| laravel::Error::msg(error.to_string()))?,
+        ))
+    };
+    let (revoked, unseen) = (
+        before(config.devices.keep_revoked_for)?,
+        before(config.devices.keep_unseen_for)?,
+    );
+
+    db::query!(
+        "DELETE FROM keyring_devices WHERE revoked_at < {revoked} OR last_seen_at < {unseen}"
+    )
+    .delete()
+    .await
 }
 
 #[cfg(test)]
@@ -515,13 +861,50 @@ mod tests {
         let bare = Request::from_http(laravel::axum::http::Request::new(
             laravel::axum::body::Body::empty(),
         ));
-        assert!(queued(&bare).is_err());
+        assert!(cookies::queued(&bare).is_err());
 
         let mut request = Request::from_http(laravel::axum::http::Request::new(
             laravel::axum::body::Body::empty(),
         ));
-        request.extensions_mut().insert(QueuedCookie::default());
-        assert!(queued(&request).is_ok());
+        request
+            .extensions_mut()
+            .insert(cookies::QueuedCookies::default());
+        assert!(cookies::queued(&request).is_ok());
+    }
+
+    fn device(location: Option<Value>, name: Option<&str>) -> Device {
+        Device {
+            id: "01".into(),
+            authenticatable_type: "App\\Models\\User".into(),
+            authenticatable_id: 1,
+            name: name.map(str::to_owned),
+            ip: None,
+            location,
+            last_seen_at: None,
+            trusted_until: None,
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn a_device_is_described_by_its_name_and_the_place_it_was_near() {
+        assert_eq!(device(None, None).description(), "Unknown device");
+        assert_eq!(
+            device(None, Some("Firefox on Windows")).description(),
+            "Firefox on Windows"
+        );
+        assert_eq!(
+            device(
+                Some(json!({ "country": "GB", "city": "Leeds" })),
+                Some("Firefox on Windows")
+            )
+            .description(),
+            "Firefox on Windows near Leeds"
+        );
+        assert_eq!(
+            device(Some(json!({ "country": "GB" })), None).description(),
+            "Unknown device near GB"
+        );
     }
 
     #[test]

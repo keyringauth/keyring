@@ -61,6 +61,11 @@ pub struct KeyringConfig {
     /// reset the password too, so an emailed code is a step at sign in and
     /// never a second factor: it counts toward no assurance level.
     pub email_codes: Option<EmailCodes>,
+    /// The application's own code factors, as the provider was given them
+    /// with [`code_factor`](crate::KeyringServiceProvider::code_factor):
+    /// the provider writes them, so this application's factors are its own
+    /// even where another in the process has others.
+    pub(crate) code_factors: Vec<crate::codes::Settings>,
     pub webauthn: WebAuthn,
     pub devices: Devices,
     /// How recently the user must have proved who they are to change how
@@ -131,8 +136,8 @@ pub struct KeyringConfig {
 /// to [`KeyringServiceProvider`](crate::KeyringServiceProvider): a feature
 /// that's on without one stops the application booting. Those four start off
 /// here, where the PHP package's config turns them on, since an application
-/// has to write its actions first. Managing authenticators starts off, as in
-/// the PHP package's config.
+/// has to write its actions first. Managing authenticators and devices
+/// start off, as in the PHP package's config.
 #[derive(Debug, Clone, Default)]
 pub struct Features {
     /// `GET` and `POST /register`, through the application's
@@ -158,6 +163,11 @@ pub struct Features {
     /// starts it, until the application has a page for them: without it,
     /// users can't set up a sign-in method beyond their password.
     pub manage_authenticators: bool,
+    /// Devices, `Features::devices()`: the device cookie, `/user/devices`,
+    /// trusted devices and the "this wasn't me" link. Off, as the PHP
+    /// package's config starts it: without it no device is recorded or
+    /// found.
+    pub devices: bool,
     /// Signing in with an identity provider from `sso.providers`, linking
     /// an account there and confirming a step-up through it: the PHP
     /// package's `SingleSignOn` factor. Its routes are only registered
@@ -338,6 +348,23 @@ pub struct Devices {
     /// place of the one seen longest ago, which is signed out everywhere
     /// and forgotten. `None` for no limit.
     pub limit: Option<u32>,
+    /// How long "don't ask again on this device" trusts a device for,
+    /// counted from when it's given: 30 days. `None` never offers it.
+    pub trust_for: Option<Duration>,
+    /// What signing in asks of a user on a device they trust, in place of
+    /// `policy`, as a PHP policy closure gives `$attempt->device()?->isTrusted()`
+    /// its own requirement. `None`, the default, leaves trust doing
+    /// nothing, as the PHP package's does until its policy reads it. A
+    /// fresh verification never takes it.
+    pub trusted_policy: Option<crate::Requirement>,
+    /// How long a "this wasn't me" link works: 7 days.
+    pub report_link_for: Duration,
+    /// How long a signed-out device is kept before pruning forgets it: 30
+    /// days.
+    pub keep_revoked_for: Duration,
+    /// How long a device nobody has signed in from is kept before pruning
+    /// forgets it: 365 days.
+    pub keep_unseen_for: Duration,
 }
 
 /// How passkeys are checked, as the PHP package's `webauthn` section and
@@ -429,7 +456,10 @@ impl KeyringConfig {
             crate::login::Factor::Other(_) => false,
             crate::login::Factor::SecurityKey => self.webauthn.security_keys.is_some(),
             crate::login::Factor::EmailCode => self.email_codes.is_some(),
-            crate::login::Factor::Code(key) => crate::codes::registered(key).is_some(),
+            crate::login::Factor::Code(key) => self
+                .code_factors
+                .iter()
+                .any(|settings| &settings.key == key),
             _ => true,
         }
     }
@@ -558,9 +588,10 @@ pub struct Limits {
     pub codes: u32,
     pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
-    /// address, sending another link, confirming an authenticator, a proof's
-    /// options, removing an authenticator) from one signed-in user: the
-    /// signed-in half of the PHP package's `keyring` limiter, six a minute.
+    /// address, sending another link, beginning and confirming an
+    /// authenticator, a proof's options, removing an authenticator) from one
+    /// signed-in user: the signed-in half of the PHP package's `keyring`
+    /// limiter, six a minute, which the PHP package doesn't put on beginning.
     /// `None` for no limit.
     pub forms: Option<u32>,
     /// The same from one IP address while signed out (registering, asking
@@ -590,6 +621,17 @@ pub struct Sessions {
     /// than carrying on at a lower one, as NIST SP 800-63B-4 (Sec. 5.2) has
     /// it: the PHP package's `sessions.end_on_lapse`.
     pub end_on_lapse: bool,
+    /// After this long unused, a session that ticked "remember me" ends, in
+    /// place of `idle`: 14 days.
+    pub remember_idle: Duration,
+    /// The name of the cookie that ties "remember me" to the session it was
+    /// ticked for. `None` names it `remembered_session`, prefixed over HTTPS
+    /// as the device cookie is.
+    pub remember_cookie: Option<String>,
+    /// For how long after "remember me" brings a session back the browser's
+    /// other requests, sent with the one that used its cookie, join the same
+    /// session: 10 seconds.
+    pub remember_grace: Duration,
 }
 
 /// The clocks of the levels above AAL1.
@@ -693,10 +735,14 @@ impl KeyringConfig {
                     },
                 },
                 end_on_lapse: false,
+                remember_idle: Duration::from_secs(14 * 24 * 60 * 60),
+                remember_cookie: None,
+                remember_grace: Duration::from_secs(10),
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,
             email_codes: None,
+            code_factors: Vec::new(),
             webauthn: WebAuthn {
                 relying_party_id: env.get("KEYRING_WEBAUTHN_RP_ID"),
                 origins: Vec::new(),
@@ -714,6 +760,11 @@ impl KeyringConfig {
                 cookie: None,
                 cookie_lifetime: Duration::from_secs(400 * 24 * 60 * 60),
                 limit: Some(50),
+                trust_for: Some(Duration::from_secs(30 * 24 * 60 * 60)),
+                trusted_policy: None,
+                report_link_for: Duration::from_secs(7 * 24 * 60 * 60),
+                keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
+                keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),
             },
             changes_fresh_for: Some(Duration::from_secs(15 * 60)),
             security_log: SecurityLog {

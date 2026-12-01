@@ -620,3 +620,76 @@ async fn a_token_endpoint_that_redirects_is_never_followed() -> laravel::Result<
 async fn a_key_set_that_redirects_is_never_followed() -> laravel::Result<()> {
     through_redirects(false, true).await
 }
+
+#[laravel::test(app = sso)]
+async fn remember_on_the_redirect_remembers_the_sign_in(app: Application) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+
+    // Read as Laravel's `boolean()` reads it, whatever its case.
+    let mut remembered = Browser::new(&app, "Browser 1");
+    let url = away(
+        &mut remembered,
+        &format!("/auth/{}/redirect?remember=On", idp::NAME),
+    )
+    .await;
+    back(&mut remembered, &provider, &key, &url, SUBJECT, |_| {}).await;
+    remembered.last().assert_ok();
+    assert!(remembered.cookie("remember_web").is_some());
+    let record = remembered
+        .cookie("remembered_session")
+        .expect("Keyring's remember cookie")
+        .to_owned();
+    let marked = db::query!("SELECT remembered FROM keyring_sessions WHERE id = {record}")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(marked, Some(true));
+
+    let mut forgotten = Browser::new(&app, "Browser 2");
+    let url = away(&mut forgotten, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut forgotten, &provider, &key, &url, SUBJECT, |_| {}).await;
+    forgotten.last().assert_ok();
+    assert!(forgotten.cookie("remember_web").is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_sign_in_through_a_provider_trusts_the_device_after_its_second_factor(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    let id = user(EMAIL).await?;
+    idp::link(id, SUBJECT).await?;
+    support::totp(id, MORPH_CLASS).await?;
+
+    // The provider alone proves one factor: the second comes on the
+    // challenge page, where "don't ask again" is ticked.
+    let mut browser = Browser::new(&app, "Browser 1");
+    let url = away(
+        &mut browser,
+        &format!("/auth/{}/redirect?remember=1", idp::NAME),
+    )
+    .await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+    browser.last().assert_status(202);
+    let page = browser.get("/login/challenge").await.json();
+    assert_eq!(page["props"]["canTrustDevice"], true);
+
+    browser
+        .post(
+            "/login/challenge/totp",
+            json!({ "code": support::code(0), "trust": true }),
+        )
+        .await
+        .assert_ok();
+
+    let listed = browser.get("/user/devices").await.json();
+    assert_eq!(listed["devices"][0]["trusted"], true);
+    // And the remember me the redirect asked for carried through.
+    assert!(browser.cookie("remember_web").is_some());
+
+    Ok(())
+}

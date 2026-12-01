@@ -59,7 +59,15 @@ pub(crate) struct Attempt {
     pub user_id: i64,
     /// When it ends, in seconds since the epoch.
     pub expires_at: i64,
+    /// The user ticked "remember me" with the first factor.
     pub remember: bool,
+    /// The user ticked "don't ask again on this device", at any step.
+    #[serde(default)]
+    pub trust_device: bool,
+    /// The browser's device is one the user trusts, as it was last looked
+    /// at: the policy may ask less of it (`devices.trusted_policy`).
+    #[serde(default)]
+    pub trusted: bool,
     /// What it has proved so far, the password first.
     pub verifications: Vec<Proof>,
     /// What a factor keeps between showing its challenge and checking the
@@ -115,6 +123,8 @@ impl Attempt {
             user_id: user.auth_id().to_i64()?,
             expires_at: now.saturating_add(keep_for),
             remember: false,
+            trust_device: false,
+            trusted: false,
             verifications: proved,
             state: Map::new(),
             presented: BTreeMap::new(),
@@ -136,7 +146,7 @@ impl Attempt {
         config: &KeyringConfig,
     ) {
         if self.purpose == Purpose::Login {
-            self.requirement = Requirement::sign_in(authenticators, config);
+            self.requirement = Requirement::sign_in_on(authenticators, config, self.trusted);
         }
     }
 

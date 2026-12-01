@@ -3,6 +3,7 @@
 
 mod authenticators;
 mod challenge;
+mod devices;
 mod forms;
 mod fresh;
 mod headers;
@@ -55,6 +56,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::DELETE, "/user/devices"),
     (Method::POST, "/user/authenticators/{factor}"),
     (Method::POST, "/user/authenticators/{factor}/confirm"),
     (Method::PATCH, "/user/authenticators/{factor}"),
@@ -106,12 +108,21 @@ where
         route.post("/logout", destroy::<P::User>);
         route.get("/user/sessions", sessions::index::<P::User>);
 
+        if features.devices {
+            route.get("/user/devices", devices::index::<P::User>);
+        }
+
         // Changing how someone is signed in needs a recent verification,
         // as long as `changes_fresh_for` asks for one.
         route
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+
+                if features.devices {
+                    route.delete("/user/devices", devices::destroy_others::<P>);
+                    route.delete("/user/devices/{device}", devices::destroy::<P>);
+                }
                 // Adding, renaming and removing authenticators, the PHP
                 // package's `keyring.authenticators.*` routes, with
                 // `Features::manageAuthenticators()`. Renaming and removing
@@ -159,6 +170,16 @@ where
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
+
+        // The "this wasn't me" link a new-device email carries, opened signed
+        // in or not. Its page changes nothing; its button acts.
+        if features.devices {
+            route.get(
+                "/devices/{device}/report",
+                devices::page_for_link::<P::User>,
+            );
+            route.post("/devices/{device}/report", devices::report::<P>);
+        }
 
         // The verification link is often opened signed out, so its page
         // checks for a user itself.
@@ -312,6 +333,10 @@ fn status_message(session: &Session) -> Option<String> {
 
     let message = match status.as_str() {
         "change-password" => "Choose a new password to carry on.",
+        "device-reported" => {
+            "We've signed that device out. We recommend changing your password now."
+        }
+        "device-revoked" => "That device has been signed out.",
         "email-verified" => "Your email address is verified.",
         "password-reset" => "Your password has been reset. Please sign in.",
         "password-updated" => "Your password has been changed.",
@@ -449,7 +474,7 @@ where
         return Ok(home(&config).into_response());
     }
 
-    let (username, password) = credentials_from(&request, &config)?;
+    let (username, password, ticked) = credentials_from(&request, &config)?;
     let timebox = Timebox::start(config.timebox);
     let credentials = Credentials::new(&username, &password);
     let device = crate::devices::token(&request, &config);
@@ -469,7 +494,7 @@ where
             // A sign in that was half done in this browser is over.
             attempts::forget(&session);
             let alerts =
-                login::complete(&auth, &session, &request, &config, &user, &proved).await?;
+                login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
             Ok(Json(json!({
                 "status": "authenticated",
@@ -485,7 +510,7 @@ where
             proved,
             requirement,
         } => {
-            challenge::begin(&session, &config, &user, requirement, proved)?;
+            challenge::begin(&session, &config, &user, requirement, proved, ticked)?;
 
             Ok(challenge::challenged(login::Purpose::Login))
         }
@@ -498,11 +523,12 @@ where
 }
 
 /// The username and password from the form, or a 422 that names each one
-/// that's missing.
+/// that's missing, and whether "remember me" and "don't ask again on this
+/// device" were ticked.
 fn credentials_from(
     request: &Request,
     config: &KeyringConfig,
-) -> laravel::Result<(String, String)> {
+) -> laravel::Result<(String, String, login::Ticked)> {
     let input: serde_json::Map<String, Value> = request.parse()?;
     let field = |name: &str| {
         input
@@ -527,7 +553,9 @@ fn credentials_from(
     }
 
     match (username, password) {
-        (Some(username), Some(password)) => Ok((username, password)),
+        (Some(username), Some(password)) => {
+            Ok((username, password, login::Ticked::from_input(&input)))
+        }
         _ => Err(errors.into()),
     }
 }
@@ -637,6 +665,7 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/devices",
                 "/user/authenticators/{factor}",
                 "/user/authenticators/{factor}/confirm",
                 "/user/authenticators/{factor}",

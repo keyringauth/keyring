@@ -46,8 +46,8 @@ const VERIFY_EMAIL_FIRST: &str = "Please verify your email address before adding
 /// `GET /auth/{provider}/redirect`: send a guest to the provider to sign
 /// in. A redirect, or the URL as JSON for a frontend that goes there itself.
 /// `?remember` is kept for the callback, read as Laravel's `boolean()` reads
-/// it (`1`, `true`, `on` or `yes`, in any case); remember me isn't ported,
-/// so nothing reads it back yet.
+/// it (`1`, `true`, `on` or `yes`, in any case), and the sign in it
+/// finishes remembers the browser, as the login form's "remember me" does.
 pub(super) async fn redirect<P>(
     auth: Auth<P::User>,
     session: Session,
@@ -504,7 +504,15 @@ where
                     return Err(login::unavailable(&config.username));
                 }
 
-                let requirement = Requirement::sign_in(&authenticators, config);
+                // A browser whose device the user trusts may be asked less,
+                // as after a password.
+                let device = crate::devices::token(request, config);
+                let trusted = crate::devices::trusted(
+                    device.as_deref(),
+                    &crate::account::Account::of(&user, config)?,
+                )
+                .await?;
+                let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
 
                 Ok(Some((user, proof, requirement)))
             },
@@ -552,8 +560,17 @@ where
 
     let proved = vec![proof];
 
+    // "Remember me", as the redirect was asked for it, which the PHP
+    // package merges into the callback's request. Trusting the device is
+    // only ever ticked on the challenge page: the callback has nothing to
+    // tick, and a provider alone never proves two factors to earn it.
+    let ticked = login::Ticked {
+        remember: identity.request.data.get("remember") == Some(&Value::Bool(true)),
+        trust: false,
+    };
+
     if !requirement.is_met_by(&proved) {
-        challenge::begin(session, config, &user, requirement, proved)?;
+        challenge::begin(session, config, &user, requirement, proved, ticked)?;
 
         return Ok(if request.expects_json() {
             challenge::challenged(Purpose::Login)
@@ -562,7 +579,7 @@ where
         });
     }
 
-    let alerts = login::complete(auth, session, request, config, &user, &proved).await?;
+    let alerts = login::complete(auth, session, request, config, &user, &proved, ticked).await?;
 
     Ok(if request.expects_json() {
         Json(json!({

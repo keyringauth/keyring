@@ -166,6 +166,25 @@ describe('signing in with an identity provider', () => {
     expect(await signedIn(browser)).toBe(true)
   })
 
+  test('remember on the redirect remembers the sign in it finishes', async () => {
+    const user = await createUser()
+    const at = account()
+    await link(user, at)
+    const browser = new Browser()
+
+    const answer = await browser.get(`/auth/${PROVIDER}/redirect?remember=1`)
+    expect(answer.status).toBe(200)
+    expect((await back(browser, answer.body.url, at)).status).toBe(200)
+
+    expect(browser.cookies.has('remembered_session')).toBe(true)
+    const listed = await browser.get('/user/sessions')
+    expect(listed.body.sessions.find((session: any) => session.current).remembered).toBe(true)
+
+    const forgetful = new Browser()
+    expect((await signInThrough(forgetful, at)).status).toBe(200)
+    expect(forgetful.cookies.has('remembered_session')).toBe(false)
+  })
+
   test('saying no at the provider signs nobody in, and is no failure', async () => {
     const browser = new Browser()
 

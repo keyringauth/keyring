@@ -354,6 +354,8 @@ describe('the freeze', () => {
 
     expectError(await browser.delete(`/user/authenticators/${id}`, { proof: { factor: 'passkey', credential: await passkey.assert(other) } }), 'proof', 'That didn\'t prove it\'s you. Try again.')
 
+    // A minute on: the form routes take six requests a minute.
+    browser.travel(61)
     const options = await browser.post('/user/authenticators/passkey/proof-options', { action: 'remove', target: id })
 
     expect(options.status).toBe(200)
