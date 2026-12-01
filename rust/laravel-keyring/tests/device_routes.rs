@@ -389,6 +389,7 @@ async fn report_link() -> laravel::Result<String> {
         device: laravel_keyring::events::Device {
             id: device,
             name: None,
+            location: None,
         },
     }
     .revoke_url(None)?;

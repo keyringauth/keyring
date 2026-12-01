@@ -9,6 +9,8 @@
     - [Email Changes](#email-changes)
     - [Email Codes and Code Factors of Your Own](#email-codes-and-code-factors-of-your-own)
     - [Single Sign-On](#single-sign-on)
+    - [Impersonation](#impersonation)
+    - [Risk Signals](#risk-signals)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
@@ -42,20 +44,20 @@ Compared with the PHP package:
 | Pages | Yes | JSON for a JSON client, and for any other request the page as an Inertia component (with the `inertia` feature and laravel-rust's Inertia middleware) or a view, `pages.enabled` (`keyring.pages`), `pages.page()` and `pages.render_using()` (`Keyring::page()`). See [Pages and Redirects](#pages-and-redirects). |
 | Responses | Yes | Statuses, redirects and errors flashed for a browser, as the PHP package's response contracts, and `responses.respond_with()` for your own (`Keyring::respondWith()`). `http::result()` is `Keyring::result()`. |
 | Throttling | Yes | The sign-in limits, the second factor limits and the session changes limiter. `clear_account()` starts an account's limits over. |
-| Authenticator apps | Yes | Signing in with a code, and adding one, SHA-1 only. |
+| Authenticator apps | Yes | Signing in with a code (SHA-1, SHA-256 or SHA-512, as it was set up), and adding one (always SHA-1). |
 | Recovery codes | Yes | Signing in with one, the challenge page's `remaining` and `replace`, and making a new set. |
 | Passkeys | Yes, ES256 and RS256 keys | Signing in alone, or as a second factor, and adding one. EdDSA isn't, as [the caveats](#caveats) say. |
 | Email codes | Yes, with `email_codes` | `EmailCodes::as_extra_step()`, as `EmailCode::asExtraStep()`: sending (`/login/challenge/email-code/send`), signing in, step-up and adding one, a step that's never a factor. See [Email Codes](#email-codes-and-code-factors-of-your-own). |
 | Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
-| Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Answers are JSON only, and nothing hands back `continue`. |
+| Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Nothing hands back `continue`. |
 | Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
 | Policies | One requirement | `KeyringConfig::policy`, a `Requirement` (`aal1()` to `aal3()`, or `steps(n)`) with `if_enrolled`, `no_downgrade`, `phishing_resistant`, `device_bound` and `attested_key`, and `devices.trusted_policy` for a device the user trusts. A closure per user isn't ported. |
-| Events | Yes, for what's ported | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them. |
+| Events | Yes | `laravel_keyring::events`, dispatched through laravel-rust's events where the PHP package dispatches them, every event but `VerificationRefused`. |
 | Security log | Yes | `keyring_events`, written as the PHP package writes it, with the "was this you?" alerts on sign in and `security_log::activity()`. |
-| Security emails | Yes, for what's ported | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
+| Security emails | Yes | `new_device` (with its "this wasn't me" button), `password_changed`, `second_factor_failed`, `recovery_code_used`, `account_locked`, `clone_suspected`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `email_changed`, `email_change_reverted` and `suspicious_activity`, queued through laravel-rust's notifications. |
 | Registration | Yes | `GET` and `POST /register`, through your `CreatesNewUsers`, answering the same for every address unless `registration.reveal_taken` is on. |
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
@@ -73,6 +75,8 @@ Not yet:
 - The enrollment page (`keyring.enrolled`; `enrollment_url` is where `enroll-first` sends a browser), and `Keyring::allowEnrollmentWhen()`.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
+- `Keyring::describeDevicesUsing()`: a device's name is always Keyring's own reading of the user agent.
+- A `keyring:aal2` middleware for routes of your own. `RequireFreshVerification` is the only one.
 - `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
@@ -301,6 +305,7 @@ The defaults are eight digits, ten minutes and five wrong guesses. Under six dig
 A code factor of your own, such as a text message, is a `CodeFactor` given to the provider, with a sender that implements `SendsCodes`, as a `CodeFactor` subclass's `deliver()` and `newAuthenticator()`:
 
 ```rust
+use laravel_keyring::KeyringServiceProvider;
 use laravel_keyring::codes::{CodeFactor, Input, NewAuthenticator, Recipient, SendsCodes};
 
 struct TextMessage;
@@ -475,7 +480,7 @@ When the two share a database, set both to what the PHP side writes. A sign in w
 
 In the `web` group, the provider puts `BlockSession` and `EndUnsavedSignIns` just ahead of `StartSession`, and `AuthenticateSession` and `RequirePasswordChange` at the end. Keyring's routes are in the `web` group, so they get the session, cookies and CSRF check.
 
-If your application replaces `StartSession` with a session middleware of its own, the provider has nothing to replace, so it doesn't add the first two. Add `BlockSession` and `EndUnsavedSignIns` yourself, in the `web` group, just ahead of your session middleware. `AuthenticateSession` is still added at the end.
+If your application replaces `StartSession` with a session middleware of its own, the provider has nothing to replace, so it doesn't add the first two. Add `BlockSession` and `EndUnsavedSignIns` yourself, in the `web` group, just ahead of your session middleware. `AuthenticateSession` and `RequirePasswordChange` are still added at the end.
 
 `AuthenticateSession` tells a sign in made by laravel-rust's remember cookie from one the application made by the session ID changing as it asks for the user. That only works while it's the first thing in the request to ask for the user, so keep any middleware that loads the user after it.
 
@@ -548,7 +553,7 @@ laravel::Application::configure().with_config(|config, _| {
 
 ## Settings
 
-Keyring's settings are a `KeyringConfig` section, set in `with_config` as above. There's no `config/keyring.php` here, and no settings for factor lists (but for security keys), a policy closure, page names or route prefixes. The crate reads three environment variables of its own: `KEYRING_HOME`, `KEYRING_SESSION_USER_TYPE` and `KEYRING_WEBAUTHN_RP_ID`. It also reads `APP_URL` and `DB_CONNECTION`.
+Keyring's settings are a `KeyringConfig` section, set in `with_config` as above. There's no `config/keyring.php` here, and no settings for a policy closure or route prefixes. Factors beyond the built-in ones come from `email_codes`, `webauthn.security_keys` and the provider's `code_factor()`. The crate reads three environment variables of its own: `KEYRING_HOME`, `KEYRING_SESSION_USER_TYPE` and `KEYRING_WEBAUTHN_RP_ID`. It also reads `APP_URL` and `DB_CONNECTION`.
 
 | Setting | Default | Notes |
 |---|---|---|
@@ -558,7 +563,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `authenticatable_type` | `App\Models\User` | See [The Two User Types](#the-two-user-types). |
 | `session_user_type` | `DB_CONNECTION:users` | See [The Two User Types](#the-two-user-types). |
 | `timebox` | 500 ms | The least time a refused sign in takes, so the response doesn't reveal whether an account exists. |
-| `limits` | As the PHP package | `per_account` 5, `per_ip` 20, `consecutive` 100, `consecutive_elsewhere` 80, `longest_lock` one day, `longest_ip_lock` 15 minutes, `lock_after` off, `login_options` 60, `session_changes` 6, `session_changes_per_user` 30. |
+| `limits` | As the PHP package | `per_account` 5, `per_ip` 20, `consecutive` 100, `consecutive_elsewhere` 80, `longest_lock` one day, `longest_ip_lock` 15 minutes, `lock_after` off, `login_options` 60, `session_changes` 6, `session_changes_per_user` 30, `remember_names_for` 30 days. |
 | `sessions` | 2 hours idle, 30 days absolute | Idle and absolute timeouts, as the PHP package's `sessions` has them. |
 | `sessions.levels` | AAL2 1 hour idle and 24 hours absolute, AAL3 15 minutes and 12 hours | Each level's own clock. |
 | `sessions.end_on_lapse` | `false` | Whether a session ends once the level it signed in at lapses. |
@@ -570,11 +575,12 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
 | `passwords.min_without_mfa` | 15 | The shortest password that can stand alone once the last second factor is removed. |
+| `passwords.min_with_mfa` | 8 | Unused. The PHP package reads it only in `PasswordRules`, which isn't ported. |
 | `pending_logins` | 10 minutes | How long a password can wait for its second factor. |
 | `totp_window` | 1 | `0` or `1` only. A larger value stops the application booting. |
 | `email_codes` | `None` | Email codes, off until set: `EmailCodes::as_extra_step()`, with `length` (8, at least 6), `expire_after` (ten minutes at most), `max_guesses` (5) and `mail_using`. |
 | `limits.codes`, `codes_per` | 3, ten minutes | How many codes an account is sent for one factor, across sign ins, step-ups and enrollments. |
-| `changes_fresh_for` | 15 minutes | How recent a verification must be to end sessions on Keyring's routes. `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
+| `changes_fresh_for` | 15 minutes | How recent a verification must be to change how the user is signed in on Keyring's routes (sessions, devices, authenticators, the password and the email address). `None` lets those routes through on any signed-in session. It doesn't change `RequireFreshVerification` on your routes. |
 | `devices.cookie` | `None` | The device cookie's name. `None` gives `known_device` over plain HTTP, and a `__Host-` or `__Secure-` prefixed name over HTTPS. |
 | `devices.cookie_lifetime` | 400 days | |
 | `devices.limit` | 50 | Devices per account. A new one takes the place of the one seen longest ago, and that device's sessions are signed out. "Remember me" never makes room. |
@@ -630,7 +636,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `pages.enabled` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`. |
 | `pages`, `responses` | Keyring's | `pages.page()`, `pages.render_using()` and `responses.respond_with()`. See [Pages and Redirects](#pages-and-redirects). |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
-| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (beginning and confirming an authenticator, a proof's options and removing one, and asking for, confirming and undoing an email change, among them), a minute, per signed-in user and per address, and `keyring-pages` on the pages emailed links open. |
+| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (beginning and confirming an authenticator, a proof's options and removing one, asking for, confirming and undoing an email change, reporting a device and starting an impersonation, among them), a minute, per signed-in user and per address, and `keyring-pages` on the pages emailed links open (an email verification link and a device report's). |
 
 ## Routes and JSON
 

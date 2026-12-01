@@ -691,6 +691,7 @@ where
                 device: crate::events::Device {
                     id: device.id,
                     name: device.name,
+                    location: device.location,
                 },
             })
             .await?;

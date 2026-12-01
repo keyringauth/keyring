@@ -135,7 +135,7 @@ impl Install {
         if self.require_second_factor {
             let has_second = factors.iter().any(|factor| SECOND_FACTORS.contains(factor));
             console.error(if has_second {
-                "Requiring everyone to set up a second factor needs the enrollment page (enrollment_url and the keyring.enrolled middleware), which isn't ported to the Rust crate yet. Leave it to each user with --optional-second-factor.".to_owned()
+                "Requiring everyone to set up a second factor needs the enrollment page and the keyring.enrolled middleware, which isn't ported to the Rust crate yet (the enrollment_url setting is, but nothing serves its page). Leave it to each user with --optional-second-factor.".to_owned()
             } else {
                 format!(
                     "Requiring a second factor needs one users can set up{}. Add --factor={}.",
