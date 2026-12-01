@@ -416,6 +416,57 @@ async fn the_provider_is_asked_for_auth_time_and_told_the_redirect_uri(
     Ok(())
 }
 
+#[laravel::test(app = sso)]
+async fn a_user_held_for_a_new_password_can_still_confirm_at_their_provider(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::auth::UserProvider;
+
+    let (provider, key) = linked().await?;
+    let mut browser = sign_in(&app, &provider, |claims| {
+        idp::token(&key, &es256_header("old"), &Value::Object(claims))
+    })
+    .await;
+    browser.last().assert_ok();
+
+    let held = support::Users
+        .find_for_login(EMAIL)
+        .await?
+        .expect("the user");
+    laravel_keyring::require_password_change(&held, None).await?;
+    browser.get("/user/sessions").await.assert_status(403);
+
+    // The confirm page offers the link, and its redirect and callback are
+    // let through.
+    let page = browser.get("/confirm/sso").await.assert_ok().json();
+    let away = url::Url::parse(
+        page["props"]["challenge"]["url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .expect("the link's redirect");
+    let path = format!("{}?{}", away.path(), away.query().unwrap_or_default());
+    let url = browser.get(&path).await.assert_ok().json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let (state, nonce) = idp::sent_to(&url);
+    assert!(url.contains("max_age=0") && url.contains("prompt=login"));
+
+    provider.give(idp::token(
+        &key,
+        &es256_header("old"),
+        &Value::Object(idp::claims(&nonce, SUBJECT)),
+    ));
+    browser
+        .get(&idp::callback(&state))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+
+    Ok(())
+}
+
 fn base64_url(value: &str) -> String {
     use base64::Engine;
 

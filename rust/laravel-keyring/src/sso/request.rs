@@ -160,6 +160,15 @@ pub(crate) mod pending {
             .filter(|request| !request.expired(unix_now()))
     }
 
+    /// The request a callback's state names, expired or not, left where it
+    /// is: to tell what a callback was for even once it can't finish.
+    pub(crate) fn peek(session: &Session, state: &str) -> Option<AuthorizationRequest> {
+        all(session)
+            .into_iter()
+            .find(|(kept, _)| kept == state)
+            .map(|(_, request)| request)
+    }
+
     /// Take the request a callback's state names, which is then gone
     /// whatever the callback goes on to do. `None` when there's none, or it
     /// expired.

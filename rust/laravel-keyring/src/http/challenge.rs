@@ -131,7 +131,7 @@ where
                 session,
                 &config,
                 user,
-                Requirement::aal1_without_recovery_codes(),
+                Requirement::aal1_without_recovery_codes().freshly_proved(),
             )?,
             user.clone(),
         ),
@@ -626,7 +626,7 @@ where
         session,
         config,
         user,
-        Requirement::aal1_without_recovery_codes(),
+        Requirement::aal1_without_recovery_codes().freshly_proved(),
     )?;
     let authenticators =
         authenticators::load(config, attempt.user_id, user.auth_password().is_some()).await?;
