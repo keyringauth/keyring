@@ -408,7 +408,7 @@ impl EndReason {
 /// ([`RegisteredSessionEnded`](crate::events::RegisteredSessionEnded)),
 /// unless it was replaced.
 pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
-    let reason = reason.as_str();
+    let (reason_was, reason) = (reason, reason.as_str());
 
     let ended = db::query!(
         "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
@@ -418,37 +418,86 @@ pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Resul
     .await?;
 
     if ended > 0 {
-        crate::announce::revoked(vec![id.to_owned()]).await;
+        crate::announce::revoked(vec![crate::announce::Revoked::new(id, reason_was, now)]).await;
     }
 
     Ok(ended)
 }
 
-/// End each of these records that is still open, for `reason`, one at a
-/// time, so what's announced is exactly what this call ended: a record the
-/// session middleware ended meanwhile is its to announce. Returns how many
-/// ended.
-async fn end_open(ids: Vec<String>, reason: EndReason, now: i64) -> laravel::Result<u64> {
-    let reason = reason.as_str();
-    let mut ended = Vec::with_capacity(ids.len());
+/// How many times [`end_while_found`] finds again at most. Each time ends
+/// what it found or follows where it went, so this is only a guard against
+/// a table someone else keeps writing a loop into.
+const ROUNDS: usize = 64;
 
-    for id in ids {
-        if db::query!(
-            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
-        )
-        .update()
-        .await?
-            > 0
-        {
-            ended.push(id);
-        }
-    }
-
+/// End, for `reason`, every open record `find` turns up, and find again
+/// until it turns up none, so what's announced is exactly what this call
+/// ended (a record the session middleware ended meanwhile is its to
+/// announce) and nothing open is left behind.
+///
+/// Finding again is what keeps it right without the owner's lock: the lock
+/// is a cache lock, and with a store each process keeps to itself (such as
+/// `memory`) a command's lock doesn't keep a web server's request from
+/// moving a record between the find and the end. The record it moved to is
+/// open, so the next find has it. PHP ended them in one statement under a
+/// row lock.
+///
+/// One statement a record, as each says whether it ended that record:
+/// laravel-rust has no `RETURNING` on every database. What was ended is
+/// announced even when a later statement fails, then the failure is
+/// returned. Returns how many ended.
+async fn end_while_found<F, Fut>(find: F, reason: EndReason, now: i64) -> laravel::Result<u64>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = laravel::Result<Vec<String>>>,
+{
+    let mut ended = Vec::new();
+    let result = end_rounds(&find, reason, now, &mut ended).await;
     let count = u64::try_from(ended.len()).unwrap_or(u64::MAX);
     crate::announce::revoked(ended).await;
 
-    Ok(count)
+    result.map(|()| count)
+}
+
+async fn end_rounds<F, Fut>(
+    find: &F,
+    reason: EndReason,
+    now: i64,
+    ended: &mut Vec<crate::announce::Revoked>,
+) -> laravel::Result<()>
+where
+    F: Fn() -> Fut,
+    Fut: Future<Output = laravel::Result<Vec<String>>>,
+{
+    let stored = reason.as_str();
+
+    for _ in 0..ROUNDS {
+        let ids = find().await?;
+
+        #[cfg(test)]
+        tests::pause().await;
+
+        if ids.is_empty() {
+            return Ok(());
+        }
+
+        for id in ids {
+            #[cfg(test)]
+            crate::announce::faults::check()?;
+
+            if db::query!(
+                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {stored}
+                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
+            )
+            .update()
+            .await?
+                > 0
+            {
+                ended.push(crate::announce::Revoked::new(id, reason, now));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// The IDs of the rows a query found.
@@ -591,22 +640,24 @@ pub(crate) async fn revoke_others(
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
     let except = except.unwrap_or("");
 
-    holding(account, || async {
-        #[cfg(test)]
-        tests::pause().await;
+    holding(account, || {
+        end_while_found(
+            || async {
+                let found = db::query!(
+                    "SELECT id FROM keyring_sessions
+                    WHERE user_type = {user_type} AND user_id = {user_id}
+                        AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}
+                    ORDER BY id"
+                )
+                .use_write_connection()
+                .select()
+                .await?;
 
-        // Found, then ended one by one, under the owner's lock: no session
-        // of theirs can start or move in between.
-        let found = db::query!(
-            "SELECT id FROM keyring_sessions
-            WHERE user_type = {user_type} AND user_id = {user_id}
-                AND revoked_at IS NULL AND replaced_by IS NULL AND id != {except}
-            ORDER BY id"
+                ids(&found)
+            },
+            reason,
+            now,
         )
-        .select()
-        .await?;
-
-        end_open(ids(&found)?, reason, now).await
     })
     .await
 }
@@ -625,17 +676,25 @@ pub(crate) async fn end_on_devices(
 
     let (user_id, user_type) = (&account.session_user_id(), &account.session_kind);
 
-    holding(account, || async {
-        let found = db::query!(
-            "SELECT id FROM keyring_sessions
-            WHERE user_type = {user_type} AND user_id = {user_id} AND device_id IN ({...devices})
-                AND revoked_at IS NULL AND replaced_by IS NULL
-            ORDER BY id"
-        )
-        .select()
-        .await?;
+    holding(account, || {
+        end_while_found(
+            || async {
+                let found = db::query!(
+                    "SELECT id FROM keyring_sessions
+                    WHERE user_type = {user_type} AND user_id = {user_id}
+                        AND device_id IN ({...devices})
+                        AND revoked_at IS NULL AND replaced_by IS NULL
+                    ORDER BY id"
+                )
+                .use_write_connection()
+                .select()
+                .await?;
 
-        end_open(ids(&found)?, reason, now).await
+                ids(&found)
+            },
+            reason,
+            now,
+        )
     })
     .await
 }
@@ -1340,6 +1399,120 @@ mod tests {
         assert_eq!(ended?, 1);
         assert_eq!(reason.as_deref(), Some("signed_out_everywhere"));
         assert_eq!(left, [kept]);
+
+        Ok(())
+    }
+
+    // As `keyring:sign-out` signs a user out from a process of its own: with
+    // a cache store each process keeps to itself, the owner's lock doesn't
+    // keep a web request from moving a record after it was found. Finding
+    // again catches where it went.
+    #[laravel::test(app = shared)]
+    async fn signing_out_everywhere_ends_a_record_moved_after_it_was_found(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
+        let now = crate::login::unix_now();
+        let owner = fresh_owner();
+        let first = started_for(&owner, now).await?;
+        let second = started_for(&owner, now).await?;
+        let pause = Pause::default();
+
+        let signing_out = PAUSE.scope(
+            pause.clone(),
+            revoke_others(&owner, None, EndReason::SignedOutEverywhere, now),
+        );
+        // Moved past the owner's lock, between the find and the ends.
+        let moving = async {
+            pause.reached.notified().await;
+            let moved = move_record(&second, now).await;
+            pause.resume.notify_one();
+            moved
+        };
+
+        let (ended, moved) = tokio::join!(signing_out, moving);
+        let successor = moved?.new_record().expect("the record moved");
+
+        assert_eq!(ended?, 2);
+        assert!(active(&owner, now, Idle::flat(7_200)).await?.is_empty());
+        assert_eq!(
+            end_reason(&first).await?.as_deref(),
+            Some("signed_out_everywhere")
+        );
+        assert_eq!(
+            end_reason(&successor).await?.as_deref(),
+            Some("signed_out_everywhere")
+        );
+        // The record that moved isn't announced: its session carried on on
+        // the one it moved to, which is.
+        events.assert_dispatched_times::<crate::events::RegisteredSessionEnded>(2);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn what_was_ended_before_a_failure_is_still_announced(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
+        let now = crate::login::unix_now();
+        for _ in 0..3 {
+            started(now).await?;
+        }
+
+        let owned = owner();
+        let signing_out = crate::announce::faults::FAIL_AFTER.scope(
+            AtomicUsize::new(1),
+            revoke_others(&owned, None, EndReason::SignedOutEverywhere, now),
+        );
+
+        assert!(signing_out.await.is_err());
+        let ended: Vec<String> =
+            db::query!("SELECT id FROM keyring_sessions WHERE revoked_at IS NOT NULL")
+                .select()
+                .await?
+                .iter()
+                .map(|row| row.try_get("id"))
+                .collect::<laravel::Result<_>>()?;
+        assert_eq!(ended.len(), 1);
+        let announced = events.dispatched::<crate::events::RegisteredSessionEnded>();
+        assert_eq!(announced.len(), 1);
+        assert_eq!(announced[0].reason, "signed_out_everywhere");
+        let announced_at =
+            db::query!("SELECT announced_at FROM keyring_sessions WHERE revoked_at IS NOT NULL")
+                .scalar::<Option<i64>>()
+                .await?
+                .flatten();
+        assert_eq!(announced_at, Some(now));
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_sweep_that_fails_part_way_announces_what_it_ended(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
+        let now = crate::login::unix_now();
+        // Signed in two hours ago, for an hour: expired.
+        for _ in 0..3 {
+            started(now - 7_200).await?;
+        }
+
+        let sweeping = crate::announce::faults::FAIL_AFTER.scope(
+            AtomicUsize::new(2),
+            crate::announce::sweep(1000, Idle::flat(3_600)),
+        );
+
+        assert!(sweeping.await.is_err());
+        let announced = events.dispatched::<crate::events::RegisteredSessionEnded>();
+        assert_eq!(announced.len(), 2);
+        assert!(announced.iter().all(|event| event.reason == "expired"));
 
         Ok(())
     }
