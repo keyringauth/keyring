@@ -179,16 +179,31 @@ pub struct Device {
     /// `None` when the user agent names neither a browser nor a platform
     /// Keyring knows.
     pub name: Option<String>,
+    /// Where `devices.locator` placed it (`country`, `region`, `city`, and
+    /// the coordinates as far as it knew them), or `None` when it didn't.
+    pub location: Option<serde_json::Value>,
 }
 
 impl Device {
     /// How the security log and the emails describe it, as the PHP
-    /// package's `Device::description()`: its name, or "Unknown device".
-    /// Locations aren't ported, so it's never "near" anywhere.
+    /// package's `Device::description()`: its name, or "Unknown device", and
+    /// "near" its city, region or country, whichever the location has first.
     pub fn description(&self) -> String {
-        self.name
+        let name = self
+            .name
             .clone()
-            .unwrap_or_else(|| "Unknown device".to_owned())
+            .unwrap_or_else(|| "Unknown device".to_owned());
+        let place = self.location.as_ref().and_then(|location| {
+            ["city", "region", "country"]
+                .iter()
+                .find_map(|key| location.get(key).and_then(serde_json::Value::as_str))
+                .filter(|place| !place.is_empty())
+        });
+
+        match place {
+            Some(place) => format!("{name} near {place}"),
+            None => name,
+        }
     }
 }
 
@@ -801,8 +816,36 @@ mod tests {
         let device = Device {
             id: "01".into(),
             name: None,
+            location: None,
         };
 
         assert_eq!(device.description(), "Unknown device");
+    }
+
+    #[test]
+    fn devices_are_described_near_the_place_their_location_names() {
+        let device = |location: serde_json::Value| Device {
+            id: "01".into(),
+            name: Some("Firefox on Windows".into()),
+            location: Some(location),
+        };
+
+        assert_eq!(
+            device(serde_json::json!({ "country": "GB", "city": "London" })).description(),
+            "Firefox on Windows near London"
+        );
+        assert_eq!(
+            device(serde_json::json!({ "country": "GB", "region": "Wales" })).description(),
+            "Firefox on Windows near Wales"
+        );
+        // As PHP's `??`: an empty city is the place, so there's none.
+        assert_eq!(
+            device(serde_json::json!({ "country": "GB", "city": "" })).description(),
+            "Firefox on Windows"
+        );
+        assert_eq!(
+            device(serde_json::json!({ "latitude": 51.5 })).description(),
+            "Firefox on Windows"
+        );
     }
 }

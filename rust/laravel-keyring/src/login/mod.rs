@@ -653,6 +653,7 @@ where
     let signed_in_on = device.as_ref().map(|device| events::Device {
         id: device.id.clone(),
         name: device.name.clone(),
+        location: device.location.clone(),
     });
     let new = device.as_ref().is_some_and(|device| device.new);
 

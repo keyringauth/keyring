@@ -335,6 +335,7 @@ pub(crate) async fn sign_in(
         id,
         new,
         name,
+        location,
         created_at,
     }))
 }
@@ -382,6 +383,8 @@ pub(crate) struct SignedIn {
     pub new: bool,
     /// A readable name for its browser.
     pub name: Option<String>,
+    /// Where `devices.locator` placed this request, when it did.
+    pub location: Option<Value>,
     pub created_at: Option<laravel::time::Timestamp>,
 }
 
@@ -525,21 +528,7 @@ impl Device {
     /// `Device::description()`: its name, or "Unknown device", and the
     /// place its location names, when it has one (see `devices.locator`).
     pub fn description(&self) -> String {
-        let name = self
-            .name
-            .clone()
-            .unwrap_or_else(|| "Unknown device".to_owned());
-        let place = self.location.as_ref().and_then(|location| {
-            ["city", "region", "country"]
-                .iter()
-                .find_map(|key| location.get(key).and_then(Value::as_str))
-                .filter(|place| !place.is_empty())
-        });
-
-        match place {
-            Some(place) => format!("{name} near {place}"),
-            None => name,
-        }
+        self.event().description()
     }
 
     /// The device as an event names it.
@@ -547,6 +536,7 @@ impl Device {
         events::Device {
             id: self.id.clone(),
             name: self.name.clone(),
+            location: self.location.clone(),
         }
     }
 }
