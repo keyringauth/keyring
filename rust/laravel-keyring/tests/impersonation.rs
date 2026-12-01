@@ -74,11 +74,14 @@ fn app() -> Application {
 }
 
 /// What a page would share for a banner.
-async fn banner(session: Session) -> laravel::http::Json<Value> {
-    laravel::http::Json(json!({
+async fn banner(session: Session) -> laravel::Result<laravel::http::Json<Value>> {
+    let impersonator = laravel_keyring::impersonation::impersonator::<User>(&session).await?;
+
+    Ok(laravel::http::Json(json!({
         "active": laravel_keyring::impersonation::active(&session),
         "banner": laravel_keyring::impersonation::banner(&session),
-    }))
+        "impersonator": impersonator.map(|user| user.id),
+    })))
 }
 
 /// An admin with an authenticator app, signed in with both.
@@ -184,7 +187,10 @@ async fn a_banner_says_who_is_impersonating_and_until_when(
 
     let answer = browser.get("/banner").await;
 
-    answer.assert_ok().assert_json_path("active", true);
+    answer
+        .assert_ok()
+        .assert_json_path("active", true)
+        .assert_json_path("impersonator", admin);
     let banner = &answer.json()["banner"];
     assert_eq!(
         banner["impersonator"],
@@ -199,7 +205,8 @@ async fn a_banner_says_who_is_impersonating_and_until_when(
         .get("/banner")
         .await
         .assert_json_path("active", false)
-        .assert_json_path("banner", Value::Null);
+        .assert_json_path("banner", Value::Null)
+        .assert_json_path("impersonator", Value::Null);
 
     Ok(())
 }

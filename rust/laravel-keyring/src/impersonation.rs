@@ -306,6 +306,27 @@ pub struct Impersonator {
     pub name: Option<String>,
 }
 
+/// Who is impersonating the signed-in user, as the PHP package's
+/// `Keyring::impersonator()`: the impersonator the session parked, loaded
+/// through the user provider, or `None` when nobody is impersonating
+/// anyone (or the impersonator's account can't be loaded). [`banner()`]
+/// names them without a query.
+///
+/// # Errors
+///
+/// When the user provider fails, or Keyring's service provider wasn't
+/// added for the user type.
+pub async fn impersonator<U: Authenticatable>(session: &Session) -> laravel::Result<Option<U>> {
+    let Some(parked) = parked(session) else {
+        return Ok(None);
+    };
+
+    accounts::<U>()
+        .await?
+        .load(&parked.impersonator, Some(&parked.kind))
+        .await
+}
+
 /// What a banner needs, or `None` when nobody is being impersonated.
 pub fn banner(session: &Session) -> Option<Banner> {
     let parked = parked(session)?;
