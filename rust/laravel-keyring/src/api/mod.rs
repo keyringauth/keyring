@@ -1,0 +1,8 @@
+//! The public counterparts of the PHP package's services an application
+//! calls from its own code: what a session proved, the sessions registry,
+//! and step-up from a controller. Each wraps what Keyring's own routes and
+//! middleware run, so the two never disagree.
+
+mod assurance;
+
+pub use self::assurance::{Assurance, SessionAssurance};

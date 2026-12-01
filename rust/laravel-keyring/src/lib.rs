@@ -46,6 +46,7 @@
 mod account;
 pub mod actions;
 mod announce;
+mod api;
 mod assurance;
 mod changes;
 pub mod codes;
@@ -86,17 +87,21 @@ pub use self::actions::{
     AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input,
     ResetsUserPasswords, UpdatesUserPasswords,
 };
+pub use self::api::{Assurance, SessionAssurance};
 pub use self::changes::{SignInMethods, sign_in_methods};
+pub use self::codes::Category;
 pub use self::config::KeyringConfig;
 pub use self::devices::prune as prune_devices;
 pub use self::email_changes::{
     address_reserved, cancel_email_changes, email_last_changed_at, pending_email_change,
 };
+pub use self::events::Verification;
 #[cfg(feature = "testing")]
 pub use self::login::PasskeyRecord;
 pub use self::login::RecoveryCodes;
 pub use self::login::Requirement;
 pub use self::login::clear_account;
+pub use self::login::requirement::Proved;
 pub use self::passwords::rules::PasswordRules;
 pub use self::passwords::{
     cancel_password_change, password_change_reason, require_password_change,

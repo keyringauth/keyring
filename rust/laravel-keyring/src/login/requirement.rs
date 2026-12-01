@@ -20,8 +20,12 @@
 //! recently ([`Requirement::freshly_proved`]): not a sign in through an
 //! identity provider that couldn't say when.
 //!
-//! Not ported: categories of the application's own. Nothing ported needs
-//! them.
+//! The builder is public, as the PHP package's `Requirement` is: an
+//! application builds its policy from it, and checks what was proved
+//! against one ([`Requirement::is_met_by`]). Not ported: categories of the
+//! application's own. Nothing ported needs them.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
@@ -29,7 +33,9 @@ use super::attempts::Purpose;
 use super::authenticators::Authenticator;
 use super::factor::{Category, Factor, Proof, categories_in};
 use super::keyring;
+use crate::api::Assurance;
 use crate::config::KeyringConfig;
+use crate::events::Verification;
 
 /// What a user must prove, the PHP package's `Requirement`: the sign-in
 /// policy `KeyringConfig::policy` holds, built from a level with what to
@@ -57,6 +63,11 @@ pub struct Requirement {
     pub(crate) steps: u8,
     /// Whether one of them has to be something the user has.
     pub(crate) possession: bool,
+    /// Other kinds that have to be among them, as the PHP package's
+    /// `including()` asks: something the user knows or is, or a step to an
+    /// address. Something the user has is `possession`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) categories: Vec<Category>,
     /// Whether a recovery code counts, standing in for something the user
     /// has. Never toward a confirm of one factor: a code spent there might
     /// not get the user where they were going.
@@ -103,6 +114,7 @@ impl Requirement {
             factors,
             steps: 0,
             possession,
+            categories: Vec::new(),
             accepts_recovery_codes: true,
             phishing_resistant: false,
             device_bound: false,
@@ -115,11 +127,12 @@ impl Requirement {
         }
     }
 
-    /// The same, counting only what was proved recently, as the PHP
-    /// package's `freshlyProved()`: for a fresh verification, so the confirm
-    /// page doesn't offer what could never meet it.
+    /// The same, counting only what can say the user proved it recently, as
+    /// the PHP package's `freshlyProved()`: not a sign in through an
+    /// identity provider that couldn't say when. For a fresh verification,
+    /// so the confirm page doesn't offer what could never meet it.
     #[must_use]
-    pub(crate) fn freshly_proved(self) -> Self {
+    pub fn freshly_proved(self) -> Self {
         Self {
             fresh: true,
             ..self
@@ -145,6 +158,48 @@ impl Requirement {
         Self::aal2().attested_key()
     }
 
+    /// That many kinds of factor, of any kind, and at least one, as the PHP
+    /// package's `Requirement::factors()`. `factors(2)` asks for less than
+    /// [`aal2`](Self::aal2), since it needs nothing the user has.
+    pub fn factors(count: u8) -> Self {
+        Self::of(count.max(1), false)
+    }
+
+    /// The requirement of an assurance level, as the PHP package's
+    /// `Requirement::for()`: [`aal1`](Self::aal1) for
+    /// [`Assurance::None`] and [`Assurance::Aal1`], and so on. Given a
+    /// number, 0 and 1 are AAL1 and 3 or more AAL3.
+    pub fn for_level(level: impl Into<Assurance>) -> Self {
+        match level.into() {
+            Assurance::None | Assurance::Aal1 => Self::aal1(),
+            Assurance::Aal2 => Self::aal2(),
+            Assurance::Aal3 => Self::aal3(),
+        }
+    }
+
+    /// The requirement middleware parameters name, as the PHP package's
+    /// `Requirement::named()`: a level, such as `aal2`, and what to ask on
+    /// top of it, `phishing-resistant` or `device-bound`, as
+    /// `keyring:aal2,device-bound` names it. Names are matched without
+    /// case.
+    ///
+    /// # Errors
+    ///
+    /// For a level or a name it doesn't know, as the PHP package throws an
+    /// `InvalidArgumentException`.
+    pub fn named(level: &str, also: &[&str]) -> laravel::Result<Self> {
+        also.iter().try_fold(
+            Self::for_level(Assurance::from_name(level)?),
+            |requirement, name| match name.to_ascii_lowercase().as_str() {
+                "phishing-resistant" => Ok(requirement.phishing_resistant()),
+                "device-bound" => Ok(requirement.device_bound()),
+                _ => Err(laravel::Error::msg(format!(
+                    "Unknown requirement [{name}]."
+                ))),
+            },
+        )
+    }
+
     /// That many kinds of anything, one of them an authentication factor,
     /// as the PHP package's `Requirement::steps()`. A step that isn't one,
     /// like an emailed code, counts here and nowhere else, so the session it
@@ -155,15 +210,6 @@ impl Requirement {
         Self {
             steps: count.max(1),
             ..Self::aal1()
-        }
-    }
-
-    /// The requirement of an assurance level, 1 to 3.
-    pub(crate) fn for_level(level: u8) -> Self {
-        match level {
-            0 | 1 => Self::aal1(),
-            2 => Self::aal2(),
-            _ => Self::aal3(),
         }
     }
 
@@ -181,6 +227,25 @@ impl Requirement {
             possession: true,
             ..self
         }
+    }
+
+    /// These kinds among what's proved, as the PHP package's `including()`:
+    /// `Requirement::aal2().including(&[Category::Knowledge])` asks for
+    /// something the user knows beside something they have.
+    #[must_use]
+    pub fn including(self, categories: &[Category]) -> Self {
+        categories
+            .iter()
+            .fold(self, |mut requirement, category| match category {
+                Category::Possession => requirement.including_possession(),
+                other => {
+                    if !requirement.categories.contains(other) {
+                        requirement.categories.push(*other);
+                    }
+
+                    requirement
+                }
+            })
     }
 
     /// A passkey or security key among what's proved.
@@ -236,9 +301,11 @@ impl Requirement {
         }
     }
 
-    /// `no_downgrade` applied, for a user who has an established key.
+    /// `no_downgrade` applied, for a user who has an established key, as
+    /// the PHP package's `withoutDowngrades()`: a key is asked for, and the
+    /// factors `no_downgrade` named are taken in its place.
     #[must_use]
-    pub(crate) fn without_downgrades(self) -> Self {
+    pub fn without_downgrades(self) -> Self {
         Self {
             phishing_resistant: true,
             phishing_resistance_exceptions: self.downgrade_exceptions.clone(),
@@ -246,19 +313,26 @@ impl Requirement {
         }
     }
 
-    /// Take these factors in place of the key this asks for.
+    /// Take these factors, by key, in place of the key this asks for, as
+    /// the PHP package's `acceptingInstead()`: recovery codes, for someone
+    /// whose key is lost.
     #[must_use]
-    pub(crate) fn accepting_instead(self, factors: Vec<String>) -> Self {
+    pub fn accepting_instead<I>(self, factors: I) -> Self
+    where
+        I: IntoIterator,
+        I::Item: Into<String>,
+    {
         Self {
-            phishing_resistance_exceptions: factors,
+            phishing_resistance_exceptions: factors.into_iter().map(Into::into).collect(),
             ..self
         }
     }
 
     /// The same, refusing recovery codes, as the PHP package's
-    /// `withoutRecoveryCodes()`.
+    /// `withoutRecoveryCodes()`: for a confirm that doesn't know what the
+    /// user was doing, where a code spent might not get them there.
     #[must_use]
-    pub(crate) fn without_recovery_codes(self) -> Self {
+    pub fn without_recovery_codes(self) -> Self {
         Self {
             accepts_recovery_codes: false,
             ..self
@@ -433,7 +507,14 @@ impl Requirement {
     /// emailed code) is asked for beside the one they have: the application
     /// chose to offer it, and it's all there is. An attested key is only
     /// asked for when they can also give the factor that counts beside it.
-    pub(crate) fn limited_to(&self, provable: &[Proof]) -> Self {
+    ///
+    /// `provable` is everything the user could prove.
+    #[must_use]
+    pub fn limited_to<V: Proved>(&self, provable: &[V]) -> Self {
+        self.limited_to_proofs(&V::proofs(provable))
+    }
+
+    fn limited_to_proofs(&self, provable: &[Proof]) -> Self {
         // A fresh one never counts what can't be recent, toward a key it
         // asks for or anything else.
         let recent: Vec<Proof>;
@@ -472,18 +553,35 @@ impl Requirement {
                 0
             },
             possession: self.possession && categories.contains(&Category::Possession),
+            categories: self
+                .categories
+                .iter()
+                .filter(|category| categories.contains(category))
+                .copied()
+                .collect(),
             ..limited
         }
     }
 
-    /// Whether what's been proved meets it.
-    pub(crate) fn is_met_by(&self, proved: &[Proof]) -> bool {
+    /// Whether what's been proved meets it, as the PHP package's
+    /// `isMetBy()`: [`Verification`]s, such as what
+    /// [`SessionAssurance::counting_toward`](crate::SessionAssurance::counting_toward)
+    /// gives.
+    pub fn is_met_by<V: Proved>(&self, proved: &[V]) -> bool {
+        self.met_by(&V::proofs(proved))
+    }
+
+    fn met_by(&self, proved: &[Proof]) -> bool {
         let counted = self.counted(proved);
         let categories = categories_in(&counted);
 
         authenticating(&categories) >= usize::from(self.factors)
             && categories.len() >= usize::from(self.steps)
             && (!self.possession || categories.contains(&Category::Possession))
+            && self
+                .categories
+                .iter()
+                .all(|category| categories.contains(category))
             && (!self.phishing_resistant || self.has_phishing_resistant(&counted))
             && (!self.device_bound || self.has_device_bound_key(&counted))
     }
@@ -493,7 +591,11 @@ impl Requirement {
     /// key it still asks for, a kind of factor not proved yet, which the
     /// requirement still has room for, or a step of any kind once the
     /// factors still to come won't cover the steps it asks.
-    pub(crate) fn would_progress(&self, proved: &[Proof], next: &Proof) -> bool {
+    pub fn would_progress<V: Proved>(&self, proved: &[V], next: &V) -> bool {
+        self.would_progress_proofs(&V::proofs(proved), &next.proof())
+    }
+
+    fn would_progress_proofs(&self, proved: &[Proof], next: &Proof) -> bool {
         let next = std::slice::from_ref(next);
 
         if self.counted(next).is_empty() {
@@ -528,6 +630,14 @@ impl Requirement {
             return true;
         }
 
+        if self
+            .categories
+            .iter()
+            .any(|category| !verified.contains(category) && new.contains(category))
+        {
+            return true;
+        }
+
         // Only a factor that leaves room for whatever kind is still missing.
         let proved = authenticating(&verified);
         let after = proved + authenticating(&new);
@@ -535,7 +645,13 @@ impl Requirement {
             self.possession
                 && !verified.contains(&Category::Possession)
                 && !new.contains(&Category::Possession),
-        );
+        ) + self
+            .categories
+            .iter()
+            .filter(|category| {
+                category.authenticates() && !verified.contains(category) && !new.contains(category)
+            })
+            .count();
         let factors = usize::from(self.factors);
 
         if after > proved && proved < factors && missing <= factors.saturating_sub(after) {
@@ -550,7 +666,7 @@ impl Requirement {
     /// The stricter of two requirements, as the PHP package's `atLeast()`.
     /// Whether it asks only what the user can give stays this one's.
     #[must_use]
-    pub(crate) fn at_least(&self, other: &Self) -> Self {
+    pub fn at_least(&self, other: &Self) -> Self {
         let both = |one: &[String], two: &[String]| -> Vec<String> {
             one.iter()
                 .filter(|factor| two.contains(factor))
@@ -562,6 +678,17 @@ impl Requirement {
             factors: self.factors.max(other.factors),
             steps: self.steps.max(other.steps),
             possession: self.possession || other.possession,
+            categories: self
+                .categories
+                .iter()
+                .chain(
+                    other
+                        .categories
+                        .iter()
+                        .filter(|category| !self.categories.contains(category)),
+                )
+                .copied()
+                .collect(),
             phishing_resistant: self.phishing_resistant || other.phishing_resistant,
             device_bound: self.device_bound || other.device_bound,
             attested_key: self.attested_key || other.attested_key,
@@ -744,6 +871,44 @@ fn askable(
         .filter(|authenticator| answers(authenticator, purpose, config) && authenticator.usable())
         .map(|authenticator| keyring::would_prove(authenticator, config))
         .collect()
+}
+
+/// What a [`Requirement`] checks: a [`Verification`], as the PHP package's
+/// `isMetBy()` takes them, and Keyring's own proofs. Sealed: nothing else
+/// can say what it proved.
+pub trait Proved: sealed::Sealed + Sized {
+    #[doc(hidden)]
+    fn proof(&self) -> Cow<'_, Proof>;
+
+    #[doc(hidden)]
+    fn proofs(proved: &[Self]) -> Cow<'_, [Proof]>;
+}
+
+impl Proved for Proof {
+    fn proof(&self) -> Cow<'_, Proof> {
+        Cow::Borrowed(self)
+    }
+
+    fn proofs(proved: &[Self]) -> Cow<'_, [Proof]> {
+        Cow::Borrowed(proved)
+    }
+}
+
+impl Proved for Verification {
+    fn proof(&self) -> Cow<'_, Proof> {
+        Cow::Owned(Verification::proof(self))
+    }
+
+    fn proofs(proved: &[Self]) -> Cow<'_, [Proof]> {
+        Cow::Owned(proved.iter().map(Verification::proof).collect())
+    }
+}
+
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for super::Proof {}
+    impl Sealed for super::Verification {}
 }
 
 #[cfg(test)]

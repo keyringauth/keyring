@@ -100,6 +100,54 @@ pub struct Verification {
     /// `amr` and `acr`, which count toward nothing.
     pub provider_amr: Vec<String>,
     pub provider_acr: Option<String>,
+    /// Whether it can't be phished: a passkey or security key, as the PHP
+    /// package's `Verification::$phishingResistant`.
+    pub phishing_resistant: bool,
+    /// Whether the key can't leave its device, as the PHP package's
+    /// `Verification::$deviceBound`.
+    pub device_bound: bool,
+    /// Whether the key's maker vouched for it when it was added, as the PHP
+    /// package's `Verification::$attested`.
+    pub attested: bool,
+}
+
+impl Verification {
+    /// The `authenticated_at` of a verification whose factor should have
+    /// heard when the user proved it and didn't, as the PHP package's
+    /// `Verification::UNKNOWN`.
+    pub const UNKNOWN: i64 = Proof::UNKNOWN;
+
+    /// When the user last proved it, as the PHP package's
+    /// `Verification::provedAt()`: `authenticated_at`, unless that's later
+    /// than `at`. [`Verification::UNKNOWN`] when that's unknown.
+    pub fn proved_at(&self) -> i64 {
+        self.at.min(self.authenticated_at.unwrap_or(self.at))
+    }
+
+    /// [`proved_at`](Self::proved_at), or `None` when it's unknown, as the
+    /// PHP package's `Verification::provedAtIfKnown()`: what to report as
+    /// an ID token's `auth_time`.
+    pub fn proved_at_if_known(&self) -> Option<i64> {
+        Some(self.proved_at()).filter(|at| *at != Self::UNKNOWN)
+    }
+
+    /// The proof it stands for, to check against a requirement. What it
+    /// proved (`categories`) is its factor's to say, as it is for every
+    /// proof Keyring makes, so categories set by hand count for nothing.
+    pub(crate) fn proof(&self) -> Proof {
+        Proof {
+            authenticator: self.authenticator.clone(),
+            user_verified: self.user_verified,
+            at: self.at,
+            phishing_resistant: self.phishing_resistant,
+            device_bound: self.device_bound,
+            attested: self.attested,
+            authenticated_at: self.authenticated_at,
+            provider_amr: self.provider_amr.clone(),
+            provider_acr: self.provider_acr.clone(),
+            ..Proof::new(Factor::from_key(&self.factor))
+        }
+    }
 }
 
 impl From<&Proof> for Verification {
@@ -117,6 +165,9 @@ impl From<&Proof> for Verification {
             authenticated_at: proof.authenticated_at,
             provider_amr: proof.provider_amr.clone(),
             provider_acr: proof.provider_acr.clone(),
+            phishing_resistant: proof.phishing_resistant,
+            device_bound: proof.device_bound,
+            attested: proof.attested,
         }
     }
 }
