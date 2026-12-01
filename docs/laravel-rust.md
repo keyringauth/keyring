@@ -14,6 +14,7 @@
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
+    - [A Settings Page](#a-settings-page)
     - [Events](#events)
     - [Console Commands](#console-commands)
 - [Settings](#settings)
@@ -96,6 +97,8 @@ laravel-keyring = { path = "path/to/keyring/rust/laravel-keyring" }
 The crate needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver, so the application picks one: `database-postgres`, `database-mysql` or `database-sqlite`.
 
 For an Inertia frontend, turn on the crate's `inertia` feature (`features = ["inertia"]`), which turns on laravel-rust's, and add laravel-rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. Without it they're views.
+
+To start a new application, copy the [starter kit](../rust/starter-kit/README.md) in `rust/starter-kit`: Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders and settings pages for the email address, the password, sign-in methods, and sessions and devices. Its README says how to point it at the published browser package and at this repository once it's copied out.
 
 ## Registering It
 
@@ -507,6 +510,31 @@ laravel::Application::configure()
 ```
 
 `delete_account` is your handler. `RequireFreshVerification::<Users>::within(duration)` gives a route a window of its own. A JSON request that's too old gets a `423` naming the confirm page, and any other request is redirected there. Put these routes in the `web` group, after the session has started. Without a session the middleware is a server error, not a way past it.
+
+### A Settings Page
+
+Keyring has no route that lists a user's sign-in methods, as the PHP package hasn't: a settings page reads them on the server. `laravel_keyring::sign_in_methods(&user)` gives what the PHP package's `$user->keyring` gives such a page, as a `SignInMethods` that serializes with camelCase keys:
+
+| Field | |
+|---|---|
+| `authenticators` | The user's authenticators, the password left out, each as the authenticator routes present one (`factor`, `id`, `name`, `createdAt`, `lastUsedAt`, and `remaining`, `replace`, `hint`, `provider` or `email` where the factor has them), with `isDefault`, and `frozen` when the [freeze](authenticators.md#frozen-sign-in-methods) holds it. |
+| `enrollable` | The keys of the factors the user can add, such as `passkey` and `totp`. |
+| `password_to_add` | The keys of those that take the current password to add (see [The Password for a First Second Factor](authenticators.md#the-password-for-a-first-second-factor)). |
+| `frozen` | The freeze's `reason`, `until` (ISO 8601) and `message`, or `None`. |
+| `has_second_factor` | Whether the account has a second factor. Recovery codes and emailed codes don't count. |
+
+```rust
+use laravel::auth::Authenticated;
+use laravel::inertia::{self, Page, props};
+
+async fn security(user: Authenticated<User>) -> laravel::Result<Page> {
+    let methods = laravel_keyring::sign_in_methods(&*user).await?;
+
+    Ok(inertia::render("settings/security", props! { methods => serde_json::to_value(methods)? }))
+}
+```
+
+The user type implements `ReceivesMail`, as Keyring's does: an emailed code's `hint` masks its address. The page then makes its changes with the `@keyringjs/keyring` helpers. The [starter kit](../rust/starter-kit/README.md) has one.
 
 ### Events
 
