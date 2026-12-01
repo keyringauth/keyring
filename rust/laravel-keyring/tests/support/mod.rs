@@ -585,6 +585,23 @@ impl<'a> Browser<'a> {
             .map(|(_, value)| value.as_str())
     }
 
+    /// Every cookie the browser holds, by name.
+    pub fn cookies(&self) -> Vec<(String, String)> {
+        self.jar.clone()
+    }
+
+    /// Hold a cookie, as a browser given it some other way would: copied
+    /// from another, or kept from before.
+    pub fn hold(&mut self, name: &str, value: &str) {
+        self.jar.retain(|(held, _)| held != name);
+        self.jar.push((name.to_owned(), value.to_owned()));
+    }
+
+    /// Drop a cookie, as a browser whose session cookie ran out does.
+    pub fn drop_cookie(&mut self, name: &str) {
+        self.jar.retain(|(held, _)| held != name);
+    }
+
     /// Keep the cookies an answer set, and drop the ones it removed.
     fn keep(&mut self, response: &TestResponse) {
         for header in response.headers().get_all("set-cookie") {
