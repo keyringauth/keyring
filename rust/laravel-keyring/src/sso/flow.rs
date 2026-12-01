@@ -59,7 +59,7 @@ pub(crate) async fn start(
 
     // The URL first, so a provider that can't be reached leaves nothing in
     // the session.
-    let url = provider.authorization_url(config, &request).await?;
+    let url = provider.authorization_url(&request).await?;
 
     pending::put(session, &request)?;
 
@@ -104,7 +104,7 @@ pub(crate) async fn complete(
         .into());
     }
 
-    let identity = provider.identify(config, &request, query).await?;
+    let identity = provider.identify(&request, query).await?;
 
     if request.max_age.is_some() && !recent_enough(identity.auth_time, &request, unix_now()) {
         return Err(SsoFailed::because(

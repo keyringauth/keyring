@@ -9,9 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::providers::Builtin;
 use super::{AuthorizationRequest, Identity, SsoConfig, SsoFreshness, SsoProvider};
-use crate::config::KeyringConfig;
 
 type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>>;
 
@@ -34,6 +32,17 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 /// `email_verified` only when the provider vouches for the address itself.
 /// A failure is an [`SsoFailed`](super::SsoFailed), which never carries a
 /// code, token or secret.
+///
+/// Most drivers needn't do that by hand. As a PHP driver extends
+/// `OAuth2Provider` or `OidcProvider`, build one on the same pieces
+/// Keyring's own drivers are built on: [`OAuth2`](super::OAuth2) for the
+/// authorization code flow (the URL, the callback's checks, and the code's
+/// exchange with PKCE and the client's authentication), or, for OpenID
+/// Connect, an [`Oidc`](super::Oidc) and the hooks of
+/// [`OpenIdConnect`](super::OpenIdConnect), which make it an
+/// `IdentityProvider` with discovery and every check on the ID token.
+/// Keyring's own [`Google`](super::Google), [`Microsoft`](super::Microsoft)
+/// and [`GitHub`](super::GitHub) are public, to build on too.
 pub trait IdentityProvider: Send + Sync + 'static {
     /// Its name in `sso.providers`, as routes and the session know it: it
     /// has to be the name it's configured under.
@@ -149,30 +158,37 @@ pub(crate) fn check_name(name: &str) -> laravel::Result<()> {
 
 /// A provider from the config, built: by one of Keyring's drivers, or by
 /// the application's, as the PHP package's `Sso::provider()` builds one.
-pub(crate) enum Provider {
-    Keyring(Box<Builtin>),
-    App {
-        provider: Arc<dyn ErasedProvider>,
-        freshness: SsoFreshness,
-    },
+pub(crate) struct Provider {
+    provider: Arc<dyn ErasedProvider>,
+    freshness: SsoFreshness,
+    /// Whether the application's driver built it, so what it says is held
+    /// to what Keyring knows.
+    applications: bool,
 }
 
 impl Provider {
     /// Build the provider, checked: a driver the application registered
     /// for its driver first, as the PHP package's `extend()` can replace
     /// one of Keyring's, else Keyring's own. One of the application's has
-    /// to report the name it's configured under, and its config's
-    /// `freshness` wins over its own, which can't be `reauthenticate`
-    /// unless it can be asked for a new sign in.
+    /// to report the name it's configured under. The config's `freshness`
+    /// wins over the driver's own, and can't be `reauthenticate` for one
+    /// that can't be asked for a new sign in.
     pub(crate) fn build(configured: &SsoProvider, sso: &SsoConfig) -> laravel::Result<Self> {
         let name = &configured.name;
         check_name(name)?;
 
-        let Some(resolve) = sso.driver(configured.driver.key()) else {
-            return Builtin::build(configured).map(|provider| Self::Keyring(Box::new(provider)));
+        let (provider, applications) = match sso.driver(configured.driver.key()) {
+            Some(resolve) => (resolve(configured)?, true),
+            None => match super::providers::build(configured) {
+                Some(provider) => (provider?, false),
+                // A driver of the application's own that it didn't register.
+                None => {
+                    return Err(laravel::Error::msg(format!(
+                        "Identity provider [{name}] has no driver Keyring knows."
+                    )));
+                }
+            },
         };
-
-        let provider = resolve(configured)?;
 
         if provider.name() != name {
             return Err(laravel::Error::msg(format!(
@@ -181,6 +197,8 @@ impl Provider {
             )));
         }
 
+        // A provider that can't be asked for a new sign in would have every
+        // confirm through it fail, and no sign in through it count.
         let freshness = configured.freshness.unwrap_or_else(|| provider.freshness());
 
         if freshness == SsoFreshness::Reauthenticate && !provider.supports_reauthentication() {
@@ -189,65 +207,48 @@ impl Provider {
             )));
         }
 
-        Ok(Self::App {
+        Ok(Self {
             provider,
             freshness,
+            applications,
         })
     }
 
     pub(crate) fn name(&self) -> &str {
-        match self {
-            Self::Keyring(provider) => provider.name(),
-            Self::App { provider, .. } => provider.name(),
-        }
+        self.provider.name()
     }
 
     pub(crate) fn label(&self) -> String {
-        match self {
-            Self::Keyring(provider) => provider.label(),
-            Self::App { provider, .. } => provider.label(),
-        }
+        self.provider.label()
     }
 
     pub(crate) fn supports_reauthentication(&self) -> bool {
-        match self {
-            Self::Keyring(provider) => provider.supports_reauthentication(),
-            Self::App { provider, .. } => provider.supports_reauthentication(),
-        }
+        self.provider.supports_reauthentication()
     }
 
     /// What counts: the config's `freshness`, else the driver's.
     pub(crate) fn freshness(&self) -> SsoFreshness {
-        match self {
-            Self::Keyring(provider) => provider.freshness(),
-            Self::App { freshness, .. } => *freshness,
-        }
+        self.freshness
     }
 
     pub(crate) async fn authorization_url(
         &self,
-        keyring: &KeyringConfig,
         request: &AuthorizationRequest,
     ) -> laravel::Result<String> {
-        match self {
-            Self::Keyring(provider) => provider.authorization_url(keyring, request).await,
-            Self::App { provider, .. } => provider.authorization_url(request).await,
-        }
+        self.provider.authorization_url(request).await
     }
 
     pub(crate) async fn identify(
         &self,
-        keyring: &KeyringConfig,
         request: &AuthorizationRequest,
         query: &Map<String, Value>,
     ) -> laravel::Result<Identity> {
-        match self {
-            Self::Keyring(provider) => provider.identify(keyring, request, query).await,
-            Self::App { provider, .. } => {
-                let identity = provider.identify(request, query).await?;
+        let identity = self.provider.identify(request, query).await?;
 
-                vouched(identity, provider.name(), request)
-            }
+        if self.applications {
+            vouched(identity, self.provider.name(), request)
+        } else {
+            Ok(identity)
         }
     }
 }
