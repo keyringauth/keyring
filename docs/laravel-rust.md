@@ -6,6 +6,7 @@
 - [Installing It](#installing-it)
 - [Registering It](#registering-it)
     - [Registration, Resets and Password Changes](#registration-resets-and-password-changes)
+    - [Single Sign-On](#single-sign-on)
     - [Email Codes and Code Factors of Your Own](#email-codes-and-code-factors-of-your-own)
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
@@ -18,7 +19,7 @@
 
 ## Introduction
 
-Keyring has an early implementation for [Laravel for Rust](https://crates.io/crates/laravel-rust): the `laravel-keyring` crate in [`rust/`](../rust/laravel-keyring/README.md). It signs users in with a password and their other factors, and keeps a record of the browsers each user is signed in from.
+Keyring has an early implementation for [Laravel for Rust](https://crates.io/crates/laravel-rust): the `laravel-keyring` crate in [`rust/`](../rust/laravel-keyring/README.md). It signs users in with a password, their other factors and identity providers, and keeps a record of the browsers each user is signed in from.
 
 It isn't a port of the PHP package's code. The two share no code, but they share a database: the crate's migrations create the PHP package's tables. The [HTTP contract suite](../contract/README.md) holds both to the same routes, JSON and status codes, so a frontend built against one should work with the other.
 
@@ -54,12 +55,13 @@ Compared with the PHP package:
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
 | Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
+| Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own aren't ported. |
 
 Not yet:
 
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
 - Changing the email address.
-- Single sign-on.
+- Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - Impersonation.
 - Risk signals.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
@@ -249,6 +251,44 @@ KeyringServiceProvider::<Users>::new()
 
 It gets the same routes, rules and limits as email codes under its own key, with `length`, `expire_after` and `max_guesses` of its own. It counts as something the user has, so a password and a code are AAL2 and the first one comes with recovery codes, unless `sent_to_an_address()` makes it a step like an emailed code. `one_per_user()` keeps a user to one. Its key is lowercase letters, digits and dashes, none of Keyring's own, and names it across the whole process.
 
+### Single Sign-On
+
+Turn on `features.sso` and list the providers in `sso.providers`, built with `SsoProvider::oidc`, `google`, `microsoft` or `github`. Its routes are only registered while there's at least one. The [single sign-on docs](sso.md) describe what to register with each provider, its options and how `freshness` works, and those hold here, with the options as fields of `SsoProvider`. What they say of `Keyring::sso()` (`start()`, `complete()`, `extend()`), `Keyring::linkRootUsing()`, `FakeIdentityProvider` and remember me doesn't: none of those are in the crate, and `?remember` on the redirect is kept but nothing reads it yet.
+
+```rust
+use laravel_keyring::KeyringConfig;
+use laravel_keyring::sso::{SsoFreshness, SsoProvider};
+
+laravel::Application::configure()
+    .with_config(|config, env| {
+        let keyring = config.section_mut::<KeyringConfig>();
+        keyring.features.sso = true;
+        // Linking, with the other sign-in methods.
+        keyring.features.manage_authenticators = true;
+        keyring.sso.providers = vec![
+            SsoProvider::google(
+                "google",
+                env.get::<String>("GOOGLE_CLIENT_ID").unwrap_or_default(),
+                env.get::<String>("GOOGLE_CLIENT_SECRET"),
+            ),
+            SsoProvider {
+                label: Some("Okta".into()),
+                freshness: Some(SsoFreshness::RoundTrip),
+                ..SsoProvider::oidc(
+                    "okta",
+                    "https://example.okta.com",
+                    env.get::<String>("OKTA_CLIENT_ID").unwrap_or_default(),
+                    env.get::<String>("OKTA_CLIENT_SECRET"),
+                )
+            },
+        ];
+    });
+```
+
+Each provider's redirect URI is `/auth/{name}/callback` on `APP_URL`, such as `https://example.com/auth/google/callback`, whatever host a request names. A provider is checked when a request builds it, as the PHP package's drivers are: one that can't work, an empty `client_id` say, fails its routes with a server error and is left off the login page. The other fields are the PHP package's options: `scopes`, `parameters`, `token_endpoint_auth_method`, `tenant` (Microsoft), `private_endpoints` and `label` (its `name`).
+
+Users link accounts from your settings page, with `manage_authenticators` on: `POST /user/authenticators/sso` `{ "provider", "password" }` answers `{ "enrollment": { "provider", "url" } }` to send them to, and the provider's callback finishes it. The password is needed as for any new factor: when the account has one and no established second factor.
+
 ### The Two User Types
 
 The PHP package writes a user's type in two places, and the crate has a setting for each:
@@ -360,7 +400,10 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
 | `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`. `None` keeps the address. Rate limits always use the real one. |
-| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, and `manage_authenticators`, the `/user/authenticators` routes. |
+| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, `manage_authenticators`, the `/user/authenticators` routes, and `sso`, as [Single Sign-On](#single-sign-on) says. |
+| `sso.providers` | Empty | The identity providers, in the order the login page lists them. |
+| `sso.request_for` | 10 minutes | How long a user sent to a provider has to come back. |
+| `sso.cache_for`, `sso.store` | One hour, the default store | How long providers' discovery documents and keys are cached, and where. |
 | `email` | `email` | The field registration and resets read the address from. |
 | `registration.reveal_taken` | `false` | Say when an address is taken, and sign new users in straight away. |
 | `registration.verified_before_sign_in` | `true` | Keep a user whose address isn't verified from signing in, but from the browser that followed their link, as the PHP package does while its registration hides who has an account. Match the PHP side when the two share users. |
@@ -403,16 +446,19 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `GET` | `/email/verify` |
 | `GET`, `POST` | `/email/verify/{id}/{hash}` |
 | `POST` | `/email/verification-notification` |
+| `GET` | `/auth/{provider}/redirect` |
+| `GET` | `/auth/{provider}/callback` |
+| `GET` | `/confirm/sso/redirect` |
 
-The last eight, and the five under `/user/authenticators` above them, are there while their feature is on.
+The eight before single sign-on's three, and the five under `/user/authenticators`, are there while their feature is on. Single sign-on's are there while `features.sso` is on and a provider is configured, and answer `404` for a provider that isn't; linking is `POST /user/authenticators/sso`.
 
-Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
+Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. So do the redirect to an identity provider and its callback, which a browser follows back from the provider: to `home`, the challenge page or the page a confirm was for, or back with the errors flashed. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
 
 The `@keyringjs/keyring` package should work with the crate unchanged, since it sends the same requests the suite does (see [`contract/src/browser.ts`](../contract/src/browser.ts)). The suite simulates those requests rather than running the package, so check the package against your application as well.
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
@@ -449,6 +495,7 @@ laravel::Application::configure()
 - **Device cookies.** A device cookie from before the application was served over HTTPS isn't moved to the new name.
 - **User IDs.** They're integers. Each application has one user type.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. The new-device email has no "this wasn't me" button, as the devices pages aren't ported. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
+- **Single sign-on.** Providers are `SsoProvider` values with one of the four drivers, so there's no driver of your own. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
 - **Code factors.** A factor is named by its key wherever it's kept, so your code factor's key is the process's: two applications in one process can't give one key different settings. Yours is something the user has or, with `sent_to_an_address()`, an address, where a PHP `CodeFactor` subclass can return any categories, and it can't set limits of its own. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
 
