@@ -1026,9 +1026,6 @@ async fn a_user_with_sign_in_methods_already_keeps_them(app: Application) -> lar
 #[laravel::test(app = app)]
 async fn passkeys_left_behind_fail_the_import(app: Application) -> laravel::Result<()> {
     let id = fortify_user(EMAIL, true, None).await?;
-    db::query!("CREATE TABLE passkeys (id INTEGER PRIMARY KEY, name TEXT)")
-        .statement()
-        .await?;
     db::query!("INSERT INTO passkeys (id, name) VALUES (1, 'Phone')")
         .insert()
         .await?;
