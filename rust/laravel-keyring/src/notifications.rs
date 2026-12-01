@@ -759,8 +759,8 @@ where
 }
 
 /// A later step of a sign in failed once the first had passed. After the
-/// password, the notice says the password was used. The password is the
-/// only first step ported, so it never names another method yet.
+/// password, the notice says the password was used; after anything else
+/// (a passkey, single sign-on), it names that first factor.
 async fn factor_failed<U>(event: Event<events::FactorFailed<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,

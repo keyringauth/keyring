@@ -486,7 +486,8 @@ pub struct Passwords {
     /// `auth.passwords.users.throttle`: a minute.
     pub throttle: Duration,
     /// The fewest characters a password needs beside a second factor, as
-    /// the PHP package's `passwords.min_with_mfa`.
+    /// the PHP package's `passwords.min_with_mfa`. Nothing reads it: the PHP
+    /// package uses it only in `PasswordRules`, which isn't ported.
     pub min_with_mfa: usize,
     /// The fewest characters a password needs on its own, as
     /// `passwords.min_without_mfa`: removing the last second factor asks for
@@ -579,12 +580,7 @@ pub struct SecurityLog {
 /// as the PHP package's `Keyring::notifications()` turns one off with
 /// `null`. A suspected clone is the one that starts off.
 ///
-/// Only those whose event a ported feature raises are ever sent so far:
-/// `new_device`, `password_changed` (after a change or a reset),
-/// `second_factor_failed`, `recovery_code_used`, `clone_suspected`,
-/// `account_locked`, `authenticator_added`, `authenticator_removed` and
-/// `recovery_codes_generated`. The rest are here for the features that will
-/// raise them.
+/// Every one is sent by a ported feature.
 #[derive(Debug, Clone)]
 pub struct Notifications {
     pub new_device: bool,
@@ -932,8 +928,9 @@ pub struct Limits {
     pub codes_per: Duration,
     /// Requests a minute to Keyring's form routes (verifying an email
     /// address, sending another link, beginning and confirming an
-    /// authenticator, a proof's options, removing an authenticator) from one
-    /// signed-in user: the signed-in half of the PHP package's `keyring`
+    /// authenticator, a proof's options, removing an authenticator, asking
+    /// for, confirming and undoing an email change, reporting a device,
+    /// starting an impersonation) from one signed-in user: the signed-in half of the PHP package's `keyring`
     /// limiter, six a minute, which the PHP package doesn't put on beginning.
     /// `None` for no limit.
     pub forms: Option<u32>,
@@ -941,8 +938,8 @@ pub struct Limits {
     /// for a reset link, resetting the password): the other half of the
     /// `keyring` limiter, six a minute. `None` for no limit.
     pub guest_forms: Option<u32>,
-    /// Opening an emailed link's page (the email verification link), from
-    /// one IP address: the PHP package's `keyring-pages` limiter, sixty a
+    /// Opening an emailed link's page (the email verification link and a
+    /// device report's), from one IP address: the PHP package's `keyring-pages` limiter, sixty a
     /// minute. `None` for no limit.
     pub pages: Option<u32>,
 }

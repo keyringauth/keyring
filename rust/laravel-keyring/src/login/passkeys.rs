@@ -644,8 +644,8 @@ fn decode(value: &str) -> Option<Vec<u8>> {
 /// A passkey's record as the PHP package stores it in `public_key`: the
 /// JSON web-auth/webauthn-lib writes for a `CredentialRecord`, for a key
 /// added without attestation. For code that adds passkeys without an
-/// enrollment, such as a contract app's test hooks; enrollment itself isn't
-/// ported yet. Behind the `testing` feature.
+/// enrollment, such as a contract app's test hooks. Behind the `testing`
+/// feature.
 #[cfg(feature = "testing")]
 #[derive(Debug, Clone)]
 pub struct PasskeyRecord {
