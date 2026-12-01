@@ -439,6 +439,8 @@ pub(crate) async fn proved_since(session: &Session, since: i64) -> laravel::Resu
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -468,6 +470,85 @@ mod tests {
                 .proof(),
             proof
         );
+    }
+
+    fn parked(proofs: &[Proof]) -> Scratch {
+        let stored: Map<String, Value> = proofs
+            .iter()
+            .map(|proof| {
+                (
+                    proof
+                        .authenticator
+                        .clone()
+                        .unwrap_or_else(|| proof.factor.key().to_owned()),
+                    serde_json::to_value(Verification::of(proof)).unwrap(),
+                )
+            })
+            .collect();
+
+        Scratch::of(Map::from_iter([(KEY.to_owned(), Value::Object(stored))]))
+    }
+
+    fn kept(scratch: &Scratch) -> Vec<String> {
+        scratch
+            .get::<Map<String, Value>>(KEY)
+            .unwrap_or_default()
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn coming_back_keeps_only_what_falls_short_of_aal2_what_the_user_knows_first() {
+        let password = Proof {
+            at: 1_700_000_000,
+            ..Proof::new(Factor::Password)
+        };
+        let app = Proof {
+            at: 1_700_000_000,
+            ..Proof::by(Factor::Totp, "app")
+        };
+        let both_at_once = Proof {
+            user_verified: true,
+            at: 1_700_000_000,
+            ..Proof::by(Factor::Passkey, "key")
+        };
+
+        let scratch = parked(&[app.clone(), password]);
+        lower_to_aal1(&scratch);
+        assert_eq!(kept(&scratch), ["password"]);
+
+        let scratch = parked(&[app]);
+        lower_to_aal1(&scratch);
+        assert_eq!(kept(&scratch), ["app"]);
+
+        let scratch = parked(&[both_at_once]);
+        lower_to_aal1(&scratch);
+        assert!(kept(&scratch).is_empty());
+    }
+
+    #[test]
+    fn nothing_put_back_counts_as_recent() {
+        let scratch = parked(&[Proof {
+            at: 1_700_000_000,
+            ..Proof::new(Factor::Password)
+        }]);
+
+        never_recent(&scratch);
+
+        let proved = recorded(&scratch);
+        assert!(proved[0].never_recent());
+        assert_eq!(proved[0].proved_at_if_known(), None);
+    }
+
+    #[test]
+    fn what_an_impersonators_session_parks_is_what_it_proved_and_its_clocks() {
+        let scratch = Scratch::default();
+        scratch.put(KEY, json!({}));
+        scratch.put(ACTIVE, 10);
+        scratch.put("keyring.session", "not this");
+
+        assert_eq!(pick(&scratch).keys().collect::<Vec<_>>(), [KEY, ACTIVE]);
     }
 
     #[test]
