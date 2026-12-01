@@ -465,14 +465,24 @@ pub(crate) async fn known_browser(
     device: Option<&str>,
     account: Option<&Account>,
 ) -> laravel::Result<bool> {
+    Ok(known_device(device, account).await?.is_some())
+}
+
+/// The account's device for the browser, by its ID, when it's one the
+/// account has signed in from since its browsers were last forgotten: what
+/// [`known_browser`] asks.
+pub(crate) async fn known_device(
+    device: Option<&str>,
+    account: Option<&Account>,
+) -> laravel::Result<Option<String>> {
     let name = account.map_or_else(String::new, Account::key);
     let since = throttle::known_since(&name).await?;
 
     let Some(account) = account else {
-        return Ok(false);
+        return Ok(None);
     };
 
-    devices::known(device, account, since).await
+    devices::known_device(device, account, since).await
 }
 
 /// The refusal for a user with an authenticator of a factor Keyring can't

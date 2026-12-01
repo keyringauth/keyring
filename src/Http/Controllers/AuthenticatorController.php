@@ -101,7 +101,7 @@ class AuthenticatorController
 
         // Enrolling a code factor sends a code, wherever the user asks for it to go.
         if ($factor instanceof SendsCodes) {
-            $this->throttle->sending($factor->key(), $this->keyring->user());
+            $this->throttle->sending($factor->key(), $this->keyring->user(), $request, signedIn: true);
         }
 
         $enrollment = $factor->beginEnrollment($this->keyring->user(), $request);

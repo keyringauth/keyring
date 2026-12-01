@@ -135,17 +135,20 @@ pub(crate) async fn find(
         .map(|found| found.id))
 }
 
-/// Whether the browser is one the owner has signed in from since their
-/// browsers were last forgotten (`since`, in seconds, 0 for never), as the
-/// PHP package's `Throttle::knownBrowser()` asks.
-pub(crate) async fn known(
+/// The owner's device for this browser, by its ID, when it's one they have
+/// signed in from since their browsers were last forgotten (`since`, in
+/// seconds, 0 for never), as the PHP package's `Throttle::knownDevice()`:
+/// whether it's known, as `knownBrowser()` asks, and which it is.
+pub(crate) async fn known_device(
     token: Option<&str>,
     account: &Account,
     since: i64,
-) -> laravel::Result<bool> {
+) -> laravel::Result<Option<String>> {
     let since = (since > 0).then_some(since);
 
-    Ok(find_since(token, account, since).await?.is_some())
+    Ok(find_since(token, account, since)
+        .await?
+        .map(|found| found.id))
 }
 
 /// Whether the owner's device for this browser is one they trust, as the

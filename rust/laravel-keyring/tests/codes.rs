@@ -969,3 +969,122 @@ async fn a_step_to_an_address_of_its_own_added_without_the_password_waits_to_be_
 
     Ok(())
 }
+
+/// Sign ins from browsers nobody has signed in from, by someone who knows
+/// the password but can't read the inbox, until the account's codes for
+/// them are used up.
+async fn use_up_codes_elsewhere(app: &Application) {
+    for number in 1..=4 {
+        let mut stranger = Browser::new(app, &format!("Stranger {number}"));
+        stranger.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+        let sent = stranger
+            .post("/login/challenge/email-code/send", json!({}))
+            .await;
+
+        if number < 4 {
+            sent.assert_ok();
+        } else {
+            sent.assert_status(429);
+        }
+    }
+}
+
+#[laravel::test(app = emailed)]
+async fn the_owners_known_browser_has_codes_of_its_own(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mail = laravel::mail::fake();
+
+    // A browser the owner signed in from before codes were asked for.
+    let mut owner = Browser::new(&app, "Owner");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    owner.post("/logout", json!({})).await.assert_no_content();
+    email_code(id).await?;
+
+    use_up_codes_elsewhere(&app).await;
+
+    // The owner's browser has three of its own, and no more.
+    owner.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    for _ in 0..3 {
+        owner
+            .post("/login/challenge/email-code/send", json!({}))
+            .await
+            .assert_ok();
+    }
+    owner
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_status(429);
+    owner
+        .post(
+            "/login/challenge/email-code",
+            json!({ "code": emailed_codes(&mail).last().unwrap() }),
+        )
+        .await
+        .assert_ok();
+
+    assert_eq!(emailed_codes(&mail).len(), 6);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn a_forgotten_browser_counts_with_everyone_else(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let _mail = laravel::mail::fake();
+    let mut owner = Browser::new(&app, "Owner");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    owner.post("/logout", json!({})).await.assert_no_content();
+    email_code(id).await?;
+    // The account's browsers forgotten since, as signing out everywhere or
+    // a password change does: the mark the PHP package keeps.
+    app.travel(Duration::from_secs(1));
+    let account = format!("user:{MORPH_CLASS}:{id}");
+    cache::put(
+        &format!(
+            "keyring:known-since:{}",
+            hex::encode(Sha1::digest(account.as_bytes()))
+        ),
+        laravel::now().timestamp().as_second(),
+        Duration::from_secs(3600),
+    )
+    .await?;
+
+    use_up_codes_elsewhere(&app).await;
+
+    owner.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    owner
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = emailed)]
+async fn a_step_up_has_codes_of_its_own(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let _mail = laravel::mail::fake();
+    let mut owner = Browser::new(&app, "Owner");
+    owner.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    // Not a browser it knows: only signed in.
+    owner.drop_cookie("known_device");
+    email_code(id).await?;
+
+    use_up_codes_elsewhere(&app).await;
+
+    // Adding a method asks for a step-up first, which is signed in
+    // already: the password, then a code.
+    owner
+        .post("/user/authenticators/totp", json!({}))
+        .await
+        .assert_status(423);
+    owner
+        .post("/confirm/password", json!({ "password": PASSWORD }))
+        .await;
+    owner
+        .post("/confirm/email-code/send", json!({}))
+        .await
+        .assert_ok();
+
+    Ok(())
+}

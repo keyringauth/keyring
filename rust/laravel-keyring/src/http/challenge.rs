@@ -672,7 +672,16 @@ where
     // code kept.
     let sender = crate::codes::sender::<P::User>(&factor, &config).await?;
 
-    crate::codes::sending(&factor, &Account::of(&user, &config)?, &config).await?;
+    // A step-up is signed in already, so it doesn't share the codes of
+    // browsers nobody has signed in from.
+    let account = Account::of(&user, &config)?;
+    let bucket = crate::codes::send_bucket(
+        crate::devices::token(request, &config).as_deref(),
+        &account,
+        attempt.purpose == Purpose::Confirm,
+    )
+    .await?;
+    crate::codes::sending(&factor, &account, &bucket, &config).await?;
 
     let sent = crate::codes::send(
         &user,

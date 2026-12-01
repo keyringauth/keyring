@@ -438,7 +438,7 @@ Signal scores add up to a level from 0 to 100. `levels` sets the thresholds. `re
 
 Each lockout lasts twice as long as the last, up to `longest_lock`, or `longest_ip_lock` for a whole IP address. `lock_after` refuses an account as it would be at the cap, once it has been locked out that many times in a day. It stays refused until a password reset. See [Locking Until a Reset](security.md#locking-until-a-reset).
 
-`codes` and `codes_per` cap how many codes an account can be sent for one factor in each period. `notices` and `notices_per` cap security notices of one kind, or email change requests, per account or address. Registration mails an address at that rate too. See [Rate Limiting](security.md#rate-limiting).
+`codes` and `codes_per` cap how many codes an account can be sent for one factor in each period. Browsers the account has signed in from each have that many of their own, and so do signed-in requests from any other browser, so sign-ins started elsewhere can't use up the owner's. `notices` and `notices_per` cap security notices of one kind, or email change requests, per account or address. Registration mails an address at that rate too. See [Rate Limiting](security.md#rate-limiting).
 
 Keyring keeps its counts and locks in the cache store Laravel's rate limiter uses: `cache.limiter` in `config/cache.php`, or your default store. Point it at a database or Redis store. Octane's `octane` store is in memory, isn't atomic across workers, and is emptied by a restart. See [Octane's Cache Store](security.md#octanes-cache-store).
 

@@ -769,21 +769,44 @@ async fn check(
     Ok((false, guesses))
 }
 
-/// Count a code about to be sent, and refuse it when the account has been
-/// sent `limits.codes` for the factor in `limits.codes_per`, as the PHP
-/// package's `Throttle::sending()`: a `429` on `code`. The PHP package
-/// checks and then counts; this counts and then checks, so the limit holds
-/// for requests that arrive together. Counted per account,
-/// not per sign in, so starting again doesn't buy more, and sign ins,
-/// step-ups and enrollments share the count.
+/// Which of an account's buckets of codes a send counts in, as the PHP
+/// package's `Throttle::sending()` picks one: a browser the account has
+/// signed in from has its own, by its device's ID; a signed-in request (a
+/// step-up or an enrollment) from any other has one; and everyone else
+/// shares one.
+pub(crate) async fn send_bucket(
+    device: Option<&str>,
+    account: &Account,
+    signed_in: bool,
+) -> laravel::Result<String> {
+    Ok(
+        match crate::login::known_device(device, Some(account)).await? {
+            Some(device) => format!("|device:{device}"),
+            None if signed_in => "|signed-in".to_owned(),
+            None => String::new(),
+        },
+    )
+}
+
+/// Count a code about to be sent, and refuse it when its bucket
+/// ([`send_bucket`]) has been sent `limits.codes` for the factor in
+/// `limits.codes_per`, as the PHP package's `Throttle::sending()`: a `429`
+/// on `code`. Counted per account, not per sign in, so starting again
+/// doesn't buy more, and sign ins, step-ups and enrollments share the
+/// count. Browsers the account has signed in from each count apart, so
+/// someone who knows the password but can't read the inbox can't use up
+/// the owner's codes from sign ins of their own; everyone else shares one
+/// bucket, so the inbox is sent no more from browsers nobody has signed in
+/// from than it was.
 pub(crate) async fn sending(
     factor: &Factor,
     account: &Account,
+    bucket: &str,
     config: &KeyringConfig,
 ) -> laravel::Result<()> {
     let key = format!(
         "keyring-send:{}",
-        sha1(&format!("{}|{}", factor.key(), account.key()))
+        sha1(&format!("{}|{}{bucket}", factor.key(), account.key()))
     );
 
     // Counted first, and refused past the limit, so two requests at once
@@ -1193,7 +1216,7 @@ mod tests {
             kind: "App\\Models\\User".into(),
             session_kind: "sqlite:users".into(),
         };
-        let send = || sending(&Factor::EmailCode, &account, &config);
+        let send = || sending(&Factor::EmailCode, &account, "", &config);
 
         let sent = tokio::join!(send(), send(), send(), send(), send(), send());
         let sent = [sent.0, sent.1, sent.2, sent.3, sent.4, sent.5];

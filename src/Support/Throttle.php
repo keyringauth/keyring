@@ -391,29 +391,55 @@ class Throttle
     }
 
     /**
-     * Count a code about to be sent, and refuse it when the account has been
+     * Count a code about to be sent, and refuse it when its bucket has been
      * sent its limit for the factor (three every ten minutes, unless the
      * limits.codes options say otherwise). Counted per account, not per sign
      * in, so starting again doesn't buy more, and sign ins, step-ups and
      * enrollments share the count.
      *
+     * Each browser the account has signed in from has a bucket of its own,
+     * found by the request's device cookie, as the factor limits tell
+     * known browsers from the rest. Otherwise someone who knows the
+     * password but can't read the inbox could start sign ins of their own
+     * and use up the codes, and the owner couldn't be sent one to finish
+     * theirs. A signed-in request ($signedIn: a step-up or an enrollment)
+     * from any other browser has a bucket of its own too: whoever sends it
+     * has signed in already. Everyone else shares one bucket per account,
+     * so the inbox is sent no more from browsers nobody has signed in from
+     * than it was. Each known browser's bucket is its own rather than one
+     * shared: a device row is only made by signing in, so whoever has many
+     * has signed in as the account many times.
+     *
+     * Counted first, then refused past the limit, so two requests at once
+     * can't both find room for the last code.
+     *
      * Give it the user: an account is its model and its ID, and two user
-     * models can have the same IDs. A bare ID counts under the ID alone.
+     * models can have the same IDs. A bare ID counts under the ID alone,
+     * with no browser of its own.
      *
      * The key is hashed so it stays short whatever the factor is called and
      * however long the account's ID is: see key().
      *
      * @throws ValidationException
      */
-    public function sending(string $factor, (Authenticatable&Model)|int|string $user): void
+    public function sending(string $factor, (Authenticatable&Model)|int|string $user, ?Request $request = null, bool $signedIn = false): void
     {
-        $key = 'keyring-send:'.sha1($factor.'|'.($user instanceof Model ? $this->accountOf($user) : $user));
+        $account = $user instanceof Model ? $this->accountOf($user) : (string) $user;
+        $device = $user instanceof Model && $request !== null
+            ? $this->knownDevice($request, $user, (int) $this->mark('known-since', $account))
+            : null;
 
-        if ($this->limiter->tooManyAttempts($key, config('keyring.limits.codes'))) {
+        $bucket = match (true) {
+            $device !== null => '|device:'.$device->getKey(),
+            $signedIn => '|signed-in',
+            default => '',
+        };
+
+        $key = 'keyring-send:'.sha1($factor.'|'.$account.$bucket);
+
+        if ($this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per'))) > (int) config('keyring.limits.codes')) {
             throw static::exception('code', $this->limiter->availableIn($key));
         }
-
-        $this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per')));
     }
 
     /**
@@ -560,9 +586,18 @@ class Throttle
      */
     protected function knownBrowser(Request $request, (Authenticatable&Model)|null $user, int $since): bool
     {
+        return $this->knownDevice($request, $user, $since) !== null;
+    }
+
+    /**
+     * The user's device for the request's browser, when it has signed in
+     * since their browsers were last forgotten: what knownBrowser() asks.
+     */
+    protected function knownDevice(Request $request, (Authenticatable&Model)|null $user, int $since): ?Device
+    {
         $devices = $this->devices->forBrowser($request);
 
-        return $user !== null && $devices->contains(
+        return $user === null ? null : $devices->first(
             fn (Device $device) => $device->authenticatable()->is($user) && ($since === 0 || $device->last_seen_at?->getTimestamp() > $since),
         );
     }
