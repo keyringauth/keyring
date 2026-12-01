@@ -2133,7 +2133,6 @@ version = "0.0.0"
 dependencies = [
  "laravel-keyring",
  "laravel-rust",
- "serde",
  "serde_json",
 ]
 
