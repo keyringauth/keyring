@@ -318,9 +318,8 @@ pub struct EmailChanges {
     /// Whether a change that applies signs out the account's other sessions
     /// and gives the user a new remember token.
     pub sign_out_others: bool,
-    /// How long a change that ended is kept, as the PHP package's
-    /// `keep_ended_for`: 30 days. Nothing prunes them yet (the PHP
-    /// package's `keyring:prune` isn't ported).
+    /// How long a change that ended is kept before `keyring:prune` deletes
+    /// it, as the PHP package's `keep_ended_for`: 30 days.
     pub keep_ended_for: Duration,
 }
 

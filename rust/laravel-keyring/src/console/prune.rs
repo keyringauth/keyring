@@ -14,15 +14,6 @@ use crate::config::KeyringConfig;
 /// `PasswordHold::KEEP_LIFTED_FOR`, 365 days.
 const KEEP_LIFTED_FOR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-/// How long an email change that ended is kept: the PHP package's
-/// `email_changes.keep_ended_for`, 30 days.
-///
-/// Email changes aren't ported yet, so `keyring_pending_changes` is only
-/// there once the PHP package's migration has made it (a shared database)
-/// or the port adds it. Hook for that port: read the setting from its
-/// config here once it has one.
-const KEEP_ENDED_CHANGES_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
 /// Forget what Keyring keeps once its time is up, as the PHP package's
 /// `PruneCommand` does with `model:prune`: devices, email changes, security
 /// log entries, sign-in changes, ended sessions and lifted password holds.
@@ -44,15 +35,11 @@ impl Prune {
             crate::devices::prune(&config).await?,
         );
 
-        // Only where the table is, until email changes are ported.
-        if db::default_connection()?
-            .schema()
-            .has_table("keyring_pending_changes")
-            .await?
-        {
-            pruned(console, "keyring_pending_changes", pending_changes().await?);
-        }
-
+        pruned(
+            console,
+            "keyring_pending_changes",
+            pending_changes(&config).await?,
+        );
         pruned(console, "keyring_events", security_log(&config).await?);
         pruned(
             console,
@@ -127,10 +114,10 @@ async fn password_holds() -> laravel::Result<u64> {
 }
 
 /// Email changes that ended (expired, cancelled, reverted, or past the time
-/// to undo them) over a month ago, as the PHP package's
+/// to undo them) longer ago than `email_changes.keep_ended_for`, as the PHP package's
 /// `PendingChange::prunable()`. They hold both addresses, encrypted.
-async fn pending_changes() -> laravel::Result<u64> {
-    let before = ago(KEEP_ENDED_CHANGES_FOR)?;
+async fn pending_changes(config: &KeyringConfig) -> laravel::Result<u64> {
+    let before = ago(config.email_changes.keep_ended_for)?;
 
     db::query!(
         "DELETE FROM keyring_pending_changes

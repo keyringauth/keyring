@@ -497,6 +497,19 @@ async fn pruning_forgets_what_is_past_its_time(app: Application) -> laravel::Res
         .insert()
         .await?;
     }
+    // An email change that expired unconfirmed long ago, and one that only
+    // just did.
+    for (row, at) in [("old", old), ("recent", recent)] {
+        let row = format!("{row:0>26}");
+        db::query!(
+            "INSERT INTO keyring_pending_changes (id, authenticatable_type, authenticatable_id,
+                attribute, value, confirm_token, revert_token, expires_at, created_at, updated_at)
+            VALUES ({row}, {MORPH_CLASS}, {id}, 'email', 'encrypted', {row}, {row}, {at}, {at},
+                {at})"
+        )
+        .insert()
+        .await?;
+    }
     db::query!(
         "INSERT INTO keyring_sign_in_changes (id, authenticatable_type, authenticatable_id,
             changed_at, password_set_at, created_at, updated_at)
@@ -522,6 +535,7 @@ async fn pruning_forgets_what_is_past_its_time(app: Application) -> laravel::Res
         .await
         .assert_successful()
         .assert_error_output_contains("Pruned 1 [keyring_devices] records.")
+        .assert_error_output_contains("Pruned 1 [keyring_pending_changes] records.")
         .assert_error_output_contains("Pruned 1 [keyring_events] records.")
         .assert_error_output_contains("Pruned 1 [keyring_sign_in_changes] records.")
         .assert_error_output_contains("Pruned 2 ended sessions.")
