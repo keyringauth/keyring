@@ -124,6 +124,29 @@ impl PhpChange<'_> {
     }
 }
 
+/// A reset link sent to the address, as the PHP side stores one.
+async fn reset_link(email: &str) -> laravel::Result<()> {
+    let made = stored(0);
+
+    db::query!(
+        "INSERT INTO password_reset_tokens (email, token, created_at) VALUES ({email}, 'hash', {made})"
+    )
+    .insert()
+    .await?;
+
+    Ok(())
+}
+
+/// The addresses reset links are kept for.
+async fn reset_links() -> laravel::Result<Vec<String>> {
+    db::query!("SELECT email FROM password_reset_tokens ORDER BY email")
+        .select()
+        .await?
+        .iter()
+        .map(|row| Ok(row.try_get::<String>("email")?))
+        .collect()
+}
+
 async fn email_of(id: i64) -> laravel::Result<String> {
     Ok(db::query!("SELECT email FROM users WHERE id = {id}")
         .scalar::<String>()
@@ -171,6 +194,8 @@ async fn a_change_the_php_package_stored_applies_here_and_marks_the_address_veri
     }
     .store()
     .await?;
+    reset_link(OLD).await?;
+    reset_link("someone-else@example.test").await?;
 
     Browser::new(&app, "Browser 1")
         .post(
@@ -183,6 +208,12 @@ async fn a_change_the_php_package_stored_applies_here_and_marks_the_address_veri
 
     // Through the action, which a Keyring flow let change the address.
     assert_eq!(email_of(id).await?, NEW);
+    // A reset link sent to the address it replaced is forgotten, as the PHP
+    // package's `HasKeyring` forgets it, and nobody else's.
+    assert_eq!(
+        reset_links().await?,
+        ["someone-else@example.test".to_owned()]
+    );
     let verified = db::query!("SELECT email_verified_at FROM users WHERE id = {id}")
         .scalar::<Option<Timestamp>>()
         .await?
@@ -241,6 +272,7 @@ async fn an_undo_puts_back_the_address_a_later_change_moved_and_closes_that_chan
     }
     .store()
     .await?;
+    reset_link("taylor@third.test").await?;
 
     Browser::new(&app, "Browser 1")
         .post(
@@ -253,6 +285,8 @@ async fn an_undo_puts_back_the_address_a_later_change_moved_and_closes_that_chan
         .assert_json_path("page", "forgot-password");
 
     assert_eq!(email_of(id).await?, OLD);
+    // The link sent to the address the undo replaced is forgotten.
+    assert!(reset_links().await?.is_empty());
 
     let closed = db::query!(
         "SELECT COUNT(*) FROM keyring_pending_changes

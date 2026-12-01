@@ -817,7 +817,8 @@ where
 {
     let now = unix_now();
     let (id, at) = (&change.id, stored(now));
-    let current = normalise_username(&actions.address(user).unwrap_or_default());
+    let saved = actions.address(user);
+    let current = normalise_username(saved.as_deref().unwrap_or_default());
     let previous = change.previous_value.as_deref().unwrap_or_default();
     let until = stored(now.saturating_add(seconds(config.email_changes.revertable_for)));
 
@@ -869,9 +870,24 @@ where
     }
 
     crate::protection::changing(None, actions.save_email(user, &change.value, true)).await?;
+    forget_reset_links(saved.as_deref(), config).await?;
     crate::devices::distrust(account, None).await?;
 
     Ok(true)
+}
+
+/// A reset link is tied to an address, so one sent before the address
+/// changed must not work again if it comes back, or for whoever gets it
+/// next, as the PHP package's `HasKeyring` forgets the address it replaced
+/// once the user is saved (`ResetTokens::forget()`): only with password
+/// resets on, as without them there may be no token table.
+async fn forget_reset_links(replaced: Option<&str>, config: &KeyringConfig) -> laravel::Result<()> {
+    match replaced {
+        Some(address) if config.features.reset_passwords && !address.is_empty() => {
+            crate::passwords::tokens::forget(address).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whoever else was signed in shouldn't keep the account once the address
@@ -1099,14 +1115,21 @@ where
     // Back to the old address when this change, or a later one, moved it,
     // and when the account has the new one anyway, as a change that only
     // got part of the way would leave it.
-    let has_new = actions
-        .address(&user)
-        .is_some_and(|current| normalise_username(&current) == normalise_username(&change.value));
+    let replaced = actions.address(&user);
+    let has_new = replaced
+        .as_deref()
+        .is_some_and(|current| normalise_username(current) == normalise_username(&change.value));
 
     if (has_new || moved_address(account, &change, config).await?)
         && let Some(previous) = &change.previous_value
     {
         crate::protection::changing(None, actions.save_email(&user, previous, false)).await?;
+
+        // As the PHP package's `HasKeyring` does when the save changed the
+        // address.
+        if replaced.as_deref() != Some(previous.as_str()) {
+            forget_reset_links(replaced.as_deref(), config).await?;
+        }
     }
 
     let user = users.find(&user.auth_id()).await?.unwrap_or(user);
