@@ -25,7 +25,7 @@ use crate::user::IntegerId;
 const VERIFY_FIRST: &str = "Please verify your email address before changing it.";
 
 fn login() -> String {
-    laravel::url::to("/login")
+    crate::urls::url("/login")
 }
 
 /// `POST /user/email` `{ "email" }`: ask to change the address. It answers
@@ -167,7 +167,7 @@ where
         "email-change",
         json!({
             "action": action,
-            "url": format!("/email-changes/{}/{action}", change.id),
+            "url": crate::urls::path(&format!("/email-changes/{}/{action}", change.id)),
             "token": token,
         }),
     )
@@ -287,7 +287,7 @@ where
     }
 
     let redirect = if config.features.reset_passwords {
-        laravel::url::to("/forgot-password")
+        crate::urls::url("/forgot-password")
     } else {
         login()
     };

@@ -405,7 +405,7 @@ fn confirmation_required(request: &Request) -> laravel::Result<Response> {
     crate::http::respond(
         request,
         &crate::http::KeyringResponse::ConfirmationRequired {
-            redirect: laravel::url::to(CONFIRM_PAGE),
+            redirect: crate::urls::url(CONFIRM_PAGE),
         },
     )
 }

@@ -19,6 +19,27 @@ use laravel::config::Env;
 pub struct KeyringConfig {
     /// Where a sign in sends the user: the `redirect` of the JSON answer.
     pub home: String,
+    /// Whether the provider registers Keyring's routes, in the `web` group,
+    /// as the PHP package's `routes`. Set it to `false` to place them
+    /// yourself with [`http::routes()`](crate::http::routes), the PHP
+    /// package's `Keyring::routes()`.
+    pub routes: bool,
+    /// The path Keyring's routes are under, as the PHP package's `prefix`,
+    /// such as `/account` for `/account/login`: empty, as it starts, for
+    /// none. Every URL Keyring makes for one of its own pages follows it:
+    /// redirects, the URLs in its JSON answers and the links it emails.
+    pub prefix: String,
+    /// The host Keyring's routes answer on, as the PHP package's `domain`,
+    /// such as `auth.example.com`: `None`, as it starts, for every host the
+    /// application answers on. Redirects and the URLs in Keyring's JSON
+    /// answers to its own pages go to this host, with the request's scheme
+    /// and port; emailed links still start from `APP_URL` (with the
+    /// prefix), as the PHP package's do. A page on this host counts as one
+    /// of the application's own, to come back to after signing in or
+    /// confirming, beside the request's and `APP_URL`'s. It must be a plain
+    /// host, without `{parameters}` or a port (a scheme is dropped):
+    /// anything else stops the application starting.
+    pub domain: Option<String>,
     /// The input field the login form sends the username in, and the field
     /// a refused sign in puts its error on.
     pub username: String,
@@ -1268,6 +1289,7 @@ pub struct Sessions {
     /// for again as a guest, rather than sent to log in. Paths, where the PHP
     /// package's option names routes: a trailing `*` matches any path that
     /// starts with what comes before it, as `password_change_except` does.
+    /// One of Keyring's own pages is listed by its path under `prefix`.
     /// An empty entry leaves the whole list out, as the PHP package ignores
     /// a list with anything but non-empty names in it. Empty, as it starts,
     /// for none.
@@ -1303,6 +1325,48 @@ pub struct Sessions {
     /// room for each device's session in use and one left behind. `None`
     /// for no limit; `Some(0)` is taken as `Some(1)`.
     pub max: Option<u32>,
+    /// Whether the provider adds Keyring's session middleware to the end
+    /// of the `web` group, as the PHP package's `sessions.middleware`:
+    /// [`AuthenticateSession`](crate::http::AuthenticateSession), then
+    /// [`RequirePasswordChange`](crate::http::RequirePasswordChange).
+    /// `true`, as it starts. With `false`, add both yourself, in that
+    /// order, wherever signed-in requests come, and to Keyring's own
+    /// routes too, `POST /logout` above all: without the first, a session
+    /// ended elsewhere stays signed in, and without the second, a user held
+    /// for a new password goes where they like. Keyring's own routes refuse
+    /// to run without `AuthenticateSession`, with an error that names it.
+    ///
+    /// ```no_run
+    /// # #[derive(Clone)] struct User;
+    /// # impl laravel::auth::Authenticatable for User {
+    /// #     type Id = i64;
+    /// #     fn auth_id(&self) -> i64 { 1 }
+    /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+    /// #     fn remember_token(&self) -> Option<&str> { None }
+    /// # }
+    /// # struct Users;
+    /// # impl laravel::auth::UserProvider for Users {
+    /// #     type User = User;
+    /// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+    /// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+    /// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+    /// # }
+    /// use laravel_keyring::KeyringConfig;
+    /// use laravel_keyring::http::{AuthenticateSession, RequirePasswordChange};
+    ///
+    /// laravel::Application::configure()
+    ///     .with_config(|config, _| {
+    ///         config.section_mut::<KeyringConfig>().sessions.middleware = false;
+    ///     })
+    ///     .with_middleware(|middleware, _| {
+    ///         middleware.web(|web| {
+    ///             web.append(AuthenticateSession::<Users>::new());
+    ///             web.append(RequirePasswordChange::<Users>::new());
+    ///         });
+    ///     });
+    /// ```
+    pub middleware: bool,
 }
 
 /// The clocks of the levels above AAL1.
@@ -1365,6 +1429,9 @@ impl KeyringConfig {
             home: env
                 .get("KEYRING_HOME")
                 .unwrap_or_else(|| "/dashboard".to_owned()),
+            routes: true,
+            prefix: String::new(),
+            domain: None,
             username: "email".to_owned(),
             guard: "web".to_owned(),
             authenticatable_type: "App\\Models\\User".to_owned(),
@@ -1414,6 +1481,7 @@ impl KeyringConfig {
                 sweep_every: None,
                 sweep_limit: 1000,
                 max: Some(100),
+                middleware: true,
             },
             pending_logins: Duration::from_secs(10 * 60),
             totp_window: 1,

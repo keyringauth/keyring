@@ -61,7 +61,9 @@ use crate::user::IntegerId;
 /// record its session is on.
 ///
 /// [`KeyringServiceProvider`](crate::KeyringServiceProvider) adds it to the
-/// end of the `web` group.
+/// end of the `web` group, unless `sessions.middleware` is off
+/// ([`Sessions::middleware`](crate::config::Sessions::middleware)): then
+/// the application adds it itself, ahead of [`RequirePasswordChange`](super::RequirePasswordChange).
 ///
 /// Signing out here uses `Auth::logout`, which also gives the user a new
 /// remember token. The PHP package signs out only this browser

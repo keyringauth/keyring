@@ -163,9 +163,65 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::DELETE, "/impersonate"),
 ];
 
-/// Register Keyring's routes for the users `P` finds. They go in the `web`
-/// group, which gives them the session, cookies and CSRF check.
-pub(crate) fn routes<P>(route: &mut Router, config: &KeyringConfig)
+/// Register Keyring's routes for the users `P` finds, those of the
+/// features `config` turns on, as the PHP package's `Keyring::routes()`.
+/// [`KeyringServiceProvider`](crate::KeyringServiceProvider) calls it
+/// itself unless [`KeyringConfig::routes`] is `false`; then the application
+/// calls it where it wants them. Put them in the `web` group, which gives
+/// them the session, cookies and CSRF check. A group around them can add
+/// middleware of the application's own, as the PHP package's `middleware`
+/// setting lists it:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User;
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// # #[derive(Clone, Copy)] struct Audit;
+/// # impl laravel::http::Middleware for Audit {
+/// #     async fn handle(&self, request: laravel::http::Request, next: laravel::http::Next) -> laravel::Result<laravel::http::Response> {
+/// #         Ok(next.run(request).await)
+/// #     }
+/// # }
+/// use laravel_keyring::KeyringConfig;
+///
+/// laravel::Application::configure()
+///     .with_config(|config, _| {
+///         config.section_mut::<KeyringConfig>().routes = false;
+///     })
+///     .with_routing(|routing, config| {
+///         let keyring = config.section::<KeyringConfig>().clone();
+///
+///         routing.web(move |route| {
+///             route.middleware(Audit).group(|route| {
+///                 laravel_keyring::http::routes::<Users>(route, &keyring);
+///             });
+///         });
+///     });
+/// ```
+///
+/// Each answer carries [`SecurityHeaders`] whatever group it's in.
+///
+/// They're registered under [`KeyringConfig::prefix`] and on
+/// [`KeyringConfig::domain`] here, where the PHP package's
+/// `Keyring::routes()` leaves those to the group around it: Keyring makes
+/// the URLs of its own pages from those two settings, so set them rather
+/// than putting the routes in a group with a prefix or domain of its own.
+pub fn routes<P>(route: &mut Router, config: &KeyringConfig)
 where
     P: UserProvider,
     P::User: ReceivesMail,
@@ -173,8 +229,15 @@ where
 {
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
+    // Under `prefix` and on `domain`, which every URL Keyring makes for
+    // one of these follows.
+    let group = route.prefix(&crate::urls::path_in(&config.prefix, "/"));
+    let group = match crate::urls::host(config) {
+        Some(host) => group.domain(&host),
+        None => group,
+    };
 
-    route.middleware(SecurityHeaders).group(|route| {
+    group.middleware(SecurityHeaders).group(|route| {
         if features.registration {
             route.get("/register", register::create::<P::User>);
             route.post("/register", register::store::<P>);

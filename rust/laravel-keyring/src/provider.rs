@@ -63,7 +63,9 @@ use crate::user::IntegerId;
 /// ```
 ///
 /// In the `web` group it puts [`BlockSession`] and [`EndUnsavedSignIns`]
-/// just ahead of `StartSession`, and [`AuthenticateSession`] at the end. An
+/// just ahead of `StartSession`, and [`AuthenticateSession`] and
+/// [`RequirePasswordChange`] at the end, unless `sessions.middleware` is
+/// off ([`Sessions::middleware`](crate::config::Sessions::middleware)). An
 /// application that replaces `StartSession` with middleware of its own type
 /// gets neither of the first two.
 ///
@@ -358,6 +360,7 @@ where
             return Err(laravel::Error::msg(format!("Keyring: {refused}")));
         }
 
+        crate::urls::check(&config)?;
         crate::login::check_window(config.totp_window)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
@@ -433,18 +436,25 @@ where
         }
         app.instance(PrimaryFactors(std::sync::Arc::new(self.primaries.clone())));
         // The routes of the features that are on, as the config has them
-        // once the application's `with_config` has run.
+        // once the application's `with_config` has run, unless the
+        // application places them itself with `http::routes()`.
         let config = app.config().section::<KeyringConfig>().clone();
-        let routed = config.clone();
-        app.routing()
-            .web(move |route| crate::http::routes::<P>(route, &routed));
+        if config.routes {
+            let routed = config.clone();
+            app.routing()
+                .web(move |route| crate::http::routes::<P>(route, &routed));
+        }
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
             // session is read.
             web.replace((BlockSession, EndUnsavedSignIns, StartSession));
-            web.append(AuthenticateSession::<P>::new());
-            web.append(RequirePasswordChange::<P>::new());
+            // Unless the application adds them itself, with
+            // `sessions.middleware` off.
+            if config.sessions.middleware {
+                web.append(AuthenticateSession::<P>::new());
+                web.append(RequirePasswordChange::<P>::new());
+            }
         });
         // Ahead of the application's own, as the PHP package subscribes
         // its listeners when it boots.

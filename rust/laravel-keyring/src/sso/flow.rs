@@ -139,7 +139,7 @@ fn recent_enough(auth_time: Option<i64>, request: &AuthorizationRequest, now: i6
 /// from `APP_URL`, as emailed links are, never the request's host: a
 /// request with another `Host` mustn't send the provider elsewhere.
 pub(crate) fn redirect_uri(name: &str) -> String {
-    crate::emails::link(&format!("/auth/{name}/callback"))
+    crate::emails::link(&crate::urls::path(&format!("/auth/{name}/callback")))
 }
 
 /// A link: an account at a provider, as one of a user's authenticators,

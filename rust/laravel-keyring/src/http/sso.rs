@@ -96,7 +96,7 @@ where
 
             failed(
                 &request,
-                "/login",
+                &crate::urls::url("/login"),
                 &config.username,
                 &sso::failure(&config, &name),
             )
@@ -139,7 +139,12 @@ where
     .await?;
 
     let Some((attempt, _)) = current.filter(|(attempt, _)| !attempt.exhausted) else {
-        return failed(&request, CONFIRM_PAGE, &config.username, EXPIRED);
+        return failed(
+            &request,
+            &crate::urls::url(CONFIRM_PAGE),
+            &config.username,
+            EXPIRED,
+        );
     };
 
     let authenticators =
@@ -197,7 +202,7 @@ where
 
             failed(
                 &request,
-                CONFIRM_PAGE,
+                &crate::urls::url(CONFIRM_PAGE),
                 &config.username,
                 &sso::failure(&config, &name),
             )
@@ -308,7 +313,7 @@ where
                 // `redirect()->guest()` keeps it.
                 session.put("url.intended", request.full_url());
 
-                Ok(Redirect::to(laravel::url::to("/login")).into_response())
+                Ok(Redirect::to(crate::urls::url("/login")).into_response())
             }
         }
         (_, Some(_)) => Ok(home(&config).into_response()),
@@ -355,9 +360,12 @@ where
     };
 
     match expired {
-        Some(expired) if expired.purpose == CONFIRM => {
-            failed(request, CONFIRM_PAGE, &config.username, EXPIRED)
-        }
+        Some(expired) if expired.purpose == CONFIRM => failed(
+            request,
+            &crate::urls::url(CONFIRM_PAGE),
+            &config.username,
+            EXPIRED,
+        ),
         Some(expired) if expired.purpose == LINK => failed(
             request,
             &return_to(Some(&expired.data), config),
@@ -375,7 +383,12 @@ where
         .await?
         .is_some() =>
         {
-            failed(request, CONFIRM_PAGE, &config.username, EXPIRED)
+            failed(
+                request,
+                &crate::urls::url(CONFIRM_PAGE),
+                &config.username,
+                EXPIRED,
+            )
         }
         _ => failed(
             request,
@@ -417,7 +430,7 @@ where
                 return super::answer_status(
                     request,
                     "sso-cancelled",
-                    Some(laravel::url::to("/login")),
+                    Some(crate::urls::url("/login")),
                     Map::new(),
                 );
             }
@@ -433,7 +446,7 @@ where
 
             return failed(
                 request,
-                "/login",
+                &crate::urls::url("/login"),
                 &config.username,
                 &sso::failure(config, name),
             );
@@ -448,7 +461,12 @@ where
     // rather than back, as the PHP package's callback catches it.
     match sign_in_with_identity::<P>(auth, users, session, request, &identity, remember).await? {
         Ok(response) => Ok(response),
-        Err(refused) => refusal(request, "/login", &config.username, &refused),
+        Err(refused) => refusal(
+            request,
+            &crate::urls::url("/login"),
+            &config.username,
+            &refused,
+        ),
     }
 }
 
@@ -694,7 +712,12 @@ where
     else {
         pending::pull(session, &pending.state).await?;
 
-        return failed(request, CONFIRM_PAGE, &config.username, EXPIRED);
+        return failed(
+            request,
+            &crate::urls::url(CONFIRM_PAGE),
+            &config.username,
+            EXPIRED,
+        );
     };
 
     let identity = match flow::complete(session, config, query, name).await {
@@ -706,7 +729,7 @@ where
                 return super::answer_status(
                     request,
                     "sso-cancelled",
-                    Some(laravel::url::to(CONFIRM_PAGE)),
+                    Some(crate::urls::url(CONFIRM_PAGE)),
                     Map::new(),
                 );
             }
@@ -725,7 +748,7 @@ where
 
             return failed(
                 request,
-                CONFIRM_PAGE,
+                &crate::urls::url(CONFIRM_PAGE),
                 &config.username,
                 &sso::failure(config, name),
             );

@@ -97,12 +97,12 @@ where
 
     let key = laravel::config().app.key.clone().unwrap_or_default();
     let token = tokens::create(&address, key.as_bytes()).await?;
-    let url = crate::emails::link(&format!(
+    let url = crate::emails::link(&crate::urls::path(&format!(
         "/reset-password/{token}?{}",
         url::form_urlencoded::Serializer::new(String::new())
             .append_pair(&config.email, &address)
             .finish()
-    ));
+    )));
 
     crate::emails::send(&address, crate::emails::reset_link(&url, config)).await
 }
@@ -215,7 +215,7 @@ where
 
     crate::verification::password_reset(&saved).await?;
 
-    status(&request, "password-reset", Some(laravel::url::to("/login")))
+    status(&request, "password-reset", Some(crate::urls::url("/login")))
 }
 
 /// `PUT /user/password`: change the password through the application's
