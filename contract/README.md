@@ -412,6 +412,7 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - A page the browser navigated to (a page visit with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, or an Inertia visit) and was sent away from comes back as `continue` in the `authenticator-added` answer of the authenticator app added next, as a full URL with its query. A `fetch()`, a prefetch (`Sec-Purpose: prefetch;prerender`) and a visit without `Sec-Fetch-*` aren't remembered, and the answer has no `continue`.
 - An emailed code added first answers no `continue`, as it isn't a second factor, and the app added after it does. An app answers none for `/enrolled/keys`.
 - A page saved for one account isn't handed to the next to sign in on the browser.
+- A browser impersonating a user without a second factor (an admin with an app, as the impersonation tests start one) gets `/enrolled`.
 
 ### Changing the password (`password-change.test.ts`)
 
@@ -421,6 +422,8 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - A wrong or missing `current_password`: `422` on it. A new password the action refuses: `422` on `password`.
 - More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
+
+After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, which the hold sends to `/settings/password`) comes back as the `redirect` of `200` `{ "status": "password-updated", "message", "redirect" }`, as a full URL with its query, and a page visit's change is redirected there. It's kept through a wrong current password. With nothing saved, or only a `fetch()` or a page of Keyring's own, the answer has no `redirect`.
 
 ### Email verification (`email-verification.test.ts`)
 
