@@ -113,13 +113,14 @@ async fn logged(id: i64, kind: &str) -> laravel::Result<Vec<Value>> {
 
     Ok(rows
         .iter()
-        .map(|row| {
-            row.try_get::<Option<String>>("meta")
-                .ok()
-                .flatten()
-                .and_then(|meta| serde_json::from_str(&meta).ok())
-                .unwrap_or(Value::Null)
-        })
+        // PostgreSQL hands `meta` back as JSON, and the others as text.
+        .map(
+            |row| match row.try_get::<Option<Value>>("meta").ok().flatten() {
+                Some(Value::String(meta)) => serde_json::from_str(&meta).unwrap_or(Value::Null),
+                Some(meta) => meta,
+                None => Value::Null,
+            },
+        )
         .collect())
 }
 
@@ -312,7 +313,9 @@ async fn a_user_who_can_no_longer_be_loaded_signs_out(app: Application) -> larav
         "lost"
     );
 
-    // Their parked session ended with it.
+    // Their parked session ended with it. The column is text, as the PHP
+    // package's sessions table keeps any key.
+    let admin = admin.to_string();
     let open = db::query!(
         "SELECT COUNT(*) FROM keyring_sessions WHERE user_id = {admin} AND revoked_at IS NULL"
     )
