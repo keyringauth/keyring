@@ -135,6 +135,17 @@ impl VirtualPasskey {
     /// `PublicKeyCredential.toJSON()` give it, with `none` attestation: the
     /// key it makes is this one. Its user handle becomes the options'.
     pub fn attest(&mut self, options: &Value) -> Value {
+        self.attest_as(options, None)
+    }
+
+    /// The same, with a `packed` attestation its maker signed: the
+    /// statement is signed with the attestation certificate's key, and the
+    /// key reports the AAGUID.
+    pub fn attest_packed(&mut self, options: &Value, maker: &Maker) -> Value {
+        self.attest_as(options, Some(maker))
+    }
+
+    fn attest_as(&mut self, options: &Value, maker: Option<&Maker>) -> Value {
         use std::collections::BTreeMap;
 
         use serde_cbor_2::Value as Cbor;
@@ -172,7 +183,7 @@ impl VirtualPasskey {
                 | 0x40,
         );
         data.extend_from_slice(&self.counter.to_be_bytes());
-        data.extend_from_slice(&[0; 16]);
+        data.extend_from_slice(&maker.map_or([0; 16], |maker| maker.aaguid));
         data.extend_from_slice(
             &u16::try_from(self.credential_id.len())
                 .unwrap()
@@ -182,8 +193,30 @@ impl VirtualPasskey {
         data.extend_from_slice(&laravel_keyring::PasskeyRecord::es256_key(&x, &y));
 
         let mut object = BTreeMap::new();
-        object.insert(Cbor::Text("fmt".into()), Cbor::Text("none".into()));
-        object.insert(Cbor::Text("attStmt".into()), Cbor::Map(BTreeMap::new()));
+        match maker {
+            None => {
+                object.insert(Cbor::Text("fmt".into()), Cbor::Text("none".into()));
+                object.insert(Cbor::Text("attStmt".into()), Cbor::Map(BTreeMap::new()));
+            }
+            Some(maker) => {
+                let mut signed = data.clone();
+                signed.extend_from_slice(&Sha256::digest(client_data.as_bytes()));
+                let signature: Signature = maker.key.sign(&signed);
+
+                let mut statement = BTreeMap::new();
+                statement.insert(Cbor::Text("alg".into()), Cbor::Integer(-7));
+                statement.insert(
+                    Cbor::Text("sig".into()),
+                    Cbor::Bytes(signature.to_der().as_bytes().to_vec()),
+                );
+                statement.insert(
+                    Cbor::Text("x5c".into()),
+                    Cbor::Array(vec![Cbor::Bytes(maker.certificate.clone())]),
+                );
+                object.insert(Cbor::Text("fmt".into()), Cbor::Text("packed".into()));
+                object.insert(Cbor::Text("attStmt".into()), Cbor::Map(statement));
+            }
+        }
         object.insert(Cbor::Text("authData".into()), Cbor::Bytes(data));
         let object = serde_cbor_2::to_vec(&Cbor::Map(object)).unwrap();
 
@@ -263,6 +296,31 @@ impl VirtualPasskey {
             },
             "clientExtensionResults": {},
         })
+    }
+}
+
+/// Who made a key, as its attestation shows: the attestation certificate
+/// and its key, and the model's AAGUID.
+pub struct Maker {
+    pub key: SigningKey,
+    pub certificate: Vec<u8>,
+    pub aaguid: [u8; 16],
+}
+
+impl Maker {
+    /// The made-up maker in [`super::attestation`].
+    pub fn test() -> Self {
+        use super::attestation;
+
+        Self {
+            key: SigningKey::from_slice(&hex::decode(attestation::LEAF_KEY).unwrap()).unwrap(),
+            certificate: base64::engine::general_purpose::STANDARD
+                .decode(attestation::LEAF)
+                .unwrap(),
+            aaguid: *uuid::Uuid::parse_str(attestation::AAGUID)
+                .unwrap()
+                .as_bytes(),
+        }
     }
 }
 

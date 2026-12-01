@@ -15,7 +15,7 @@ use laravel::testing::prelude::*;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
 use serde_json::Value;
 
-use self::support::passkey::VirtualPasskey;
+use self::support::passkey::{Maker, VirtualPasskey};
 use self::support::{
     Browser, MORPH_CLASS, PASSWORD, code, code_for, recovery_codes, totp, user,
     user_without_password,
@@ -1074,6 +1074,203 @@ async fn an_account_without_a_password_adds_a_factor_on_a_fresh_verification(
             .unwrap(),
     )?;
     assert_eq!(meta["added_without_password"], true);
+
+    Ok(())
+}
+
+/// Security keys that have to show their maker vouched for them, with the
+/// made-up maker's root trusted, and `aaguids` the only models taken.
+fn attesting(roots: Vec<&'static str>, aaguids: Option<Vec<String>>) -> Application {
+    let app = support::configure(move |keyring| {
+        keyring.webauthn.security_keys = Some(laravel_keyring::config::KeyProfile {
+            require_attestation: true,
+            aaguids,
+            ..laravel_keyring::config::KeyProfile::security_keys()
+        });
+        keyring.webauthn.attestation_roots = roots.iter().map(|root| (*root).to_owned()).collect();
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+fn trusting_the_maker() -> Application {
+    attesting(vec![support::attestation::ROOT], None)
+}
+
+fn trusting_someone_else() -> Application {
+    attesting(vec![support::attestation::OTHER_ROOT], None)
+}
+
+fn taking_another_model() -> Application {
+    attesting(
+        vec![support::attestation::ROOT],
+        Some(vec!["00000000-0000-0000-0000-00000000000a".to_owned()]),
+    )
+}
+
+/// Begin adding a security key, and return the options.
+async fn security_key_options(browser: &mut Browser<'_>) -> Value {
+    let begun = browser
+        .post(
+            "/user/authenticators/security-key",
+            json!({ "password": PASSWORD }),
+        )
+        .await;
+    begun.assert_ok();
+
+    begun.json()["enrollment"]["options"].clone()
+}
+
+const NOT_ACCEPTED: &str = "This key couldn't be added. Only certain security keys are accepted here, and this doesn't appear to be one of them.";
+
+#[laravel::test(app = trusting_the_maker)]
+async fn a_key_its_maker_vouched_for_is_added_and_reaches_aal3(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+    assert_eq!(options["attestation"], "direct");
+
+    let mut key = VirtualPasskey::new();
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": key.attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .assert_ok();
+
+    let row = db::query!(
+        "SELECT attestation, aaguid, public_key FROM keyring_authenticators
+        WHERE factor = 'security-key'"
+    )
+    .select_one()
+    .await?
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Option<String>>("attestation")?.as_deref(),
+        Some("basic")
+    );
+    assert_eq!(
+        row.try_get::<String>("aaguid")?,
+        support::attestation::AAGUID
+    );
+    let record: Value = serde_json::from_str(&row.try_get::<String>("public_key")?)?;
+    assert_eq!(record["attestationType"], "basic");
+    assert!(
+        record["trustPath"]["x5c"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+
+    // The password and the key, which can't leave its device and whose
+    // maker vouched for it: AAL3.
+    let mut next = Browser::new(&app, "Browser 2");
+    next.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    let options =
+        next.get("/login/challenge/security-key").await.json()["props"]["challenge"]["options"]
+            .clone();
+    next.post(
+        "/login/challenge/security-key",
+        json!({ "credential": key.assert(&options) }),
+    )
+    .await
+    .assert_ok();
+
+    let level = db::query!("SELECT MAX(assurance) FROM keyring_sessions WHERE revoked_at IS NULL")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(level, Some(3));
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_the_maker)]
+async fn a_key_with_no_attestation_isnt_taken_where_one_is_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest(&options) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = trusting_someone_else)]
+async fn a_key_whose_maker_isnt_trusted_isnt_taken(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = taking_another_model)]
+async fn a_model_the_factor_doesnt_list_isnt_taken(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+
+    let refused = browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(error(refused, "credential"), NOT_ACCEPTED);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_with_attestation_is_refused_where_none_is_asked_for(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = browser
+        .post(
+            "/user/authenticators/passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .json()["enrollment"]["options"]
+        .clone();
+
+    // Only `none` is read without attestation, as webauthn-lib reads it.
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
 
     Ok(())
 }

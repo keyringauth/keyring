@@ -5,6 +5,7 @@
 
 #![allow(dead_code, reason = "each test file uses some of the helpers")]
 
+pub mod attestation;
 pub mod database;
 pub mod passkey;
 
