@@ -74,12 +74,12 @@ Compared with the PHP package:
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
 | Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own with `sso.extend()` and an `IdentityProvider`, and `sso::start()` and `sso::complete()` for routes of your own. |
+| Signing in from your own routes | Yes | `sign_in::attempt()`, as `Keyring::attempt()`, through the pipeline, risk and the policy, and `sign_in::as_user()`, as `SignIn::as()`, for a new account. See [Single Sign-On](#single-sign-on). |
 | Console commands | Yes | `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import fortify` (two-factor columns only), and a `keyring:install` that prints the config to set, requiring a second factor by default once there's one to set up. Prune and sweep are scheduled as in the PHP package. See [Console Commands](#console-commands). |
 | Impersonation | Yes, with `features.impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`, with who may impersonate whom given to the provider, the time limit, going back to the impersonator's own session, the refusals while it runs, the sessions list and the log, and `impersonation::impersonate()`, `stop_impersonating()` and `refusal()` for routes of your own. |
 
 Not yet:
 
-- `Keyring::attempt()` and `SignIn::as()`, to sign someone in from a route of your own, such as with an identity `sso::complete()` brought back.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
@@ -403,23 +403,78 @@ sso.providers.push(SsoProvider::custom(
 ));
 ```
 
-`sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do, to [sign people up with a provider](sso.md#signing-up-with-a-provider), say. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back. `sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, as the PHP example's `authenticators()->create()` does, stored under `sso::credential_id()` (`SingleSignOn::credentialId()`) so Keyring's own button signs them in, and dispatching `AuthenticatorAdded`. It refuses a user who already has any sign-in method, a password included, since it skips the password and the freeze adding one asks for, and an account someone already linked:
+`sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do, to [sign people up with a provider](sso.md#signing-up-with-a-provider), say. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back. `sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, as the PHP example's `authenticators()->create()` does, stored under `sso::credential_id()` (`SingleSignOn::credentialId()`) so Keyring's own button signs them in, and dispatching `AuthenticatorAdded`. It refuses a user who already has any sign-in method, a password included, since it skips the password and the freeze adding one asks for, and an account someone already linked.
+
+`laravel_keyring::sign_in` signs people in from those routes, as `Keyring::attempt()` and `SignIn::as()` do. `sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember })` signs in whoever linked the account, through Keyring's pipeline, so the policy, risk and a second factor apply as at Keyring's own callback, and answers as that would (signed in, the `202` challenge, or a refusal as a `422` error). `SignInWith::Password` and `SignInWith::Passkey` take what the request sent, as `POST /login` and `POST /login/passkey` do. `sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], remember)` signs in a new account with what creating it proved, as `SignIn::as($request, $user, [Verification::of($link)])`. The sign up counts as a fresh verification, so the new user can set a password or add a passkey straight away. Both finish as Keyring's own sign ins do: the session's record, the device, "remember me", the security log and the new device email. The PHP example translates like this:
 
 ```rust
-use laravel_keyring::sso::{self, StartOptions};
+use laravel::auth::Auth;
+use laravel::http::{IntoResponse, Redirect, Request, Response};
+use laravel::session::Session;
+use laravel::validation::InvalidInput;
+use laravel_keyring::sign_in::{self, SignInWith, Verified};
+use laravel_keyring::sso::{self, SsoFailed, StartOptions};
 
-let url = sso::start(&session, "google", "sign-up", &sso::redirect_uri("/sign-up/google/callback"), StartOptions::default()).await?;
+// GET /sign-up/google, for guests.
+async fn sign_up_with_google(session: Session) -> laravel::Result<Response> {
+    let url = sso::start(&session, "google", "sign-up", &sso::redirect_uri("/sign-up/google/callback"), StartOptions::default()).await?;
 
-// In the callback's route:
-let identity = sso::complete(&session, &request, "google").await?;
-if identity.request.purpose != "sign-up" {
-    return Err(laravel::abort(404));
+    Ok(Redirect::to(url).into_response())
 }
 
-// Once the address is one Google vouches for, and nobody has it:
-let user = create_user(&identity).await?;
-sso::link_new_account(&user, &identity).await?;
+// GET /sign-up/google/callback, for guests. List it in `sessions.block`, as `->block()`.
+async fn signed_up_with_google(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Response> {
+    let identity = match sso::complete(&session, &request, "google").await {
+        Ok(identity) => identity,
+        Err(error) if error.downcast_ref::<SsoFailed>().is_some() => {
+            let errors = InvalidInput::new().with("email", "We couldn't sign you up with Google.");
+            return Ok(Redirect::to("/register").with_errors(&errors).into_response());
+        }
+        Err(error) => return Err(error),
+    };
+
+    if identity.request.purpose != "sign-up" {
+        return Err(laravel::abort(404));
+    }
+
+    // Someone who already signed up: an ordinary sign in. A refusal is an
+    // error, a 422 that sends a browser back with it.
+    if sso::linked(&identity).await?.is_some() {
+        return sign_in::attempt(&auth, &session, &request, SignInWith::Sso { identity, remember: false }).await;
+    }
+
+    let email = identity.email.as_deref().map(|email| email.trim().to_lowercase());
+
+    // Google only vouches for who owns a Gmail address, or one in a Google
+    // Workspace domain (the "hd" claim). Any other address was verified
+    // once, when the Google account was made, and may have changed hands
+    // since.
+    let workspace = identity.claims.get("hd").and_then(|hd| hd.as_str()).is_some_and(|hd| !hd.is_empty());
+    let vouched = identity.email_verified && email.as_deref().is_some_and(|email| email.ends_with("@gmail.com") || workspace);
+
+    let Some(email) = email.filter(|_| vouched) else {
+        let errors = InvalidInput::new().with("email", "Sign up with your email address, then link Google from your settings.");
+        return Ok(Redirect::to("/register").with_errors(&errors).into_response());
+    };
+
+    if address_taken(&email).await? {
+        let errors = InvalidInput::new().with("email", "Sign up with your email address, then link Google from your settings.");
+        return Ok(Redirect::to("/register").with_errors(&errors).into_response());
+    }
+
+    // Your own: a user with this address, verified, and no password.
+    let user = create_user_without_password(&identity, &email).await?;
+    let link = sso::link_new_account(&user, &identity).await?;
+
+    // The account didn't exist until this request, so this sign in counts
+    // as fresh: long enough to choose a password or add a passkey.
+    sign_in::as_user(&auth, &session, &request, &user, &[Verified::authenticator(link)], false).await?;
+
+    Ok(Redirect::to("/settings/security").into_response())
+}
 ```
+
+The [PHP example's notes](sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to. Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. Put the routes behind laravel-rust's `guest` middleware, as the example does: `attempt()` sends a browser someone is signed in on `home`, as Keyring's own routes do, and `as_user()` refuses one that's impersonating someone. `remember` is "remember me", which the PHP package reads from the request: keep it with the request's data in `StartOptions` and read it back from `identity.request.data`, as Keyring's own redirect does with `?remember`.
 
 ### Impersonation
 
