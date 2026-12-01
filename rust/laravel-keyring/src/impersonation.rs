@@ -267,7 +267,7 @@ impl<U: Authenticatable> Accounts<U> {
     }
 }
 
-async fn accounts<U: Authenticatable>() -> laravel::Result<Accounts<U>> {
+pub(crate) async fn accounts<U: Authenticatable>() -> laravel::Result<Accounts<U>> {
     Ok((*laravel::container::resolve::<Accounts<U>>().await?).clone())
 }
 
