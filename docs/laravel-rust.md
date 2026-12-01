@@ -60,13 +60,13 @@ Compared with the PHP package:
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
 | Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own aren't ported. |
+| Impersonation | Yes, with `features.impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`, with who may impersonate whom given to the provider, the time limit, going back to the impersonator's own session, the refusals while it runs, the sessions list and the log. There's no `Keyring::impersonate()` for routes of your own. |
 
 Not yet:
 
 - The enrollment page (`enrollment_url`, `keyring.enrolled`), and `Keyring::allowEnrollmentWhen()`.
 - Changing the email address.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
-- Impersonation.
 - Risk signals.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - Console commands, `keyring:prune` among them. The provider adds migrations, routes, middleware and its own event listeners, and nothing else. `laravel_keyring::prune_devices()` forgets old devices as `keyring:prune` does, for a scheduled task of your own.
@@ -359,6 +359,31 @@ Each provider's redirect URI is `/auth/{name}/callback` on `APP_URL`, such as `h
 
 Users link accounts from your settings page, with `manage_authenticators` on: `POST /user/authenticators/sso` `{ "provider", "password" }` answers `{ "enrollment": { "provider", "url" } }` to send them to, and the provider's callback finishes it. The password is needed as for any new factor: when the account has one and no established second factor.
 
+### Impersonation
+
+Turn on `features.impersonation` and say who may sign in as whom, given the impersonator and then the user. Until you do, nobody may. The [impersonation docs](impersonation.md) describe how it works, and they hold here, with the settings as fields of `KeyringConfig::impersonation`, apart from `Keyring::impersonate()`, `stopImpersonating()` and `impersonator()`, which the crate doesn't have.
+
+```rust
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+
+laravel::Application::configure()
+    .with_providers(|providers| {
+        providers.add(
+            KeyringServiceProvider::<Users>::new()
+                .allow_impersonation_when(|impersonator: &User, user: &User| impersonator.is_admin && !user.is_admin),
+        );
+    })
+    .with_config(|config, _| {
+        config.section_mut::<KeyringConfig>().features.impersonation = true;
+    });
+```
+
+The closure runs on every request of a running impersonation, so decide from its two arguments alone. When it needs to look something up, implement `laravel_keyring::AuthorizesImpersonation` instead: an error then counts as a no while it runs, and is a server error before it starts.
+
+Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. For an application that only signs in with a password, set `impersonation.requires_aal2` to `false`, and `impersonation.fresh_for` to `None` to ask for nothing more. A banner reads `laravel_keyring::impersonation::banner(&session)`, and `impersonation::allows(&impersonator, &user)` says whether to show a button. Put `laravel_keyring::http::RefuseWhileImpersonating` on routes of your own that only the user should use, as `keyring.not-impersonating`.
+
+Someone's name, in the banner and the user's sessions list, is the name their `mail_address()` has, or the address itself.
+
 ### The Two User Types
 
 The PHP package writes a user's type in two places, and the crate has a setting for each:
@@ -477,7 +502,11 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
 | `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`. `None` keeps the address. Rate limits always use the real one. |
-| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, `manage_authenticators`, the `/user/authenticators` routes, `sso`, as [Single Sign-On](#single-sign-on) says, `devices`, as `Features::devices()`, and `email_changes`, as [Email Changes](#email-changes) says. |
+| `features` | All off | `registration`, `reset_passwords`, `email_verification` and `update_passwords`, as [Registration, Resets and Password Changes](#registration-resets-and-password-changes) says, `manage_authenticators`, the `/user/authenticators` routes, `sso`, as [Single Sign-On](#single-sign-on) says, `devices`, as `Features::devices()`, `impersonation`, as [Impersonation](#impersonation) says, and `email_changes`, as [Email Changes](#email-changes) says. |
+| `impersonation.lifetime` | One hour | How long an impersonation lasts. It can't be zero. |
+| `impersonation.show_in_sessions`, `show_in_activity` | `true`, `true` | Whether the user's sessions list shows the impersonated session, and `security_log::activity()` its start and end. |
+| `impersonation.requires_aal2`, `fresh_for` | `true`, 15 minutes | What starting asks, as the PHP package's `impersonation.middleware`. |
+| `impersonation.redirect_url`, `return_url` | `None` | Where starting goes, and where going back goes. `None` is `home`. |
 | `email_changes` | 24 hours, 7 days, 7 days, `true`, 30 days | `confirmable_for`, `revertable_for`, `established_after`, `sign_out_others` and `keep_ended_for`, as the PHP package's `email_changes`. Nothing prunes ended changes yet. |
 | `protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `protection::guard()`. |
 | `sso.providers` | Empty | The identity providers, in the order the login page lists them. |
@@ -531,11 +560,13 @@ The routes are at the root of the application, with no prefix, and answer the JS
 | `GET` | `/auth/{provider}/redirect` |
 | `GET` | `/auth/{provider}/callback` |
 | `GET` | `/confirm/sso/redirect` |
+| `POST` | `/impersonate/{user}` |
+| `POST`, `DELETE` | `/impersonate` |
 | `GET`, `POST`, `DELETE` | `/user/email` |
 | `GET` | `/email-changes/{change}/confirm/{token}`, `/email-changes/{change}/revert/{token}` |
 | `POST` | `/email-changes/{change}/confirm`, `/email-changes/{change}/revert` |
 
-The eight before single sign-on's three, the five under `/user/authenticators`, the device routes and the email change routes are there while their feature is on. Single sign-on's are there while `features.sso` is on and a provider is configured, and answer `404` for a provider that isn't; linking is `POST /user/authenticators/sso`.
+The eight before single sign-on's three, the five under `/user/authenticators`, the device routes and the email change routes are there while their feature is on. Single sign-on's are there while `features.sso` is on and a provider is configured, and answer `404` for a provider that isn't; linking is `POST /user/authenticators/sso`. The two impersonation routes are there while `features.impersonation` is on.
 
 Answers are JSON whatever the request accepts. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package. Two more answers redirect a request that doesn't ask for JSON, also as in the PHP package: a session that has ended goes to `/login`, and a step-up goes to the confirm page. So do the redirect to an identity provider and its callback, which a browser follows back from the provider: to `home`, the challenge page or the page a confirm was for, or back with the errors flashed. A page answers its name and props, as `{ "page": "login", "props": { ... } }`, and a sign in answers `{ "status": "authenticated", "redirect", "alerts" }`, where `alerts` are the [security log's](security-log-and-emails.md#was-this-you-alerts) "was this you?" entries. The contract suite checks these bodies, status codes and cookies against both implementations.
 
@@ -543,7 +574,7 @@ The `@keyringjs/keyring` package should work with the crate unchanged, since it 
 
 ## Running on More Than One Server
 
-Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, and the counts that keep the security log's refusals and the security emails to a few an hour. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
+Keyring keeps some state in the application's cache, and every server has to see the same state. That covers the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent and their guesses, the enrollments and freeze proofs already used, the session changes and form limiters, the counts that keep the security log's refusals and the security emails to a few an hour, and the claim on each impersonation's end. So the cache store must support locks and be shared by every server. A store that lives in one process's memory gives each server its own counts, locks and spent challenges. The contract app uses the `database` store (`CACHE_STORE=database`).
 
 Rate limits on an address go by `Request::ip()`. Behind a load balancer or proxy, list the proxies so the real address is used, or every request shares the proxy's address and one count. In `with_middleware`:
 
@@ -574,7 +605,8 @@ laravel::Application::configure()
 - **Undoing for an account that's gone.** An undo loads the account with your provider's `find()`. A deactivated account it doesn't load gets no address back, and the link answers `email-change-invalid`, where the PHP package puts the address back ready for when the account is restored.
 - **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address. They can't be replaced one by one, as `Keyring::notifications()` does.
 - **Remember me.** It's carried on as in the PHP package, but a session an application signs in itself with `Auth::login(..).remember(true)` isn't recorded as remembered, as laravel-rust doesn't say a remember cookie was set, so its remember cookie brings nobody back. Any browser signed out, by Keyring when its session runs out too, gives the user a new remember token (see the next point), so "remember me" stops in their other browsers as well.
-- **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too.
+- **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too. Signing out while impersonating is the exception: it leaves every remember token as it is, as in the PHP package.
+- **Impersonation.** Who may is given to the provider, and starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
 - **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.

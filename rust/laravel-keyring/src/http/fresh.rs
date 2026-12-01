@@ -55,8 +55,10 @@ enum Window {
 /// error. `changes_fresh_for` set to `None` only relaxes Keyring's routes,
 /// never the application's.
 ///
-/// The PHP package's `keyring.not-impersonating` beside it isn't needed
-/// yet: impersonation isn't ported, so no browser is impersonating anyone.
+/// A browser impersonating the user can't prove anything as them, so it's
+/// refused with the `403` `impersonating` instead of being sent to confirm.
+/// Keyring's own routes take [`RefuseWhileImpersonating`](super::RefuseWhileImpersonating)
+/// ahead of it, whatever `changes_fresh_for` says.
 ///
 /// ```no_run
 /// # struct Users;

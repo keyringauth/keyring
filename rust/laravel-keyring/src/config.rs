@@ -135,6 +135,9 @@ pub struct KeyringConfig {
     /// Single sign-on's identity providers, the PHP package's `sso`
     /// section, for `features.sso`.
     pub sso: crate::sso::SsoConfig,
+    /// Signing in as another user, the PHP package's `impersonation`
+    /// section, for `features.impersonation`.
+    pub impersonation: Impersonation,
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -187,6 +190,53 @@ pub struct Features {
     /// while `sso.providers` lists a provider too, and linking, `POST
     /// /user/authenticators/sso`, needs `manage_authenticators`.
     pub sso: bool,
+    /// Signing in as another user and coming back, `POST /impersonate/{user}`
+    /// and `POST` or `DELETE /impersonate`: `Features::impersonation()`.
+    /// Nobody may impersonate anyone until the application says who may,
+    /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
+    /// Off, as the PHP package's config starts it.
+    pub impersonation: bool,
+}
+
+/// Signing in as another user, as the PHP package's `impersonation`
+/// section has it.
+#[derive(Debug, Clone)]
+pub struct Impersonation {
+    /// How long an impersonation lasts before it ends by itself and the
+    /// browser goes back: an hour. `sessions.absolute` caps it.
+    pub lifetime: Duration,
+    /// Whether the user's sessions list shows the impersonated session, with
+    /// who is in it. Hidden, it still ends with the user's other sessions.
+    pub show_in_sessions: bool,
+    /// Whether [`activity`](crate::security_log::activity) shows the
+    /// `impersonation_started` and `impersonation_ended` entries. They're
+    /// written either way.
+    pub show_in_activity: bool,
+    /// What starting asks of the impersonator's session, the PHP package's
+    /// `middleware`, by default `['keyring:aal2', 'keyring.fresh:15m']`:
+    /// AAL2 reached, and the strongest the account can give proved within
+    /// `fresh_for`. `false` and `None` ask for nothing more, as an empty
+    /// list does.
+    pub requires_aal2: bool,
+    pub fresh_for: Option<Duration>,
+    /// Where starting goes, `home` when `None`.
+    pub redirect_url: Option<String>,
+    /// Where stopping, or running out, goes back to, `home` when `None`.
+    pub return_url: Option<String>,
+}
+
+impl Default for Impersonation {
+    fn default() -> Self {
+        Self {
+            lifetime: Duration::from_secs(60 * 60),
+            show_in_sessions: true,
+            show_in_activity: true,
+            requires_aal2: true,
+            fresh_for: Some(Duration::from_secs(15 * 60)),
+            redirect_url: None,
+            return_url: None,
+        }
+    }
 }
 
 /// How registration answers, as the PHP package's `registration` section.
@@ -866,6 +916,7 @@ impl KeyringConfig {
             },
             protected: Vec::new(),
             sso: crate::sso::SsoConfig::default(),
+            impersonation: Impersonation::default(),
         }
     }
 

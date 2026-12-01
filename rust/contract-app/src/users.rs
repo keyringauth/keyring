@@ -10,6 +10,7 @@ use laravel::hash::PasswordHash;
 #[derive(Clone, db::FromRow, MustVerifyEmail)]
 pub struct User {
     pub id: i64,
+    pub name: String,
     pub email: String,
     #[auth(email_verified_at)]
     pub verified: bool,
@@ -18,10 +19,11 @@ pub struct User {
 }
 
 // Keyring's security emails go to the user's address. Nothing leaves the
-// app: its mailer only writes them to the log.
+// app: its mailer only writes them to the log. The name is the one Keyring
+// shows for an impersonator, as the PHP app's user's `name`.
 impl laravel::notification::ReceivesMail for User {
     fn mail_address(&self) -> Option<laravel::mail::Address> {
-        Some(laravel::mail::Address::new(&self.email))
+        Some(laravel::mail::Address::new(&self.email).with_name(&self.name))
     }
 }
 
@@ -48,7 +50,7 @@ impl UserProvider for Users {
 
     async fn find(&self, id: &i64) -> laravel::Result<Option<User>> {
         db::query!(
-            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            "SELECT id, name, email, email_verified_at IS NOT NULL AS verified, password, remember_token
             FROM users WHERE id = {id}"
         )
         .select_one_as()
@@ -58,7 +60,7 @@ impl UserProvider for Users {
     // Addresses are stored lowercased, and Keyring lowercases what's typed.
     async fn find_for_login(&self, email: &str) -> laravel::Result<Option<User>> {
         db::query!(
-            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            "SELECT id, name, email, email_verified_at IS NOT NULL AS verified, password, remember_token
             FROM users WHERE email = {email}"
         )
         .select_one_as()

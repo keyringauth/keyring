@@ -160,6 +160,82 @@ pub trait ChangesEmails<U>: Send + Sync + 'static {
     }
 }
 
+/// Who may sign in as whom, with `features.impersonation`, as the PHP
+/// package's `Keyring::allowImpersonationWhen()`: given the impersonator,
+/// then the user. Until the application gives one to
+/// [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when),
+/// nobody may. It's never asked about someone impersonating themselves or a
+/// user Keyring doesn't let sign in: those are always refused.
+///
+/// It's asked again on every request while the impersonation lasts, so
+/// decide from its two arguments alone, never from the request's signed-in
+/// user, who is the one being impersonated then. One that fails on those
+/// requests is reported and counts as a no, ending the impersonation,
+/// rather than failing every request the browser makes. Before starting,
+/// its error is returned.
+///
+/// A closure `Fn(&U, &U) -> bool` is one:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User { admin: bool }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// use laravel_keyring::KeyringServiceProvider;
+///
+/// KeyringServiceProvider::<Users>::new()
+///     .allow_impersonation_when(|impersonator: &User, user: &User| impersonator.admin && !user.admin);
+/// ```
+///
+/// Implement the trait for one that has to look something up.
+pub trait AuthorizesImpersonation<U>: Send + Sync + 'static {
+    /// Whether `impersonator` may sign in as `user`. Only `Ok(true)` lets
+    /// them.
+    fn allows(
+        &self,
+        impersonator: &U,
+        user: &U,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+impl<U, F> AuthorizesImpersonation<U> for F
+where
+    U: Sync,
+    F: Fn(&U, &U) -> bool + Send + Sync + 'static,
+{
+    fn allows(
+        &self,
+        impersonator: &U,
+        user: &U,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self(impersonator, user)))
+    }
+}
+
+trait ErasedImpersonation<U>: Send + Sync {
+    fn allows<'a>(&'a self, impersonator: &'a U, user: &'a U) -> Boxed<'a, bool>;
+}
+
+impl<U: Sync + 'static, T: AuthorizesImpersonation<U>> ErasedImpersonation<U> for T {
+    fn allows<'a>(&'a self, impersonator: &'a U, user: &'a U) -> Boxed<'a, bool> {
+        Box::pin(AuthorizesImpersonation::allows(self, impersonator, user))
+    }
+}
+
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
@@ -287,6 +363,7 @@ pub(crate) struct Actions<U> {
     update: Option<Arc<dyn ErasedUpdate<U>>>,
     emails: Option<Emails<U>>,
     email_changes: Option<Arc<dyn ErasedEmailChanges<U>>>,
+    impersonation: Option<Arc<dyn ErasedImpersonation<U>>>,
 }
 
 impl<U> Clone for Actions<U> {
@@ -297,6 +374,7 @@ impl<U> Clone for Actions<U> {
             update: self.update.clone(),
             emails: self.emails.clone(),
             email_changes: self.email_changes.clone(),
+            impersonation: self.impersonation.clone(),
         }
     }
 }
@@ -309,6 +387,7 @@ impl<U> Default for Actions<U> {
             update: None,
             emails: None,
             email_changes: None,
+            impersonation: None,
         }
     }
 }
@@ -328,6 +407,31 @@ impl<U: Authenticatable> Actions<U> {
 
     pub(crate) fn set_emails(&mut self, emails: Emails<U>) {
         self.emails = Some(emails);
+    }
+
+    pub(crate) fn set_impersonation(&mut self, gate: impl AuthorizesImpersonation<U>)
+    where
+        U: Sync,
+    {
+        self.impersonation = Some(Arc::new(gate));
+    }
+
+    /// Whether the application said who may impersonate whom.
+    pub(crate) fn has_impersonation_gate(&self) -> bool {
+        self.impersonation.is_some()
+    }
+
+    /// The application's answer to whether `impersonator` may sign in as
+    /// `user`, or `None` when it gave nobody a say.
+    pub(crate) async fn allows_impersonation(
+        &self,
+        impersonator: &U,
+        user: &U,
+    ) -> Option<laravel::Result<bool>> {
+        match &self.impersonation {
+            Some(gate) => Some(gate.allows(impersonator, user).await),
+            None => None,
+        }
     }
 
     pub(crate) fn emails(&self) -> Option<&Emails<U>> {

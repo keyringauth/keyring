@@ -60,7 +60,13 @@ pub(crate) struct Record {
     pub replaced_by: Option<String>,
     pub remembered: bool,
     pub origin: Option<String>,
+    /// Who is signed in to it as its user, when someone is impersonating
+    /// them: their ID, their `connection:table`, and the record of their own
+    /// session, parked meanwhile. That's a record ID too, so it never leaves
+    /// the server either.
     pub impersonator_id: Option<String>,
+    pub impersonator_type: Option<String>,
+    pub impersonator_session: Option<String>,
 }
 
 impl Record {
@@ -72,6 +78,17 @@ impl Record {
 
     pub fn belongs_to(&self, account: &Account) -> bool {
         self.user_id == account.session_user_id() && self.user_type == account.session_kind
+    }
+
+    /// Whether someone else is signed in to it as its user.
+    pub fn is_impersonated(&self) -> bool {
+        self.impersonator_id.is_some()
+    }
+
+    /// Whether it can still be carried on, as the PHP package's
+    /// `isActive()`: not ended, not moved on, and not past its end.
+    pub fn is_active(&self, now: i64) -> bool {
+        self.revoked_at.is_none() && self.replaced_by.is_none() && self.expires_at > now
     }
 
     /// Whether the record has gone unused for longer than it may by `now`:
@@ -243,11 +260,69 @@ async fn insert(started: Started<'_>) -> laravel::Result<String> {
     Ok(id)
 }
 
+/// Record the session someone signs in to as `user`, as the PHP package's
+/// `Sessions::startImpersonation()`, naming them and the record of their
+/// own session, `parked`, which is left as it is to come back to. It proved
+/// nothing, is never remembered, is on no device, and lasts until `until`
+/// at most. It keeps no IP address or browser: they'd be the
+/// impersonator's, and the record is the user's, listed to them. Returns
+/// its ID and when it ends.
+pub(crate) async fn start_impersonation(
+    user: &Account,
+    impersonator: &Account,
+    parked: &str,
+    guard: &str,
+    now: i64,
+    until: i64,
+    absolute: i64,
+) -> laravel::Result<(String, i64)> {
+    let id = new_id();
+    let (user_id, user_type) = (&user.session_user_id(), &user.session_kind);
+    let (impersonator_id, impersonator_type) =
+        (&impersonator.session_user_id(), &impersonator.session_kind);
+    let expires_at = now.saturating_add(absolute).min(until);
+    let (assurance, remembered) = (0_u8, false);
+
+    db::query!(
+        "INSERT INTO keyring_sessions
+            (id, user_id, user_type, guard, device_id, assurance, ip, user_agent, authenticated_at,
+                last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
+                impersonator_session)
+        VALUES ({id}, {user_id}, {user_type}, {guard}, NULL, {assurance}, NULL, NULL, {now}, {now},
+            {expires_at}, {remembered}, {impersonator_id}, {impersonator_type}, {parked})"
+    )
+    .insert()
+    .await?;
+
+    Ok((id, expires_at))
+}
+
+/// Take back a record nobody used, as the PHP package's `withdraw()`: an
+/// impersonation whose start couldn't be logged or handed over.
+pub(crate) async fn withdraw(id: &str) -> laravel::Result<()> {
+    db::query!("DELETE FROM keyring_sessions WHERE id = {id}")
+        .delete()
+        .await?;
+
+    Ok(())
+}
+
+/// Note the level the session is at, for the sessions list, whichever way
+/// it went: coming back from an impersonation lowers it.
+pub(crate) async fn set_assurance(id: &str, assurance: u8) -> laravel::Result<()> {
+    db::query!("UPDATE keyring_sessions SET assurance = {assurance} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(())
+}
+
 /// The record with this ID, whatever its state.
 pub(crate) async fn find(id: &str) -> laravel::Result<Option<Record>> {
     db::query!(
         "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
-            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id
+            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id,
+            impersonator_type, impersonator_session
         FROM keyring_sessions WHERE id = {id}"
     )
     .select_one_as::<Record>()
@@ -286,6 +361,10 @@ pub(crate) enum EndReason {
     /// The application, or a hidden registration's unverified address, no
     /// longer lets the user sign in.
     NotAllowed,
+    /// An impersonation ended: the session someone was signed in to as the
+    /// user, and their own parked one when the browser was signed out
+    /// rather than going back to it.
+    ImpersonationEnded,
 }
 
 impl EndReason {
@@ -308,6 +387,7 @@ impl EndReason {
             Self::EmailChanged => "email_changed",
             Self::EmailChangeUndone => "email_change_undone",
             Self::NotAllowed => "not_allowed",
+            Self::ImpersonationEnded => "impersonation_ended",
         }
     }
 }
@@ -347,7 +427,8 @@ pub(crate) async fn active(
 
     let records = db::query!(
         "SELECT id, user_id, user_type, device_id, ip, user_agent, authenticated_at, last_activity_at,
-            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id
+            expires_at, revoked_at, replaced_by, remembered, origin, impersonator_id,
+            impersonator_type, impersonator_session
         FROM keyring_sessions
         WHERE user_type = {user_type} AND user_id = {user_id}
             AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}
@@ -1241,6 +1322,8 @@ mod tests {
             remembered: false,
             origin: None,
             impersonator_id: None,
+            impersonator_type: None,
+            impersonator_session: None,
         };
 
         assert!(!record.idled_out(160, Idle::flat(60)));

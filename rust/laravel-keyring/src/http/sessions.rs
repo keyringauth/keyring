@@ -43,14 +43,29 @@ where
     let current = session.get::<String>(sessions::KEY);
     let records = sessions::active(&account, unix_now(), idle(&config)).await?;
     let encrypter = request.encrypter()?;
+    let mut sessions = Vec::with_capacity(records.len());
 
-    let sessions = records
-        .into_iter()
-        .map(|record| {
-            // Someone else signed in as the user: what the record holds is
-            // theirs, not the user's. Impersonation isn't ported, so no
-            // record has one yet.
-            let impersonated = record.impersonator_id.is_some();
+    for record in records {
+        let impersonated = record.is_impersonated();
+
+        // With `impersonation.show_in_sessions` off, an impersonated
+        // session is left out, unless it's the one asking.
+        if impersonated
+            && !config.impersonation.show_in_sessions
+            && current.as_deref() != Some(record.id.as_str())
+        {
+            continue;
+        }
+
+        let impersonator = if impersonated {
+            crate::impersonation::describe::<U>(&record).await?
+        } else {
+            None
+        };
+
+        // Someone else signed in as the user: what the record holds is
+        // theirs, not the user's.
+        sessions.push({
             let handle = sessions::handles(encrypter, record.origin())
                 .into_iter()
                 .next()
@@ -67,10 +82,10 @@ where
                 "expiresAt": iso8601(record.expires_at),
                 "current": current.as_deref() == Some(record.id.as_str()),
                 "impersonated": impersonated,
-                "impersonator": null,
+                "impersonator": impersonator,
             })
-        })
-        .collect::<Vec<_>>();
+        });
+    }
 
     Ok(Json(json!({ "sessions": sessions })))
 }

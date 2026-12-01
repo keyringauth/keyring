@@ -557,8 +557,10 @@ where
     let default = match input.get("default") {
         None => None,
         // The default is what the challenge page asks for first. Recovery
-        // codes are a fallback, never that.
-        Some(_) if authenticator.factor == Factor::Recovery => {
+        // codes are a fallback, never that, and a factor that never answers
+        // a challenge, like an identity provider's link, can't be, as the
+        // PHP package's `AuthenticatorController::update()` prohibits.
+        Some(_) if matches!(authenticator.factor, Factor::Recovery | Factor::Sso) => {
             errors.add("default", "The default field is prohibited.");
             None
         }
