@@ -505,7 +505,18 @@ where
     }
 
     if action.revoke_sessions {
-        sign_out_everywhere::<P>(user, account).await?;
+        // Every session, a new remember token and no trusted devices, as
+        // the PHP package's `signOutEverywhere()`.
+        let users = laravel::container::resolve::<P>().await?;
+        crate::http::sign_out_everywhere(
+            &*users,
+            user,
+            account,
+            None,
+            EndReason::Risk,
+            crate::login::unix_now(),
+        )
+        .await?;
     }
 
     if let Some(seconds) = action.lock_seconds {
@@ -554,29 +565,6 @@ where
 
     lift(&Account::of(user, &config)?).await?;
     crate::login::clear_account(user).await
-}
-
-/// Sign the user out of every session for `risk`, as the PHP package's
-/// `signOutEverywhere()`: every record ends, the user gets a new remember
-/// token, and their devices stop being trusted, even when ending the
-/// records fails part way, whose failure is the one returned. Pending
-/// email changes aren't ported, so there are none to cancel.
-async fn sign_out_everywhere<P>(user: &P::User, account: &Account) -> laravel::Result<()>
-where
-    P: UserProvider,
-    <P::User as Authenticatable>::Id: IntegerId,
-{
-    let ended =
-        crate::sessions::revoke_others(account, None, EndReason::Risk, crate::login::unix_now())
-            .await;
-
-    let users = laravel::container::resolve::<P>().await?;
-    let cycled = crate::devices::cycle_remember_token(&*users, user).await;
-    let distrusted = crate::devices::distrust(account, None).await;
-
-    ended?;
-    cycled?;
-    distrusted
 }
 
 #[cfg(test)]

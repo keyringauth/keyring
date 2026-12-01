@@ -28,6 +28,7 @@ use laravel_keyring::{KeyringConfig, Requirement};
 use serde_json::Value;
 use sha1::Digest;
 
+use self::support::passkey::VirtualPasskey;
 use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, totp, user};
 
 const EMAIL: &str = "taylor@example.test";
@@ -987,6 +988,279 @@ async fn a_signal_of_the_applications_own_sees_the_user_the_attempt_and_the_loca
         risk_entries().await?[0].1["reasons"],
         json!([format!("{EMAIL} true password \"GB\"")])
     );
+
+    Ok(())
+}
+
+// Locks and denials elsewhere: passkeys, "remember me", resets and devices.
+
+/// An hour's lock for anything a signal finds, wherever it's found.
+fn lock_on_any_finding(risk: &laravel_keyring::risk::Risk, _: Checkpoint) -> Action {
+    if risk.findings.is_empty() {
+        Action::allow()
+    } else {
+        Action::allow().lock_for(Duration::from_secs(60 * 60))
+    }
+}
+
+/// The options for a sign in with a passkey alone.
+async fn passkey_options(browser: &mut Browser<'_>) -> Value {
+    let answer = browser.get("/login/passkey/options").await;
+    answer.assert_ok();
+
+    answer.json()["options"].clone()
+}
+
+async fn sign_in_with_passkey<'b>(
+    browser: &'b mut Browser<'_>,
+    key: &mut VirtualPasskey,
+) -> &'b TestResponse {
+    let options = passkey_options(browser).await;
+
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+}
+
+#[laravel::test(app = locking)]
+async fn a_lock_refuses_a_passkey_sign_in(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // The sign in that placed it goes ahead.
+    sign_in_with_passkey(&mut browser, &mut key)
+        .await
+        .assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+
+    let events = event::fake().only::<FactorFailed<User>>();
+    let answer = sign_in_with_passkey(&mut browser, &mut key).await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        answer.json()["errors"]["credential"][0],
+        "These credentials do not match our records."
+    );
+    events.assert_not_dispatched::<FactorFailed<User>>();
+
+    Ok(())
+}
+
+#[laravel::test(app = critical)]
+async fn a_critical_risk_refuses_a_passkey_sign_in(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let events = event::fake().only::<FactorFailed<User>>();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    sign_in_with_passkey(&mut browser, &mut key)
+        .await
+        .assert_unprocessable();
+
+    assert!(!browser.signed_in().await);
+    events.assert_not_dispatched::<FactorFailed<User>>();
+    assert_eq!(risk_entries().await?[0].0, "risk_denied");
+
+    Ok(())
+}
+
+#[laravel::test(app = locking)]
+async fn a_lock_signs_out_a_browser_remember_me_would_bring_back(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let events = event::fake().only::<SessionEnded<User>>();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post(
+            "/login",
+            json!({ "email": EMAIL, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let record = browser
+        .cookie("remembered_session")
+        .expect("Keyring's remember cookie")
+        .to_owned();
+
+    // The session runs out, and the remember cookie comes back.
+    browser.drop_cookie(&laravel::config().session.cookie);
+    browser.get("/user/sessions").await.assert_status(401);
+
+    events.assert_dispatched_where::<SessionEnded<User>>(|event| event.reason == "risk");
+    // The record "remember me" would carry on ended with it.
+    let ended = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {record}")
+        .scalar::<Option<String>>()
+        .await?
+        .flatten();
+    assert_eq!(ended.as_deref(), Some("risk"));
+
+    Ok(())
+}
+
+fn locking_with_resets() -> Application {
+    with_config(vec![Arc::new(Always(10))], |keyring| {
+        keyring.risk.respond = Some(lock_on_any_finding);
+        keyring.features.reset_passwords = true;
+    })
+}
+
+#[laravel::test(app = locking_with_resets)]
+async fn a_password_reset_lifts_a_lock(app: Application) -> laravel::Result<()> {
+    const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
+    // A reset token, and its hash as the PHP package's broker stores it.
+    const TOKEN: &str = "2f1b9a6c3d4e5f60718293a4b5c6d7e8f9011223344556677889900aabbccdd";
+    const TOKEN_HASH: &str = "$2y$04$iGWzEZKt50aDYRUVMHZ5VeveUAAirOLfAs6nsTMcV3Bk7T4irbc92";
+
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+    browser
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_unprocessable();
+
+    let made = stored(laravel::now().timestamp());
+    db::query!(
+        "INSERT INTO password_reset_tokens (email, token, created_at) VALUES ({EMAIL}, {TOKEN_HASH}, {made})"
+    )
+    .insert()
+    .await?;
+    browser
+        .post(
+            "/reset-password",
+            json!({
+                "token": TOKEN,
+                "email": EMAIL,
+                "password": NEW_PASSWORD,
+                "password_confirmation": NEW_PASSWORD,
+            }),
+        )
+        .await
+        .assert_ok();
+
+    browser.sign_in(EMAIL, NEW_PASSWORD).await.assert_ok();
+
+    Ok(())
+}
+
+/// Whether the user's devices are trusted, one by one.
+async fn trusted() -> laravel::Result<Vec<bool>> {
+    db::query!("SELECT trusted_until FROM keyring_devices")
+        .select()
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(row
+                .try_get::<Option<laravel::time::Timestamp>>("trusted_until")?
+                .is_some())
+        })
+        .collect()
+}
+
+/// Sign in with the password and a code, asking to trust the device.
+async fn sign_in_trusting(browser: &mut Browser<'_>) {
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post(
+            "/login/challenge/totp",
+            json!({ "code": code(0), "trust": true }),
+        )
+        .await
+        .assert_ok();
+}
+
+fn locking_at_sign_in() -> Application {
+    with_config(vec![Arc::new(Always(10))], |keyring| {
+        keyring.risk.respond = Some(lock_on_any_finding);
+    })
+}
+
+#[laravel::test(app = locking_at_sign_in)]
+async fn a_lock_placed_at_sign_in_keeps_trusted_devices(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.post("/logout", json!({})).await.assert_no_content();
+
+    // The device is trusted, and the account let back in.
+    let until = stored(laravel::now().timestamp() + 24.hours());
+    db::query!("UPDATE keyring_devices SET trusted_until = {until}")
+        .update()
+        .await?;
+    laravel_keyring::unlock(&user_record(EMAIL).await?).await?;
+
+    // Locked again by this sign in, which only has the password: it may
+    // not cost the owner their trusted devices.
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    assert_eq!(risk_entries().await?.len(), 2);
+    assert_eq!(trusted().await?, [true]);
+
+    Ok(())
+}
+
+fn locking_on_requests() -> Application {
+    with_config(
+        vec![Arc::new(SessionFingerprintChanged::default())],
+        |keyring| keyring.risk.respond = Some(lock_on_any_finding),
+    )
+}
+
+#[laravel::test(app = locking_on_requests)]
+async fn a_lock_placed_on_a_request_stops_trusting_devices(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, SAFARI);
+    sign_in_trusting(&mut browser).await;
+    assert_eq!(trusted().await?, [true]);
+
+    stolen(&app, &browser, FIREFOX)
+        .get("/user/sessions")
+        .await
+        .assert_ok();
+
+    assert_eq!(risk_entries().await?[0].0, "risk_locked");
+    assert_eq!(trusted().await?, [false]);
+    browser.post("/logout", json!({})).await.assert_no_content();
+    browser
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
+
+#[laravel::test(app = fingerprint_ends_on_lapse)]
+async fn a_request_step_up_keeps_a_session_signed_in_at_no_level(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, SAFARI);
+
+    // The application's own sign in: Keyring saw nothing proved, so the
+    // session has no level to lapse, and `end_on_lapse` doesn't end it.
+    browser
+        .post("/own-login", json!({ "email": EMAIL }))
+        .await
+        .assert_no_content();
+    browser.get("/user/sessions").await.assert_ok();
+
+    stolen(&app, &browser, FIREFOX)
+        .get("/user/sessions")
+        .await
+        .assert_ok();
+
+    assert_eq!(risk_entries().await?[0].0, "risk_step_up");
 
     Ok(())
 }

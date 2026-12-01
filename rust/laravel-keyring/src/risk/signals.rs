@@ -674,7 +674,14 @@ async fn pwned(password: &str, timeout: Duration) -> bool {
 
     let body = match sent {
         Ok(response) if response.successful() => response.text().into_owned(),
-        Ok(_) => String::new(),
+        Ok(response) => {
+            laravel::report(laravel::Error::msg(format!(
+                "Have I Been Pwned answered {}",
+                response.status()
+            )));
+
+            String::new()
+        }
         Err(error) => {
             laravel::report(laravel::Error::from(error));
 

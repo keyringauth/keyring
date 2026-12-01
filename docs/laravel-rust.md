@@ -262,7 +262,8 @@ use laravel_keyring::risk::signals::{InactiveAccount, NewCountry, NewDevice, Rep
 laravel::Application::configure()
     .with_config(|config, _| {
         let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();
-        // NewCountry and ImpossibleTravel need a locator.
+        // NewCountry and ImpossibleTravel need a locator. Only trust these
+        // headers when every request comes through Cloudflare.
         keyring.devices.locator = Some(Arc::new(HeaderLocator::cloudflare()));
         keyring.risk.signals = vec![
             Arc::new(SessionFingerprintChanged::default()),
@@ -274,6 +275,9 @@ laravel::Application::configure()
         ];
     });
 ```
+
+> [!WARNING]
+> Anyone can send the headers `HeaderLocator::cloudflare()` reads. Only use it when every request reaches your application through Cloudflare and the origin can't be reached directly. `CF-IPCountry` is always sent, but the city, region and coordinates only come with Cloudflare's "Add visitor location headers" Managed Transform turned on, so `ImpossibleTravel` finds nothing without it.
 
 Keyring's own response answers by level, as in the PHP package. `risk.respond` replaces it with a function of the `Risk` and the `Checkpoint`:
 
@@ -289,7 +293,7 @@ keyring.risk.respond = Some(|risk, at| match (risk.level, at) {
 });
 ```
 
-A signal of your own implements `laravel_keyring::risk::Signal`. `assess()` gets the `Assessment`, with the request, the user as your type (`assessment.user::<User>()`), the attempt at sign in, the session on a request, and `location()`, and returns a `Finding` or `None`:
+A signal of your own implements `laravel_keyring::risk::Signal`. `assess()` gets the `Assessment`, with the request, the user as your type (`assessment.user::<User>()`), the attempt at sign in, the session on a request, and `location()`, and returns a `Finding` or `None`. Its `score` is a `u32`:
 
 ```rust
 use laravel_keyring::risk::{Assessing, Assessment, Finding, Signal};
@@ -313,7 +317,7 @@ impl Signal for CountryRules {
 }
 ```
 
-Add it with the others, as `Arc::new(CountryRules { blocked: vec!["XX".into()] })`. A signal runs at sign in unless `checkpoints()` returns `&[Checkpoint::Request]`, which runs it on every signed-in request, so keep those cheap. `laravel_keyring::unlock(&user)` lifts a risk lock and starts the account's sign-in limits over, as `Keyring::unlock($user)`; a password reset does too.
+Add it with the others, as `Arc::new(CountryRules { blocked: vec!["XX".into()] })`. A signal runs at sign in unless `checkpoints()` returns `&[Checkpoint::Request]`, which runs it on every signed-in request, so keep those cheap. `laravel_keyring::unlock(&user)` lifts a risk lock and starts the account's sign-in limits over, as `Keyring::unlock($user)`; a password reset does too. The `unlock($user, $factor)` form, for one factor's limits, isn't ported.
 
 ### The Two User Types
 
@@ -414,7 +418,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `devices.trusted_policy` | `None` | What signing in asks on a trusted device, in place of `policy`, as a PHP policy closure reading `$attempt->device()?->isTrusted()`. `None` leaves trust doing nothing. A fresh verification never takes it. |
 | `devices.report_link_for` | 7 days | How long a "this wasn't me" link works. |
 | `devices.keep_revoked_for`, `keep_unseen_for` | 30 days, 365 days | How long `prune_devices()` keeps a signed-out device, and one nobody has signed in from. |
-| `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. |
+| `devices.locator` | `None` | Works out where a request comes from: an `Arc<dyn LocatesIps>`, such as `HeaderLocator::cloudflare()`. `None` leaves every location unknown. Anyone can send those headers: only use `HeaderLocator` when every request reaches the application through the proxy that sets them, and the origin can't be reached directly. On Cloudflare, `CF-IPCountry` is always sent, but the city, region and coordinates only with the "Add visitor location headers" Managed Transform turned on. |
 | `risk.levels` | 30, 60, 90 | The scores at which risk is medium, high and critical. |
 | `risk.recent_change` | 7 days | How recently an email change counts for `RecentlyChangedRecovery`. |
 | `risk.signals` | None | The signals that run, as `Keyring::risk()->signals()`. |

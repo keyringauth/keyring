@@ -145,131 +145,108 @@ where
     // A right answer to a sign in whose account is under a risk lock, which
     // fails without being a wrong answer.
     let risk_locked = std::sync::atomic::AtomicBool::new(false);
+    let lock = RiskLock {
+        purpose,
+        account: &account,
+        before: &before,
+        user,
+        config,
+        refused: &risk_locked,
+    };
 
     let outcome = throttle::run(
         limits,
         &config.limits,
         factor,
         async || {
-            let answered = async {
-                if factor.is_key() {
-                    let checked = key(
-                        attempt,
-                        factor,
+            if factor.is_key() {
+                let checked = key(
+                    attempt,
+                    factor,
+                    authenticator,
+                    authenticators,
+                    input,
+                    config,
+                )
+                .await?;
+
+                let answered = match checked {
+                    Some((answered, Checked::Right(asserted))) => Some((answered, Some(asserted))),
+                    Some((answered, Checked::Cloned)) => {
+                        *cloned
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(events::Authenticator::from(answered));
+
+                        None
+                    }
+                    _ => None,
+                };
+
+                return lock.unless_locked(answered).await;
+            }
+
+            // Inside the limits, as the PHP package validates in the pipeline: an
+            // answer that doesn't validate is counted, but not as a failure in a
+            // row.
+            let proof = validated(factor, input)?;
+
+            let Some(authenticator) = authenticator else {
+                return Ok(None);
+            };
+
+            let right = match &authenticator.factor {
+                Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
+                Factor::Recovery => {
+                    let used = recovery::verify(authenticator, proof, encrypter).await?;
+
+                    if let Some(remaining) = used {
+                        events::dispatch(events::RecoveryCodeUsed {
+                            user: user.clone(),
+                            authenticator: events::Authenticator::from(authenticator),
+                            remaining,
+                        })
+                        .await?;
+                    }
+
+                    used.is_some()
+                }
+                Factor::Password => match user.auth_password() {
+                    Some(hash) => {
+                        let proof =
+                            crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
+
+                        laravel::hash::check(proof, hash.as_str()).await
+                    }
+                    None => false,
+                },
+                Factor::EmailCode | Factor::Code(_) => {
+                    let Some(settings) = crate::codes::settings(&authenticator.factor, config)
+                    else {
+                        return Ok(None);
+                    };
+                    let (valid, out_of_guesses) = crate::codes::verify(
+                        &attempt_id,
+                        attempt_expires_at,
                         authenticator,
-                        authenticators,
-                        input,
-                        config,
+                        proof,
+                        &settings,
+                        encrypter,
                     )
                     .await?;
 
-                    return Ok::<_, laravel::Error>(match checked {
-                        Some((answered, Checked::Right(asserted))) => {
-                            Some((answered, Some(asserted)))
-                        }
-                        Some((answered, Checked::Cloned)) => {
-                            *cloned
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                Some(events::Authenticator::from(answered));
+                    if out_of_guesses {
+                        exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
 
-                            None
-                        }
-                        _ => None,
-                    });
+                    valid
                 }
+                // Checked above, or never offered: see `answers_challenges()`.
+                Factor::Passkey | Factor::SecurityKey | Factor::Other(_) => false,
+            };
 
-                // Inside the limits, as the PHP package validates in the pipeline: an
-                // answer that doesn't validate is counted, but not as a failure in a
-                // row.
-                let proof = validated(factor, input)?;
-
-                let Some(authenticator) = authenticator else {
-                    return Ok::<_, laravel::Error>(None);
-                };
-
-                let right = match &authenticator.factor {
-                    Factor::Totp => totp::verify(authenticator, proof, config.totp_window).await?,
-                    Factor::Recovery => {
-                        let used = recovery::verify(authenticator, proof, encrypter).await?;
-
-                        if let Some(remaining) = used {
-                            events::dispatch(events::RecoveryCodeUsed {
-                                user: user.clone(),
-                                authenticator: events::Authenticator::from(authenticator),
-                                remaining,
-                            })
-                            .await?;
-                        }
-
-                        used.is_some()
-                    }
-                    Factor::Password => match user.auth_password() {
-                        Some(hash) => {
-                            let proof =
-                                crate::passwords::rules::for_verifying(proof, Some(hash.as_str()));
-
-                            laravel::hash::check(proof, hash.as_str()).await
-                        }
-                        None => false,
-                    },
-                    Factor::EmailCode | Factor::Code(_) => {
-                        let Some(settings) = crate::codes::settings(&authenticator.factor, config)
-                        else {
-                            return Ok::<_, laravel::Error>(None);
-                        };
-                        let (valid, out_of_guesses) = crate::codes::verify(
-                            &attempt_id,
-                            attempt_expires_at,
-                            authenticator,
-                            proof,
-                            &settings,
-                            encrypter,
-                        )
-                        .await?;
-
-                        if out_of_guesses {
-                            exhausted.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-
-                        valid
-                    }
-                    // Checked above, or never offered: see `answers_challenges()`.
-                    Factor::Passkey | Factor::SecurityKey | Factor::Other(_) => false,
-                };
-
-                Ok::<_, laravel::Error>(right.then_some((authenticator, None)))
-            }
-            .await?;
-
-            // As the PHP package's `EnsureNotRiskLocked` runs after the proof
-            // on every answer to a sign in: a lock placed since the password
-            // refuses it, as a wrong answer would be.
-            if let Some((authenticator, asserted)) = answered
-                && purpose == super::Purpose::Login
-                && crate::risk::locked(&account).await?
-            {
-                let proof = super::keyring::verified(authenticator, asserted, config).proved_now();
-                let mut proved = before.verifications.clone();
-                proved.push(events::Verification::from(&proof));
-
-                events::dispatch(events::FactorVerified {
-                    user: user.clone(),
-                    attempt: events::Attempt {
-                        purpose: purpose.into(),
-                        verifications: proved,
-                    },
-                    authenticator: events::Authenticator::from(authenticator),
-                    verification: events::Verification::from(&proof),
-                })
-                .await?;
-
-                risk_locked.store(true, std::sync::atomic::Ordering::Relaxed);
-
-                return Ok(None);
-            }
-
-            Ok(answered)
+            lock.unless_locked(right.then_some((authenticator, None)))
+                .await
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
         // PHP package dispatches it while checking the answer.
@@ -348,6 +325,57 @@ where
     } else {
         Answered::Challenge
     })
+}
+
+/// What refuses a right answer to a sign in once its account is under a
+/// risk lock, as the PHP package's `EnsureNotRiskLocked` runs after the
+/// proof on every answer: a lock placed since the password refuses it as a
+/// wrong answer would be, without saying it failed.
+struct RiskLock<'a, U> {
+    purpose: super::Purpose,
+    account: &'a Account,
+    before: &'a events::Attempt,
+    user: &'a U,
+    config: &'a KeyringConfig,
+    refused: &'a std::sync::atomic::AtomicBool,
+}
+
+impl<U: Authenticatable> RiskLock<'_, U> {
+    /// The answer, or `None` for one the lock refuses, which still says the
+    /// factor was right (`FactorVerified`), as the PHP package's pipeline
+    /// does before the step that refuses it.
+    async fn unless_locked<'b>(
+        &self,
+        answered: Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>,
+    ) -> laravel::Result<Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>> {
+        let Some((authenticator, asserted)) = answered else {
+            return Ok(None);
+        };
+
+        if self.purpose != super::Purpose::Login || !crate::risk::locked(self.account).await? {
+            return Ok(Some((authenticator, asserted)));
+        }
+
+        let proof = super::keyring::verified(authenticator, asserted, self.config).proved_now();
+        let mut proved = self.before.verifications.clone();
+        proved.push(events::Verification::from(&proof));
+
+        events::dispatch(events::FactorVerified {
+            user: self.user.clone(),
+            attempt: events::Attempt {
+                purpose: self.purpose.into(),
+                verifications: proved,
+            },
+            authenticator: events::Authenticator::from(authenticator),
+            verification: events::Verification::from(&proof),
+        })
+        .await?;
+
+        self.refused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        Ok(None)
+    }
 }
 
 /// Check a passkey's answer, as the PHP package's `WebAuthn::verify()` does

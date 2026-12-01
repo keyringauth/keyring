@@ -406,7 +406,7 @@ where
     let credentials = Credentials::new(&username, &password);
     let device = crate::devices::token(&request, &config);
 
-    match login::attempt(
+    let outcome = match login::attempt(
         &auth,
         &*users,
         &config,
@@ -416,8 +416,19 @@ where
         device.as_deref(),
         &session,
     )
-    .await?
+    .await
     {
+        Ok(outcome) => outcome,
+        // A failure takes as long as a refusal, as the passkey's does, so
+        // how long it took says nothing about how far it got.
+        Err(error) => {
+            timebox.wait().await;
+
+            return Err(error);
+        }
+    };
+
+    match outcome {
         Outcome::Authenticated { user, proved } => {
             // A sign in that was half done in this browser is over.
             attempts::forget(&session);

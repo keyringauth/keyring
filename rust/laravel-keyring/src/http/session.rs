@@ -335,8 +335,9 @@ where
     }
 
     // A step-up forgets what the session proved, which is the level it
-    // signed in at running out. Where that ends a session, it ends this one.
-    if action.step_up && config.sessions.end_on_lapse {
+    // signed in at running out. Where that ends a session, it ends this one:
+    // with `sessions.end_on_lapse`, for a session that signed in at a level.
+    if action.step_up && crate::assurance::ends_on_lapse(session, config) {
         return Ok(Some(
             kept_out(
                 auth,
