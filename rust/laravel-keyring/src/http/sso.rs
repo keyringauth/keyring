@@ -72,7 +72,7 @@ where
         .get("remember")
         .and_then(Value::as_str)
         .is_some_and(|value| {
-            ["1", "true", "on", "yes"].contains(&value.to_ascii_lowercase().as_str())
+            ["1", "true", "on", "yes"].contains(&value.trim().to_ascii_lowercase().as_str())
         });
     let mut data = Map::new();
     data.insert("remember".to_owned(), Value::Bool(remember));
@@ -298,6 +298,10 @@ where
             if request.expects_json() {
                 Err(laravel::abort_with(401, "Unauthenticated."))
             } else {
+                // Back here once signed in, as Laravel's
+                // `redirect()->guest()` keeps it.
+                session.put("url.intended", request.full_url());
+
                 Ok(Redirect::to(laravel::url::to("/login")).into_response())
             }
         }
@@ -891,10 +895,7 @@ where
             // Two links of the same account raced, and the other was saved
             // first: the unique credential ID turned this one away. Refused
             // as any account linked to someone else is.
-            if flow::taken_by_another(&identity, config, id)
-                .await
-                .unwrap_or(false)
-            {
+            if flow::taken(&identity).await.unwrap_or(false) {
                 return refuse().await;
             }
 
