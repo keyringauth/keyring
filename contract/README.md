@@ -72,7 +72,7 @@ The Rust contract app reads the same two, which `bin/run-rust` sets with laravel
 - Redirects aren't followed, so a test sees them.
 - Each browser sends a `User-Agent` of its own (`KeyringContract/1.0 (Browser 7)`, numbered in the order they're made), so two browsers are two devices.
 
-`src/totp.ts` makes RFC 6238 codes (SHA-1, six digits, 30 seconds) for the time on a browser's [clock](#the-clock-header). `src/passkey.ts` is a software passkey: a P-256 key pair, registered through the [passkeys hook](#post-_keyring-testpasskeys), that answers `navigator.credentials.get()` options with a real ES256 assertion, as `PublicKeyCredential.toJSON()` gives it: `id`, `rawId`, `type`, `authenticatorAttachment`, `clientExtensionResults`, and `response` with `clientDataJSON`, `authenticatorData` (user present and verified, a counter that goes up by one each time), a DER-encoded `signature` and the `userHandle`, all base64url.
+`src/totp.ts` makes RFC 6238 codes (SHA-1, six digits, 30 seconds) for the time on a browser's [clock](#the-clock-header). `src/passkey.ts` is a software passkey: a P-256 key pair, registered through the [passkeys hook](#post-_keyring-testpasskeys), that answers `navigator.credentials.get()` options with a real ES256 assertion, as `PublicKeyCredential.toJSON()` gives it: `id`, `rawId`, `type`, `authenticatorAttachment`, `clientExtensionResults`, and `response` with `clientDataJSON`, `authenticatorData` (user present and verified, a counter that goes up by one each time), a DER-encoded `signature` and the `userHandle`, all base64url. It also answers `navigator.credentials.create()` options (`attest()`), as a platform authenticator does with `none` attestation: `response` has `clientDataJSON`, the CBOR `attestationObject` (`fmt` `none`, an empty `attStmt`, and authenticator data that's user present and verified, with an all-zero AAGUID, the credential ID and its COSE public key) and `transports` `["internal", "hybrid"]`, and the key then knows its user by the options' `user.id`.
 
 ## What a Contract App Must Be
 
@@ -123,7 +123,7 @@ Gives the user an authenticator app, confirmed, as if they'd set it up. The user
 { "secret": "JBSWY3DPEHPK3PXP...", "algorithm": "SHA1", "digits": 6, "period": 30 }
 ```
 
-The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user.
+The `secret` is base32. Codes are RFC 6238: HMAC-SHA1 over the 30 second step, six digits. The server accepts the step before and after the current one, and each step once per authenticator. Each call adds another authenticator, so a test calls it once per user. With `addedDaysAgo` (a whole number, 0 to 3650) it's added that many days ago, so the account has had it long enough to be established; this and the next two hooks take it.
 
 ### `POST /_keyring-test/recovery-codes`
 
@@ -137,7 +137,7 @@ Gives the user a set of recovery codes.
 { "codes": ["onsz-yrgi-oas5-vfo6-x4vm-i4ks-ea", "..."] }
 ```
 
-Eight codes, each 26 lowercase base32 characters in groups of four with the last two on their own. Each works once. Each call adds another set, so a test calls it once per user.
+Eight codes, each 26 lowercase base32 characters in groups of four with the last two on their own. Each works once. `addedDaysAgo` dates the set, as for an authenticator app. Each call adds another set, so a test calls it once per user.
 
 ### `POST /_keyring-test/passkeys`
 
@@ -153,7 +153,7 @@ Registers a passkey whose private key the test holds, without running an enrollm
 { "userHandle": "aBcD..." }
 ```
 
-`userHandle` is the user handle the server keeps for the user, base64url. The passkey sends it back as `response.userHandle` when it signs. The passkey is registered as user-verified, not backed up, with a counter of zero and `none` attestation.
+`userHandle` is the user handle the server keeps for the user, base64url. The passkey sends it back as `response.userHandle` when it signs. The passkey is registered as user-verified, not backed up, with a counter of zero and `none` attestation, now or `addedDaysAgo` days ago.
 
 ### `POST /_keyring-test/security-log`
 
@@ -233,6 +233,21 @@ Read through the [security log hook](#post-_keyring-testsecurity-log).
 - Asking to end a session that isn't the user's writes `access_refused` (`meta` `{ "resource": "session", "id" }`, the handle sent). Ending another session writes `sessions_revoked` (`{ "count": 1 }`), and that browser's next request `session_ended` (`{ "reason": "revoked" }`).
 - A confirm writes `confirmed` (`{ "factors": ["password"] }`), and signing out everywhere else `sessions_revoked` with how many ended.
 
+### Managing authenticators (`authenticators.test.ts`)
+
+Every route needs a verification from the last 15 minutes: more than that after the last one, `POST /user/authenticators/totp` is the `423` naming the confirm page.
+
+- `POST /user/authenticators/totp` for an account with a password and no second factor needs `password`: without it, or with a wrong one, a `422` on `password` (each written as `enrollment_refused`). With it: `200` `{ "status": "enrollment-started", "message", "factor": "totp", "enrollment": { "secret", "algorithm": "SHA1", "url", "qr" } }`, where `secret` is 32 base32 characters, `url` an `otpauth://totp/...?secret=...&issuer=...&algorithm=SHA1&digits=6&period=30` URI and `qr` an SVG.
+- `POST /user/authenticators/totp/confirm` `{ "code" }`: a wrong code is a `422` on `code`. A right one is `200` `{ "status": "authenticator-added", "message", "authenticator": { "factor": "totp", "id", "name", "createdAt", "lastUsedAt": null }, "recoveryCodes" }` with eight codes, and the log has `authenticator_added` and `recovery_codes_generated`. Confirming again is a `422` on `code`, and the next sign in asks for the app. A `name` over 64 characters is a `422` on `name`. `POST /user/authenticators/password` is a `404`.
+- `POST /user/authenticators/passkey` answers `options` for `navigator.credentials.create()`: `challenge`, `rp.id` (the server's host), `user` (`id`, `name` the address), `pubKeyCredParams` with ES256 (`-7`), `authenticatorSelection` with `residentKey` and `userVerification` `required`, `attestation` `none` and `excludeCredentials`. The attested answer as `credential` adds the passkey, with recovery codes, and it signs in alone. An answer made for another origin is a `422` on `credential`, and the options are spent by it: a right answer to them after is a `422` too.
+- For a user with an app and recovery codes, signed in with both, `POST /user/authenticators/recovery` answers eight new `codes`, and confirming them (`{}`) answers the set with `remaining: 8` and `replace: false`. The old codes stop working and the new ones sign in. For a user with no second factor, confirming recovery codes is a `422` on `authenticator`.
+- `PATCH /user/authenticators/{id}` `{ "name", "default": true }`: `200` `{ "status": "authenticator-updated", "message", "authenticator" }`. `default` for recovery codes is a `422` on `default`.
+- `DELETE /user/authenticators/{id}` of the last second factor needs `password`: without it or with a wrong one, a `422` on `password`. With it, `200` `{ "status": "authenticator-removed", "message" }`, the recovery codes go too, the log has `authenticator_removed`, and the password alone signs in.
+- Another user's authenticator is a `404` for `PATCH` and `DELETE`, each written as `access_refused`.
+- The freeze: a user with an app and codes they've had for a while adds a passkey, and then removing the app is a `422` on `authenticator` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`, and so is renaming it. The new passkey can be removed.
+- A user with an app and a passkey they've had for a while signs in with the passkey and adds a second app. Removing the first app is refused with `frozen.skip` `["passkey"]`. `POST /user/authenticators/passkey/proof-options` `{ "action": "remove", "target" }` answers `options` whose `allowCredentials` is that passkey. Its answer to options for another change is a `422` on `proof`; its answer to these, as `proof` `{ "factor": "passkey", "credential" }`, removes the app.
+- Proof options from a factor with nothing established are a `422` on `proof`, and a `rename` without `name` a `422` on `name`.
+
 ### Logout (`logout.test.ts`)
 
 - `POST /logout`: `204`, no body. The browser is signed out, on a new session, and a copy of its old cookies is signed out too. Other browsers stay signed in.
@@ -245,7 +260,7 @@ What the PHP package does that's easy to get wrong:
 - **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
 - **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
-- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, and `DELETE /user/sessions`. `POST /logout` doesn't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
+- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions`, and `POST /user/authenticators/{factor}`, its `/confirm`, and `PATCH` and `DELETE /user/authenticators/{authenticator}`. `POST /logout` and the proof options don't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.

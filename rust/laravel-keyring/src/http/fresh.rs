@@ -31,7 +31,8 @@ enum Window {
 /// Lets a request through when the user has proved who they are within the
 /// window (15 minutes unless [`within`](Self::within) says otherwise), with
 /// the strongest the account can give: both factors for a user with two, as
-/// signing in would ask, and something they have whenever they have one, as
+/// signing in would ask, something they have whenever they have one, and an
+/// established key that can't leave its device when they have one, as
 /// the PHP package's `RequireFreshVerification` and
 /// `StepUp::freshRequirement()` ask. The window is fixed from the moment of
 /// verification and doesn't slide with activity: it goes by when each

@@ -427,16 +427,15 @@ pub struct EveryoneSignedOut {
     pub at: i64,
 }
 
-/// The user added a sign-in method. Authenticator management isn't ported,
-/// so nothing dispatches it yet.
+/// The user added a sign-in method: confirmed an enrollment of anything but
+/// recovery codes.
 #[derive(Clone)]
 pub struct AuthenticatorAdded<U> {
     pub user: U,
     pub authenticator: Authenticator,
 }
 
-/// The user removed a sign-in method. Authenticator management isn't
-/// ported, so nothing dispatches it yet.
+/// The user removed a sign-in method.
 #[derive(Clone)]
 pub struct AuthenticatorRemoved<U> {
     pub user: U,
@@ -445,7 +444,6 @@ pub struct AuthenticatorRemoved<U> {
 
 /// A sign-in method was kept: removing it would have broken the user's
 /// sign-in policy (`last_factor`), or the methods are frozen (`frozen`).
-/// Authenticator management isn't ported, so nothing dispatches it yet.
 #[derive(Clone)]
 pub struct AuthenticatorRemovalRefused<U> {
     pub user: U,
@@ -453,8 +451,8 @@ pub struct AuthenticatorRemovalRefused<U> {
     pub reason: String,
 }
 
-/// New recovery codes were made, and the old ones stopped working.
-/// Authenticator management isn't ported, so nothing dispatches it yet.
+/// New recovery codes were made, and the old ones stopped working: a set
+/// confirmed, or one made with the first extra factor.
 #[derive(Clone)]
 pub struct RecoveryCodesGenerated<U> {
     pub user: U,
@@ -481,8 +479,7 @@ pub struct CloneSuspected<U> {
 }
 
 /// A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or
-/// `password`. Authenticator management isn't ported, so nothing dispatches
-/// it yet.
+/// `password`.
 #[derive(Clone)]
 pub struct EnrollmentRefused<U> {
     pub user: U,

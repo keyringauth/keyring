@@ -171,8 +171,9 @@ pub struct SecurityLog {
 ///
 /// Only those whose event a ported feature raises are ever sent so far:
 /// `new_device`, `second_factor_failed`, `recovery_code_used`,
-/// `clone_suspected` and `account_locked`. The rest are here for the
-/// features that will raise them.
+/// `clone_suspected`, `account_locked`, `authenticator_added`,
+/// `authenticator_removed` and `recovery_codes_generated`. The rest are here
+/// for the features that will raise them.
 #[derive(Debug, Clone)]
 pub struct Notifications {
     pub new_device: bool,
