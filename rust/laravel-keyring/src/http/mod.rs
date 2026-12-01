@@ -39,6 +39,7 @@ pub use self::enrolled::RequireEnrollment;
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
 pub use self::hold::RequirePasswordChange;
+pub(crate) use self::impersonation::IMPERSONATING;
 pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub(crate) use self::impersonation::step_up_to_start;

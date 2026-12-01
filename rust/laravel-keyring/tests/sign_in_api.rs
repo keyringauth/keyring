@@ -14,13 +14,16 @@ use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::notification;
 use laravel::session::Session;
+use laravel::testing::prelude::*;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
 use laravel_keyring::risk::{Assessing, Assessment, Finding, Signal};
 use laravel_keyring::sign_in::{self, SignInWith, Verified};
 use laravel_keyring::sso::{self, AuthorizationRequest, Identity, IdentityProvider, SsoProvider};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement, policy};
 use serde_json::{Map, Value, json};
 
+use self::support::passkey::VirtualPasskey;
 use self::support::{Browser, MORPH_CLASS, PASSWORD, User, Users, code, totp, user};
 
 const ISSUER: &str = "https://acme.test";
@@ -93,6 +96,8 @@ fn app_with(
             route.get("/sign-up/acme", start);
             route.get("/sign-up/acme/callback", callback);
             route.post("/partner/login", partner);
+            route.post("/partner/passkey", partner_passkey);
+            route.post("/partner/sso", partner_sso);
             route.post("/sign-in-as", sign_in_as);
         });
     })
@@ -181,6 +186,50 @@ async fn partner(
     request: Request,
 ) -> laravel::Result<Response> {
     sign_in::attempt(&auth, &session, &request, SignInWith::Password).await
+}
+
+/// A sign in of the application's own with the passkey's answer the form
+/// sent.
+async fn partner_passkey(
+    auth: Auth<User>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    sign_in::attempt(&auth, &session, &request, SignInWith::Passkey).await
+}
+
+/// A sign in of the application's own with an identity it made up, as Acme
+/// would vouch for `taylor`.
+async fn partner_sso(
+    auth: Auth<User>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    let made_up = AuthorizationRequest {
+        provider: "acme".to_owned(),
+        purpose: "sign-up".to_owned(),
+        redirect_uri: sso::redirect_uri("/sign-up/acme/callback"),
+        state: "state".to_owned(),
+        nonce: "nonce".to_owned(),
+        code_verifier: "verifier".to_owned(),
+        expires_at: i64::MAX,
+        data: Map::new(),
+        max_age: None,
+        created_at: 0,
+        login_hint: None,
+    };
+    let identity = Identity::new(&made_up, "acme", ISSUER, "taylor");
+
+    sign_in::attempt(
+        &auth,
+        &session,
+        &request,
+        SignInWith::Sso {
+            identity,
+            remember: false,
+        },
+    )
+    .await
 }
 
 /// Sign in `user` with the `link` given, or the password without one.
@@ -461,6 +510,420 @@ async fn only_the_users_own_sign_in_methods_count(app: Application) -> laravel::
         .await
         .assert_ok();
     assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+/// Takes the user's passkeys off the account between their proof and the
+/// sign in, as a removal from another session that saved meanwhile would.
+#[derive(Debug)]
+struct TakeOffPasskeys;
+
+impl Step for TakeOffPasskeys {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            if context.factor == "passkey" {
+                db::query!("DELETE FROM keyring_authenticators WHERE factor = 'passkey'")
+                    .delete()
+                    .await?;
+            }
+
+            Ok(Flow::Next)
+        })
+    }
+}
+
+/// Changes the user's password between their proof and the sign in, as a
+/// reset from another browser that saved meanwhile would.
+#[derive(Debug)]
+struct ChangePassword;
+
+impl Step for ChangePassword {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            if context.factor == "password" {
+                let hash = laravel::hash::make("a new password entirely").await?;
+                let hash = hash.as_str();
+
+                db::query!("UPDATE users SET password = {hash}")
+                    .update()
+                    .await?;
+            }
+
+            Ok(Flow::Next)
+        })
+    }
+}
+
+fn changing_meanwhile() -> Application {
+    app_with(
+        |_| {},
+        |provider| {
+            provider.pipeline(|steps| {
+                steps
+                    .after(pipeline::RESOLVE_DEVICE, TakeOffPasskeys)
+                    .after(pipeline::RESOLVE_DEVICE, ChangePassword)
+            })
+        },
+    )
+}
+
+/// The session records that haven't ended.
+async fn live_records() -> laravel::Result<i64> {
+    Ok(
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+#[laravel::test(app = changing_meanwhile)]
+async fn a_passkey_taken_off_while_it_signed_in_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    let answer = browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await;
+
+    answer.assert_unprocessable();
+    assert_eq!(
+        answer.json()["errors"]["email"][0],
+        "These credentials do not match our records."
+    );
+    assert!(!browser.signed_in().await);
+    assert_eq!(live_records().await?, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = changing_meanwhile)]
+async fn a_password_changed_while_it_signed_in_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // From the application's own route and Keyring's alike.
+    for path in ["/partner/login", "/login"] {
+        let answer = browser
+            .post(
+                path,
+                json!({ "email": "taylor@example.test", "password": PASSWORD }),
+            )
+            .await;
+
+        answer.assert_unprocessable();
+        assert_eq!(
+            answer.json()["errors"]["email"][0],
+            "These credentials do not match our records."
+        );
+        assert!(!browser.signed_in().await);
+        assert_eq!(live_records().await?, 0);
+
+        // The step changed it again: put it back for the next.
+        let hash = laravel::hash::make(PASSWORD).await?;
+        let hash = hash.as_str();
+        db::query!("UPDATE users SET password = {hash}")
+            .update()
+            .await?;
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_browser_is_answered_as_keyrings_own_routes_answer_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let form = laravel::url::to("/partner");
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // A refusal goes back with the error.
+    let request = app
+        .post("/partner/login")
+        .header("referer", &form)
+        .form(json!({ "email": "taylor@example.test", "password": "wrong" }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_redirect_to(&form)
+        .assert_session_where("errors", |errors: Value| {
+            errors["default"]["email"][0].is_string()
+        });
+
+    // Signed in, on to home.
+    let request = app
+        .post("/partner/login")
+        .header("referer", &form)
+        .form(json!({ "email": "taylor@example.test", "password": PASSWORD }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_redirect_to(laravel::url::to(&KeyringConfig::default().home));
+    assert!(browser.signed_in().await);
+
+    // Signed in already: home, signing nobody else in.
+    browser
+        .post(
+            "/partner/login",
+            json!({ "email": "taylor@example.test", "password": PASSWORD }),
+        )
+        .await
+        .assert_redirect_to(laravel::url::to(&KeyringConfig::default().home));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_browser_with_a_second_factor_to_prove_goes_on_to_the_challenge(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let request = app
+        .post("/partner/login")
+        .form(json!({ "email": "taylor@example.test", "password": PASSWORD }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_redirect_to(laravel::url::to("/login/challenge"));
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_lockout_sends_a_browser_back_with_the_error(app: Application) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let form = laravel::url::to("/partner");
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for _ in 0..5 {
+        let request = app
+            .post("/partner/login")
+            .header("referer", &form)
+            .form(json!({ "email": "taylor@example.test", "password": "not the password" }));
+        browser
+            .send_for_page(request)
+            .await
+            .assert_redirect_to(&form);
+    }
+
+    // A JSON client is told 429; a browser goes back, as on Keyring's routes.
+    let request = app
+        .post("/partner/login")
+        .header("referer", &form)
+        .form(json!({ "email": "taylor@example.test", "password": PASSWORD }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_redirect_to(&form)
+        .assert_session_where("errors", |errors: Value| {
+            errors["default"]["email"][0]
+                .as_str()
+                .is_some_and(|message| message.starts_with("Too many"))
+        });
+    assert!(!browser.signed_in().await);
+
+    browser
+        .post(
+            "/partner/login",
+            json!({ "email": "taylor@example.test", "password": PASSWORD }),
+        )
+        .await
+        .assert_status(429);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_signs_in_from_a_route_of_the_applications_own(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/partner/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(browser.signed_in().await);
+    let logged = logged().await?;
+    assert!(logged.contains(&"signed_in".to_owned()), "{logged:?}");
+
+    Ok(())
+}
+
+fn without_sso() -> Application {
+    app_with(|keyring| keyring.features.sso = false, |provider| provider)
+}
+
+#[laravel::test(app = without_sso)]
+async fn an_identity_signs_nobody_in_with_single_sign_on_off(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post("/partner/sso", json!({}))
+        .await
+        .assert_status(404);
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_identity_nobody_linked_is_refused_as_a_wrong_password(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = browser.post("/partner/sso", json!({})).await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        answer.json()["errors"]["email"][0],
+        "These credentials do not match our records."
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_account_another_user_type_linked_is_taken_and_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let credential = sso::credential_id(ISSUER, "taylor");
+    let now = laravel::time::tz::Offset::UTC.to_datetime(laravel::now().timestamp());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, confirmed_at, created_at, updated_at)
+        VALUES ('01JTAKENBYANADMIN000000000', 'App\\Models\\Admin', 1, 'sso', 'Acme', {credential}, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Linked, as `SingleSignOn::linked()` finds it whoever it's for, so the
+    // sign-up route signs in rather than making an account, and the sign in
+    // finds nobody of this type.
+    through(&mut browser, "/sign-up/acme", "taylor").await;
+    browser.last().assert_unprocessable();
+    assert!(!browser.signed_in().await);
+    let made: i64 = db::query!("SELECT COUNT(*) FROM users")
+        .scalar()
+        .await?
+        .unwrap_or_default();
+    assert_eq!(made, 0);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_password_counts_for_a_user_who_has_one(app: Application) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post("/sign-in-as", json!({ "user": id }))
+        .await
+        .assert_ok();
+    assert!(browser.signed_in().await);
+    let level: i64 = db::query!("SELECT assurance FROM keyring_sessions")
+        .scalar()
+        .await?
+        .expect("the session's record");
+    assert_eq!(level, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_new_sign_in_forgets_the_one_half_done(app: Application) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    totp(id, MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_status(202);
+    browser.get("/login/challenge").await.assert_ok();
+
+    browser
+        .post(
+            "/partner/login",
+            json!({ "email": "taylor@example.test", "password": "wrong" }),
+        )
+        .await
+        .assert_unprocessable();
+
+    // Nothing pending to answer any more.
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await;
+    assert!(!browser.last().status().is_success());
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+fn impersonating() -> Application {
+    app_with(
+        |keyring| {
+            keyring.features.impersonation = true;
+            keyring.impersonation.requires_aal2 = false;
+            keyring.impersonation.fresh_for = None;
+        },
+        |provider| {
+            provider.allow_impersonation_when(|impersonator: &User, _: &User| {
+                impersonator.email.starts_with("admin")
+            })
+        },
+    )
+}
+
+#[laravel::test(app = impersonating)]
+async fn nobody_is_signed_in_over_an_impersonation(app: Application) -> laravel::Result<()> {
+    user("admin@example.test").await?;
+    let taylor = user("taylor@example.test").await?;
+    let jess = user("jess@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .sign_in("admin@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    browser
+        .post(&format!("/impersonate/{taylor}"), json!({}))
+        .await
+        .assert_ok();
+
+    // As Keyring's routes refuse what only the user should do.
+    browser
+        .post("/sign-in-as", json!({ "user": jess }))
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "impersonating");
 
     Ok(())
 }

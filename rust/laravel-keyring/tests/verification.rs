@@ -14,10 +14,13 @@ mod support;
 
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::Application;
-use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
+use laravel::auth::{Auth, Authenticatable, MustVerifyEmail, UserProvider};
 use laravel::db;
 use laravel::hash::PasswordHash;
+use laravel::http::{IntoResponse, Json, Request, Response};
+use laravel::session::Session;
 use laravel::testing::prelude::*;
+use laravel_keyring::sign_in::{self, Verified};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -145,10 +148,39 @@ fn members_with(verified_before_sign_in: bool) -> Application {
             laravel_keyring::http::verification_page::<Member>(auth);
         })
         .with_migrations(db::migrations!("tests/support/migrations"))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/members/sign-in-as", sign_in_as);
+            });
+        })
         .refresh_database()
         .create();
     app.freeze_second();
     app
+}
+
+/// A sign in of the application's own, as `sign_in::as_user()` makes one:
+/// the member `email` names, with their password.
+async fn sign_in_as(
+    auth: Auth<Member>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    let input: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    let email = input["email"].as_str().unwrap_or_default();
+    let member = Members.find_for_login(email).await?.expect("the member");
+
+    sign_in::as_user(
+        &auth,
+        &session,
+        &request,
+        &member,
+        &[Verified::password()],
+        false,
+    )
+    .await?;
+
+    Ok(Json(json!({ "signedIn": true })).into_response())
 }
 
 /// The user's link, signed here as Laravel's `temporarySignedRoute(...,
@@ -216,6 +248,43 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_json_path("status", "email-verified")
         .assert_json_path("justNow", true);
     assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = gated_members)]
+async fn the_applications_own_sign_in_keeps_an_unverified_member_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // As `SignIn::as()` refuses someone `allowsSignIn()` keeps out.
+    let answer = browser
+        .post("/members/sign-in-as", json!({ "email": EMAIL }))
+        .await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        answer.json()["errors"]["email"][0],
+        "These credentials do not match our records."
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = members)]
+async fn the_applications_own_sign_in_lets_a_member_in_where_the_gate_is_off(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post("/members/sign-in-as", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    assert!(browser.signed_in().await);
 
     Ok(())
 }

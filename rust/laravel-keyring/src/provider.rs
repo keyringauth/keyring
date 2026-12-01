@@ -314,6 +314,14 @@ where
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
         app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
+        // `sign_in::as_user()` refusing a browser that's impersonating
+        // someone, answered as Keyring's routes answer it: the
+        // `impersonating` status for JSON, and a plain `403` page otherwise.
+        app.errors().render(
+            |_: &crate::sign_in::Impersonating, request: &laravel::http::Request, _| {
+                crate::http::refuse_while_impersonating(request).ok()
+            },
+        );
         // Known by their keys from here on, wherever a factor is read. One
         // that's refused stops the application booting, with the reason.
         for factor in &self.codes {

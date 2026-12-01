@@ -100,6 +100,13 @@ where
         return Ok(crate::http::home(&config).into_response());
     }
 
+    // A refusal sends a browser back whatever its status, as on Keyring's
+    // own routes, where `SecurityHeaders` notes this: a lockout's `429`
+    // would otherwise reach a browser bare.
+    if laravel::context::Context::current().is_some() {
+        laravel::context::add_hidden(crate::http::BROWSER, !request.expects_json());
+    }
+
     // As the PHP package's `attempt()` forgets the pending login first.
     attempts::forget(session);
 
@@ -154,12 +161,15 @@ impl Verified {
 /// # Errors
 ///
 /// A `422` on the username field, as a wrong password would be, for a user
-/// who may not sign in here (`allow_sign_in_when()`, or an unverified
-/// address where registration hides who has an account); an error when
+/// who may not sign in here (an unverified address where registration
+/// hides who has an account); an error when
 /// something in `verified` isn't one of the user's sign-in methods, the
-/// password included, or while the browser is impersonating someone (stop
-/// that first); and anything that fails on the way, after which the
-/// browser is signed out.
+/// password included; [`Impersonating`], a `403`, while the browser is
+/// impersonating someone (stop that first); a `422` as for a wrong
+/// password, with the browser signed out, when the user's password or
+/// address changed, or a method in `verified` was taken off, while it
+/// signed in; and anything that fails on the way, after which the browser
+/// is signed out.
 pub async fn as_user<U>(
     auth: &Auth<U>,
     session: &Session,
@@ -177,9 +187,7 @@ where
     // Keyring's sign in doesn't hand back an impersonator's parked session,
     // so it isn't left for the next request to go back to.
     if crate::impersonation::active(session) {
-        return Err(laravel::Error::msg(
-            "Keyring doesn't sign anyone in on a browser that's impersonating someone. Stop impersonating first.",
-        ));
+        return Err(laravel::Error::new(403, Impersonating));
     }
 
     let held = authenticators::load(
@@ -221,6 +229,20 @@ where
     )
     .await
 }
+
+/// [`as_user()`] refused a browser that's impersonating someone: a `403`,
+/// answered as Keyring's own routes answer anything they refuse while
+/// impersonating, with the `impersonating` status for a JSON client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Impersonating;
+
+impl std::fmt::Display for Impersonating {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(crate::http::IMPERSONATING)
+    }
+}
+
+impl std::error::Error for Impersonating {}
 
 /// What proving it now proves, as the PHP package's `Verification::of()`:
 /// its factor's categories and the rest, at no earlier time than now, so a
