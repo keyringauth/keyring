@@ -55,6 +55,10 @@ const FEATURES: [(&str, &str); 9] = [
     ("impersonation", "impersonation"),
 ];
 
+/// Where users are sent to set up a second factor, as the Quick Start
+/// names the settings page.
+const ENROLLMENT_URL: &str = "/settings/security";
+
 /// The features turned on unless others are picked, as the PHP package's
 /// config ships with them.
 const DEFAULT_FEATURES: [&str; 5] = [
@@ -79,7 +83,7 @@ pub struct Install {
     /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log or impersonation
     #[arg(long = "feature")]
     features: Vec<String>,
-    /// Make every user set up a second factor. Not ported to this crate yet
+    /// Make every user set up a second factor (the default once you add an authenticator app, passkeys or security keys)
     #[arg(long)]
     require_second_factor: bool,
     /// Leave setting up a second factor to each user
@@ -132,24 +136,27 @@ impl Install {
             .filter(|factor| self.factors.iter().any(|chosen| chosen == factor))
             .collect();
 
-        if self.require_second_factor {
-            let has_second = factors.iter().any(|factor| SECOND_FACTORS.contains(factor));
-            console.error(if has_second {
-                "Requiring everyone to set up a second factor needs the enrollment page and the keyring.enrolled middleware, which isn't ported to the Rust crate yet (the enrollment_url setting is, but nothing serves its page). Leave it to each user with --optional-second-factor.".to_owned()
-            } else {
-                format!(
-                    "Requiring a second factor needs one users can set up{}. Add --factor={}.",
-                    if factors.contains(&"email-codes") {
-                        ", and an emailed code isn't one"
-                    } else {
-                        ""
-                    },
-                    SECOND_FACTORS.join(", --factor=")
-                )
-            });
+        let has_second = factors.iter().any(|factor| SECOND_FACTORS.contains(factor));
+
+        // Nobody could meet it, and every page would send them to set up a
+        // sign-in method the app doesn't offer.
+        if self.require_second_factor && !has_second {
+            console.error(format!(
+                "Requiring a second factor needs one users can set up{}. Add --factor={}.",
+                if factors.contains(&"email-codes") {
+                    ", and an emailed code isn't one"
+                } else {
+                    ""
+                },
+                SECOND_FACTORS.join(", --factor=")
+            ));
 
             return Ok(FAILURE);
         }
+
+        // Yes whenever there's a second factor they could set up, unless
+        // told otherwise, as the PHP command answers without asking.
+        let enrolled = has_second && (self.require_second_factor || !self.optional_second_factor);
 
         let mut features: Vec<&str> = if self.features.is_empty() {
             DEFAULT_FEATURES.to_vec()
@@ -166,7 +173,11 @@ impl Install {
             features.push("manage-authenticators");
         }
 
-        console.line(config_snippet(&factors, &features));
+        console.line(config_snippet(&factors, &features, enrolled));
+
+        if enrolled {
+            console.line(middleware_snippet());
+        }
 
         let migrated = match db::default_connection() {
             Ok(connection) => connection
@@ -187,7 +198,9 @@ impl Install {
                 (!migrated).then(|| "Run your application's migrate command: the provider brings Keyring's migrations".to_owned()),
                 Some("Build Keyring's pages in your frontend, see the \"Headless Frontends\" docs".to_owned()),
                 Some("Set support_contact to a page or an address users can reach you at: the emails then say who to contact if something wasn't them".to_owned()),
+                enrolled.then(|| format!("Build your page for adding a sign-in method at {ENROLLMENT_URL}, or point enrollment_url at yours: users are sent there until they have a second factor")),
                 factors.is_empty().then(|| "Users sign in with a password alone. Add --factor to see the config for an authenticator app, passkeys or security keys".to_owned()),
+                (!factors.is_empty() && !enrolled).then(|| "Nothing makes users set up a second factor. To require one, see \"Requiring a Second Factor\" in the \"Policies\" docs".to_owned()),
                 factors.contains(&"email-codes").then(|| "Email codes are an extra step at sign in, not a second factor: a password and an emailed code is still AAL1".to_owned()),
             ]
             .into_iter()
@@ -211,7 +224,7 @@ impl Install {
 }
 
 /// The `with_config` that turns on what was picked.
-fn config_snippet(factors: &[&str], features: &[&str]) -> String {
+fn config_snippet(factors: &[&str], features: &[&str], enrolled: bool) -> String {
     let mut lines = vec![
         ".with_config(|config, _| {".to_owned(),
         "    let keyring = config.section_mut::<laravel_keyring::KeyringConfig>();".to_owned(),
@@ -236,8 +249,29 @@ fn config_snippet(factors: &[&str], features: &[&str]) -> String {
         }
     }
 
+    if enrolled {
+        lines.push(format!(
+            "    keyring.enrollment_url = Some(\"{ENROLLMENT_URL}\".to_owned());"
+        ));
+    }
+
     lines.push("})".to_owned());
     lines.join("\n")
+}
+
+/// The `with_middleware` that makes everyone set up a second factor, as
+/// the PHP command adds `keyring.enrolled` to the `web` group.
+fn middleware_snippet() -> String {
+    [
+        "// Everyone needs a second factor: until they've set one up, every page",
+        "// sends them to enrollment_url.",
+        ".with_middleware(|middleware, _| {",
+        "    middleware.web(|web| {",
+        "        web.append(laravel_keyring::http::RequireEnrollment::<Users>::new());",
+        "    });",
+        "})",
+    ]
+    .join("\n")
 }
 
 /// A list, a line each.
@@ -255,12 +289,23 @@ mod tests {
 
     #[test]
     fn the_snippet_turns_on_what_was_picked() {
-        let snippet = config_snippet(&["email-codes"], &["registration", "devices"]);
+        let snippet = config_snippet(&["email-codes"], &["registration", "devices"], false);
 
         assert!(snippet.contains("keyring.features.registration = true;"));
         assert!(snippet.contains("keyring.features.devices = true;"));
         assert!(snippet.contains("keyring.security_log.enabled = false;"));
         assert!(snippet.contains("EmailCodes::as_extra_step()"));
         assert!(!snippet.contains("reset_passwords"));
+        assert!(!snippet.contains("enrollment_url"));
+    }
+
+    #[test]
+    fn requiring_a_second_factor_sets_the_enrollment_page() {
+        let snippet = config_snippet(&["totp"], &["manage-authenticators"], true);
+
+        assert!(
+            snippet.contains("keyring.enrollment_url = Some(\"/settings/security\".to_owned());")
+        );
+        assert!(middleware_snippet().contains("RequireEnrollment::<Users>::new()"));
     }
 }
