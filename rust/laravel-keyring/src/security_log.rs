@@ -317,7 +317,10 @@ fn config() -> KeyringConfig {
 /// read by entries and emails written anywhere in it, listeners included.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Visitor {
+    /// The address as Keyring keeps it (`record_ips_using`).
     pub ip: Option<String>,
+    /// The address itself, which the refusal limits count by.
+    pub real_ip: Option<String>,
     pub user_agent: Option<String>,
 }
 
@@ -333,7 +336,8 @@ async fn current() -> Arc<Current> {
 /// queued job, entries have no address or browser.
 pub(crate) async fn note_request(request: &Request) {
     let visitor = Visitor {
-        ip: Some(request.ip().to_string()),
+        ip: config().recorded_ip(request),
+        real_ip: Some(request.ip().to_string()),
         user_agent: request
             .header(header::USER_AGENT)
             .map(|agent| agent.chars().take(500).collect::<String>())
@@ -388,19 +392,6 @@ fn request_id(config: &KeyringConfig) -> Option<String> {
     });
 
     Some(id.chars().take(64).collect())
-}
-
-/// A time as the PHP package stores the log's: whole seconds in UTC, with
-/// no offset (`Y-m-d H:i:s`), which a civil time binds as on SQLite, where
-/// times are text. A timestamp would bind as RFC 3339 there, which neither
-/// matches what PHP writes nor compares in order with it. Elsewhere both
-/// bind as the column's own type.
-fn stored(time: Timestamp) -> laravel::time::civil::DateTime {
-    laravel::time::tz::Offset::UTC.to_datetime(whole_seconds(time))
-}
-
-fn whole_seconds(time: Timestamp) -> Timestamp {
-    Timestamp::from_second(time.as_second()).unwrap_or(time)
 }
 
 /// A new entry's ID: a lowercase ULID, as the PHP package's `HasUlids`
@@ -470,7 +461,7 @@ impl Prepared {
             user_agent: visitor.user_agent,
             request_id: request_id(&config),
             meta: (!entry.meta.is_empty()).then_some(Value::Object(entry.meta)),
-            created_at: whole_seconds(laravel::now().timestamp()),
+            created_at: crate::time::whole_seconds(laravel::now().timestamp()),
         }
     }
 
@@ -492,6 +483,9 @@ impl Prepared {
         }
     }
 
+    /// Keep it in the table, in a transaction of its own: a savepoint inside
+    /// the caller's, as the PHP package's `keep()` has it, so an insert that
+    /// fails doesn't abort the caller's transaction on PostgreSQL.
     async fn insert(&self) -> laravel::Result<()> {
         let (kind, owner) = match &self.owner {
             Some((kind, id)) => (Some(kind.as_str()), Some(*id)),
@@ -505,20 +499,24 @@ impl Prepared {
             &self.user_agent,
             &self.request_id,
             &self.meta,
-            stored(self.created_at),
+            crate::time::stored(self.created_at),
         );
 
-        db::query!(
-            "INSERT INTO keyring_events
-                (id, authenticatable_type, authenticatable_id, type, severity, factor, device_id, ip,
-                    user_agent, request_id, meta, created_at)
-            VALUES ({id}, {kind}, {owner}, {event_type}, {severity}, {factor}, {device}, {ip},
-                {user_agent}, {request_id}, {meta}, {created_at})"
-        )
-        .insert()
-        .await?;
+        db::transaction(async |tx| {
+            db::query!(
+                tx,
+                "INSERT INTO keyring_events
+                    (id, authenticatable_type, authenticatable_id, type, severity, factor, device_id,
+                        ip, user_agent, request_id, meta, created_at)
+                VALUES ({id}, {kind}, {owner}, {event_type}, {severity}, {factor}, {device}, {ip},
+                    {user_agent}, {request_id}, {meta}, {created_at})"
+            )
+            .insert()
+            .await?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     /// The entry as a line in the application's log, at its own severity,
@@ -636,7 +634,7 @@ async fn refusal(
     once: Option<(&str, Duration)>,
 ) -> laravel::Result<Option<SecurityEvent>> {
     let config = config();
-    let ip = visitor().await.ip;
+    let ip = visitor().await.real_ip;
     let about = entry.about(ip.as_deref());
 
     if let Some((what, decay)) = once {
@@ -737,7 +735,10 @@ where
 /// of Keyring's own in any spelling a database would take for one, as the
 /// PHP package's `unlistedActivityTypes()`. A package adds its types where
 /// the application doesn't see them, and one of Keyring's there would take
-/// the user's real sign ins off their page. Impersonation isn't ported, so
+/// the user's real sign ins off their page. A type with a character
+/// outside ASCII is passed over too: the PHP package's `Collation::fold()`
+/// transliterates those, which isn't ported, so one could be a spelling of
+/// Keyring's own. Impersonation isn't ported, so
 /// `impersonation.show_in_activity` adds nothing.
 pub fn unlisted_activity_types() -> Vec<String> {
     let keyrings: Vec<String> = TYPES.iter().map(|kind| fold(kind)).collect();
@@ -746,20 +747,17 @@ pub fn unlisted_activity_types() -> Vec<String> {
         .security_log
         .unlisted
         .into_iter()
-        .filter(|kind| !keyrings.contains(&fold(kind)))
+        .filter(|kind| kind.is_ascii() && !keyrings.contains(&fold(kind)))
         .collect()
 }
 
-/// A type as a database's collation might compare it, as the PHP package's
-/// `Collation::fold()`: without case, spaces, marks or control characters,
-/// and with letters outside ASCII left out, so anything that could match
-/// one of Keyring's types is treated as one.
+/// An ASCII type as a database's collation might compare it, as the PHP
+/// package's `Collation::fold()` folds it: without case, whitespace or
+/// control characters, and with a run of "s" as one.
 fn fold(value: &str) -> String {
     let folded: String = value
         .chars()
-        .filter(|character| {
-            character.is_ascii() && !character.is_whitespace() && !character.is_control()
-        })
+        .filter(|character| !character.is_whitespace() && !character.is_control())
         .map(|character| character.to_ascii_lowercase())
         .collect();
 
@@ -807,7 +805,7 @@ where
         return Ok(Vec::new());
     }
 
-    let rows = match since.map(stored) {
+    let rows = match since.map(crate::time::stored) {
         Some(since) => {
             db::query!(
                 "SELECT id, authenticatable_type, authenticatable_id, type AS event_type, severity, factor,
@@ -836,7 +834,7 @@ where
 
     if !alerts.is_empty() {
         let ids: Vec<&str> = alerts.iter().map(|alert| alert.id.as_str()).collect();
-        let now = stored(laravel::now().timestamp());
+        let now = crate::time::now();
 
         db::query!("UPDATE keyring_events SET seen_at = {now} WHERE id IN ({...ids})")
             .update()
@@ -881,7 +879,7 @@ where
     let from = laravel::now()
         .timestamp()
         .checked_sub(laravel::time::SignedDuration::try_from(within).unwrap_or_default())
-        .map(stored)
+        .map(crate::time::stored)
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
     // IDs are ULIDs, so a later entry has a greater one, also when both were
@@ -982,7 +980,8 @@ where
 
 /// A failed second factor after a right password is the classic sign of a
 /// stolen password, so it's also logged as an alert for the user. A name
-/// nobody has can be made up without end, so its failures are a refusal.
+/// nobody has can be made up without end, so its failures are a refusal,
+/// and so are a passkey's alone.
 async fn factor_failed<U>(event: Event<events::FactorFailed<U>>)
 where
     U: Authenticatable,
@@ -997,12 +996,25 @@ where
         }
     };
 
-    record(
-        Entry::new("factor_failed")
-            .user(user)
-            .factor(&*event.factor),
-    )
-    .await;
+    let entry = Entry::new("factor_failed")
+        .user(user)
+        .factor(&*event.factor);
+
+    // A passkey alone names its account, and only the address's limit
+    // bounds how often it's tried: anyone with a credential's ID could
+    // write the account a row a request. So it's counted as a refusal, on
+    // the account, where the PHP package writes every one.
+    let alone = event.attempt.as_ref().is_some_and(|attempt| {
+        attempt.purpose == events::Purpose::Login && attempt.verifications.is_empty()
+    });
+
+    if alone && event.factor == "passkey" {
+        record_refusal(entry, None).await;
+
+        return;
+    }
+
+    record(entry).await;
 
     if event.after_first_factor() {
         record(

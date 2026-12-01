@@ -73,7 +73,7 @@ The crate needs laravel-rust's `database` feature, and laravel-rust refuses that
 
 ## Registering It
 
-Your application needs a user provider for its session guard. It finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names. Its user implements laravel-rust's `ReceivesMail`, the address Keyring's security emails go to, or `None` for a user who gets none. Register the provider as a service, register the session guard for it, and add `KeyringServiceProvider` for the same provider:
+Your application needs a user provider for its session guard. It finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names. Its user implements laravel-rust's `ReceivesMail`, the address Keyring's security emails go to, or `None` for a user who gets none. A user type that derives laravel-rust's `MustVerifyEmail` gets no security emails until its address is verified, as in the PHP package. If your application tracks verification some other way, return `None` from `mail_address()` for an address nobody has verified yet, since it may be anyone's. Register the provider as a service, register the session guard for it, and add `KeyringServiceProvider` for the same provider:
 
 ```rust
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
@@ -196,6 +196,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
 | `support_contact` | `None` | Where to get help, which every security email ends with. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
+| `record_ips_using` | `None` | What's kept of a request's address in the log, the emails, the sessions and the devices, as `Keyring::recordIpsUsing()`. `None` keeps the address. Rate limits always use the real one. |
 
 ## Routes and JSON
 

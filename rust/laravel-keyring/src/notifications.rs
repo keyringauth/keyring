@@ -351,7 +351,7 @@ fn clean(value: &str) -> String {
 /// `MustVerifyEmail` only once the address is verified, since until then it
 /// may be anyone's.
 fn address_proven<U: Any>(user: &U) -> bool {
-    inventory::iter::<laravel::auth::__VerifiedUser>
+    laravel::__inventory::iter::<laravel::auth::__VerifiedUser>
         .into_iter()
         .find(|registered| (registered.user)() == TypeId::of::<U>())
         .is_none_or(|registered| (registered.verified)(user))
@@ -619,23 +619,135 @@ where
 
 /// The account stays locked until its limits are cleared. Password resets
 /// aren't ported, so there's no reset form for the notice to link to.
+///
+/// It's said in the middle of a refused sign in, which has to take as long
+/// for an account as for a name nobody has. With the `sync` queue the email
+/// would be sent before the answer, past the timebox, so it's sent in the
+/// background instead, in this request's context: its address and browser
+/// are still the attempt's. Its failure is reported.
 async fn account_locked<U>(event: Event<events::AccountLocked<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
     U::Id: IntegerId,
 {
-    send(
-        &event.user,
-        NoticeKind::AccountLocked,
-        With::default(),
-        false,
-    )
-    .await
+    let user = event.user.clone();
+
+    laravel::task::background(async move {
+        send(&user, NoticeKind::AccountLocked, With::default(), false).await
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use laravel::Application;
+    use laravel::hash::PasswordHash;
+    use laravel::mail::Address;
+
     use super::*;
+
+    /// A user type that derives `MustVerifyEmail`, which laravel-rust
+    /// registers, and whose address may be missing.
+    #[derive(Clone, laravel::auth::MustVerifyEmail)]
+    struct Member {
+        id: i64,
+        email: String,
+        email_verified_at: Option<Timestamp>,
+    }
+
+    impl Authenticatable for Member {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            self.id
+        }
+
+        fn auth_password(&self) -> Option<&PasswordHash> {
+            None
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    impl ReceivesMail for Member {
+        fn mail_address(&self) -> Option<Address> {
+            (!self.email.is_empty()).then(|| Address::new(&self.email))
+        }
+    }
+
+    fn member(id: i64, email: &str, verified: bool) -> Member {
+        Member {
+            id,
+            email: email.to_owned(),
+            email_verified_at: verified.then(|| laravel::now().timestamp()),
+        }
+    }
+
+    fn app() -> Application {
+        Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .with_config(|config, _| {
+                config.set(KeyringConfig::default());
+            })
+            .create()
+    }
+
+    #[laravel::test(app = app)]
+    async fn an_address_nobody_has_verified_hears_nothing_until_it_is(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let notifications = laravel::notification::fake();
+        let unverified = member(1, "new@example.test", false);
+        let verified = member(2, "known@example.test", true);
+
+        send(&unverified, NoticeKind::NewDevice, With::default(), false).await?;
+        notifications.assert_nothing_sent();
+
+        send(&verified, NoticeKind::NewDevice, With::default(), false).await?;
+        notifications.assert_sent_to::<SecurityNotice>(&verified);
+        notifications.assert_sent_times::<SecurityNotice>(1);
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_user_without_an_address_hears_nothing(_app: Application) -> laravel::Result<()> {
+        let notifications = laravel::notification::fake();
+
+        send(
+            &member(1, "", true),
+            NoticeKind::NewDevice,
+            With::default(),
+            false,
+        )
+        .await?;
+
+        notifications.assert_nothing_sent();
+
+        Ok(())
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_password_reset_tells_an_address_nobody_verified(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let notifications = laravel::notification::fake();
+        let unverified = member(1, "new@example.test", false);
+
+        // The reset link went to the address, so whoever finished it reads
+        // that mailbox.
+        password_reset(Event::__new(std::sync::Arc::new(events::PasswordReset {
+            user: unverified.clone(),
+        })))
+        .await?;
+
+        notifications.assert_sent_to_where::<SecurityNotice>(&unverified, |sent| {
+            sent.notification().kind == NoticeKind::PasswordChanged
+        });
+
+        Ok(())
+    }
 
     fn notice(kind: NoticeKind) -> SecurityNotice {
         SecurityNotice {

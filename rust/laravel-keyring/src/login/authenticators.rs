@@ -281,7 +281,7 @@ pub(crate) async fn consume(
             return Ok(false);
         };
 
-        let now = laravel::now();
+        let now = crate::time::now();
         let meta = Value::Object(after.meta);
 
         db::query!(
@@ -378,7 +378,7 @@ mod tests {
     ) -> laravel::Result<String> {
         let row = laravel::str::ulid().to_string().to_lowercase();
         let secret = laravel::crypt::encrypt_string(secret)?;
-        let now = laravel::now();
+        let now = crate::time::now();
 
         db::query!(
             "INSERT INTO keyring_authenticators

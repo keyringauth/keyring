@@ -956,7 +956,7 @@ mod tests {
             laravel::str::ulid().to_string().to_lowercase(),
             URL_SAFE_NO_PAD.encode(&credential_id),
         );
-        let now = laravel::now();
+        let now = crate::time::now();
         db::query!(
             "INSERT INTO keyring_authenticators
                 (id, authenticatable_type, authenticatable_id, factor, name, credential_id, public_key,

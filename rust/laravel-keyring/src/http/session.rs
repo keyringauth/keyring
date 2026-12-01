@@ -214,19 +214,21 @@ async fn sign_out<U: Authenticatable>(
 /// What a record keeps of the request that started it, read before the
 /// request is handed on.
 struct Visit {
-    ip: String,
+    ip: Option<String>,
     user_agent: Option<String>,
     device: Option<String>,
 }
 
 impl Visit {
     fn of(request: &Request) -> Self {
+        let config = config();
+
         Self {
-            ip: request.ip().to_string(),
+            ip: config.recorded_ip(request),
             user_agent: request
                 .header(header::USER_AGENT)
                 .map(|agent| agent.chars().take(500).collect()),
-            device: devices::token(request, &config()),
+            device: devices::token(request, &config),
         }
     }
 }
@@ -255,7 +257,7 @@ where
         guard: &config.guard,
         assurance: 0,
         device_id: device,
-        ip: Some(visit.ip.clone()),
+        ip: visit.ip.clone(),
         user_agent: visit.user_agent.clone(),
         now,
         expires_at: now.saturating_add(absolute),

@@ -57,6 +57,7 @@ mod sessions;
 mod step_up;
 #[cfg(test)]
 mod test_support;
+mod time;
 mod timebox;
 mod user;
 

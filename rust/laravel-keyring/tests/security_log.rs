@@ -86,6 +86,19 @@ async fn rows() -> laravel::Result<Vec<Row>> {
     .await
 }
 
+/// Wait a moment for work sent to the background.
+async fn eventually(done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    panic!("it didn't happen in time");
+}
+
 async fn kinds() -> laravel::Result<Vec<String>> {
     Ok(rows().await?.into_iter().map(|row| row.kind).collect())
 }
@@ -360,12 +373,17 @@ async fn failures_in_a_row_that_lock_the_account_say_so(app: Application) -> lar
     assert_eq!(locked[0].factor.as_deref(), Some("password"));
     assert_eq!(locked[0].severity, "warning");
 
-    notifications.assert_sent_to_where::<SecurityNotice>(&user_record(EMAIL).await?, |sent| {
-        sent.notification().kind == NoticeKind::AccountLocked
-            && sent
-                .mail()
-                .is_some_and(|email| email.subject() == "Your account is locked")
-    });
+    // Sent in the background, off the refused sign in's answer.
+    let owner = user_record(EMAIL).await?;
+    eventually(|| {
+        notifications.sent::<SecurityNotice>().iter().any(|sent| {
+            sent.notification().kind == NoticeKind::AccountLocked
+                && sent.mail().is_some_and(|email| {
+                    email.subject() == "Your account is locked" && email.has_to(&owner.email)
+                })
+        })
+    })
+    .await;
 
     // Once: what's refused from then on locks nothing more.
     let events = event::fake().only::<AccountLocked<User>>();
@@ -795,7 +813,11 @@ async fn activity_lists_the_users_own_newest_first_without_the_unlisted(
 
 fn unlisting() -> Application {
     let app = support::configure(|keyring| {
-        keyring.security_log.unlisted = vec!["acme.token_issued".into(), "Signed_Out ".into()];
+        keyring.security_log.unlisted = vec![
+            "acme.token_issued".into(),
+            "Signed_Out ".into(),
+            "signéd_out".into(),
+        ];
     })
     .create();
     app.freeze_second();
@@ -1017,6 +1039,165 @@ async fn a_session_keyring_ends_says_why(app: Application) -> laravel::Result<()
 
     events.assert_dispatched_where::<SessionEnded<User>>(|event| {
         event.user.id == id && event.reason == "idle"
+    });
+
+    Ok(())
+}
+
+#[laravel::test(app = capped)]
+async fn an_account_without_a_password_is_nobody_to_a_password(
+    app: Application,
+) -> laravel::Result<()> {
+    support::user_without_password(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let notifications = notification::fake();
+    let events = event::fake()
+        .only::<FactorFailed<User>>()
+        .only::<AccountLocked<User>>();
+
+    for _ in 0..3 {
+        browser.sign_in(EMAIL, "anything").await;
+    }
+
+    let failed = events.dispatched::<FactorFailed<User>>();
+    assert!(!failed.is_empty());
+    assert!(failed.iter().all(|event| event.attempt.is_none()
+        && event.user.is_none()
+        && event.authenticator.is_none()));
+    events.assert_not_dispatched::<AccountLocked<User>>();
+    drop(events);
+
+    browser.sign_in(EMAIL, "anything").await;
+
+    // Logged as a refusal that names nobody, never on the account.
+    let rows = rows().await?;
+    assert!(rows.iter().all(|row| row.authenticatable_id.is_none()));
+    assert!(!rows.iter().any(|row| row.kind == "account_locked"));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    notifications.assert_nothing_sent();
+
+    Ok(())
+}
+
+async fn refuse_failures(_event: event::Event<FactorFailed<User>>) -> laravel::Result<()> {
+    Err(laravel::Error::msg("a listener that fails"))
+}
+
+fn capped_with_a_failing_listener() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(2);
+    })
+    .with_events(|events, _| {
+        events.listen(refuse_failures);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = capped_with_a_failing_listener)]
+async fn a_failure_is_counted_whatever_a_listener_does(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, "wrong").await.assert_status(500);
+    browser.sign_in(EMAIL, "wrong").await.assert_status(500);
+
+    // Two failures in a row used the cap up: the right password is refused.
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(429);
+    assert!(kinds().await?.contains(&"account_locked".to_owned()));
+
+    Ok(())
+}
+
+fn many_addresses() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_ip = Some(1_000);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = many_addresses)]
+async fn a_passkey_alone_that_fails_is_a_refusal_on_its_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for _ in 0..22 {
+        let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+        let mut answer = key.assert(&options);
+        // Signed for other options, so it's wrong.
+        answer["response"]["signature"] = json!("AAAA");
+        browser
+            .post("/login/passkey", json!({ "credential": answer }))
+            .await
+            .assert_unprocessable();
+    }
+
+    let written = kinds().await?;
+    assert_eq!(
+        written
+            .iter()
+            .filter(|kind| *kind == "factor_failed")
+            .count(),
+        20
+    );
+    assert_eq!(written.last().map(String::as_str), Some("refusals_limited"));
+    assert!(
+        rows()
+            .await?
+            .iter()
+            .all(|row| row.authenticatable_id == Some(id))
+    );
+
+    Ok(())
+}
+
+fn recording_networks() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.record_ips_using = Some(|_| Some("203.0.113.0".to_owned()));
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = recording_networks)]
+async fn the_address_kept_is_what_the_application_records(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let notifications = notification::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    assert!(
+        rows()
+            .await?
+            .iter()
+            .all(|row| row.ip.as_deref() == Some("203.0.113.0"))
+    );
+    let kept: Vec<Option<String>> =
+        db::query!("SELECT ip FROM keyring_sessions UNION ALL SELECT ip FROM keyring_devices")
+            .select()
+            .await?
+            .iter()
+            .map(|row| row.try_get::<Option<String>>("ip"))
+            .collect::<laravel::Result<_>>()?;
+    assert_eq!(
+        kept,
+        [
+            Some("203.0.113.0".to_owned()),
+            Some("203.0.113.0".to_owned())
+        ]
+    );
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().ip.as_deref() == Some("203.0.113.0")
     });
 
     Ok(())

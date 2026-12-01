@@ -115,7 +115,7 @@ async fn find_since(
     token: Option<&str>,
     account: &Account,
     since: Option<i64>,
-) -> laravel::Result<Option<String>> {
+) -> laravel::Result<Option<Found>> {
     let Some(token) = token else {
         return Ok(None);
     };
@@ -123,23 +123,32 @@ async fn find_since(
 
     let Some(since) = since else {
         return db::query!(
-            "SELECT id FROM keyring_devices
+            "SELECT id, created_at FROM keyring_devices
             WHERE token_hash = {hash} AND authenticatable_type = {kind} AND authenticatable_id = {id}
                 AND revoked_at IS NULL"
         )
-        .scalar::<String>()
+        .select_one_as::<Found>()
         .await;
     };
     let since = laravel::time::Timestamp::from_second(since)
+        .map(crate::time::stored)
         .map_err(|error| laravel::Error::msg(error.to_string()))?;
 
     db::query!(
-        "SELECT id FROM keyring_devices
+        "SELECT id, created_at FROM keyring_devices
         WHERE token_hash = {hash} AND authenticatable_type = {kind} AND authenticatable_id = {id}
             AND revoked_at IS NULL AND last_seen_at > {since}"
     )
-    .scalar::<String>()
+    .select_one_as::<Found>()
     .await
+}
+
+/// A device found for a browser: its ID, and when the account first used
+/// it.
+#[derive(Debug, Clone, db::FromRow)]
+struct Found {
+    id: String,
+    created_at: Option<laravel::time::Timestamp>,
 }
 
 /// The owner's device for this browser, by its ID, as the PHP package's
@@ -148,7 +157,9 @@ pub(crate) async fn find(
     token: Option<&str>,
     account: &Account,
 ) -> laravel::Result<Option<String>> {
-    find_since(token, account, None).await
+    Ok(find_since(token, account, None)
+        .await?
+        .map(|found| found.id))
 }
 
 /// Whether the browser is one the owner has signed in from since their
@@ -180,17 +191,23 @@ pub(crate) async fn sign_in(
     proved_second_factor: bool,
 ) -> laravel::Result<SignedIn> {
     let presented = token(request, config);
-    let found = find(presented.as_deref(), account).await?;
-    let now = laravel::now();
+    let found = find_since(presented.as_deref(), account, None).await?;
+    let now = crate::time::now();
     let name = describe_device(request.header(header::USER_AGENT));
     let user_agent = request
         .header(header::USER_AGENT)
         .map(|agent| agent.chars().take(500).collect::<String>());
-    let ip = request.ip().to_string();
+    let ip = config.recorded_ip(request);
 
-    let (id, new) = match found {
-        Some(device) => (device, false),
-        None => (laravel::str::ulid().to_string().to_lowercase(), true),
+    // When the account first used the browser, which the "was this you?"
+    // alerts go by.
+    let (id, new, created_at) = match found {
+        Some(device) => (device.id, false, device.created_at),
+        None => (
+            laravel::str::ulid().to_string().to_lowercase(),
+            true,
+            Some(crate::time::whole_seconds(laravel::now().timestamp())),
+        ),
     };
 
     // A new device always gets a token of its own making, and a proved
@@ -251,16 +268,6 @@ pub(crate) async fn sign_in(
     if new {
         forget_oldest(config, account, &id).await?;
     }
-
-    // When the account first used the browser, which the "was this you?"
-    // alerts go by.
-    let created_at = if new {
-        Some(now.timestamp())
-    } else {
-        db::query!("SELECT created_at FROM keyring_devices WHERE id = {id}")
-            .scalar::<laravel::time::Timestamp>()
-            .await?
-    };
 
     Ok(SignedIn {
         id,
@@ -382,7 +389,7 @@ async fn forget_oldest(
 pub(crate) async fn distrust(account: &Account, except: Option<&str>) -> laravel::Result<()> {
     crate::login::throttle::forget_browsers(account).await?;
 
-    let (kind, id, now) = (&account.kind, account.id, laravel::now());
+    let (kind, id, now) = (&account.kind, account.id, crate::time::now());
     let except = except.unwrap_or("");
 
     db::query!(

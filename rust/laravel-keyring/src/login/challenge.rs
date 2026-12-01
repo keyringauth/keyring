@@ -133,18 +133,9 @@ where
     })
     .await?;
 
-    // A wrong answer, dispatched where the PHP package's pipeline dispatches
-    // it: inside the limits, before the failure is counted.
-    let failed = async || {
-        events::dispatch(events::FactorFailed {
-            attempt: Some(before.clone()),
-            user: Some(user.clone()),
-            authenticator: shown.clone(),
-            factor: factor.key().to_owned(),
-            username: None,
-        })
-        .await
-    };
+    // A passkey that answered with a count that didn't go up, noted as the
+    // answer is checked and said once the failure is counted.
+    let cloned: std::sync::Mutex<Option<events::Authenticator>> = std::sync::Mutex::default();
 
     let outcome = throttle::run(
         limits,
@@ -155,20 +146,20 @@ where
                 let checked =
                     passkey(attempt, authenticator, authenticators, input, config).await?;
 
-                if let Some((answered, Checked::Cloned)) = &checked {
-                    events::dispatch(events::CloneSuspected {
-                        user: user.clone(),
-                        authenticator: events::Authenticator::from(*answered),
-                    })
-                    .await?;
-                }
-
-                return match checked {
+                return Ok(match checked {
                     Some((answered, Checked::Right(asserted))) => {
-                        Ok(Some((answered, asserted.user_verified)))
+                        Some((answered, asserted.user_verified))
                     }
-                    _ => failed().await.map(|()| None),
-                };
+                    Some((answered, Checked::Cloned)) => {
+                        *cloned
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(events::Authenticator::from(answered));
+
+                        None
+                    }
+                    _ => None,
+                });
             }
 
             // Inside the limits, as the PHP package validates in the pipeline: an
@@ -177,7 +168,7 @@ where
             let proof = validated(factor, input)?;
 
             let Some(authenticator) = authenticator else {
-                return failed().await.map(|()| None);
+                return Ok(None);
             };
 
             let right = match &authenticator.factor {
@@ -204,11 +195,32 @@ where
                 Factor::Passkey | Factor::Other(_) => false,
             };
 
-            if !right {
-                failed().await?;
+            Ok(right.then_some((authenticator, false)))
+        },
+        // A wrong answer, once it's counted: a suspected clone first, as the
+        // PHP package dispatches it while checking the answer.
+        async || {
+            let suspected = cloned
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+
+            if let Some(authenticator) = suspected {
+                events::dispatch(events::CloneSuspected {
+                    user: user.clone(),
+                    authenticator,
+                })
+                .await?;
             }
 
-            Ok(right.then_some((authenticator, false)))
+            events::dispatch(events::FactorFailed {
+                attempt: Some(before.clone()),
+                user: Some(user.clone()),
+                authenticator: shown.clone(),
+                factor: factor.key().to_owned(),
+                username: None,
+            })
+            .await
         },
         // A factor that can start a sign in is refused for the account until
         // its limits are cleared, and the user is told, as after a password.

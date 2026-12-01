@@ -211,12 +211,11 @@ where
         &cleared,
     );
 
-    // The authenticators are looked up within the attempt, so a lookup that
-    // fails gives back the failure in a row it counted, as one that throws
-    // does in the PHP package's pipeline.
-    // Who the attempt is for, once the name found them, as the PHP
-    // package's attempt starts when the password factor identifies them.
-    let attempt = found
+    // Who the attempt is for: an account the name found that has a
+    // password, as the PHP package's `Password::identify()` finds nobody
+    // for a blank one. The limits above are the account's either way.
+    let identified = found.filter(|user| user.auth_password().is_some());
+    let attempt = identified
         .as_ref()
         .map(|_| events::Attempt::of(Purpose::Login, &[]));
     let password = events::Authenticator {
@@ -225,6 +224,9 @@ where
         name: "Password".to_owned(),
     };
 
+    // The authenticators are looked up within the attempt, so a lookup that
+    // fails gives back the failure in a row it counted, as one that throws
+    // does in the PHP package's pipeline.
     let verified = throttle::run(
         limits,
         &config.limits,
@@ -236,17 +238,20 @@ where
                 .validate(&credentials.username, &credentials.password)
                 .await?
             else {
-                events::dispatch(events::FactorFailed {
-                    attempt: attempt.clone(),
-                    user: found.clone(),
-                    authenticator: found.as_ref().map(|_| password.clone()),
-                    factor: Factor::Password.key().to_owned(),
-                    username: Some(credentials.username.clone()),
-                })
-                .await?;
-
                 return Ok(None);
             };
+
+            // Right, said where the PHP package's pipeline says it: before
+            // the steps after the proof, which may still refuse the sign in.
+            let proof = Proof::new(Factor::Password).proved_now();
+
+            events::dispatch(events::FactorVerified {
+                user: user.clone(),
+                attempt: events::Attempt::of(Purpose::Login, std::slice::from_ref(&proof)),
+                authenticator: password.clone(),
+                verification: events::Verification::from(&proof),
+            })
+            .await?;
 
             let authenticators = authenticators::load(
                 config,
@@ -267,9 +272,19 @@ where
 
             let requirement = Requirement::sign_in(&authenticators, config);
 
-            Ok(Some((user, requirement)))
+            Ok(Some((user, requirement, proof)))
         },
-        async || match &found {
+        async || {
+            events::dispatch(events::FactorFailed {
+                attempt: attempt.clone(),
+                user: identified.clone(),
+                authenticator: identified.as_ref().map(|_| password.clone()),
+                factor: Factor::Password.key().to_owned(),
+                username: Some(credentials.username.clone()),
+            })
+            .await
+        },
+        async || match &identified {
             Some(user) => {
                 events::dispatch(events::AccountLocked {
                     user: user.clone(),
@@ -282,7 +297,7 @@ where
     )
     .await?;
 
-    let (user, requirement) = match verified {
+    let (user, requirement, proof) = match verified {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Outcome::Refused(Refusal::Credentials)),
         Throttled::LockedOut(retry_after) => {
@@ -290,15 +305,7 @@ where
         }
     };
 
-    let proved = vec![Proof::new(Factor::Password).proved_now()];
-
-    events::dispatch(events::FactorVerified {
-        user: user.clone(),
-        attempt: events::Attempt::of(Purpose::Login, &proved),
-        authenticator: password,
-        verification: events::Verification::from(&proved[0]),
-    })
-    .await?;
+    let proved = vec![proof];
 
     Ok(if requirement.is_met_by(&proved) {
         Outcome::Authenticated { user, proved }
@@ -415,7 +422,7 @@ where
             guard: &config.guard,
             assurance,
             device_id: Some(device.id.clone()),
-            ip: Some(request.ip().to_string()),
+            ip: config.recorded_ip(request),
             user_agent: request.header(header::USER_AGENT).map(user_agent),
             now,
             expires_at: now.saturating_add(absolute),

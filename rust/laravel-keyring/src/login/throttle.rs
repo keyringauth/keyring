@@ -499,14 +499,18 @@ where
 /// `EnsureNotThrottled` step does. `verify` checks the proof, `Some` when
 /// it's right, and isn't called when a limit refuses the attempt. Each
 /// refusal is dispatched as a [`Lockout`](crate::events::Lockout) for
-/// `factor`, where the PHP package dispatches it, and `locked` is called
-/// when a failure got the factor refused for the account until its limits
-/// are cleared, for the caller to say so (`AccountLocked`).
+/// `factor`. A wrong proof calls `failed`, for the caller to say so
+/// (`FactorFailed`), and a failure that got the factor refused for the
+/// account until its limits are cleared then calls `locked`
+/// (`AccountLocked`), in the PHP package's order. Both are called once the
+/// failure is counted, so a listener that fails can't keep it from being
+/// counted.
 pub(crate) async fn run<T>(
     limits: Vec<Limit>,
     settings: &Limits,
     factor: &Factor,
     verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    failed: impl AsyncFnOnce() -> laravel::Result<()>,
     locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
     let (mut quiet, mut announced): (Vec<_>, Vec<_>) =
@@ -519,7 +523,7 @@ pub(crate) async fn run<T>(
             return locked_out(factor, retry_after(&announced[refusing]).await?).await;
         }
 
-        return counted(announced, settings, factor, None, verify, locked).await;
+        return counted(announced, settings, factor, None, verify, failed, locked).await;
     }
 
     let (mut shared, mut named): (Vec<_>, Vec<_>) =
@@ -561,7 +565,7 @@ pub(crate) async fn run<T>(
         None
     };
 
-    let outcome = counted(limits, settings, factor, refused, verify, locked).await?;
+    let outcome = counted(limits, settings, factor, refused, verify, failed, locked).await?;
 
     // A name that was refused stays so when the attempt goes through, and
     // says so when it fails: as a lockout, unless the quiet refusal already
@@ -592,18 +596,13 @@ async fn counted<T>(
     factor: &Factor,
     refused: Option<Option<u64>>,
     verify: impl AsyncFnOnce() -> laravel::Result<Option<T>>,
+    failed: impl AsyncFnOnce() -> laravel::Result<()>,
     locked: impl AsyncFnOnce() -> laravel::Result<()>,
 ) -> laravel::Result<Throttled<T>> {
     // A refused attempt costs no hash here: the caller's timebox evens out
-    // its answer with a wrong password's. Its lockout is announced where
-    // the proof would have been checked, as in the PHP package.
+    // its answer with a wrong password's.
     let verified = match refused {
-        Some(retry_after) => crate::events::dispatch(crate::events::Lockout {
-            factor: factor.key().to_owned(),
-            retry_after,
-        })
-        .await
-        .map(|()| None),
+        Some(_) => Ok(None),
         None => verify().await,
     };
 
@@ -614,9 +613,26 @@ async fn counted<T>(
             Ok(Throttled::Verified(value))
         }
         Ok(None) => {
-            if failed(&mut limits, settings).await? {
+            let locked_now = count_failure(&mut limits, settings).await?;
+
+            // A refusal's lockout is announced where a wrong proof's failure
+            // would be, as in the PHP package. Whatever a listener does, the
+            // account's lock is announced too.
+            let announced = match refused {
+                Some(retry_after) => {
+                    crate::events::dispatch(crate::events::Lockout {
+                        factor: factor.key().to_owned(),
+                        retry_after,
+                    })
+                    .await
+                }
+                None => failed().await,
+            };
+
+            if locked_now {
                 locked().await?;
             }
+            announced?;
 
             Ok(Throttled::Failed)
         }
@@ -691,7 +707,7 @@ async fn retry_after(limit: &Limit) -> laravel::Result<Option<u64>> {
 /// day hold the account as if it had used its failures in a row up. Returns
 /// whether this failure got the factor refused for the account until its
 /// limits are cleared.
-async fn failed(limits: &mut [Limit], settings: &Limits) -> laravel::Result<bool> {
+async fn count_failure(limits: &mut [Limit], settings: &Limits) -> laravel::Result<bool> {
     // The account's hold, and the typed name's, each for its own lockouts.
     let (mut hold, mut named) = (false, false);
 
@@ -962,7 +978,7 @@ mod counts {
             limit.cap(),
             limit.share(),
             limit.known(),
-            laravel::now(),
+            crate::time::now(),
         );
 
         let marked = db::query!(
@@ -1005,7 +1021,7 @@ mod counts {
         .await?;
 
         if deleted == 0 {
-            let now = laravel::now();
+            let now = crate::time::now();
 
             db::query!(
                 "UPDATE keyring_failure_counts
@@ -1064,7 +1080,7 @@ mod counts {
             account.id,
             &limit.factor,
             &limit.authenticator,
-            laravel::now(),
+            crate::time::now(),
         );
         let (failures, known_failures) = if limit.known { (0, 1) } else { (1, 0) };
 
@@ -1097,7 +1113,7 @@ mod counts {
             limit.cap(),
             limit.share(),
             limit.known(),
-            laravel::now(),
+            crate::time::now(),
         );
 
         let updated = db::query!(

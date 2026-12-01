@@ -13,7 +13,7 @@ repository = "https://github.com/keyringphp/keyring"
 # between patch releases.
 laravel-rust = { version = "=0.1.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["time", "macros", "rt"] }
 getrandom = "0.3"
 hex = "0.4"
@@ -34,6 +34,3 @@ url = "2"
 # The security log's lines in the application's log, when the table is off
 # or won't take an entry, through the logging laravel-rust sets up.
 tracing = "0.1"
-# laravel-rust's registry of user types that derive `MustVerifyEmail`, so
-# the security emails wait for a verified address, as the PHP package's do.
-inventory = "0.3"

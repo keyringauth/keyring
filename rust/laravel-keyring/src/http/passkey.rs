@@ -2,6 +2,9 @@
 //! `POST /login/passkey`, the PHP package's `AuthenticatedSessionController`
 //! `options` and `store` for the `passkey` factor.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Request, Response};
@@ -98,6 +101,14 @@ where
         })
         .await?;
 
+        // Who the key is, once it names someone who can be loaded, as the
+        // PHP package's attempt starts when the factor identifies them, and
+        // whether it answered with a count that didn't go up. A failure
+        // before then is nobody's. Noted as the answer is checked, and said
+        // once the failure is counted.
+        let identified: Mutex<Option<(P::User, events::Authenticator)>> = Mutex::default();
+        let cloned = AtomicBool::new(false);
+
         throttle::run(
             limits,
             &config.limits,
@@ -112,82 +123,38 @@ where
                 // options all the same.
                 let options = passkeys::pull_login_options(&session, unix_now()).await?;
 
-                // Who the key is, once it names someone who can be loaded, as
-                // the PHP package's attempt starts when the factor identifies
-                // them. A failure before then is nobody's.
-                let mut identified: Option<(P::User, events::Authenticator)> = None;
+                let Some(answer) = answer else {
+                    return Ok(None);
+                };
+                let Some((passkey, owner)) = passkeys::identify(&config, &answer).await? else {
+                    return Ok(None);
+                };
+                let Some(user) = users.find(&IntegerId::from_i64(owner)?).await? else {
+                    return Ok(None);
+                };
+                *identified.lock().unwrap_or_else(PoisonError::into_inner) =
+                    Some((user.clone(), events::Authenticator::from(&passkey)));
 
-                let checked: laravel::Result<_> = async {
-                    let Some(answer) = answer else {
-                        return Ok(None);
-                    };
-                    let Some((passkey, owner)) = passkeys::identify(&config, &answer).await? else {
-                        return Ok(None);
-                    };
-                    let Some(user) = users.find(&IntegerId::from_i64(owner)?).await? else {
-                        return Ok(None);
-                    };
-                    identified = Some((user.clone(), events::Authenticator::from(&passkey)));
-
-                    let Some(options) = options else {
-                        return Ok(None);
-                    };
-
-                    let checked = passkeys::verify(&config, &passkey, &answer, &options).await?;
-
-                    if let Checked::Cloned = checked {
-                        events::dispatch(events::CloneSuspected {
-                            user: user.clone(),
-                            authenticator: events::Authenticator::from(&passkey),
-                        })
-                        .await?;
-                    }
-
-                    let Some(asserted) = checked.asserted() else {
-                        return Ok(None);
-                    };
-
-                    // The options asked the key to verify the user, and
-                    // webauthn-rs enforces it, but what makes a passkey enough
-                    // alone is checked here, where it's relied on.
-                    if !asserted.user_verified {
-                        return Ok(None);
-                    }
-
-                    Ok(Some((user, passkey, owner, asserted)))
-                }
-                .await;
-                let checked = checked?;
-
-                let Some((user, passkey, owner, asserted)) = checked else {
-                    let (user, authenticator) = identified.unzip();
-
-                    events::dispatch(events::FactorFailed {
-                        attempt: user
-                            .as_ref()
-                            .map(|_| events::Attempt::of(login::Purpose::Login, &[])),
-                        user,
-                        authenticator,
-                        factor: factor.key().to_owned(),
-                        username: None,
-                    })
-                    .await?;
-
+                let Some(options) = options else {
                     return Ok(None);
                 };
 
-                let authenticators =
-                    authenticators::load(&config, owner, user.auth_password().is_some()).await?;
+                let checked = passkeys::verify(&config, &passkey, &answer, &options).await?;
+                cloned.store(matches!(checked, Checked::Cloned), Ordering::Relaxed);
 
-                // One Keyring can't check would be skipped, so the sign in is
-                // refused instead, as after a password.
-                if authenticators
-                    .iter()
-                    .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
-                {
-                    return Err(login::unavailable(factor.error_key()));
+                let Some(asserted) = checked.asserted() else {
+                    return Ok(None);
+                };
+
+                // The options asked the key to verify the user, and webauthn-rs
+                // enforces it, but what makes a passkey enough alone is checked
+                // here, where it's relied on.
+                if !asserted.user_verified {
+                    return Ok(None);
                 }
 
+                // Right, said where the PHP package's pipeline says it: before
+                // the steps after the proof, which may still refuse it.
                 let proof = Proof {
                     user_verified: asserted.user_verified,
                     ..Proof::by(Factor::Passkey, passkey.id.clone())
@@ -205,7 +172,47 @@ where
                 })
                 .await?;
 
+                let authenticators =
+                    authenticators::load(&config, owner, user.auth_password().is_some()).await?;
+
+                // One Keyring can't check would be skipped, so the sign in is
+                // refused instead, as after a password.
+                if authenticators
+                    .iter()
+                    .any(|authenticator| matches!(authenticator.factor, Factor::Other(_)))
+                {
+                    return Err(login::unavailable(factor.error_key()));
+                }
+
                 Ok(Some((user, proof)))
+            },
+            async || {
+                let (user, authenticator) = identified
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take()
+                    .unzip();
+
+                if let (true, Some(user), Some(authenticator)) =
+                    (cloned.load(Ordering::Relaxed), &user, &authenticator)
+                {
+                    events::dispatch(events::CloneSuspected {
+                        user: user.clone(),
+                        authenticator: authenticator.clone(),
+                    })
+                    .await?;
+                }
+
+                events::dispatch(events::FactorFailed {
+                    attempt: user
+                        .as_ref()
+                        .map(|_| events::Attempt::of(login::Purpose::Login, &[])),
+                    user,
+                    authenticator,
+                    factor: factor.key().to_owned(),
+                    username: None,
+                })
+                .await
             },
             // Only the address's limit counts a passkey alone: nothing is
             // ever refused for the account here.

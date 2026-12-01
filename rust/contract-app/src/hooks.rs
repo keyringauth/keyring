@@ -62,7 +62,7 @@ async fn create_user(request: Request) -> laravel::Result<Response> {
 
     let hash = laravel::hash::make(&password).await?;
     let hash = hash.as_str();
-    let now = laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string();
+    let now = stored_now();
 
     let inserted = db::query!(
         "INSERT INTO users (name, email, email_verified_at, password, created_at, updated_at)
@@ -111,7 +111,7 @@ async fn add_totp(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (meta, is_default, now) = (r#"{"algorithm":"sha1"}"#, false, laravel::now());
+    let (meta, is_default, now) = (r#"{"algorithm":"sha1"}"#, false, stored_now());
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -148,7 +148,7 @@ async fn add_recovery_codes(request: Request) -> laravel::Result<Response> {
         .section::<KeyringConfig>()
         .authenticatable_type
         .clone();
-    let (is_default, now) = (false, laravel::now());
+    let (is_default, now) = (false, stored_now());
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -204,7 +204,7 @@ async fn add_passkey(request: Request) -> laravel::Result<Response> {
         .clone();
     let meta = r#"{"user_verified":true,"backup_eligible":false,"backed_up":false}"#;
     let (transports, aaguid) = (r#"["internal"]"#, "00000000-0000-0000-0000-000000000000");
-    let (is_default, now) = (false, laravel::now());
+    let (is_default, now) = (false, stored_now());
 
     db::query!(
         "INSERT INTO keyring_authenticators
@@ -366,6 +366,11 @@ async fn security_log(request: Request) -> laravel::Result<Response> {
         .collect();
 
     Ok(Response::new(Json(json!({ "events": events }))))
+}
+
+/// Now, as the PHP app's SQLite file stores times: `Y-m-d H:i:s` in UTC.
+fn stored_now() -> String {
+    laravel::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
 }
 
 fn random_bytes<const N: usize>() -> laravel::Result<[u8; N]> {

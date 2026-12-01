@@ -78,6 +78,24 @@ pub struct KeyringConfig {
     /// sign-in method added or recovery codes made link to: a path, such as
     /// `/settings/security`, or a full URL. `None` for no link.
     pub authenticators_url: Option<String>,
+    /// What Keyring keeps of a request's IP address, in the security log,
+    /// the security emails, the sessions list and the devices, as the PHP
+    /// package's `Keyring::recordIpsUsing()`: the network rather than the
+    /// machine, say, or `None` to keep none. `None` here keeps the address
+    /// as `Request::ip()` gives it. The rate limits always go by the real
+    /// address.
+    pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
+}
+
+impl KeyringConfig {
+    /// The request's IP address as Keyring keeps it: what
+    /// `record_ips_using` gives, or the address itself.
+    pub fn recorded_ip(&self, request: &laravel::http::Request) -> Option<String> {
+        match self.record_ips_using {
+            Some(record) => record(request),
+            None => Some(request.ip().to_string()),
+        }
+    }
 }
 
 /// The security log, as the PHP package's `security_log` section and
@@ -360,6 +378,7 @@ impl KeyringConfig {
             },
             support_contact: None,
             authenticators_url: None,
+            record_ips_using: None,
         }
     }
 }
