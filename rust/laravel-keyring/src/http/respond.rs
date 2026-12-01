@@ -29,19 +29,29 @@ pub fn wants_json(request: &Request) -> bool {
 /// A refused sign in or step-up (the PHP package's `FailedResponse` and
 /// `LockoutResponse`) is an error, laravel-rust's `InvalidInput`, which
 /// `Errors::render` renders differently.
-#[derive(Debug, Clone)]
+///
+/// Keyring's own answers do what the PHP package's response classes do to
+/// the session: [`Authenticated`](Self::Authenticated),
+/// [`Registered`](Self::Registered) and [`Verified`](Self::Verified) use up
+/// `url.intended` (see [`pull_intended`]), and
+/// [`ConfirmationRequired`](Self::ConfirmationRequired),
+/// [`SignedOut`](Self::SignedOut) and [`SignInToVerify`](Self::SignInToVerify)
+/// note where to come back to in it. An answer of the application's own
+/// does none of that.
+#[derive(Clone)]
 #[non_exhaustive]
 pub enum KeyringResponse {
-    /// Signed in, on to `redirect`: where the browser was going before it
-    /// was sent to sign in, or `home`. `alerts` are the "was this you?"
-    /// alerts the sign in raised, for a sign in.
+    /// Signed in, on to where the browser was going before it was sent to
+    /// sign in (`url.intended`), or `home`, an absolute URL. `alerts` are the
+    /// "was this you?" alerts the sign in raised, for a sign in; a confirm
+    /// has none.
     Authenticated {
-        redirect: String,
+        home: String,
         alerts: Option<Vec<Value>>,
     },
     /// Registered and signed in, as [`Authenticated`](Self::Authenticated).
     Registered {
-        redirect: String,
+        home: String,
         alerts: Option<Vec<Value>>,
     },
     /// A factor was right and more is needed: on to the `challenge` page at
@@ -71,8 +81,64 @@ pub enum KeyringResponse {
         redirect: Option<String>,
     },
     /// The address is verified, `just_now` by the link the browser
-    /// followed: on to `redirect`.
-    Verified { just_now: bool, redirect: String },
+    /// followed: on to `url.intended`, or `home`, an absolute URL.
+    Verified { just_now: bool, home: String },
+}
+
+/// Leaves out a status's data, which can hold a secret being set up or new
+/// recovery codes.
+impl std::fmt::Debug for KeyringResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Authenticated { home, alerts } => f
+                .debug_struct("Authenticated")
+                .field("home", home)
+                .field("alerts", alerts)
+                .finish(),
+            Self::Registered { home, alerts } => f
+                .debug_struct("Registered")
+                .field("home", home)
+                .field("alerts", alerts)
+                .finish(),
+            Self::Challenge { page, redirect } => f
+                .debug_struct("Challenge")
+                .field("page", page)
+                .field("redirect", redirect)
+                .finish(),
+            Self::ConfirmationRequired { redirect } => f
+                .debug_struct("ConfirmationRequired")
+                .field("redirect", redirect)
+                .finish(),
+            Self::EnrollmentRequired { redirect } => f
+                .debug_struct("EnrollmentRequired")
+                .field("redirect", redirect)
+                .finish(),
+            Self::PasswordChangeRequired { redirect } => f
+                .debug_struct("PasswordChangeRequired")
+                .field("redirect", redirect)
+                .finish(),
+            Self::SignedOut { reason } => {
+                f.debug_struct("SignedOut").field("reason", reason).finish()
+            }
+            Self::SignInToVerify => f.write_str("SignInToVerify"),
+            Self::Logout => f.write_str("Logout"),
+            Self::Status {
+                status,
+                data,
+                redirect,
+            } => f
+                .debug_struct("Status")
+                .field("status", status)
+                .field("data", &data.keys().collect::<Vec<_>>())
+                .field("redirect", redirect)
+                .finish_non_exhaustive(),
+            Self::Verified { just_now, home } => f
+                .debug_struct("Verified")
+                .field("just_now", just_now)
+                .field("home", home)
+                .finish(),
+        }
+    }
 }
 
 impl KeyringResponse {
@@ -108,11 +174,14 @@ impl KeyringResponse {
     /// with a `403` for a browser that has nowhere to be sent.
     pub fn to_response(&self, request: &Request) -> laravel::Result<Response> {
         let json = wants_json(request);
+        let session = request.extension::<Session>();
 
         Ok(match self {
-            Self::Authenticated { redirect, alerts } | Self::Registered { redirect, alerts } => {
+            Self::Authenticated { home, alerts } | Self::Registered { home, alerts } => {
+                let redirect = intended_or(session, home);
+
                 if !json {
-                    return Ok(Redirect::to(redirect.clone()).into_response());
+                    return Ok(Redirect::to(redirect).into_response());
                 }
 
                 let mut body = Map::new();
@@ -137,6 +206,8 @@ impl KeyringResponse {
                 .with_status(StatusCode::ACCEPTED)
             }
             Self::ConfirmationRequired { redirect } => {
+                note_intended(request, session);
+
                 if !json {
                     return Ok(Redirect::to(redirect.clone()).into_response());
                 }
@@ -155,6 +226,8 @@ impl KeyringResponse {
                 held(request, json, "change-password", redirect.as_deref())?
             }
             Self::SignedOut { .. } => {
+                note_intended(request, session);
+
                 let login = laravel::url::to("/login");
 
                 let response = if json {
@@ -185,6 +258,8 @@ impl KeyringResponse {
                     })))
                     .with_status(StatusCode::UNAUTHORIZED));
                 }
+
+                note_intended(request, session);
 
                 Response::new(Redirect::to(login)).with("status", "sign-in-to-verify")
             }
@@ -217,9 +292,11 @@ impl KeyringResponse {
 
                 Json(Value::Object(body)).into_response()
             }
-            Self::Verified { just_now, redirect } => {
+            Self::Verified { just_now, home } => {
+                let redirect = intended_or(session, home);
+
                 if !json {
-                    return Ok(Redirect::to(redirect.clone()).into_response());
+                    return Ok(Redirect::to(redirect).into_response());
                 }
 
                 Json(json!({
@@ -269,7 +346,7 @@ fn held(
 
     match url {
         Some(url) if path_of(url) != request.path() => {
-            Ok(Response::new(Redirect::to(page_url(url))).with("status", status))
+            Ok(Response::new(Redirect::to(laravel::url::to(url))).with("status", status))
         }
         _ => Err(laravel::abort_with(403, message.unwrap_or_default())),
     }
@@ -286,7 +363,8 @@ fn flash_status(
     redirect: Option<&str>,
 ) -> laravel::Result<Response> {
     let mut response = match redirect {
-        Some(redirect) => Redirect::to(redirect.to_owned()),
+        // As the JSON names it, but absolute for the `Location`.
+        Some(redirect) => Redirect::to(laravel::url::to(redirect)),
         None => Redirect::back(),
     }
     .with("status", status);
@@ -423,7 +501,8 @@ fn remember_page(request: &Request) {
 }
 
 /// The page the request came from, as Laravel's `url()->previous()`: the
-/// `Referer`, or else the last page the session visited.
+/// `Referer`, or else the last page the session visited. Laravel's own
+/// fallback, the site's root, is the caller's.
 pub(crate) fn previous_url(request: &Request, session: &Session) -> Option<String> {
     request
         .header("referer")
@@ -562,26 +641,63 @@ pub(crate) fn path_of(url: &str) -> String {
     }
 }
 
-/// A page of the application's own from config: a full URL as it is, and a
-/// path from `APP_URL`, as the PHP package's `Url::page()`.
-pub(crate) fn page_url(url: &str) -> String {
-    if url.contains("://") {
-        url.to_owned()
-    } else {
-        crate::emails::link(&format!("/{}", url.trim_start_matches('/')))
-    }
-}
-
 /// Where to send the browser on from a sign in or a verified address: the
 /// page `url.intended` says to come back to, used up, when it's on this
 /// site, or `default`, as the PHP package's `Url::redirectToIntended()`.
-pub(crate) fn intended_or(session: &Session, default: &str) -> String {
-    pull_intended(session).unwrap_or_else(|| laravel::url::to(default))
+fn intended_or(session: Option<&Session>, default: &str) -> String {
+    session
+        .and_then(pull_intended)
+        .unwrap_or_else(|| laravel::url::to(default))
+}
+
+/// Note where the browser comes back to once it has signed in or
+/// confirmed, as the PHP package's `redirect()->setIntendedUrl()` with
+/// `ChoosesFormat::intendedUrl()`.
+fn note_intended(request: &Request, session: Option<&Session>) {
+    if let Some(session) = session {
+        let home = super::config().home;
+        session.put("url.intended", intended_url(request, session, &home));
+    }
+}
+
+/// Where to come back to once signed in or confirmed, as the PHP package's
+/// `ChoosesFormat::intendedUrl()`: a page visit comes back to itself, and
+/// anything else to the page it came from ([`previous_url`]), when that's
+/// on one of the application's own origins, or `home`.
+pub(crate) fn intended_url(request: &Request, session: &Session, home: &str) -> String {
+    if request.method() == Method::GET && !request.expects_json() {
+        return request.full_url();
+    }
+
+    let previous = previous_url(request, session).unwrap_or_else(|| laravel::url::to("/"));
+
+    if is_own_origin(request, &previous) {
+        previous
+    } else {
+        laravel::url::to(home)
+    }
+}
+
+/// Whether a URL is on one of the application's own origins, as the PHP
+/// package's `Url::isOwnOrigin()`: the request's, or `APP_URL`'s. The PHP
+/// package's `keyring.domain` has no counterpart, as the crate's routes
+/// have no domain of their own.
+pub(crate) fn is_own_origin(request: &Request, url: &str) -> bool {
+    let Ok(url) = url::Url::parse(url) else {
+        return false;
+    };
+    let origin = url.origin();
+
+    [request.full_url(), laravel::config().app.url.clone()]
+        .iter()
+        .filter_map(|own| url::Url::parse(own).ok())
+        .any(|own| own.origin() == origin)
 }
 
 /// The page `url.intended` says to come back to, used up, when it's on
-/// this site, as the PHP package's `Url::pullIntended()`.
-pub(crate) fn pull_intended(session: &Session) -> Option<String> {
+/// this site, as the PHP package's `Url::pullIntended()`: for an answer of
+/// the application's own that goes where Keyring's would.
+pub fn pull_intended(session: &Session) -> Option<String> {
     let url = session.pull::<String>("url.intended")?;
 
     if url.chars().any(char::is_control) {
@@ -628,6 +744,18 @@ mod tests {
         }
 
         assert_eq!(status_message("an app's own"), None);
+    }
+
+    #[test]
+    fn a_status_never_shows_its_data_when_debugged() {
+        let mut data = Map::new();
+        data.insert("recoveryCodes".into(), json!(["ABCD-EFGH"]));
+        let response = KeyringResponse::status_with("authenticator-added", data, None);
+
+        let debugged = format!("{response:?}");
+
+        assert!(debugged.contains("recoveryCodes"));
+        assert!(!debugged.contains("ABCD-EFGH"));
     }
 
     #[test]

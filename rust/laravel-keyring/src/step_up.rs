@@ -7,7 +7,7 @@
 //! routes start one with [`start`] and finish it with [`confirmed`].
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Method, Request, Response};
+use laravel::http::{Request, Response};
 use laravel::session::Session;
 
 use crate::account::Account;
@@ -19,10 +19,6 @@ use crate::user::IntegerId;
 
 /// The confirm page's URL.
 pub(crate) const CONFIRM_PAGE: &str = "/confirm";
-
-/// The session key a confirm's answer takes the browser back to, as
-/// Laravel's `redirect()->setIntendedUrl()` keeps it.
-const INTENDED: &str = "url.intended";
 
 /// What a request that needs a verification from `since` on (in seconds
 /// since the epoch) is answered with, or `None` when the user has given one,
@@ -72,7 +68,6 @@ where
 
     let users = laravel::container::resolve::<P>().await?;
     begin(session, &*users, config, user, requirement).await?;
-    session.put(INTENDED, intended(request, session, &config.home));
 
     confirmation_required(request).map(Some)
 }
@@ -117,7 +112,6 @@ where
 
     let users = laravel::container::resolve::<P>().await?;
     begin(session, &*users, config, user, requirement).await?;
-    session.put(INTENDED, intended(request, session, &config.home));
 
     confirmation_required(request).map(Some)
 }
@@ -186,16 +180,13 @@ where
 /// one that just proved more; what it proved is kept, with when; and the
 /// record notes the level the session has reached, with what it proved
 /// before and what the confirm added together.
-///
-/// Returns where to go next: back where the step-up was asked for, as
-/// Laravel's `redirect()->intended()`, or `home`.
 pub(crate) async fn confirmed<U>(
     session: &Session,
     request: &Request,
     config: &KeyringConfig,
     user: &U,
     attempt: &Attempt,
-) -> laravel::Result<String>
+) -> laravel::Result<()>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -221,11 +212,7 @@ where
         user: user.clone(),
         attempt: crate::events::Attempt::of(attempt.purpose, &attempt.verifications),
     })
-    .await?;
-
-    Ok(session
-        .pull::<String>(INTENDED)
-        .unwrap_or_else(|| laravel::url::to(&config.home)))
+    .await
 }
 
 /// The answer for a user who hasn't set up what a confirm would need, as
@@ -241,28 +228,6 @@ pub(crate) fn enroll_first(request: &Request, config: &KeyringConfig) -> laravel
     )
 }
 
-/// Where the confirm sends the browser once it's done, as the PHP package's
-/// `ChoosesFormat::intendedUrl()`: the page itself for a `GET` that isn't
-/// for JSON, otherwise the last page the session visited when it's on this
-/// site, or `home`.
-pub(crate) fn intended(request: &Request, session: &Session, home: &str) -> String {
-    if request.method() == Method::GET && !request.expects_json() {
-        return request.full_url();
-    }
-
-    crate::http::previous_url(request, session)
-        .filter(|previous| same_origin(previous, &request.full_url()))
-        .unwrap_or_else(|| laravel::url::to(home))
-}
-
-/// Whether two URLs have the same scheme, host and port.
-fn same_origin(one: &str, other: &str) -> bool {
-    match (url::Url::parse(one), url::Url::parse(other)) {
-        (Ok(one), Ok(other)) => one.origin() == other.origin(),
-        _ => false,
-    }
-}
-
 /// To the confirm page, as the PHP package's `ConfirmationRequiredResponse`
 /// sends a browser there: a `423` with the page by name and where it is for
 /// a JSON request.
@@ -273,26 +238,4 @@ fn confirmation_required(request: &Request) -> laravel::Result<Response> {
             redirect: laravel::url::to(CONFIRM_PAGE),
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_page_on_this_site_is_gone_back_to() {
-        assert!(same_origin(
-            "https://example.test/settings?tab=1",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin(
-            "https://elsewhere.test/settings",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin(
-            "http://example.test/settings",
-            "https://example.test/user/sessions"
-        ));
-        assert!(!same_origin("not a url", "https://example.test/"));
-    }
 }

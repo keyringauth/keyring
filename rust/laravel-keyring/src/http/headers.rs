@@ -4,32 +4,34 @@
 use laravel::http::header::{self, HeaderValue};
 use laravel::http::{Method, Middleware, Next, Request, Response};
 
-/// The pages emailed links open, and the route each one's form posts to,
-/// as the PHP package's `AddSecurityHeaders::EMAILED_LINKS`.
+/// The routes of the pages emailed links open, and of the forms on them,
+/// which Keyring's routes are registered with, so the two can't drift.
+pub(super) const RESET_PAGE: &str = "/reset-password/{token}";
+pub(super) const RESET_FORM: &str = "/reset-password";
+pub(super) const VERIFY_LINK: &str = "/email/verify/{id}/{hash}";
+pub(super) const EMAIL_CONFIRM_PAGE: &str = "/email-changes/{change}/confirm/{token}";
+pub(super) const EMAIL_CONFIRM_FORM: &str = "/email-changes/{change}/confirm";
+pub(super) const EMAIL_REVERT_PAGE: &str = "/email-changes/{change}/revert/{token}";
+pub(super) const EMAIL_REVERT_FORM: &str = "/email-changes/{change}/revert";
+pub(super) const DEVICE_REPORT: &str = "/devices/{device}/report";
+
 /// A route, by its method and URI.
 type Route = (Method, &'static str);
 
+/// The pages emailed links open, and the route each one's form posts to,
+/// as the PHP package's `AddSecurityHeaders::EMAILED_LINKS`.
 const EMAILED_LINKS: &[(Route, Route)] = &[
+    ((Method::GET, RESET_PAGE), (Method::POST, RESET_FORM)),
+    ((Method::GET, VERIFY_LINK), (Method::POST, VERIFY_LINK)),
     (
-        (Method::GET, "/reset-password/{token}"),
-        (Method::POST, "/reset-password"),
+        (Method::GET, EMAIL_CONFIRM_PAGE),
+        (Method::POST, EMAIL_CONFIRM_FORM),
     ),
     (
-        (Method::GET, "/email/verify/{id}/{hash}"),
-        (Method::POST, "/email/verify/{id}/{hash}"),
+        (Method::GET, EMAIL_REVERT_PAGE),
+        (Method::POST, EMAIL_REVERT_FORM),
     ),
-    (
-        (Method::GET, "/email-changes/{change}/confirm/{token}"),
-        (Method::POST, "/email-changes/{change}/confirm"),
-    ),
-    (
-        (Method::GET, "/email-changes/{change}/revert/{token}"),
-        (Method::POST, "/email-changes/{change}/revert"),
-    ),
-    (
-        (Method::GET, "/devices/{device}/report"),
-        (Method::POST, "/devices/{device}/report"),
-    ),
+    ((Method::GET, DEVICE_REPORT), (Method::POST, DEVICE_REPORT)),
 ];
 
 /// Auth pages and answers are never cached, are only read as the type they
@@ -53,9 +55,11 @@ pub struct SecurityHeaders;
 impl Middleware for SecurityHeaders {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         // Whether a refusal on fields is a browser's, to be redirected back
-        // with its errors whatever its status (see `invalid`).
+        // with its errors whatever its status (see `invalid`): what
+        // laravel-rust's renderer goes by to redirect one, so an Inertia
+        // visit that asks for JSON is told its `429` as JSON, as in Laravel.
         if laravel::context::Context::current().is_some() {
-            laravel::context::add_hidden(super::BROWSER, !super::wants_json(&request));
+            laravel::context::add_hidden(super::BROWSER, !request.expects_json());
         }
 
         let route = request

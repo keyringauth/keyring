@@ -618,7 +618,7 @@ where
 
     let alerts = login::complete(auth, session, request, config, &user, &proved, ticked).await?;
 
-    super::authenticated(request, session, config, Some(alerts), false)
+    super::authenticated(request, config, Some(alerts), false)
 }
 
 /// Confirm the step-up the request was started for with the link it was
@@ -1015,7 +1015,7 @@ where
     data.insert("enrollment".to_owned(), Value::String(id.to_owned()));
     data.insert(
         "return".to_owned(),
-        Value::String(crate::step_up::intended(request, session, &config.home)),
+        Value::String(super::respond::intended_url(request, session, &config.home)),
     );
 
     let started = flow::start(

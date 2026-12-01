@@ -264,5 +264,5 @@ where
     let alerts =
         login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
-    super::authenticated(&request, &session, &config, Some(alerts), false)
+    super::authenticated(&request, &config, Some(alerts), false)
 }

@@ -565,8 +565,12 @@ async fn a_request_for_a_page_is_sent_to_the_confirm_page_and_back(
     Ok(())
 }
 
+// As Laravel's `url()->previous()` falls back to the site's root, which is
+// this site's, so it's gone back to rather than `home`.
 #[laravel::test(app = app)]
-async fn a_confirm_without_a_page_to_go_back_to_goes_home(app: Application) -> laravel::Result<()> {
+async fn a_confirm_without_a_page_to_go_back_to_goes_to_the_sites_root(
+    app: Application,
+) -> laravel::Result<()> {
     user(EMAIL).await?;
     let mut browser = signed_in(&app, "Browser 1").await;
     app.travel(STALE);
@@ -575,10 +579,7 @@ async fn a_confirm_without_a_page_to_go_back_to_goes_home(app: Application) -> l
     let confirmed = browser
         .post("/confirm/password", json!({ "password": PASSWORD }))
         .await;
-    assert_eq!(
-        confirmed.json()["redirect"],
-        laravel::url::to("/dashboard").as_str()
-    );
+    assert_eq!(confirmed.json()["redirect"], laravel::url::to("/").as_str());
 
     Ok(())
 }

@@ -35,7 +35,7 @@ where
     let actions = actions::of::<U>().await?;
 
     if verified(&*user, actions.emails()) {
-        return verified_response(&request, &session, false);
+        return verified_response(&request, false);
     }
 
     page(
@@ -79,7 +79,7 @@ where
                 .unwrap_or(0);
             verification::remember(&session, &id, &hash, expires)?;
 
-            return sign_in_to_verify(&request, &session);
+            return sign_in_to_verify(&request);
         }
 
         return Err(laravel::abort(401));
@@ -92,7 +92,7 @@ where
     authorize(&user, emails, &id, &hash).await?;
 
     if verified(&user, emails) {
-        return verified_response(&request, &session, false);
+        return verified_response(&request, false);
     }
 
     page(
@@ -109,11 +109,7 @@ where
 
 /// `POST /email/verify/{id}/{hash}`: the page's button, with the link's
 /// `expires` and `signature` in the body.
-pub(super) async fn verify<U>(
-    user: Authenticated<U>,
-    session: Session,
-    request: Request,
-) -> laravel::Result<Response>
+pub(super) async fn verify<U>(user: Authenticated<U>, request: Request) -> laravel::Result<Response>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -150,16 +146,12 @@ where
         emails.mark_verified(user.0.clone()).await?;
     }
 
-    verified_response(&request, &session, true)
+    verified_response(&request, true)
 }
 
 /// `POST /email/verification-notification`: send another link, out of the
 /// count registration mails the address from.
-pub(super) async fn send<U>(
-    user: Authenticated<U>,
-    session: Session,
-    request: Request,
-) -> laravel::Result<Response>
+pub(super) async fn send<U>(user: Authenticated<U>, request: Request) -> laravel::Result<Response>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -171,7 +163,7 @@ where
     let actions = actions::of::<U>().await?;
 
     let Some(emails) = actions.emails().filter(|emails| !emails.verified(&user)) else {
-        return verified_response(&request, &session, false);
+        return verified_response(&request, false);
     };
 
     // The address is whatever was typed at registration, and nobody has
@@ -275,26 +267,14 @@ fn query_value(request: &Request, name: &str) -> Option<String> {
 /// The PHP package's `SignInToVerifyResponse`: a JSON request is told in a
 /// `401` naming the login page, and a page visit is sent there with the
 /// `sign-in-to-verify` status, the link kept as where to come back to.
-fn sign_in_to_verify(request: &Request, session: &Session) -> laravel::Result<Response> {
-    if !super::wants_json(request) {
-        let link = match request.uri().query() {
-            Some(query) => laravel::url::to(&format!("{}?{query}", request.path())),
-            None => laravel::url::to(request.path()),
-        };
-        session.put("url.intended", link);
-    }
-
+fn sign_in_to_verify(request: &Request) -> laravel::Result<Response> {
     super::respond(request, &super::KeyringResponse::SignInToVerify)
 }
 
 /// The PHP package's `VerifiedResponse`: on to where they were going, with
 /// `?verified=1` when the link they followed is what verified them. JSON
 /// callers get the same place, and whether it was just now.
-fn verified_response(
-    request: &Request,
-    session: &Session,
-    just_now: bool,
-) -> laravel::Result<Response> {
+fn verified_response(request: &Request, just_now: bool) -> laravel::Result<Response> {
     let config = config();
     let home = if just_now {
         let separator = if config.home.contains('?') { '&' } else { '?' };
@@ -303,10 +283,11 @@ fn verified_response(
         config.home.clone()
     };
 
-    let redirect = super::respond::intended_or(session, &home);
-
     super::respond(
         request,
-        &super::KeyringResponse::Verified { just_now, redirect },
+        &super::KeyringResponse::Verified {
+            just_now,
+            home: laravel::url::to(&home),
+        },
     )
 }

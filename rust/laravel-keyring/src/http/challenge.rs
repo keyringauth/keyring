@@ -422,9 +422,9 @@ where
 /// challenge step does: signed in, or confirmed, when it's enough, the next
 /// page when it isn't, and the refusal otherwise, on the factor's field.
 /// `identity` is what an identity provider's callback vouched for, for a
-/// single sign-on link confirming a step-up. A callback a browser followed
-/// back from the provider (`redirects`) is answered with a redirect, to the
-/// page the JSON answer would name, with any errors flashed.
+/// single sign-on link confirming a step-up. A refusal for a callback a
+/// browser followed back from the provider (`redirects`) is a redirect to
+/// the challenge page with its errors, rather than back to the provider.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn check_answer<U>(
     attempt: &mut Attempt,
@@ -514,25 +514,16 @@ where
                     )
                     .await?;
 
-                    if redirects {
-                        return Ok(home(config).into_response());
-                    }
-
-                    super::authenticated(request, session, config, Some(alerts), false)
+                    super::authenticated(request, config, Some(alerts), false)
                 }
                 Purpose::Confirm => {
                     // No alerts: a confirm signs nobody in.
-                    let redirect =
-                        step_up::confirmed(session, request, config, user, attempt).await?;
-
-                    if redirects {
-                        return Ok(Redirect::to(redirect).into_response());
-                    }
+                    step_up::confirmed(session, request, config, user, attempt).await?;
 
                     respond(
                         request,
                         &KeyringResponse::Authenticated {
-                            redirect,
+                            home: laravel::url::to(&config.home),
                             alerts: None,
                         },
                     )
@@ -544,10 +535,6 @@ where
             // A factor was just proved, so whoever planted or copied the old
             // session ID mustn't share the progress.
             session.regenerate()?;
-
-            if redirects {
-                return Ok(Redirect::to(back).into_response());
-            }
 
             challenged(request, purpose)
         }

@@ -99,8 +99,8 @@ where
         if features.reset_passwords {
             route.get("/forgot-password", passwords::create::<P::User>);
             route.post("/forgot-password", passwords::store::<P>);
-            route.get("/reset-password/{token}", passwords::edit::<P::User>);
-            route.post("/reset-password", passwords::update::<P>);
+            route.get(headers::RESET_PAGE, passwords::edit::<P::User>);
+            route.post(headers::RESET_FORM, passwords::update::<P>);
         }
 
         route.get("/login", create::<P::User>);
@@ -184,16 +184,10 @@ where
 
             // The emailed links, for whoever opens them. The `GET` only
             // shows a page with a button; the button's `POST` acts.
-            route.get(
-                "/email-changes/{change}/confirm/{token}",
-                email::link_page::<P::User>,
-            );
-            route.post("/email-changes/{change}/confirm", email::confirm::<P>);
-            route.get(
-                "/email-changes/{change}/revert/{token}",
-                email::link_page::<P::User>,
-            );
-            route.post("/email-changes/{change}/revert", email::revert::<P>);
+            route.get(headers::EMAIL_CONFIRM_PAGE, email::link_page::<P::User>);
+            route.post(headers::EMAIL_CONFIRM_FORM, email::confirm::<P>);
+            route.get(headers::EMAIL_REVERT_PAGE, email::link_page::<P::User>);
+            route.post(headers::EMAIL_REVERT_FORM, email::revert::<P>);
         }
 
         // Signing in with an identity provider, confirming a step-up with
@@ -222,25 +216,19 @@ where
         // The "this wasn't me" link a new-device email carries, opened signed
         // in or not. Its page changes nothing; its button acts.
         if features.devices {
-            route.get(
-                "/devices/{device}/report",
-                devices::page_for_link::<P::User>,
-            );
-            route.post("/devices/{device}/report", devices::report::<P>);
+            route.get(headers::DEVICE_REPORT, devices::page_for_link::<P::User>);
+            route.post(headers::DEVICE_REPORT, devices::report::<P>);
         }
 
         // The verification link is often opened signed out, so its page
         // checks for a user itself.
         if features.email_verification {
             route.get("/email/verify", verification::notice::<P::User>);
-            route.get(
-                "/email/verify/{id}/{hash}",
-                verification::page_for_link::<P::User>,
-            );
+            route.get(headers::VERIFY_LINK, verification::page_for_link::<P::User>);
             // Following it, and sending another, are the user's to do, so
             // both are refused while impersonating.
             route.middleware(RefuseWhileImpersonating).group(|route| {
-                route.post("/email/verify/{id}/{hash}", verification::verify::<P::User>);
+                route.post(headers::VERIFY_LINK, verification::verify::<P::User>);
                 route.post(
                     "/email/verification-notification",
                     verification::send::<P::User>,
@@ -495,7 +483,7 @@ where
             let alerts =
                 login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
-            authenticated(&request, &session, &config, Some(alerts), false)
+            authenticated(&request, &config, Some(alerts), false)
         }
         // The policy asks for more: a pending login, which the challenge
         // page carries on. It replaces one already in this browser.
@@ -586,19 +574,18 @@ pub(crate) const BROWSER: &str = "keyring.browser";
 /// the PHP package's `RegisterResponse`.
 pub(crate) fn authenticated(
     request: &Request,
-    session: &Session,
     config: &KeyringConfig,
     alerts: Option<Vec<Value>>,
     registered: bool,
 ) -> laravel::Result<Response> {
-    let redirect = respond::intended_or(session, &config.home);
+    let home = laravel::url::to(&config.home);
 
     respond(
         request,
         &if registered {
-            KeyringResponse::Registered { redirect, alerts }
+            KeyringResponse::Registered { home, alerts }
         } else {
-            KeyringResponse::Authenticated { redirect, alerts }
+            KeyringResponse::Authenticated { home, alerts }
         },
     )
 }
@@ -668,14 +655,6 @@ pub(crate) fn iso8601(seconds: i64) -> Option<String> {
 /// for JSON, otherwise back to log in with the `signed-out` status, and
 /// back where the browser was once it has.
 fn signed_out(request: &Request, reason: &str) -> laravel::Result<Response> {
-    if let Some(session) = request.extension::<Session>() {
-        let config = config();
-        session.put(
-            "url.intended",
-            crate::step_up::intended(request, session, &config.home),
-        );
-    }
-
     respond(
         request,
         &KeyringResponse::SignedOut {

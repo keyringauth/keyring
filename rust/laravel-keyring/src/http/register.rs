@@ -102,7 +102,7 @@ where
     )
     .await?;
 
-    super::authenticated(&request, &session, &config, Some(alerts), true)
+    super::authenticated(&request, &config, Some(alerts), true)
 }
 
 /// Mail a new user their verification link, counted against the address.
