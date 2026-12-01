@@ -178,6 +178,7 @@ pub(crate) async fn attempt<P>(
     credentials: &Credentials,
     ip: IpAddr,
     device: Option<&str>,
+    session: &Session,
 ) -> laravel::Result<Outcome<P::User>>
 where
     P: UserProvider,
@@ -214,7 +215,16 @@ where
     // Who the attempt is for: an account the name found that has a
     // password, as the PHP package's `Password::identify()` finds nobody
     // for a blank one. The limits above are the account's either way.
-    let identified = found.filter(|user| user.auth_password().is_some());
+    //
+    // Someone who may not sign in here, as an unverified address where
+    // registration hides who has an account, is nobody too, as the PHP
+    // package's `VerifyFactor::identify()` has it: a right password would
+    // tell whoever registered the address that it was free.
+    let allowed = match &found {
+        Some(user) => crate::verification::allows_sign_in(user, Some(session)).await?,
+        None => false,
+    };
+    let identified = found.filter(|user| allowed && user.auth_password().is_some());
     let attempt = identified
         .as_ref()
         .map(|_| events::Attempt::of(Purpose::Login, &[]));
@@ -240,6 +250,10 @@ where
             else {
                 return Ok(None);
             };
+
+            if !allowed {
+                return Ok(None);
+            }
 
             // Right, said where the PHP package's pipeline says it: before
             // the steps after the proof, which may still refuse the sign in.
@@ -402,6 +416,14 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    // As the PHP package's `SignIn::complete()`: someone who may not sign in
+    // here, whatever they proved, is refused as a wrong password would be.
+    if !crate::verification::allows_sign_in(user, Some(session)).await? {
+        return Err(laravel::validation::InvalidInput::new()
+            .with(&config.username, Refusal::Credentials.message())
+            .into());
+    }
+
     let previous = session.get::<String>(sessions::KEY);
     let assurance = assurance(proved);
 
@@ -467,6 +489,10 @@ where
         device: Some(signed_in_on.clone()),
     })
     .await?;
+
+    // Signing in from a browser that followed the verification link
+    // verifies the address, as the PHP package's listener on `Authenticated`.
+    crate::verification::signed_in(user, session).await?;
 
     // "Was this you?" for anything suspicious since they last signed in. A
     // browser the account hasn't used before could be whoever caused them,

@@ -85,6 +85,76 @@ pub struct KeyringConfig {
     /// as `Request::ip()` gives it. The rate limits always go by the real
     /// address.
     pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
+    /// The flows the application turns on, as the PHP package's `features`.
+    pub features: Features,
+    /// The input field registration and password resets read the address
+    /// from, as the PHP package's `email`.
+    pub email: String,
+    /// How registration answers, as the PHP package's `registration` section.
+    pub registration: Registration,
+    /// Password reset links, as Laravel's password broker keeps them.
+    pub passwords: Passwords,
+    /// How long an email verification link works, as Laravel's
+    /// `auth.verification.expire`.
+    pub verification_expire: Duration,
+    /// Where a user held until they choose a new password changes it, as the
+    /// PHP package's `password_change_url`: a path or a full URL. It's the
+    /// `redirect` of the `403` `change-password` answer.
+    pub password_change_url: Option<String>,
+    /// Paths of the application's own a held user may still reach, as the
+    /// PHP package's `password_change_except` (which names routes). A
+    /// trailing `*` matches any path that starts with what comes before it.
+    pub password_change_except: Vec<String>,
+}
+
+/// The flows the application turns on, as the PHP package's `Features`.
+/// Signing in and out, challenges, step-up and the sessions list are always
+/// there. Each of these needs an action from the application, given to
+/// [`KeyringServiceProvider`](crate::KeyringServiceProvider): a feature
+/// that's on without one stops the application booting. All four start off
+/// here, where the PHP package's config turns them on, since an application
+/// has to write its actions first.
+#[derive(Debug, Clone, Default)]
+pub struct Features {
+    /// `GET` and `POST /register`, through the application's
+    /// [`CreatesNewUsers`](crate::CreatesNewUsers): `Features::registration()`.
+    /// Unless `registration.reveal_taken` is on, it needs
+    /// `email_verification` too.
+    pub registration: bool,
+    /// `/forgot-password` and `/reset-password`, through the application's
+    /// [`ResetsUserPasswords`](crate::ResetsUserPasswords):
+    /// `Features::resetPasswords()`.
+    pub reset_passwords: bool,
+    /// `/email/verify` and its emailed link: `Features::emailVerification()`.
+    /// The user type derives laravel-rust's `MustVerifyEmail`, and the
+    /// provider is told with
+    /// [`verify_emails`](crate::KeyringServiceProvider::verify_emails).
+    pub email_verification: bool,
+    /// `PUT /user/password`, through the application's
+    /// [`UpdatesUserPasswords`](crate::UpdatesUserPasswords):
+    /// `Features::updatePasswords()`.
+    pub update_passwords: bool,
+}
+
+/// How registration answers, as the PHP package's `registration` section.
+#[derive(Debug, Clone, Default)]
+pub struct Registration {
+    /// Say when an address is taken, and sign new users in straight away,
+    /// rather than answer the same for every address: `reveal_taken`.
+    pub reveal_taken: bool,
+}
+
+/// Password reset links, as Laravel's password broker keeps them, in the
+/// `password_reset_tokens` table a new Laravel app has, so a link either
+/// side sends works on the other. The application's migrations create the
+/// table, as a Laravel app's do.
+#[derive(Debug, Clone)]
+pub struct Passwords {
+    /// How long a link works, as `auth.passwords.users.expire`: an hour.
+    pub expire: Duration,
+    /// How soon after a link is sent another can be, as
+    /// `auth.passwords.users.throttle`: a minute.
+    pub throttle: Duration,
 }
 
 impl KeyringConfig {
@@ -130,9 +200,10 @@ pub struct SecurityLog {
 /// `null`. A suspected clone is the one that starts off.
 ///
 /// Only those whose event a ported feature raises are ever sent so far:
-/// `new_device`, `second_factor_failed`, `recovery_code_used`,
-/// `clone_suspected` and `account_locked`. The rest are here for the
-/// features that will raise them.
+/// `new_device`, `password_changed` (after a change or a reset),
+/// `second_factor_failed`, `recovery_code_used`, `clone_suspected` and
+/// `account_locked`. The rest are here for the features that will raise
+/// them.
 #[derive(Debug, Clone)]
 pub struct Notifications {
     pub new_device: bool,
@@ -279,6 +350,19 @@ pub struct Limits {
     /// every one. `None` for no limit.
     pub notices: Option<u32>,
     pub notices_per: Duration,
+    /// Requests a minute to Keyring's form routes (verifying an email
+    /// address, and sending another link) from one signed-in user: the
+    /// signed-in half of the PHP package's `keyring` limiter, six a minute.
+    /// `None` for no limit.
+    pub forms: Option<u32>,
+    /// The same from one IP address while signed out (registering, asking
+    /// for a reset link, resetting the password): the other half of the
+    /// `keyring` limiter, six a minute. `None` for no limit.
+    pub guest_forms: Option<u32>,
+    /// Opening an emailed link's page (the email verification link), from
+    /// one IP address: the PHP package's `keyring-pages` limiter, sixty a
+    /// minute. `None` for no limit.
+    pub pages: Option<u32>,
 }
 
 /// How long a signed-in session lasts in Keyring's registry.
@@ -324,6 +408,9 @@ impl KeyringConfig {
                 session_changes_per_user: Some(30),
                 notices: Some(5),
                 notices_per: Duration::from_secs(60 * 60),
+                forms: Some(6),
+                guest_forms: Some(6),
+                pages: Some(60),
             },
             sessions: Sessions {
                 idle: Duration::from_secs(2 * 60 * 60),
@@ -379,7 +466,25 @@ impl KeyringConfig {
             support_contact: None,
             authenticators_url: None,
             record_ips_using: None,
+            features: Features::default(),
+            email: "email".to_owned(),
+            registration: Registration::default(),
+            passwords: Passwords {
+                expire: Duration::from_secs(60 * 60),
+                throttle: Duration::from_secs(60),
+            },
+            verification_expire: Duration::from_secs(60 * 60),
+            password_change_url: None,
+            password_change_except: Vec::new(),
         }
+    }
+
+    /// Whether registration answers the same for an address that has an
+    /// account and one that doesn't, as the PHP package's
+    /// `hidesRegisteredAddresses()`. New users then sign in once they've
+    /// verified their address.
+    pub fn hides_registered_addresses(&self) -> bool {
+        self.features.registration && !self.registration.reveal_taken
     }
 }
 

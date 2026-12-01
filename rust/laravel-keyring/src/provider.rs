@@ -1,14 +1,15 @@
 use std::marker::PhantomData;
 
-use laravel::auth::{Authenticatable, UserProvider};
+use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
 use laravel::config::{Config, Env};
 use laravel::container::{Container, Registrar};
 use laravel::foundation::ServiceProvider;
 use laravel::notification::ReceivesMail;
 use laravel::session::StartSession;
 
+use crate::actions::{Actions, CreatesNewUsers, Emails, ResetsUserPasswords, UpdatesUserPasswords};
 use crate::config::KeyringConfig;
-use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns};
+use crate::http::{AuthenticateSession, BlockSession, EndUnsavedSignIns, RequirePasswordChange};
 use crate::user::IntegerId;
 
 /// Keyring's entry point: its config defaults, its migrations, its routes
@@ -64,15 +65,62 @@ use crate::user::IntegerId;
 /// It registers Keyring's own listeners for its [events](crate::events):
 /// the [security log](crate::security_log)'s and the
 /// [security emails](crate::notifications)'.
-pub struct KeyringServiceProvider<P>(PhantomData<fn() -> P>);
+///
+/// The flows that run the application's own code take it here, as the PHP
+/// package's `Keyring::createUsersUsing()` and the rest (see
+/// [`actions`](crate::actions)), and are turned on in
+/// [`KeyringConfig::features`](crate::config::Features).
+pub struct KeyringServiceProvider<P: UserProvider> {
+    actions: Actions<P::User>,
+    provider: PhantomData<fn() -> P>,
+}
 
-impl<P> KeyringServiceProvider<P> {
+impl<P: UserProvider> KeyringServiceProvider<P> {
     pub fn new() -> Self {
-        Self(PhantomData)
+        Self {
+            actions: Actions::default(),
+            provider: PhantomData,
+        }
+    }
+
+    /// Registration's action, for `features.registration`.
+    #[must_use]
+    pub fn create_users_using(mut self, action: impl CreatesNewUsers<P::User>) -> Self {
+        self.actions.set_create(action);
+        self
+    }
+
+    /// Password resets' action, for `features.reset_passwords`.
+    #[must_use]
+    pub fn reset_user_passwords_using(mut self, action: impl ResetsUserPasswords<P::User>) -> Self {
+        self.actions.set_reset(action);
+        self
+    }
+
+    /// Password changes' action, for `features.update_passwords`.
+    #[must_use]
+    pub fn update_user_passwords_using(
+        mut self,
+        action: impl UpdatesUserPasswords<P::User>,
+    ) -> Self {
+        self.actions.set_update(action);
+        self
+    }
+
+    /// The users verify their email addresses, for
+    /// `features.email_verification`: their type derives laravel-rust's
+    /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
+    #[must_use]
+    pub fn verify_emails(mut self) -> Self
+    where
+        P::User: MustVerifyEmail,
+    {
+        self.actions.set_emails(Emails::of::<P>());
+        self
     }
 }
 
-impl<P> Default for KeyringServiceProvider<P> {
+impl<P: UserProvider> Default for KeyringServiceProvider<P> {
     fn default() -> Self {
         Self::new()
     }
@@ -94,19 +142,26 @@ where
         let config = laravel::config().section::<KeyringConfig>().clone();
 
         crate::login::check_window(config.totp_window)?;
-        crate::login::check_origins(&config)
+        crate::login::check_origins(&config)?;
+        self.actions.check(&config)
     }
 
     fn register(&self, app: &mut Registrar) {
         app.migrations()
             .add(laravel::db::migrations!("database/migrations"));
-        app.routing().web(crate::http::routes::<P>);
+        app.instance(self.actions.clone());
+        // The routes of the features that are on, as the config has them
+        // once the application's `with_config` has run.
+        let features = app.config().section::<KeyringConfig>().features.clone();
+        app.routing()
+            .web(move |route| crate::http::routes::<P>(route, &features));
         app.middleware().web(|web| {
             // Replacing StartSession with the three keeps its place, so the
             // lock is taken after the cookies are decrypted and before the
             // session is read.
             web.replace((BlockSession, EndUnsavedSignIns, StartSession));
             web.append(AuthenticateSession::<P>::new());
+            web.append(RequirePasswordChange::<P>::new());
         });
         // Ahead of the application's own, as the PHP package subscribes
         // its listeners when it boots.

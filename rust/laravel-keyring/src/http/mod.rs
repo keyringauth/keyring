@@ -2,16 +2,22 @@
 //! `contract/` describes, and the middleware they run under.
 
 mod challenge;
+mod forms;
 mod fresh;
 mod headers;
+mod hold;
 mod lock;
 mod passkey;
+mod passwords;
+mod register;
 mod session;
 mod sessions;
+mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Method, Redirect, Request, Response, StatusCode};
+use laravel::notification::ReceivesMail;
 use laravel::routing::Router;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
@@ -19,9 +25,10 @@ use serde_json::{Value, json};
 
 pub use self::fresh::RequireFreshVerification;
 pub use self::headers::SecurityHeaders;
+pub use self::hold::RequirePasswordChange;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub use self::session::AuthenticateSession;
-pub(crate) use self::sessions::contested;
+pub(crate) use self::sessions::{contested, sign_out_everywhere};
 use crate::config::KeyringConfig;
 use crate::login::{self, Credentials, Outcome, Refusal, attempts};
 use crate::sessions::EndReason;
@@ -46,16 +53,31 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
     (Method::DELETE, "/user/sessions"),
+    (Method::PUT, "/user/password"),
 ];
 
 /// Register Keyring's routes for the users `P` finds. They go in the `web`
 /// group, which gives them the session, cookies and CSRF check.
-pub(crate) fn routes<P>(route: &mut Router)
+pub(crate) fn routes<P>(route: &mut Router, features: &crate::config::Features)
 where
     P: UserProvider,
+    P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
+    let features = features.clone();
+
     route.middleware(SecurityHeaders).group(|route| {
+        if features.registration {
+            route.get("/register", register::create::<P::User>);
+            route.post("/register", register::store::<P>);
+        }
+        if features.reset_passwords {
+            route.get("/forgot-password", passwords::create::<P::User>);
+            route.post("/forgot-password", passwords::store::<P>);
+            route.get("/reset-password/{token}", passwords::edit::<P::User>);
+            route.post("/reset-password", passwords::update::<P>);
+        }
+
         route.get("/login", create::<P::User>);
         route.post("/login", store::<P>);
         // The PHP package's `/login/{factor}` routes, which take any primary
@@ -80,6 +102,10 @@ where
             .middleware(RequireFreshVerification::<P>::for_changes())
             .group(|route| {
                 route.delete("/user/sessions", sessions::destroy_others::<P>);
+
+                if features.update_passwords {
+                    route.put("/user/password", passwords::change::<P>);
+                }
             });
         // Only something shaped like a handle gets as far as being looked
         // for, or asked to confirm: the PHP package's route constraint.
@@ -89,7 +115,57 @@ where
             .group(|route| {
                 route.delete("/user/sessions/{session}", sessions::destroy::<P::User>);
             });
+
+        // The verification link is often opened signed out, so its page
+        // checks for a user itself.
+        if features.email_verification {
+            route.get("/email/verify", verification::notice::<P::User>);
+            route.get(
+                "/email/verify/{id}/{hash}",
+                verification::page_for_link::<P::User>,
+            );
+            route.post("/email/verify/{id}/{hash}", verification::verify::<P::User>);
+            route.post(
+                "/email/verification-notification",
+                verification::send::<P::User>,
+            );
+        }
     });
+}
+
+/// Mark Keyring's email verification link as the application's
+/// `verify_email` page, which laravel-rust asks of a session guard whose
+/// user type derives `MustVerifyEmail`. A service provider can't, so the
+/// application calls it in `with_auth`, beside the guard:
+///
+/// ```no_run
+/// # #[derive(Clone, laravel::auth::MustVerifyEmail)]
+/// # struct User { id: i64, email: String, email_verified_at: Option<laravel::time::Timestamp> }
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { self.id }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # fn configure(builder: laravel::foundation::ApplicationBuilder) -> laravel::foundation::ApplicationBuilder {
+/// builder.with_auth(|auth, _| {
+///     laravel_keyring::http::verification_page::<User>(auth);
+/// })
+/// # }
+/// ```
+///
+/// Its route, `/email/verify/{id}/{hash}`, is there while
+/// `features.email_verification` is on.
+pub fn verification_page<U>(auth: &mut laravel::auth::AuthConfig)
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    auth.__page(
+        laravel::auth::__PageKind::VerifyEmail,
+        verification::page_for_link::<U>,
+        concat!(file!(), ":", line!()),
+    );
 }
 
 pub(crate) fn config() -> KeyringConfig {
@@ -102,6 +178,150 @@ fn page(name: &str, props: Value) -> Response {
     Json(json!({ "page": name, "props": props })).into_response()
 }
 
+/// The answer to an action, as the PHP package's `StatusResponse` gives a
+/// JSON client: the status, its message, and where to go next when it
+/// isn't back, with the name of Keyring's page that is, such as `login`.
+fn status(status: &str, message: &str, page: Option<(&str, &str)>) -> Response {
+    let mut body = serde_json::Map::new();
+    body.insert("status".into(), json!(status));
+    body.insert("message".into(), json!(message));
+
+    if let Some((page, path)) = page {
+        body.insert("page".into(), json!(page));
+        body.insert("redirect".into(), json!(laravel::url::to(path)));
+    }
+
+    Json(Value::Object(body)).into_response()
+}
+
+/// [`status`] with a `redirect` that isn't one of Keyring's pages, when
+/// there is one.
+fn status_to(status: &str, message: &str, redirect: Option<String>) -> Response {
+    let mut body = serde_json::Map::new();
+    body.insert("status".into(), json!(status));
+    body.insert("message".into(), json!(message));
+
+    if let Some(redirect) = redirect {
+        body.insert("redirect".into(), json!(redirect));
+    }
+
+    Json(Value::Object(body)).into_response()
+}
+
+/// The flashed status as a message for a page to show, as the PHP
+/// package's `statusMessage()`: one of Keyring's slugs as its message, and
+/// any other text as it is.
+fn status_message(session: &Session) -> Option<String> {
+    let status = session.get::<String>("status")?;
+
+    let message = match status.as_str() {
+        "change-password" => "Choose a new password to carry on.",
+        "email-verified" => "Your email address is verified.",
+        "password-reset" => "Your password has been reset. Please sign in.",
+        "password-updated" => "Your password has been changed.",
+        "registered" => "Your account has been created. You can sign in once it's ready.",
+        "registration-received" => {
+            "Thanks for registering. We've emailed that address with what to do next."
+        }
+        "reset-link-sent" => {
+            "If that address has an account, we've emailed a link to reset the password."
+        }
+        "session-revoked" => "That session has been signed out.",
+        "sessions-revoked" => "You've been signed out everywhere else.",
+        "sign-in-to-verify" => "Sign in to finish verifying your email address.",
+        "signed-out" => "You've been signed out. Please sign in again.",
+        "verification-link-sent" => "We've emailed you a new verification link.",
+        _ => return Some(status),
+    };
+
+    Some(message.to_owned())
+}
+
+/// A required text field, Laravel's `required` and `string` rules, with
+/// their messages on the field when it isn't one.
+fn required_string(
+    input: &serde_json::Map<String, Value>,
+    field: &str,
+    errors: &mut InvalidInput,
+) -> Option<String> {
+    let label = field.replace('_', " ");
+
+    match input.get(field) {
+        None | Some(Value::Null) => {
+            errors.add(field, format!("The {label} field is required."));
+            None
+        }
+        Some(Value::String(value)) if value.trim().is_empty() => {
+            errors.add(field, format!("The {label} field is required."));
+            None
+        }
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => {
+            errors.add(field, format!("The {label} field must be a string."));
+            None
+        }
+    }
+}
+
+/// An address field: `required`, `string`, `email` and `max:255`.
+fn email_field(
+    input: &serde_json::Map<String, Value>,
+    field: &str,
+    errors: &mut InvalidInput,
+) -> Option<String> {
+    let value = required_string(input, field, errors)?;
+    let label = field.replace('_', " ");
+
+    if !looks_like_an_address(&value) {
+        errors.add(
+            field,
+            format!("The {label} field must be a valid email address."),
+        );
+        return None;
+    }
+
+    if value.chars().count() > 255 {
+        errors.add(
+            field,
+            format!("The {label} field must not be greater than 255 characters."),
+        );
+        return None;
+    }
+
+    Some(value)
+}
+
+/// Laravel's `email` rule, roughly: something before an `@`, a domain after
+/// it, and no spaces.
+fn looks_like_an_address(value: &str) -> bool {
+    match value.rsplit_once('@') {
+        Some((local, domain)) => {
+            !local.is_empty()
+                && !domain.is_empty()
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !value.chars().any(char::is_whitespace)
+        }
+        None => false,
+    }
+}
+
+/// Why bcrypt can't take a password, as the PHP package's
+/// `PasswordRules::hashable()`: it only reads the first 72 bytes, so a
+/// longer one is refused rather than cut short, and it can't hash a NUL.
+fn unhashable(password: &str) -> Option<&'static str> {
+    if password.contains('\0') {
+        Some("The password can't contain a null character.")
+    } else if password.len() > laravel::hash::MAX_PASSWORD_BYTES {
+        Some(
+            "The password is too long. It can take up 72 bytes: that's 72 plain letters, \
+            digits and symbols, and fewer with accented letters, other alphabets or emoji.",
+        )
+    } else {
+        None
+    }
+}
+
 /// Where a signed-in browser is sent from a guest route: `home`, as an
 /// absolute URL.
 fn home(config: &KeyringConfig) -> Redirect {
@@ -109,21 +329,20 @@ fn home(config: &KeyringConfig) -> Redirect {
 }
 
 /// `GET /login`.
-async fn create<U: Authenticatable>(auth: Auth<U>) -> laravel::Result<Response> {
+async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel::Result<Response> {
     let config = config();
 
     if auth.check().await? {
         return Ok(home(&config).into_response());
     }
 
-    // Registration, password resets and single sign-on aren't ported yet,
-    // so there's nothing to offer for them.
+    // Single sign-on isn't ported, so there are no providers to offer.
     Ok(page(
         "login",
         json!({
-            "canResetPassword": false,
-            "canRegister": false,
-            "status": null,
+            "canResetPassword": config.features.reset_passwords,
+            "canRegister": config.features.registration,
+            "status": status_message(&session),
             "providers": [],
         }),
     ))
@@ -158,6 +377,7 @@ where
         &credentials,
         request.ip(),
         device.as_deref(),
+        &session,
     )
     .await?
     {
@@ -333,6 +553,7 @@ mod tests {
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",
                 "/user/sessions",
+                "/user/password",
             ]
         );
         assert!(!uris.contains(&"/logout"));

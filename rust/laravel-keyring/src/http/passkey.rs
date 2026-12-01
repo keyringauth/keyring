@@ -132,6 +132,11 @@ where
                 let Some(user) = users.find(&IntegerId::from_i64(owner)?).await? else {
                     return Ok(None);
                 };
+                // Someone who may not sign in here, as an unverified address
+                // where registration hides who has an account, is nobody.
+                if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
+                    return Ok(None);
+                }
                 *identified.lock().unwrap_or_else(PoisonError::into_inner) =
                     Some((user.clone(), events::Authenticator::from(&passkey)));
 

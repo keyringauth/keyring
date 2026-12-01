@@ -1,0 +1,363 @@
+//! Forgotten passwords and changing the password, as the PHP package's
+//! `PasswordResetController` and `PasswordController`.
+//!
+//! A reset gives the same answer for every address, builds its link from
+//! `APP_URL`, signs nobody in, and signs every session out afterwards. A
+//! change asks for the current password itself, so that doesn't rest on what
+//! the application's action checks: a fresh verification can be a passkey.
+
+use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
+use laravel::container::Inject;
+use laravel::http::{IntoResponse, Request, Response};
+use laravel::notification::ReceivesMail;
+use laravel::session::Session;
+use laravel::validation::InvalidInput;
+use serde_json::{Value, json};
+
+use super::{config, home, page, status};
+use crate::actions::Input;
+use crate::config::KeyringConfig;
+use crate::events;
+use crate::login::{normalise_username, unix_now};
+use crate::passwords::{self, Change, holds, tokens};
+use crate::timebox::Timebox;
+use crate::user::IntegerId;
+
+const INVALID_TOKEN: &str = "This password reset token is invalid.";
+
+/// `GET /forgot-password`.
+pub(super) async fn create<U: Authenticatable>(
+    auth: Auth<U>,
+    session: Session,
+) -> laravel::Result<Response> {
+    if auth.check().await? {
+        return Ok(home(&config()).into_response());
+    }
+
+    Ok(page(
+        "forgot-password",
+        json!({ "status": super::status_message(&session) }),
+    ))
+}
+
+/// `POST /forgot-password`: email a reset link, if the address has an
+/// account. The same answer for every address, and the link goes out after
+/// it, so how long it takes doesn't say whether the address has an account.
+pub(super) async fn store<P>(auth: Auth<P::User>, request: Request) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    super::forms::limit::<P::User>(&config, &request, None, "password.email").await?;
+
+    let input: Input = request.parse()?;
+    let mut errors = InvalidInput::new();
+    let email = super::email_field(&input, &config.email, &mut errors);
+
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
+
+    let email = normalise_username(&email.unwrap_or_default());
+
+    laravel::task::background(async move { send_reset_link::<P>(&email, &config).await })?;
+
+    Ok(status(
+        "reset-link-sent",
+        "If that address has an account, we've emailed a link to reset the password.",
+        None,
+    ))
+}
+
+/// Laravel's `PasswordBroker::sendResetLink()`: nothing for an address
+/// nobody has, or one sent a link within `passwords.throttle`.
+async fn send_reset_link<P>(email: &str, config: &KeyringConfig) -> laravel::Result<()>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let users = laravel::container::resolve::<P>().await?;
+
+    let Some(user) = users.find_for_login(email).await? else {
+        return Ok(());
+    };
+    let Some(address) = passwords::address_of(&user).await? else {
+        return Ok(());
+    };
+
+    if tokens::recently_created(&address, config).await? {
+        return Ok(());
+    }
+
+    let key = laravel::config().app.key.clone().unwrap_or_default();
+    let token = tokens::create(&address, key.as_bytes()).await?;
+    let url = crate::emails::link(&format!(
+        "/reset-password/{token}?{}",
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(&config.email, &address)
+            .finish()
+    ));
+
+    crate::emails::send(&address, crate::emails::reset_link(&url, config)).await
+}
+
+/// `GET /reset-password/{token}`: the page the emailed link opens, with
+/// what it posts back.
+pub(super) async fn edit<U: Authenticatable>(
+    auth: Auth<U>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    let token = request.route("token").unwrap_or_default().to_owned();
+    let email = request
+        .uri()
+        .query()
+        .and_then(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .find(|(name, _)| name == config.email.as_str())
+                .map(|(_, value)| value.into_owned())
+        })
+        .unwrap_or_default();
+
+    Ok(page(
+        "reset-password",
+        json!({ "token": token, "email": email }),
+    ))
+}
+
+/// `POST /reset-password`: set a new password with a link's token.
+///
+/// The application's action checks the password rules, and only once the
+/// token has been accepted: checking them first would tell anyone whether
+/// an address has an account. Every refusal is held for the timebox, so how
+/// long it takes doesn't say which addresses have a link outstanding, and
+/// every one is answered as a bad token.
+pub(super) async fn update<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+
+    if auth.check().await? {
+        return Ok(home(&config).into_response());
+    }
+
+    super::forms::limit::<P::User>(&config, &request, None, "password.update").await?;
+
+    let input: Input = request.parse()?;
+    let mut errors = InvalidInput::new();
+    let token = super::required_string(&input, "token", &mut errors);
+    let email = super::email_field(&input, &config.email, &mut errors);
+    let password = super::required_string(&input, "password", &mut errors);
+
+    let (Some(token), Some(email), Some(password)) = (token, email, password) else {
+        return Err(errors.into());
+    };
+
+    let timebox = Timebox::start(config.timebox);
+    let email = normalise_username(&email);
+
+    let reset = async {
+        let Some(user) = users.find_for_login(&email).await? else {
+            return Ok(None);
+        };
+        let Some(address) = passwords::address_of(&user).await? else {
+            return Ok(None);
+        };
+
+        if !tokens::exists(&address, &token, &config).await? {
+            return Ok(None);
+        }
+
+        let saved = passwords::reset(&*users, &user, input, &password).await?;
+        tokens::forget(&address).await?;
+
+        laravel::Result::Ok(Some(saved))
+    }
+    .await;
+
+    let saved = match reset {
+        Ok(Some(saved)) => saved,
+        Ok(None) => {
+            timebox.wait().await;
+
+            events::dispatch(events::LinkRefused::<P::User> {
+                link: "password_reset".to_owned(),
+                reason: "token".to_owned(),
+                user: None,
+            })
+            .await?;
+
+            return Err(InvalidInput::new()
+                .with(&config.email, INVALID_TOKEN)
+                .into());
+        }
+        Err(error) => {
+            timebox.wait().await;
+
+            return Err(error);
+        }
+    };
+
+    crate::verification::password_reset(&saved).await?;
+
+    Ok(status(
+        "password-reset",
+        "Your password has been reset. Please sign in.",
+        Some(("login", "/login")),
+    ))
+}
+
+/// `PUT /user/password`: change the password through the application's
+/// [`UpdatesUserPasswords`](crate::UpdatesUserPasswords), once Keyring has
+/// checked the current one, when the user has one.
+pub(super) async fn change<P>(
+    user: Authenticated<P::User>,
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let account = crate::account::Account::of(&*user, &config)?;
+
+    super::sessions::limit_session_changes(
+        &config,
+        &account.key(),
+        &*user,
+        &session,
+        "user-password.update",
+        unix_now(),
+    )
+    .await?;
+
+    let input: Input = request.parse()?;
+    let mut errors = InvalidInput::new();
+
+    let sign_out_others = match input.get("sign_out_others") {
+        None => true,
+        Some(value) => match boolean(value) {
+            Some(value) => value,
+            None => {
+                errors.add(
+                    "sign_out_others",
+                    "The sign out others field must be true or false.",
+                );
+                true
+            }
+        },
+    };
+
+    // Users who only sign in with passkeys have no password to type.
+    let current = match user.auth_password() {
+        Some(hash) => match input.get("current_password") {
+            None | Some(Value::Null) => {
+                errors.add(
+                    "current_password",
+                    "The current password field is required.",
+                );
+                None
+            }
+            Some(Value::String(current)) if current.is_empty() => {
+                errors.add(
+                    "current_password",
+                    "The current password field is required.",
+                );
+                None
+            }
+            Some(Value::String(current)) => {
+                if !laravel::hash::check(current, hash.as_str()).await {
+                    errors.add("current_password", "The password is incorrect.");
+                }
+                Some(current.clone())
+            }
+            Some(_) => {
+                errors.add(
+                    "current_password",
+                    "The current password field must be a string.",
+                );
+                None
+            }
+        },
+        None => None,
+    };
+
+    if !errors.is_empty() {
+        return Err(errors.into());
+    }
+
+    // Asked before the change, which lifts the hold.
+    let held = holds::holds(&*user, &account).await?;
+    let new = input
+        .get("password")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    passwords::change(
+        &auth,
+        &*users,
+        &user,
+        &session,
+        &request,
+        input,
+        Change {
+            current: current.as_deref(),
+            new: new.as_deref(),
+            sign_out_others,
+        },
+    )
+    .await?;
+
+    // Held, they carry on to where they were going when it stopped them. A
+    // change they chose leaves them where they are, and drops whatever an
+    // earlier hold saved.
+    let carry_on = super::hold::pull_detour(&session, &request, &*user, &config)?;
+
+    Ok(super::status_to(
+        "password-updated",
+        "Your password has been changed.",
+        if held { carry_on } else { None },
+    ))
+}
+
+/// A value Laravel's `boolean` rule takes, as what it means.
+fn boolean(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(value) => Some(*value),
+        Value::Number(number) => match number.as_i64() {
+            Some(1) => Some(true),
+            Some(0) => Some(false),
+            _ => None,
+        },
+        Value::String(text) => match text.as_str() {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
