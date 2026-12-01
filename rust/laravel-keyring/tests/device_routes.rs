@@ -10,7 +10,7 @@ use laravel::db;
 use laravel::notification;
 use laravel::testing::prelude::*;
 use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
-use laravel_keyring::{KeyringConfig, Requirement};
+use laravel_keyring::{KeyringConfig, Requirement, policy};
 use serde_json::Value;
 use sha2::Digest;
 
@@ -305,9 +305,18 @@ async fn without_trust_for_the_challenge_offers_no_trust(app: Application) -> la
 
 /// A policy that asks a trusted device for the password alone.
 fn trusting() -> Application {
-    let app = support::configure(|keyring: &mut KeyringConfig| {
-        keyring.devices.trusted_policy = Some(Requirement::aal1());
-    })
+    let app = support::configure_with(
+        |_: &mut KeyringConfig| {},
+        |provider| {
+            provider.policy(|_, attempt: &policy::Attempt| {
+                if attempt.device().is_some_and(policy::Device::is_trusted) {
+                    Requirement::aal1()
+                } else {
+                    Requirement::aal2().if_enrolled()
+                }
+            })
+        },
+    )
     .create();
     app.freeze_second();
     app
