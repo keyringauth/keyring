@@ -287,7 +287,7 @@ async fn challenge_for(
 ) -> laravel::Result<Value> {
     if chosen.factor == Factor::Sso {
         let provider = chosen.link_provider().unwrap_or_default();
-        let label = crate::sso::provider(config, provider)?
+        let label = crate::sso::provider_of(config, provider)?
             .ok_or_else(|| laravel::abort(404))?
             .label();
 

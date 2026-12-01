@@ -437,6 +437,107 @@ pub async fn complete(
     .await
 }
 
+/// A provider as it's configured and built, as the PHP package's
+/// `Keyring::sso()->provider()` gives one: its name, what its button says,
+/// whether it can be asked for a new sign in, and how much a sign in through
+/// it counts toward a fresh verification (its config's `freshness`, with
+/// the driver's as the default). Send a user there with [`start`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfiguredProvider {
+    pub name: String,
+    pub label: String,
+    pub supports_reauthentication: bool,
+    pub freshness: SsoFreshness,
+}
+
+impl ConfiguredProvider {
+    fn of(provider: &Provider) -> Self {
+        Self {
+            name: provider.name().to_owned(),
+            label: provider.label(),
+            supports_reauthentication: provider.supports_reauthentication(),
+            freshness: provider.freshness(),
+        }
+    }
+}
+
+/// Whether a provider is configured under the name, as the PHP package's
+/// `Keyring::sso()->has()`, without building it.
+pub fn has(name: &str) -> bool {
+    laravel::config()
+        .section::<KeyringConfig>()
+        .sso
+        .providers
+        .iter()
+        .any(|provider| provider.name == name)
+}
+
+/// The name of every configured provider, in the config's order, without
+/// building any of them, as the PHP package's `Keyring::sso()->names()`.
+pub fn names() -> Vec<String> {
+    laravel::config()
+        .section::<KeyringConfig>()
+        .sso
+        .providers
+        .iter()
+        .map(|provider| provider.name.clone())
+        .collect()
+}
+
+/// The provider configured under the name, built and checked, as the PHP
+/// package's `Keyring::sso()->provider()`.
+///
+/// # Errors
+///
+/// A `404` for a name that isn't configured, where the PHP package throws
+/// `UnknownSsoProvider`, and the reason for one that can't be built (an
+/// empty `client_id`, say, or a driver of the application's own reporting
+/// another name).
+pub fn provider(name: &str) -> laravel::Result<ConfiguredProvider> {
+    let config = laravel::config();
+
+    match self::provider_of(config.section::<KeyringConfig>(), name)? {
+        Some(provider) => Ok(ConfiguredProvider::of(&provider)),
+        None => Err(laravel::abort(404)),
+    }
+}
+
+/// How much a sign in or a confirm through the provider counts toward a
+/// fresh verification, as the PHP package's `Keyring::sso()->freshness()`:
+/// its config's `freshness`, with the driver's only as the default.
+///
+/// # Errors
+///
+/// As [`provider()`].
+pub fn freshness(name: &str) -> laravel::Result<SsoFreshness> {
+    provider(name).map(|provider| provider.freshness)
+}
+
+/// Every configured provider, in the config's order, for the buttons on a
+/// login page of the application's own, as the PHP package's
+/// `Keyring::sso()->providers()`. One that can't be built is reported and
+/// left out, so it doesn't take the page down with it; asked for by name
+/// with [`provider()`], it's still an error.
+pub fn providers() -> Vec<ConfiguredProvider> {
+    let config = laravel::config();
+    let config = config.section::<KeyringConfig>();
+
+    config
+        .sso
+        .providers
+        .iter()
+        .filter_map(
+            |configured| match Provider::build(configured, &config.sso) {
+                Ok(provider) => Some(ConfiguredProvider::of(&provider)),
+                Err(error) => {
+                    laravel::report(error);
+                    None
+                }
+            },
+        )
+        .collect()
+}
+
 /// A URL of the application's own for a provider to send users back to,
 /// such as `/sign-up/google/callback`, built from `APP_URL` as Keyring's
 /// own callback is, never from the request's host: a request with another
@@ -530,7 +631,7 @@ pub(crate) fn query_of(request: &laravel::http::Request) -> Map<String, Value> {
 
 /// The provider configured under the name, built, or `None` when there's
 /// none. An error for one that can't be built, as the PHP package throws.
-pub(crate) fn provider(config: &KeyringConfig, name: &str) -> laravel::Result<Option<Provider>> {
+pub(crate) fn provider_of(config: &KeyringConfig, name: &str) -> laravel::Result<Option<Provider>> {
     match config
         .sso
         .providers
@@ -546,7 +647,7 @@ pub(crate) fn provider(config: &KeyringConfig, name: &str) -> laravel::Result<Op
 /// there's none or it can't be built, as the PHP package's
 /// `SingleSignOn::freshnessOf()`.
 pub(crate) fn freshness_of(config: &KeyringConfig, name: Option<&str>) -> Option<SsoFreshness> {
-    provider(config, name?)
+    provider_of(config, name?)
         .ok()
         .flatten()
         .map(|provider| provider.freshness())
@@ -606,7 +707,7 @@ pub(crate) fn link_failure(config: &KeyringConfig, name: &str) -> String {
 }
 
 fn label_of(config: &KeyringConfig, name: &str) -> String {
-    provider(config, name)
+    provider_of(config, name)
         .ok()
         .flatten()
         .map_or_else(|| name.to_owned(), |provider| provider.label())

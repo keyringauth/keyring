@@ -873,7 +873,7 @@ where
         return failed(request, &back, "provider", enrollment::EXPIRED);
     }
 
-    let label = sso::provider(config, &identity.provider)?
+    let label = sso::provider_of(config, &identity.provider)?
         .map_or_else(|| identity.provider.clone(), |provider| provider.label());
 
     // The password, where linking takes it, was checked when the link
@@ -1085,7 +1085,7 @@ fn registered(config: &KeyringConfig) -> laravel::Result<()> {
 fn factor(config: &KeyringConfig, name: &str) -> laravel::Result<()> {
     registered(config)?;
 
-    if sso::provider(config, name)?.is_none() {
+    if sso::provider_of(config, name)?.is_none() {
         return Err(laravel::abort(404));
     }
 

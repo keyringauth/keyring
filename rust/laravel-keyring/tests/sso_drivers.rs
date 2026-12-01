@@ -863,3 +863,45 @@ async fn a_link_through_a_driver_of_the_applications_own_asks_who_may_enroll(
 
     Ok(())
 }
+
+#[laravel::test(app = acme)]
+async fn the_application_lists_and_builds_the_configured_providers(
+    _app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::sso;
+
+    assert!(sso::has("acme"));
+    assert!(sso::has("failing"));
+    assert!(!sso::has("nobody"));
+    assert_eq!(
+        sso::names(),
+        [
+            "acme",
+            "acme-fresh",
+            "misnamed",
+            "stale",
+            "unknown",
+            "failing"
+        ]
+    );
+
+    // Only those that can be built, in the config's order.
+    let built: Vec<String> = sso::providers()
+        .into_iter()
+        .map(|provider| provider.name)
+        .collect();
+    assert_eq!(built, ["acme", "acme-fresh"]);
+
+    let acme = sso::provider("acme-fresh")?;
+    assert_eq!(acme.name, "acme-fresh");
+    assert_eq!(acme.freshness, SsoFreshness::RoundTrip);
+    assert_eq!(sso::freshness("acme")?, SsoFreshness::Never);
+
+    // One that isn't configured is a 404, and one that can't be built is
+    // its reason.
+    let missing = sso::provider("nobody").unwrap_err();
+    assert_eq!(missing.status(), 404);
+    assert!(sso::provider("misnamed").is_err());
+
+    Ok(())
+}

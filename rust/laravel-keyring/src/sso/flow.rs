@@ -38,7 +38,7 @@ pub(crate) async fn start(
     max_age: Option<i64>,
     login_hint: Option<String>,
 ) -> laravel::Result<String> {
-    let provider = super::provider(config, name)?.ok_or_else(|| laravel::abort(404))?;
+    let provider = super::provider_of(config, name)?.ok_or_else(|| laravel::abort(404))?;
 
     if max_age.is_some_and(|max_age| max_age < 0 || !provider.supports_reauthentication()) {
         return Err(laravel::Error::msg(format!(
@@ -78,7 +78,7 @@ pub(crate) async fn complete(
     query: &Map<String, Value>,
     name: &str,
 ) -> laravel::Result<Identity> {
-    let provider = super::provider(config, name)?.ok_or_else(|| laravel::abort(404))?;
+    let provider = super::provider_of(config, name)?.ok_or_else(|| laravel::abort(404))?;
 
     let request = match query.get("state").and_then(Value::as_str) {
         Some(state) if !state.is_empty() => pending::pull(session, state).await?,
