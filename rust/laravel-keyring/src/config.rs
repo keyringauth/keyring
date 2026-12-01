@@ -1253,6 +1253,11 @@ pub struct Sessions {
     /// the PHP package's do; a table under another name, or on another
     /// connection, is the application's to create, with the same columns.
     pub table: String,
+    /// The cache store the `"cache"` driver keeps its records in, by name:
+    /// `None`, the default, for the default store. Use one every server
+    /// shares that keeps what it's given: if the cache is cleared, everyone
+    /// is signed out.
+    pub store: Option<String>,
     /// The application's own drivers, by name: see [`extend`](Self::extend).
     pub(crate) drivers: crate::registry::Drivers,
     /// After this long unused, the session ends.
@@ -1417,6 +1422,7 @@ impl KeyringConfig {
                     .unwrap_or_else(|| "database".to_owned()),
                 connection: None,
                 table: "keyring_sessions".to_owned(),
+                store: None,
                 drivers: crate::registry::Drivers::default(),
                 idle: Duration::from_secs(2 * 60 * 60),
                 absolute: Duration::from_secs(30 * 24 * 60 * 60),

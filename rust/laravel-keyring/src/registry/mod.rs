@@ -58,6 +58,7 @@
 //! });
 //! ```
 
+mod cache;
 mod database;
 
 use std::fmt::Debug;
@@ -68,6 +69,7 @@ use std::sync::Arc;
 use laravel::db;
 use serde::{Deserialize, Serialize};
 
+pub use self::cache::CacheSessionRegistry;
 pub use self::database::DatabaseSessionRegistry;
 pub use crate::sessions::EndReason as SessionEndReason;
 
@@ -501,6 +503,9 @@ pub(crate) fn current() -> laravel::Result<Registry> {
             sessions.connection.clone(),
             sessions.table.clone(),
         ))),
+        "cache" => Ok(Registry::Other(Arc::new(CacheSessionRegistry::new(
+            sessions.store.clone(),
+        )))),
         driver => Err(laravel::Error::msg(format!(
             "Keyring's session registry driver [{driver}] isn't registered: \"database\", \
              \"cache\", or one given to sessions.extend()."
