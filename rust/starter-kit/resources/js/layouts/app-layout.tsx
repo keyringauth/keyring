@@ -1,5 +1,6 @@
 import { Head, Link, usePage } from '@inertiajs/react'
 import type { ReactNode } from 'react'
+import SecurityAlerts from '@/components/security-alerts'
 import { cn } from '@/lib/utils'
 
 const navigation = [
@@ -39,7 +40,10 @@ export default function AppLayout({ title, children }: { title: string, children
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-8">{children}</main>
+      <main className="mx-auto max-w-5xl px-4 py-8">
+        <SecurityAlerts />
+        {children}
+      </main>
     </div>
   )
 }

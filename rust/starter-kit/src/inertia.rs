@@ -25,6 +25,12 @@ impl inertia::Middleware for HandleInertiaRequests {
             status => laravel_keyring::http::status_message(status).unwrap_or(status),
         });
         let result = laravel_keyring::http::result(&session, None);
+        // The "was this you?" alerts a sign in flashes: entries in the
+        // security log worth asking the user about, such as a wrong second
+        // factor, each `{ type, factor, at, ip }`.
+        let alerts = session
+            .get::<Value>("keyring.alerts")
+            .unwrap_or_else(|| Value::Array(Vec::new()));
 
         Ok(props! {
             name => laravel::config().app.name.clone(),
@@ -32,6 +38,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             status => status.clone(),
             statusMessage => message.map(str::to_owned),
             keyringResult => result.unwrap_or(Value::Null),
+            keyringAlerts => alerts,
         })
     }
 }

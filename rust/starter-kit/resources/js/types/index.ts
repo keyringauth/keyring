@@ -6,6 +6,17 @@ export interface User {
 }
 
 /**
+ * An entry in the security log worth asking the user about, which Keyring
+ * flashes after a sign in.
+ */
+export interface KeyringAlert {
+  type: string
+  factor?: string | null
+  at: string
+  ip?: string | null
+}
+
+/**
  * What every page gets, from HandleInertiaRequests in src/inertia.rs.
  */
 export interface SharedData {
@@ -17,6 +28,8 @@ export interface SharedData {
   statusMessage: string | null
   /** What came with the status, such as new recovery codes or `continue`. */
   keyringResult: Record<string, any> | null
+  /** The "was this you?" alerts the last sign in flashed. */
+  keyringAlerts: KeyringAlert[]
   errors: Record<string, string>
   [key: string]: unknown
 }
