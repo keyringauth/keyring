@@ -9,12 +9,13 @@
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
 use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
 
-use super::{config, home, iso8601, page, refused};
+use super::{KeyringResponse, config, home, iso8601, page, refused, respond, wants_json};
 use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
@@ -139,13 +140,13 @@ where
             )?,
             user.clone(),
         ),
-        (None, Who::Guest) => return expired(session, &config, &who, EXPIRED).await,
+        (None, Who::Guest) => return expired(request, session, &config, &who, EXPIRED).await,
     };
 
     if attempt.exhausted {
         attempts::forget_for(session, purpose);
 
-        return expired(session, &config, &who, TOO_MANY_CODES).await;
+        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
     }
 
     let authenticators =
@@ -159,10 +160,15 @@ where
     if options.is_empty() {
         attempts::forget_for(session, purpose);
 
-        return Ok(match purpose {
-            Purpose::Login => start_again(Purpose::Login, &config.username, UNAVAILABLE),
-            Purpose::Confirm => step_up::enroll_first(),
-        });
+        return match purpose {
+            Purpose::Login => Ok(start_again(
+                request,
+                Purpose::Login,
+                &config.username,
+                UNAVAILABLE,
+            )),
+            Purpose::Confirm => step_up::enroll_first(request, &config),
+        };
     }
 
     // The authenticator to show, as the JS package names it in the query.
@@ -207,7 +213,8 @@ where
         Purpose::Confirm => ("confirm", "confirm"),
     };
 
-    Ok(page(
+    page(
+        request,
         name,
         json!({
             "purpose": purpose_name,
@@ -219,7 +226,7 @@ where
             "canTrustDevice": can_trust_device(purpose, &attempt, chosen, &config),
             "expiresAt": iso8601(attempt.expires_at),
         }),
-    ))
+    )
 }
 
 /// Whether the browser's device is one the user trusts, which a sign in's
@@ -388,7 +395,7 @@ where
     let Some((mut attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(session, &config, &who, EXPIRED).await;
+        return expired(request, session, &config, &who, EXPIRED).await;
     };
 
     let factor = registered(request)?;
@@ -511,12 +518,7 @@ where
                         return Ok(home(config).into_response());
                     }
 
-                    Ok(Json(json!({
-                        "status": "authenticated",
-                        "redirect": laravel::url::to(&config.home),
-                        "alerts": alerts,
-                    }))
-                    .into_response())
+                    super::authenticated(request, session, config, Some(alerts), false)
                 }
                 Purpose::Confirm => {
                     // No alerts: a confirm signs nobody in.
@@ -527,11 +529,13 @@ where
                         return Ok(Redirect::to(redirect).into_response());
                     }
 
-                    Ok(Json(json!({
-                        "status": "authenticated",
-                        "redirect": redirect,
-                    }))
-                    .into_response())
+                    respond(
+                        request,
+                        &KeyringResponse::Authenticated {
+                            redirect,
+                            alerts: None,
+                        },
+                    )
                 }
             }
         }
@@ -545,7 +549,7 @@ where
                 return Ok(Redirect::to(back).into_response());
             }
 
-            Ok(challenged(purpose))
+            challenged(request, purpose)
         }
         Ok(Answered::Failed) => {
             // Keep what the failure changed, like a code running out of
@@ -559,7 +563,10 @@ where
                 INVALID
             };
 
-            refused_with(InvalidInput::new().with(field, message).into())
+            refused_with(super::invalid(
+                422,
+                InvalidInput::new().with(field, message),
+            ))
         }
         Ok(Answered::Refused(refusal)) => {
             timebox.wait().await;
@@ -636,13 +643,13 @@ where
     let Some((mut attempt, user)) =
         attempts::current_for(session, purpose, who.id()?, users, &config, unix_now()).await?
     else {
-        return expired(session, &config, &who, EXPIRED).await;
+        return expired(request, session, &config, &who, EXPIRED).await;
     };
 
     if attempt.exhausted {
         attempts::forget_for(session, purpose);
 
-        return expired(session, &config, &who, TOO_MANY_CODES).await;
+        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
     }
 
     let factor = registered(request)?;
@@ -696,15 +703,12 @@ where
     if !sent {
         attempts::forget_for(session, purpose);
 
-        return expired(session, &config, &who, TOO_MANY_CODES).await;
+        return expired(request, session, &config, &who, TOO_MANY_CODES).await;
     }
 
     attempts::save(session, &attempt)?;
 
-    Ok(
-        Json(json!({ "status": "code-sent", "message": "We sent you a new code." }))
-            .into_response(),
-    )
+    respond(request, &KeyringResponse::status("code-sent"))
 }
 
 /// The factor the route names, or a `404` for one Keyring doesn't have.
@@ -716,20 +720,21 @@ fn registered(request: &Request) -> laravel::Result<Factor> {
 }
 
 /// The answer when a factor was right and more is needed, as the PHP
-/// package's `ChallengeResponse` gives it to a JSON client: the page by
-/// name, `challenge` at sign in and `confirm` for step-up.
-pub(super) fn challenged(purpose: Purpose) -> Response {
+/// package's `ChallengeResponse`: on to the page, which a JSON client is
+/// told by name, `challenge` at sign in and `confirm` for step-up.
+pub(super) fn challenged(request: &Request, purpose: Purpose) -> laravel::Result<Response> {
     let name = match purpose {
         Purpose::Login => "challenge",
         Purpose::Confirm => "confirm",
     };
 
-    Response::new(Json(json!({
-        "status": "challenge",
-        "page": name,
-        "redirect": laravel::url::to(page_url(purpose)),
-    })))
-    .with_status(StatusCode::ACCEPTED)
+    respond(
+        request,
+        &KeyringResponse::Challenge {
+            page: name.to_owned(),
+            redirect: laravel::url::to(page_url(purpose)),
+        },
+    )
 }
 
 /// The attempt is gone: back to the start, with the reason on a field that
@@ -737,6 +742,7 @@ pub(super) fn challenged(purpose: Purpose) -> Response {
 /// username on the login page. For a confirm it's whatever the confirm page
 /// asks for next, on a confirm of one factor started for it.
 async fn expired<U>(
+    request: &Request,
     session: &Session,
     config: &KeyringConfig,
     who: &Who<U>,
@@ -747,7 +753,12 @@ where
     U::Id: IntegerId,
 {
     let Who::User(user) = who else {
-        return Ok(start_again(Purpose::Login, &config.username, message));
+        return Ok(start_again(
+            request,
+            Purpose::Login,
+            &config.username,
+            message,
+        ));
     };
 
     let attempt = step_up::start(
@@ -763,17 +774,24 @@ where
         next.factor.field(&config.username)
     });
 
-    Ok(start_again(Purpose::Confirm, field, message))
+    Ok(start_again(request, Purpose::Confirm, field, message))
 }
 
 /// Back to a page with the reason on one of its fields, as the PHP package's
-/// `startAgain()` answers a JSON client: the error as a validation error
-/// puts it, with the page to go to by name.
-fn start_again(purpose: Purpose, field: &str, message: &str) -> Response {
+/// `startAgain()`: for JSON, the error as a validation error puts it, with
+/// the page to go to by name, and for a browser, a redirect there with the
+/// error.
+fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) -> Response {
     let (name, url) = match purpose {
         Purpose::Login => ("login", "/login"),
         Purpose::Confirm => ("confirm", CONFIRM_PAGE),
     };
+
+    if !wants_json(request) {
+        return Redirect::to(laravel::url::to(url))
+            .with_errors(InvalidInput::new().with(field, message))
+            .into_response();
+    }
 
     Response::new(Json(json!({
         "message": message,

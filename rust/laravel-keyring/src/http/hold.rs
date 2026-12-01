@@ -5,12 +5,9 @@
 use std::marker::PhantomData;
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{
-    IntoResponse, Json, Method, Middleware, Next, Redirect, Request, Response, StatusCode, header,
-};
+use laravel::http::{Method, Middleware, Next, Request, Response, header};
 use laravel::session::Session;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::config;
 use crate::account::Account;
@@ -24,8 +21,6 @@ const DETOUR: &str = "keyring.continue_after_password_change";
 
 /// Seconds a saved page stays worth going back to.
 const LIFETIME: i64 = 3600;
-
-const MESSAGE: &str = "Choose a new password to carry on.";
 
 /// Keeps a user held until they choose a new password
 /// ([`require_password_change`](crate::require_password_change)) to the
@@ -106,7 +101,7 @@ where
         // them on to it.
         remember(&session, &request, &user, &config)?;
 
-        Ok(required(&request, &config))
+        required(&request, &config)
     }
 }
 
@@ -198,56 +193,19 @@ fn excepted(request: &Request, config: &KeyringConfig) -> bool {
             })
 }
 
-/// The path of a URL or path from config.
-fn path_of(url: &str) -> String {
-    let path = match url.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("/", |at| &rest[at..]),
-        None => url,
-    };
-    let path = path.split(['?', '#']).next().unwrap_or("/");
-
-    if path.starts_with('/') {
-        path.to_owned()
-    } else {
-        format!("/{path}")
-    }
-}
+use super::respond::path_of;
 
 /// The PHP package's `PasswordChangeRequiredResponse`: a JSON request is a
-/// `403` naming `password_change_url`, and a page visit is sent there, or
-/// answered `403` when there's no such page, or it's this one. The JSON
-/// `redirect` is the setting as it is.
-fn required(request: &Request, config: &KeyringConfig) -> Response {
-    // As the config has it, as the PHP package answers a JSON client: a
-    // frontend's own page is often a path of its own.
-    if request.expects_json() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({
-                "status": "change-password",
-                "message": MESSAGE,
-                "redirect": config.password_change_url,
-            })),
-        )
-            .into_response();
-    }
-
-    match config.password_change_url.as_deref() {
-        Some(url) if path_of(url) != request.path() => {
-            Response::new(Redirect::to(page_url(url))).with("status", "change-password")
-        }
-        _ => (StatusCode::FORBIDDEN, MESSAGE).into_response(),
-    }
-}
-
-/// A page of the application's own from config: a full URL as it is, and a
-/// path from `APP_URL`, as the PHP package's `Url::page()`.
-fn page_url(url: &str) -> String {
-    if url.contains("://") {
-        url.to_owned()
-    } else {
-        crate::emails::link(&format!("/{}", url.trim_start_matches('/')))
-    }
+/// `403` naming `password_change_url` as the setting has it, and a page
+/// visit is sent there, or answered `403` when there's no such page, or
+/// it's this one.
+fn required(request: &Request, config: &KeyringConfig) -> laravel::Result<Response> {
+    super::respond(
+        request,
+        &super::KeyringResponse::PasswordChangeRequired {
+            redirect: config.password_change_url.clone(),
+        },
+    )
 }
 
 #[derive(Serialize, Deserialize)]

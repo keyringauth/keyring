@@ -65,6 +65,7 @@ async fn routes_that_dont_write_the_session_state_dont_wait(
     let started = Instant::now();
 
     app.get("/login")
+        .header("accept", "application/json")
         .with_cookies_from(&first)
         .await
         .assert_ok();

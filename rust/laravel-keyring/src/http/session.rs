@@ -200,7 +200,7 @@ where
                 ))
                 .await?;
 
-                return Ok(super::impersonation::ended(&request, &session, reason));
+                return super::impersonation::ended(&request, &session, reason);
             }
 
             // A session Keyring recorded whose user the guard let go of:
@@ -214,7 +214,7 @@ where
                 remember::bind(&session, false);
                 crate::assurance::flush(&session);
 
-                return Ok(signed_out(&request));
+                return signed_out(&request, EndReason::Revoked.as_str());
             }
 
             let visit = Visit::of(&request);
@@ -503,7 +503,7 @@ where
         )
         .await?;
 
-        return Ok(super::impersonation::ended(&request, session, reason));
+        return super::impersonation::ended(&request, session, reason);
     }
 
     // `ending` found both, or it would have ended it.
@@ -840,7 +840,7 @@ async fn sign_out<U: Authenticatable>(
     })
     .await?;
 
-    Ok(signed_out(request))
+    signed_out(request, reason.as_str())
 }
 
 /// What a record keeps of the request that started it, read before the

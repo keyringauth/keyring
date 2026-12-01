@@ -790,7 +790,7 @@ pub(crate) async fn sending(
         let wait = rate::available_in(&key).await?;
         let message = Refusal::Throttled(Duration::from_secs(wait)).message();
 
-        return Err(laravel::Error::new(
+        return Err(crate::http::invalid(
             429,
             InvalidInput::new().with("code", message),
         ));

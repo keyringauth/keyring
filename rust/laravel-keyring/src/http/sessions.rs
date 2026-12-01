@@ -9,7 +9,7 @@
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
-use laravel::http::{IntoResponse, Json, Middleware, Next, Request, Response};
+use laravel::http::{Json, Middleware, Next, Request, Response};
 use laravel::rate_limit::{self, Limit};
 use laravel::session::Session;
 use serde_json::{Value, json};
@@ -161,7 +161,7 @@ where
 
         events::dispatch(events::LoggedOut { user: user.0 }).await?;
 
-        return Ok(super::signed_out_of_this_browser());
+        return super::signed_out_of_this_browser(&request);
     }
 
     sessions::revoke(&account, &record, EndReason::Revoked, now).await?;
@@ -172,10 +172,7 @@ where
     })
     .await?;
 
-    Ok(status(
-        "session-revoked",
-        "That session has been signed out.",
-    ))
+    super::status(&request, "session-revoked", None)
 }
 
 /// The PHP package's `keyring-session-changes` limiter, as its
@@ -365,10 +362,7 @@ where
     })
     .await?;
 
-    Ok(status(
-        "sessions-revoked",
-        "You've been signed out everywhere else.",
-    ))
+    super::status(request, "sessions-revoked", None)
 }
 
 /// End every session of the user's but `except`, give them a new remember
@@ -452,12 +446,6 @@ pub(crate) async fn contested<U: Authenticatable>(
         handle,
     })
     .await
-}
-
-/// A status answer, as the PHP package's `StatusResponse` gives a JSON
-/// client.
-fn status(status: &str, message: &str) -> Response {
-    Json(json!({ "status": status, "message": message })).into_response()
 }
 
 #[cfg(test)]

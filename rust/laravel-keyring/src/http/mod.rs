@@ -1,5 +1,6 @@
 //! Keyring's routes and their handlers, answering JSON as the contract in
-//! `contract/` describes, and the middleware they run under.
+//! `contract/` describes, or for a browser that doesn't ask for JSON, its
+//! pages and redirects, and the middleware they run under.
 
 mod authenticators;
 mod challenge;
@@ -14,6 +15,7 @@ mod lock;
 mod passkey;
 mod passwords;
 mod register;
+mod respond;
 mod session;
 mod sessions;
 mod sso;
@@ -21,7 +23,7 @@ mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
-use laravel::http::{IntoResponse, Json, Method, Redirect, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Method, Redirect, Request, Response};
 use laravel::notification::ReceivesMail;
 use laravel::routing::Router;
 use laravel::session::Session;
@@ -34,6 +36,8 @@ pub use self::hold::RequirePasswordChange;
 pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
+pub use self::respond::{KeyringResponse, MissingPage, result, status_message, wants_json};
+pub(crate) use self::respond::{previous_url, respond};
 pub use self::session::AuthenticateSession;
 pub(crate) use self::session::{reused, say};
 pub(crate) use self::sessions::{contested, sign_out_everywhere};
@@ -300,133 +304,43 @@ pub(crate) fn config() -> KeyringConfig {
     laravel::config().section::<KeyringConfig>().clone()
 }
 
-/// A page as a JSON request gets it: its name and the props a frontend
-/// renders it from.
-fn page(name: &str, props: Value) -> Response {
-    Json(json!({ "page": name, "props": props })).into_response()
+/// One of Keyring's pages, as [`respond::render`] renders it.
+fn page(request: &Request, name: &str, props: Value) -> laravel::Result<Response> {
+    respond::render(request, name, props)
 }
 
-/// The answer to an action, as the PHP package's `StatusResponse` gives a
-/// JSON client: the status, its message, and where to go next when it
-/// isn't back, with the name of Keyring's page that is, such as `login`.
-fn status(status: &str, message: &str, page: Option<(&str, &str)>) -> Response {
-    let mut body = serde_json::Map::new();
-    body.insert("status".into(), json!(status));
-    body.insert("message".into(), json!(message));
-
-    if let Some((page, path)) = page {
-        body.insert("page".into(), json!(page));
-        body.insert("redirect".into(), json!(laravel::url::to(path)));
-    }
-
-    Json(Value::Object(body)).into_response()
+/// A status, as the PHP package's `StatusResponse` answers it: JSON with
+/// its message, and where to go next when it isn't back, with the name of
+/// Keyring's page that is, such as `login`, or for a browser that doesn't
+/// ask for JSON, a redirect there, or back, with the status flashed.
+fn status(request: &Request, status: &str, redirect: Option<String>) -> laravel::Result<Response> {
+    respond(
+        request,
+        &KeyringResponse::status_with(status, serde_json::Map::new(), redirect),
+    )
 }
 
-/// A status, as the PHP package's `StatusResponse` answers it, with data of
-/// its own: JSON naming the page it goes to when that's one of Keyring's,
-/// or for a browser that doesn't ask for JSON, a redirect there with the
-/// status flashed.
+/// A status with data of its own, which a browser's page reads with
+/// [`result`].
 fn answer_status(
     request: &Request,
     status: &str,
-    message: &str,
     redirect: Option<String>,
     data: serde_json::Map<String, Value>,
-) -> Response {
-    let redirect = redirect.map(|to| laravel::url::to(&to));
-
-    if !request.expects_json() {
-        let to = redirect.unwrap_or_else(|| laravel::url::to("/"));
-
-        return Redirect::to(to).with("status", status).into_response();
-    }
-
-    let mut body = serde_json::Map::new();
-    body.insert("status".into(), json!(status));
-    body.insert("message".into(), json!(message));
-
-    if let Some(page) = redirect.as_deref().and_then(page_of) {
-        body.insert("page".into(), json!(page));
-    }
-
-    if let Some(redirect) = redirect {
-        body.insert("redirect".into(), json!(redirect));
-    }
-
-    body.extend(data);
-
-    Json(Value::Object(body)).into_response()
-}
-
-/// The name of Keyring's page a URL is, as the PHP package's
-/// `StatusResponse::page()`.
-fn page_of(url: &str) -> Option<&'static str> {
-    [
-        ("/login", "login"),
-        ("/register", "register"),
-        ("/forgot-password", "forgot-password"),
-        ("/email/verify", "verify-email"),
-        (challenge::PAGE, "challenge"),
-        (crate::step_up::CONFIRM_PAGE, "confirm"),
-    ]
-    .into_iter()
-    .find(|(path, _)| laravel::url::to(path) == url)
-    .map(|(_, page)| page)
-}
-
-/// [`status`] with a `redirect` that isn't one of Keyring's pages, when
-/// there is one.
-fn status_to(status: &str, message: &str, redirect: Option<String>) -> Response {
-    let mut body = serde_json::Map::new();
-    body.insert("status".into(), json!(status));
-    body.insert("message".into(), json!(message));
-
-    if let Some(redirect) = redirect {
-        body.insert("redirect".into(), json!(redirect));
-    }
-
-    Json(Value::Object(body)).into_response()
+) -> laravel::Result<Response> {
+    respond(
+        request,
+        &KeyringResponse::status_with(status, data, redirect),
+    )
 }
 
 /// The flashed status as a message for a page to show, as the PHP
 /// package's `statusMessage()`: one of Keyring's slugs as its message, and
 /// any other text as it is.
-fn status_message(session: &Session) -> Option<String> {
+fn status_message_of(session: &Session) -> Option<String> {
     let status = session.get::<String>("status")?;
 
-    let message = match status.as_str() {
-        "change-password" => "Choose a new password to carry on.",
-        "device-reported" => {
-            "We've signed that device out. We recommend changing your password now."
-        }
-        "device-revoked" => "That device has been signed out.",
-        "email-verified" => "Your email address is verified.",
-        "password-reset" => "Your password has been reset. Please sign in.",
-        "password-updated" => "Your password has been changed.",
-        "registered" => "Your account has been created. You can sign in once it's ready.",
-        "sso-cancelled" => "Signing in was cancelled.",
-        "impersonating" => impersonation::IMPERSONATING,
-        "impersonation-ended" => impersonation::ENDED,
-        "impersonation-refused" => crate::impersonation::REFUSED,
-        "impersonation-started" => impersonation::STARTED,
-        "not-impersonating" => impersonation::NOT_IMPERSONATING,
-        "authenticator-added" => "Sign-in method added.",
-        "authenticator-updated" => "Sign-in method updated.",
-        "registration-received" => {
-            "Thanks for registering. We've emailed that address with what to do next."
-        }
-        "reset-link-sent" => {
-            "If that address has an account, we've emailed a link to reset the password."
-        }
-        "session-revoked" => "That session has been signed out.",
-        "sessions-revoked" => "You've been signed out everywhere else.",
-        "sign-in-to-verify" => "Sign in to finish verifying your email address.",
-        "signed-out" => "You've been signed out. Please sign in again.",
-        "verification-link-sent" => "We've emailed you a new verification link.",
-        _ => return Some(status),
-    };
-
-    Some(message.to_owned())
+    Some(status_message(&status).map_or(status, str::to_owned))
 }
 
 /// A required text field, Laravel's `required` and `string` rules, with
@@ -505,7 +419,11 @@ fn home(config: &KeyringConfig) -> Redirect {
 }
 
 /// `GET /login`.
-async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel::Result<Response> {
+async fn create<U: Authenticatable>(
+    auth: Auth<U>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
     let config = config();
 
     if auth.check().await? {
@@ -514,15 +432,16 @@ async fn create<U: Authenticatable>(auth: Auth<U>, session: Session) -> laravel:
 
     // The identity providers to offer buttons for, once single sign-on is
     // on.
-    Ok(page(
+    page(
+        &request,
         "login",
         json!({
             "canResetPassword": config.features.reset_passwords,
             "canRegister": config.features.registration,
-            "status": status_message(&session),
+            "status": status_message_of(&session),
             "providers": crate::sso::buttons(&config),
         }),
-    ))
+    )
 }
 
 /// `POST /login`: a password sign in.
@@ -576,12 +495,7 @@ where
             let alerts =
                 login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
-            Ok(Json(json!({
-                "status": "authenticated",
-                "redirect": laravel::url::to(&config.home),
-                "alerts": alerts,
-            }))
-            .into_response())
+            authenticated(&request, &session, &config, Some(alerts), false)
         }
         // The policy asks for more: a pending login, which the challenge
         // page carries on. It replaces one already in this browser.
@@ -593,7 +507,7 @@ where
         } => {
             challenge::begin(&session, &config, &user, requirement, proved, ticked, risk)?;
 
-            Ok(challenge::challenged(login::Purpose::Login))
+            challenge::challenged(&request, login::Purpose::Login)
         }
         Outcome::Refused(refusal) => {
             timebox.wait().await;
@@ -646,7 +560,47 @@ fn credentials_from(
 fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
     let errors = InvalidInput::new().with(field, refusal.message());
 
-    laravel::Error::new(refusal.status(), errors)
+    invalid(refusal.status(), errors)
+}
+
+/// A refusal with its errors on fields and a status of its own, such as a
+/// `429` for a lockout: as JSON, with that status, and for a browser that
+/// doesn't ask for JSON, a redirect back with the errors and the input, as
+/// Laravel's `ValidationException` answers whatever its status.
+/// laravel-rust only redirects a `422` back, so a browser's is given that
+/// status, which the redirect doesn't show.
+pub(crate) fn invalid(status: u16, errors: InvalidInput) -> laravel::Error {
+    let browser = laravel::context::Context::current().is_some()
+        && laravel::context::get_hidden::<bool>(BROWSER) == Some(true);
+
+    laravel::Error::new(if browser { 422 } else { status }, errors)
+}
+
+/// The hidden context value [`SecurityHeaders`] sets on Keyring's routes
+/// for a request that doesn't want JSON, which [`invalid`] reads.
+pub(crate) const BROWSER: &str = "keyring.browser";
+
+/// Signed in, as the PHP package's `AuthenticatedResponse`: on to the page
+/// the browser was going to before it was sent to sign in, or `home`, with
+/// the sign in's "was this you?" alerts. `registered` for a new account's,
+/// the PHP package's `RegisterResponse`.
+pub(crate) fn authenticated(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    alerts: Option<Vec<Value>>,
+    registered: bool,
+) -> laravel::Result<Response> {
+    let redirect = respond::intended_or(session, &config.home);
+
+    respond(
+        request,
+        &if registered {
+            KeyringResponse::Registered { redirect, alerts }
+        } else {
+            KeyringResponse::Authenticated { redirect, alerts }
+        },
+    )
 }
 
 /// `POST /logout`: end the session's record and sign the browser out, which
@@ -682,14 +636,14 @@ where
 
     crate::events::dispatch(crate::events::LoggedOut { user: user.0 }).await?;
 
-    Ok(signed_out_of_this_browser())
+    signed_out_of_this_browser(&request)
 }
 
 /// The answer to signing this browser out, as the PHP package's
-/// `LogoutResponse` gives a JSON client: a `204`, and as on any sign out,
-/// nothing the session cached stays in the browser.
-fn signed_out_of_this_browser() -> Response {
-    Response::new(StatusCode::NO_CONTENT).with_header("clear-site-data", "\"cache\", \"storage\"")
+/// `LogoutResponse`: a `204` for JSON and the site's root for a browser,
+/// and as on any sign out, nothing the session cached stays in the browser.
+fn signed_out_of_this_browser(request: &Request) -> laravel::Result<Response> {
+    respond(request, &KeyringResponse::Logout)
 }
 
 /// The seconds a refused request is told to wait, as its `Retry-After`
@@ -711,24 +665,23 @@ pub(crate) fn iso8601(seconds: i64) -> Option<String> {
 
 /// The answer to a request whose session has just been signed out, as the
 /// PHP package's `SignedOutResponse` gives it: a `401` naming the login page
-/// for JSON, otherwise back to log in with the `signed-out` status.
-fn signed_out(request: &Request) -> Response {
-    let login = laravel::url::to("/login");
+/// for JSON, otherwise back to log in with the `signed-out` status, and
+/// back where the browser was once it has.
+fn signed_out(request: &Request, reason: &str) -> laravel::Result<Response> {
+    if let Some(session) = request.extension::<Session>() {
+        let config = config();
+        session.put(
+            "url.intended",
+            crate::step_up::intended(request, session, &config.home),
+        );
+    }
 
-    let response = if request.expects_json() {
-        Response::new(Json(json!({
-            "status": "signed-out",
-            "message": "You've been signed out. Please sign in again.",
-            "page": "login",
-            "redirect": login,
-        })))
-        .with_status(StatusCode::UNAUTHORIZED)
-    } else {
-        Response::new(Redirect::to(login)).with("status", "signed-out")
-    };
-
-    // As on sign out: nothing the session cached stays in the browser.
-    response.with_header("clear-site-data", "\"cache\", \"storage\"")
+    respond(
+        request,
+        &KeyringResponse::SignedOut {
+            reason: reason.to_owned(),
+        },
+    )
 }
 
 #[cfg(test)]

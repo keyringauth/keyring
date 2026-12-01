@@ -7,9 +7,8 @@
 //! routes start one with [`start`] and finish it with [`confirmed`].
 
 use laravel::auth::{Authenticatable, UserProvider};
-use laravel::http::{Json, Method, Redirect, Request, Response, StatusCode};
+use laravel::http::{Method, Request, Response};
 use laravel::session::Session;
-use serde_json::json;
 
 use crate::account::Account;
 use crate::config::KeyringConfig;
@@ -68,14 +67,14 @@ where
     // confirming can't help: the user would prove what they can and be
     // stuck, or go round in a loop.
     if !requirement.can_confirm(&authenticators, config) {
-        return Ok(Some(enroll_first()));
+        return enroll_first(request, config).map(Some);
     }
 
     let users = laravel::container::resolve::<P>().await?;
     begin(session, &*users, config, user, requirement).await?;
     session.put(INTENDED, intended(request, session, &config.home));
 
-    Ok(Some(confirmation_required(request)))
+    confirmation_required(request).map(Some)
 }
 
 /// What a request that needs the session to be at `level` is answered
@@ -113,14 +112,14 @@ where
     let requirement = Requirement::for_level(level);
 
     if !requirement.can_confirm(&authenticators, config) {
-        return Ok(Some(enroll_first()));
+        return enroll_first(request, config).map(Some);
     }
 
     let users = laravel::container::resolve::<P>().await?;
     begin(session, &*users, config, user, requirement).await?;
     session.put(INTENDED, intended(request, session, &config.home));
 
-    Ok(Some(confirmation_required(request)))
+    confirmation_required(request).map(Some)
 }
 
 /// Begin a confirm for `requirement`, or carry on with the one in progress
@@ -230,15 +229,16 @@ where
 }
 
 /// The answer for a user who hasn't set up what a confirm would need, as
-/// the PHP package's `EnrollmentRequiredResponse` gives it to a JSON client
-/// without an `enrollment_url`: a `403`.
-pub(crate) fn enroll_first() -> Response {
-    Response::new(Json(json!({
-        "status": "enroll-first",
-        "message": "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
-        "redirect": null,
-    })))
-    .with_status(StatusCode::FORBIDDEN)
+/// the PHP package's `EnrollmentRequiredResponse`: a `403` naming
+/// `enrollment_url` for JSON, and for a browser, on to that page, or a
+/// `403` without one.
+pub(crate) fn enroll_first(request: &Request, config: &KeyringConfig) -> laravel::Result<Response> {
+    crate::http::respond(
+        request,
+        &crate::http::KeyringResponse::EnrollmentRequired {
+            redirect: config.enrollment_url.clone(),
+        },
+    )
 }
 
 /// Where the confirm sends the browser once it's done, as the PHP package's
@@ -250,8 +250,7 @@ pub(crate) fn intended(request: &Request, session: &Session, home: &str) -> Stri
         return request.full_url();
     }
 
-    session
-        .previous_url()
+    crate::http::previous_url(request, session)
         .filter(|previous| same_origin(previous, &request.full_url()))
         .unwrap_or_else(|| laravel::url::to(home))
 }
@@ -267,19 +266,13 @@ fn same_origin(one: &str, other: &str) -> bool {
 /// To the confirm page, as the PHP package's `ConfirmationRequiredResponse`
 /// sends a browser there: a `423` with the page by name and where it is for
 /// a JSON request.
-fn confirmation_required(request: &Request) -> Response {
-    let url = laravel::url::to(CONFIRM_PAGE);
-
-    if !request.expects_json() {
-        return Response::new(Redirect::to(url));
-    }
-
-    Response::new(Json(json!({
-        "message": "Please confirm it's you to continue.",
-        "page": "confirm",
-        "redirect": url,
-    })))
-    .with_status(StatusCode::LOCKED)
+fn confirmation_required(request: &Request) -> laravel::Result<Response> {
+    crate::http::respond(
+        request,
+        &crate::http::KeyringResponse::ConfirmationRequired {
+            redirect: laravel::url::to(CONFIRM_PAGE),
+        },
+    )
 }
 
 #[cfg(test)]

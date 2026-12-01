@@ -16,6 +16,7 @@ use laravel::http::{
 use laravel::session::Session;
 use serde_json::json;
 
+use super::respond::{clear_site_data, load_in_full};
 use super::{config, forms};
 use crate::config::KeyringConfig;
 use crate::events::ImpersonationEndReason;
@@ -52,7 +53,7 @@ impl Middleware for RefuseWhileImpersonating {
 /// The answer to anything Keyring refuses while impersonating: a `403`,
 /// with the `impersonating` status for JSON clients.
 pub(crate) fn refuse(request: &Request) -> laravel::Result<Response> {
-    if request.expects_json() {
+    if super::wants_json(request) {
         return Ok(Response::new(Json(json!({
             "status": "impersonating",
             "message": IMPERSONATING,
@@ -170,13 +171,12 @@ where
         return refused(&request, error);
     }
 
-    Ok(answer(
+    answer(
         &request,
         &session,
         "impersonation-started",
-        STARTED,
         &where_to(&config, config.impersonation.redirect_url.as_deref()),
-    ))
+    )
 }
 
 /// A refused start as its answer: `{ "status": "impersonation-refused",
@@ -187,7 +187,7 @@ fn refused(request: &Request, error: laravel::Error) -> laravel::Result<Response
         return Err(error);
     }
 
-    if request.expects_json() {
+    if super::wants_json(request) {
         return Ok(Response::new(Json(json!({
             "status": "impersonation-refused",
             "message": impersonation::REFUSED,
@@ -239,21 +239,15 @@ where
     .await?;
 
     if !impersonation::returns(reason) {
-        return Ok(super::signed_out(&request));
+        return super::signed_out(&request, reason.key());
     }
 
-    Ok(answer(
-        &request,
-        &session,
-        "impersonation-ended",
-        ENDED,
-        &back_to,
-    ))
+    answer(&request, &session, "impersonation-ended", &back_to)
 }
 
 /// The answer to a stop with nobody being impersonated.
 fn not_impersonating(request: &Request, session: &Session, url: &str) -> Response {
-    if request.expects_json() {
+    if super::wants_json(request) {
         return Response::new(Json(json!({
             "status": "not-impersonating",
             "message": NOT_IMPERSONATING,
@@ -274,24 +268,17 @@ fn answer(
     request: &Request,
     session: &Session,
     status: &str,
-    message: &str,
     url: &str,
-) -> Response {
+) -> laravel::Result<Response> {
     let response = if request.header("x-inertia").is_some() {
         session.flash("status", status);
 
         load_in_full(url)
     } else {
-        super::answer_status(
-            request,
-            status,
-            message,
-            Some(url.to_owned()),
-            serde_json::Map::new(),
-        )
+        super::status(request, status, Some(url.to_owned()))?
     };
 
-    clear_site_data(response)
+    Ok(clear_site_data(response))
 }
 
 /// An impersonation the session middleware found over, with the browser
@@ -304,28 +291,28 @@ pub(super) fn ended(
     request: &Request,
     session: &Session,
     reason: ImpersonationEndReason,
-) -> Response {
+) -> laravel::Result<Response> {
     if !impersonation::returns(reason) {
-        return super::signed_out(request);
+        return super::signed_out(request, reason.key());
     }
 
     let config = config();
     let url = where_to(&config, config.impersonation.return_url.as_deref());
 
-    if request.expects_json() {
-        return clear_site_data(
+    if super::wants_json(request) {
+        return Ok(clear_site_data(
             Response::new(Json(json!({
                 "status": "impersonation-ended",
                 "message": ENDED,
                 "redirect": url,
             })))
             .with_status(StatusCode::CONFLICT),
-        );
+        ));
     }
 
     session.flash("status", "impersonation-ended");
 
-    clear_site_data(load_in_full_or_redirect(request, &url))
+    Ok(clear_site_data(load_in_full_or_redirect(request, &url)))
 }
 
 fn load_in_full_or_redirect(request: &Request, url: &str) -> Response {
@@ -334,16 +321,6 @@ fn load_in_full_or_redirect(request: &Request, url: &str) -> Response {
     } else {
         Redirect::to(url.to_owned()).into_response()
     }
-}
-
-/// Have an Inertia visit load the page in full, rather than swap it into a
-/// page that was the other account's.
-fn load_in_full(url: &str) -> Response {
-    Response::new(StatusCode::CONFLICT).with_header("x-inertia-location", url)
-}
-
-fn clear_site_data(response: Response) -> Response {
-    response.with_header("clear-site-data", "\"cache\", \"storage\"")
 }
 
 /// `redirect_url` or `return_url`, or `home`, as an absolute URL.

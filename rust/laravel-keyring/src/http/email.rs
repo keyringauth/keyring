@@ -24,39 +24,8 @@ use crate::user::IntegerId;
 
 const VERIFY_FIRST: &str = "Please verify your email address before changing it.";
 
-/// A status answer, as the PHP package's `StatusResponse` gives a JSON
-/// client, with `redirect` and the name of Keyring's page it is, if any.
-fn status(status: &str, redirect: Option<(Option<&str>, String)>) -> Response {
-    let message = match status {
-        "email-change-cancelled" => "The email change was cancelled.",
-        "email-change-confirmed" => {
-            "Thanks! The change applies once the other address confirms too."
-        }
-        "email-change-invalid" => "That link has expired or was already used.",
-        "email-change-requested" => "Check your inbox to confirm the new address.",
-        "email-change-reverted" => {
-            "Your old email address is back and every session was signed out. Please reset your password."
-        }
-        "email-changed" => "Your email address has been changed.",
-        _ => status,
-    };
-
-    let mut body = Map::new();
-    body.insert("status".into(), json!(status));
-    body.insert("message".into(), json!(message));
-
-    if let Some((page, redirect)) = redirect {
-        if let Some(page) = page {
-            body.insert("page".into(), json!(page));
-        }
-        body.insert("redirect".into(), json!(redirect));
-    }
-
-    Json(Value::Object(body)).into_response()
-}
-
-fn login() -> (Option<&'static str>, String) {
-    (Some("login"), laravel::url::to("/login"))
+fn login() -> String {
+    laravel::url::to("/login")
 }
 
 /// `POST /user/email` `{ "email" }`: ask to change the address. It answers
@@ -117,14 +86,14 @@ where
     )
     .await?;
 
-    Ok(status("email-change-requested", None))
+    super::status(&request, "email-change-requested", None)
 }
 
 /// Laravel's "too many attempts" message on the address field, as a `429`.
 fn throttled(config: &KeyringConfig, seconds: u64) -> laravel::Error {
     let refusal = crate::login::Refusal::Throttled(std::time::Duration::from_secs(seconds));
 
-    laravel::Error::new(
+    super::invalid(
         refusal.status(),
         InvalidInput::new().with(&config.email, refusal.message()),
     )
@@ -151,7 +120,10 @@ where
 }
 
 /// `DELETE /user/email`: cancel the change waiting for confirmation.
-pub(super) async fn destroy<U>(user: Authenticated<U>) -> laravel::Result<Response>
+pub(super) async fn destroy<U>(
+    user: Authenticated<U>,
+    request: Request,
+) -> laravel::Result<Response>
 where
     U: Authenticatable,
     U::Id: IntegerId,
@@ -160,7 +132,7 @@ where
 
     email_changes::cancel_holding(&Account::of(&*user, &config)?, &config).await?;
 
-    Ok(status("email-change-cancelled", None))
+    super::status(&request, "email-change-cancelled", None)
 }
 
 /// `GET /email-changes/{change}/confirm/{token}` and `.../revert/{token}`:
@@ -190,14 +162,15 @@ where
         return Err(laravel::abort(404));
     };
 
-    Ok(page(
+    page(
+        &request,
         "email-change",
         json!({
             "action": action,
             "url": format!("/email-changes/{}/{action}", change.id),
             "token": token,
         }),
-    ))
+    )
 }
 
 /// The `token` the page's button posts.
@@ -262,7 +235,7 @@ where
 
     // As the PHP package answers it: `home` as it's set, or the login page.
     let redirect = if auth.check().await? {
-        (None, config.home.clone())
+        config.home.clone()
     } else {
         login()
     };
@@ -279,7 +252,7 @@ where
         record.note(&new);
     }
 
-    Ok(status(status_of, Some(redirect)))
+    super::status(&request, status_of, Some(redirect))
 }
 
 /// `POST /email-changes/{change}/revert` `{ "token" }`: "this wasn't me".
@@ -310,17 +283,14 @@ where
     let change = email_changes::from_link::<P::User>(&id, "email_change_revert").await?;
 
     if !email_changes::revert(&*users, change, &token(&request)).await? {
-        return Ok(status("email-change-invalid", Some(login())));
+        return super::status(&request, "email-change-invalid", Some(login()));
     }
 
     let redirect = if config.features.reset_passwords {
-        (
-            Some("forgot-password"),
-            laravel::url::to("/forgot-password"),
-        )
+        laravel::url::to("/forgot-password")
     } else {
         login()
     };
 
-    Ok(status("email-change-reverted", Some(redirect)))
+    super::status(&request, "email-change-reverted", Some(redirect))
 }

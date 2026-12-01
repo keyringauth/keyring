@@ -8,7 +8,7 @@
 //! body.
 
 use laravel::auth::{Auth, Authenticatable, Authenticated};
-use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+use laravel::http::{Request, Response};
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
@@ -24,20 +24,25 @@ use crate::user::IntegerId;
 use crate::verification;
 
 /// `GET /email/verify`: the page that asks the user to verify their address.
-pub(super) async fn notice<U>(user: Authenticated<U>, session: Session) -> laravel::Result<Response>
+pub(super) async fn notice<U>(
+    user: Authenticated<U>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
 where
     U: Authenticatable,
 {
     let actions = actions::of::<U>().await?;
 
     if verified(&*user, actions.emails()) {
-        return Ok(verified_response(&session, false));
+        return verified_response(&request, &session, false);
     }
 
-    Ok(page(
+    page(
+        &request,
         "verify-email",
-        json!({ "status": super::status_message(&session) }),
-    ))
+        json!({ "status": super::status_message_of(&session) }),
+    )
 }
 
 /// `GET /email/verify/{id}/{hash}`: the page the emailed link opens, for
@@ -74,7 +79,7 @@ where
                 .unwrap_or(0);
             verification::remember(&session, &id, &hash, expires)?;
 
-            return Ok(sign_in_to_verify(&request, &session));
+            return sign_in_to_verify(&request, &session);
         }
 
         return Err(laravel::abort(401));
@@ -87,10 +92,11 @@ where
     authorize(&user, emails, &id, &hash).await?;
 
     if verified(&user, emails) {
-        return Ok(verified_response(&session, false));
+        return verified_response(&request, &session, false);
     }
 
-    Ok(page(
+    page(
+        &request,
         "email-verification",
         json!({
             "email": emails.map(|emails| emails.address(&user)),
@@ -98,7 +104,7 @@ where
             "expires": query_value(&request, "expires").unwrap_or_default(),
             "signature": query_value(&request, "signature").unwrap_or_default(),
         }),
-    ))
+    )
 }
 
 /// `POST /email/verify/{id}/{hash}`: the page's button, with the link's
@@ -144,7 +150,7 @@ where
         emails.mark_verified(user.0.clone()).await?;
     }
 
-    Ok(verified_response(&session, true))
+    verified_response(&request, &session, true)
 }
 
 /// `POST /email/verification-notification`: send another link, out of the
@@ -165,7 +171,7 @@ where
     let actions = actions::of::<U>().await?;
 
     let Some(emails) = actions.emails().filter(|emails| !emails.verified(&user)) else {
-        return Ok(verified_response(&session, false));
+        return verified_response(&request, &session, false);
     };
 
     // The address is whatever was typed at registration, and nobody has
@@ -182,18 +188,14 @@ where
 
     verification::send_link(&*user, &config).await?;
 
-    Ok(status(
-        "verification-link-sent",
-        "We've emailed you a new verification link.",
-        None,
-    ))
+    status(&request, "verification-link-sent", None)
 }
 
 /// Laravel's "too many attempts" message on the address field, as a `429`.
 fn throttled(config: &KeyringConfig, seconds: u64) -> laravel::Error {
     let refusal = crate::login::Refusal::Throttled(std::time::Duration::from_secs(seconds));
 
-    laravel::Error::new(
+    super::invalid(
         refusal.status(),
         InvalidInput::new().with(&config.email, refusal.message()),
     )
@@ -273,35 +275,26 @@ fn query_value(request: &Request, name: &str) -> Option<String> {
 /// The PHP package's `SignInToVerifyResponse`: a JSON request is told in a
 /// `401` naming the login page, and a page visit is sent there with the
 /// `sign-in-to-verify` status, the link kept as where to come back to.
-fn sign_in_to_verify(request: &Request, session: &Session) -> Response {
-    let login = laravel::url::to("/login");
-
-    if request.expects_json() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "status": "sign-in-to-verify",
-                "message": "Sign in to finish verifying your email address.",
-                "page": "login",
-                "redirect": login,
-            })),
-        )
-            .into_response();
+fn sign_in_to_verify(request: &Request, session: &Session) -> laravel::Result<Response> {
+    if !super::wants_json(request) {
+        let link = match request.uri().query() {
+            Some(query) => laravel::url::to(&format!("{}?{query}", request.path())),
+            None => laravel::url::to(request.path()),
+        };
+        session.put("url.intended", link);
     }
 
-    let link = match request.uri().query() {
-        Some(query) => laravel::url::to(&format!("{}?{query}", request.path())),
-        None => laravel::url::to(request.path()),
-    };
-    session.put("url.intended", link);
-
-    Response::new(Redirect::to(login)).with("status", "sign-in-to-verify")
+    super::respond(request, &super::KeyringResponse::SignInToVerify)
 }
 
 /// The PHP package's `VerifiedResponse`: on to where they were going, with
 /// `?verified=1` when the link they followed is what verified them. JSON
 /// callers get the same place, and whether it was just now.
-fn verified_response(session: &Session, just_now: bool) -> Response {
+fn verified_response(
+    request: &Request,
+    session: &Session,
+    just_now: bool,
+) -> laravel::Result<Response> {
     let config = config();
     let home = if just_now {
         let separator = if config.home.contains('?') { '&' } else { '?' };
@@ -310,41 +303,10 @@ fn verified_response(session: &Session, just_now: bool) -> Response {
         config.home.clone()
     };
 
-    let redirect = intended(session).unwrap_or_else(|| laravel::url::to(&home));
+    let redirect = super::respond::intended_or(session, &home);
 
-    Json(json!({
-        "status": "email-verified",
-        "message": "Your email address is verified.",
-        "justNow": just_now,
-        "redirect": redirect,
-    }))
-    .into_response()
-}
-
-/// The page `url.intended` says to come back to, used up, when it's on
-/// this site, as the PHP package's `Url::pullIntended()`.
-fn intended(session: &Session) -> Option<String> {
-    let url = session.pull::<String>("url.intended")?;
-
-    if url.chars().any(char::is_control) {
-        return None;
-    }
-
-    if url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\") {
-        return Some(laravel::url::to(&url));
-    }
-
-    let root = laravel::config().app.url.trim_end_matches('/').to_owned();
-    let here = laravel::url::to("/");
-    let here = here.trim_end_matches('/');
-
-    [root.as_str(), here]
-        .iter()
-        .any(|root| {
-            !root.is_empty()
-                && (url == *root
-                    || url.starts_with(&format!("{root}/"))
-                    || url.starts_with(&format!("{root}?")))
-        })
-        .then_some(url)
+    super::respond(
+        request,
+        &super::KeyringResponse::Verified { just_now, redirect },
+    )
 }

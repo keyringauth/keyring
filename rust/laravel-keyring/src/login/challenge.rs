@@ -630,7 +630,7 @@ where
                 .cloned())
         }
         Answered::Failed => Ok(None),
-        Answered::Refused(refusal) => Err(laravel::Error::new(
+        Answered::Refused(refusal) => Err(crate::http::invalid(
             refusal.status(),
             InvalidInput::new().with(field, refusal.message()),
         )),

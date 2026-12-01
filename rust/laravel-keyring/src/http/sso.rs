@@ -17,7 +17,7 @@
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
-use laravel::http::{IntoResponse, Json, Redirect, Request, Response, StatusCode};
+use laravel::http::{IntoResponse, Json, Redirect, Request, Response};
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Map, Value, json};
@@ -302,7 +302,7 @@ where
         // A link or a confirm is a signed-in user's: as Laravel's `auth`
         // middleware, a `401` for JSON, and the login page for a browser.
         (Some(pending), None) if pending.purpose != LOGIN => {
-            if request.expects_json() {
+            if super::wants_json(&request) {
                 Err(laravel::abort_with(401, "Unauthenticated."))
             } else {
                 // Back here once signed in, as Laravel's
@@ -415,13 +415,12 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(super::answer_status(
+                return super::answer_status(
                     request,
                     "sso-cancelled",
-                    "Signing in was cancelled.",
-                    Some("/login".to_owned()),
+                    Some(laravel::url::to("/login")),
                     Map::new(),
-                ));
+                );
             }
 
             events::dispatch(events::FactorFailed::<P::User> {
@@ -614,25 +613,12 @@ where
     if !requirement.is_met_by(&proved) {
         challenge::begin(session, config, &user, requirement, proved, ticked, risk)?;
 
-        return Ok(if request.expects_json() {
-            challenge::challenged(Purpose::Login)
-        } else {
-            Redirect::to(laravel::url::to(challenge::PAGE)).into_response()
-        });
+        return challenge::challenged(request, Purpose::Login);
     }
 
     let alerts = login::complete(auth, session, request, config, &user, &proved, ticked).await?;
 
-    Ok(if request.expects_json() {
-        Json(json!({
-            "status": "authenticated",
-            "redirect": laravel::url::to(&config.home),
-            "alerts": alerts,
-        }))
-        .into_response()
-    } else {
-        home(config).into_response()
-    })
+    super::authenticated(request, session, config, Some(alerts), false)
 }
 
 /// Confirm the step-up the request was started for with the link it was
@@ -705,13 +691,12 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(super::answer_status(
+                return super::answer_status(
                     request,
                     "sso-cancelled",
-                    "Signing in was cancelled.",
-                    Some(CONFIRM_PAGE.to_owned()),
+                    Some(laravel::url::to(CONFIRM_PAGE)),
                     Map::new(),
-                ));
+                );
             }
 
             events::dispatch(events::FactorFailed {
@@ -750,7 +735,7 @@ where
         session,
         request,
         config,
-        !request.expects_json(),
+        !super::wants_json(request),
     )
     .await
 }
@@ -808,13 +793,12 @@ where
             let failure = caught(error)?;
 
             if failure.reason == SsoFailure::Denied {
-                return Ok(super::answer_status(
+                return super::answer_status(
                     request,
                     "sso-cancelled",
-                    "Signing in was cancelled.",
-                    Some(back),
+                    Some(laravel::url::to(&back)),
                     Map::new(),
-                ));
+                );
             }
 
             return refuse().await;
@@ -856,13 +840,12 @@ where
             linked.authenticator.present_managed(None),
         );
 
-        return Ok(super::answer_status(
+        return super::answer_status(
             request,
             "authenticator-updated",
-            "Sign-in method updated.",
-            Some(back),
+            Some(laravel::url::to(&back)),
             data,
-        ));
+        );
     }
 
     if enrollment.state_str("provider") != Some(identity.provider.as_str()) {
@@ -965,13 +948,12 @@ where
     let mut data = Map::new();
     data.insert("authenticator".to_owned(), added.present_managed(None));
 
-    Ok(super::answer_status(
+    super::answer_status(
         request,
         "authenticator-added",
-        "Sign-in method added.",
-        Some(back),
+        Some(laravel::url::to(&back)),
         data,
-    ))
+    )
 }
 
 /// Begin linking an account at a provider, for `POST
@@ -1118,10 +1100,10 @@ fn query_of(request: &Request) -> Map<String, Value> {
 /// Off to the provider: the URL as JSON for a frontend that goes there
 /// itself, a full page load for an Inertia visit, or a redirect.
 fn away(request: &Request, url: &str) -> Response {
-    if request.expects_json() {
+    if super::wants_json(request) {
         Json(json!({ "url": url })).into_response()
     } else if request.header("x-inertia").is_some() {
-        Response::new(StatusCode::CONFLICT).with_header("x-inertia-location", url)
+        super::respond::load_in_full(url)
     } else {
         Redirect::to(url.to_owned()).into_response()
     }
@@ -1146,7 +1128,7 @@ fn caught(error: laravel::Error) -> laravel::Result<SsoFailed> {
 fn failed(request: &Request, to: &str, field: &str, message: &str) -> laravel::Result<Response> {
     let errors = InvalidInput::new().with(field, message);
 
-    if request.expects_json() {
+    if super::wants_json(request) {
         return Err(errors.into());
     }
 
@@ -1162,7 +1144,7 @@ fn refusal(
     field: &str,
     refusal: &Refusal,
 ) -> laravel::Result<Response> {
-    if request.expects_json() {
+    if super::wants_json(request) {
         return Err(refused(field, refusal));
     }
 

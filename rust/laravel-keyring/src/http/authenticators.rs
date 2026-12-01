@@ -41,25 +41,30 @@ fn input(request: &Request) -> Map<String, Value> {
     request.parse::<Map<String, Value>>().unwrap_or_default()
 }
 
-/// A status answer, as the PHP package's `StatusResponse` gives a JSON
-/// client: the status, its message, and what goes with it.
-fn status(status: &str, message: &str, data: Value) -> Response {
-    let mut body = json!({ "status": status, "message": message });
+/// A status answer, as the PHP package's `StatusResponse`: the status, its
+/// message, and what goes with it for JSON, and for a browser, back with
+/// the status flashed, and what goes with it for [`result`](super::result).
+fn status(request: &Request, status: &str, data: Value) -> laravel::Result<Response> {
+    let data = match data {
+        Value::Object(data) => data,
+        _ => Map::new(),
+    };
 
-    if let (Value::Object(body), Value::Object(data)) = (&mut body, data) {
-        body.extend(data);
-    }
-
-    Json(body).into_response()
+    super::answer_status(request, status, None, data)
 }
 
 /// A freeze, as the PHP package's `SignInChangesFrozen` answers a JSON
 /// client: a `422` on `authenticator` saying how long is left, with why,
 /// until when, and which factors could make the change now.
-fn frozen(freeze: &Freeze, skip: &[String]) -> Response {
+fn frozen(request: &Request, freeze: &Freeze, skip: &[String]) -> laravel::Result<Response> {
     let message = freeze.message();
 
-    Response::new(Json(json!({
+    // A browser goes back with the error, as any refused form does.
+    if !super::wants_json(request) {
+        return Err(InvalidInput::new().with("authenticator", message).into());
+    }
+
+    Ok(Response::new(Json(json!({
         "message": message,
         "errors": { "authenticator": [message] },
         "frozen": {
@@ -68,12 +73,13 @@ fn frozen(freeze: &Freeze, skip: &[String]) -> Response {
             "skip": skip,
         },
     })))
-    .with_status(StatusCode::UNPROCESSABLE_ENTITY)
+    .with_status(StatusCode::UNPROCESSABLE_ENTITY))
 }
 
 /// A refused change as its answer: a freeze with the factors that could
 /// prove it now, anything else as it is.
 async fn refused<U>(
+    request: &Request,
     refused: Refused,
     user: &U,
     session: &Session,
@@ -88,7 +94,7 @@ where
             let all = changes::load(user, config).await?;
             let skip = skips::factors(session, &all, config).await?;
 
-            Ok(frozen(&freeze, &skip))
+            frozen(request, &freeze, &skip)
         }
         Refused::Error(error) | Refused::AfterSaved(_, error) => Err(error),
     }
@@ -242,7 +248,7 @@ where
     {
         changes::refuse_enrollment(&user, &factor, "frozen").await?;
 
-        return refused(Refused::Frozen(freeze), &user, &session, &config).await;
+        return refused(&request, Refused::Frozen(freeze), &user, &session, &config).await;
     }
 
     // Enrolling a code factor sends a code, wherever the user asks for it
@@ -282,11 +288,11 @@ where
         },
     )?;
 
-    Ok(status(
+    status(
+        &request,
         "enrollment-started",
-        "Finish setting up your new sign-in method.",
         json!({ "factor": factor.key(), "enrollment": begun.props }),
-    ))
+    )
 }
 
 /// `POST /user/authenticators/{factor}/confirm`: finish enrolling once the
@@ -396,7 +402,7 @@ where
 
             return Err(error);
         }
-        Err(refusal) => return refused(refusal, &user, &session, &config).await,
+        Err(refusal) => return refused(&request, refusal, &user, &session, &config).await,
     };
 
     after_change(
@@ -417,7 +423,7 @@ where
         data["recoveryCodes"] = json!(codes);
     }
 
-    Ok(status("authenticator-added", "Sign-in method added.", data))
+    status(&request, "authenticator-added", data)
 }
 
 /// What follows a sign-in method being saved or removed, as the PHP
@@ -593,14 +599,14 @@ where
     };
 
     match changes::update(&user, &authenticator, name, default, proved, &config).await {
-        Ok(updated) => Ok(status(
+        Ok(updated) => status(
+            &request,
             "authenticator-updated",
-            "Sign-in method updated.",
             json!({ "authenticator": updated.present_managed(
                 user.mail_address().as_ref().map(laravel::mail::Address::email)
             ) }),
-        )),
-        Err(refusal) => refused(refusal, &user, &session, &config).await,
+        ),
+        Err(refusal) => refused(&request, refusal, &user, &session, &config).await,
     }
 }
 
@@ -654,11 +660,7 @@ where
         Ok(_) => {
             after_change(&*users, &user, &session, &request, &config, None, others).await?;
 
-            Ok(status(
-                "authenticator-removed",
-                "Sign-in method removed.",
-                json!({}),
-            ))
+            status(&request, "authenticator-removed", json!({}))
         }
         Err(refusal) => {
             // Removed, and then something failed: the other sessions still
@@ -670,7 +672,7 @@ where
                 let _ = after_change(&*users, &user, &session, &request, &config, None, true).await;
             }
 
-            refused(refusal, &user, &session, &config).await
+            refused(&request, refusal, &user, &session, &config).await
         }
     }
 }

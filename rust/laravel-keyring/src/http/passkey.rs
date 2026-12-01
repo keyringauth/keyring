@@ -264,10 +264,5 @@ where
     let alerts =
         login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
-    Ok(Json(json!({
-        "status": "authenticated",
-        "redirect": laravel::url::to(&config.home),
-        "alerts": alerts,
-    }))
-    .into_response())
+    super::authenticated(&request, &session, &config, Some(alerts), false)
 }

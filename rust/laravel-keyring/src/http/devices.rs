@@ -81,18 +81,10 @@ where
     if current.as_deref() == Some(device.id.as_str()) {
         login::sign_out(&auth, &session, EndReason::DeviceRevoked).await?;
 
-        return Ok(status(
-            "device-revoked",
-            "That device has been signed out.",
-            Some(("login", "/login")),
-        ));
+        return status(&request, "device-revoked", Some(laravel::url::to("/login")));
     }
 
-    Ok(status(
-        "device-revoked",
-        "That device has been signed out.",
-        None,
-    ))
+    status(&request, "device-revoked", None)
 }
 
 /// `DELETE /user/devices`: sign out everywhere but here, as
@@ -141,7 +133,8 @@ where
         return Err(laravel::abort(404));
     };
 
-    Ok(page(
+    page(
+        &request,
         "device-report",
         json!({
             "device": device.description(),
@@ -149,7 +142,7 @@ where
             "expires": query_value(&request, "expires").unwrap_or_default(),
             "signature": query_value(&request, "signature").unwrap_or_default(),
         }),
-    ))
+    )
 }
 
 /// `POST /devices/{device}/report`: the page's button, with the link's
@@ -215,11 +208,11 @@ where
         devices::revoke(&*users, owner.as_ref(), &account, &device, true).await?;
     }
 
-    Ok(status(
+    status(
+        &request,
         "device-reported",
-        "We've signed that device out. We recommend changing your password now.",
-        Some(("login", "/login")),
-    ))
+        Some(laravel::url::to("/login")),
+    )
 }
 
 /// A link turned away: on record ([`LinkRefused`](events::LinkRefused)),

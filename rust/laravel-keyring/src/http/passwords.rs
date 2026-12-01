@@ -29,15 +29,17 @@ const INVALID_TOKEN: &str = "This password reset token is invalid.";
 pub(super) async fn create<U: Authenticatable>(
     auth: Auth<U>,
     session: Session,
+    request: Request,
 ) -> laravel::Result<Response> {
     if auth.check().await? {
         return Ok(home(&config()).into_response());
     }
 
-    Ok(page(
+    page(
+        &request,
         "forgot-password",
-        json!({ "status": super::status_message(&session) }),
-    ))
+        json!({ "status": super::status_message_of(&session) }),
+    )
 }
 
 /// `POST /forgot-password`: email a reset link, if the address has an
@@ -69,11 +71,7 @@ where
 
     laravel::task::background(async move { send_reset_link::<P>(&email, &config).await })?;
 
-    Ok(status(
-        "reset-link-sent",
-        "If that address has an account, we've emailed a link to reset the password.",
-        None,
-    ))
+    status(&request, "reset-link-sent", None)
 }
 
 /// Laravel's `PasswordBroker::sendResetLink()`: nothing for an address
@@ -132,10 +130,11 @@ pub(super) async fn edit<U: Authenticatable>(
         })
         .unwrap_or_default();
 
-    Ok(page(
+    page(
+        &request,
         "reset-password",
         json!({ "token": token, "email": email }),
-    ))
+    )
 }
 
 /// `POST /reset-password`: set a new password with a link's token.
@@ -216,11 +215,7 @@ where
 
     crate::verification::password_reset(&saved).await?;
 
-    Ok(status(
-        "password-reset",
-        "Your password has been reset. Please sign in.",
-        Some(("login", "/login")),
-    ))
+    status(&request, "password-reset", Some(laravel::url::to("/login")))
 }
 
 /// `PUT /user/password`: change the password through the application's
@@ -336,11 +331,11 @@ where
     // earlier hold saved.
     let carry_on = super::hold::pull_detour(&session, &request, &*user, &config)?;
 
-    Ok(super::status_to(
+    status(
+        &request,
         "password-updated",
-        "Your password has been changed.",
         if held { carry_on } else { None },
-    ))
+    )
 }
 
 /// A value Laravel's `boolean` rule takes, as what it means.

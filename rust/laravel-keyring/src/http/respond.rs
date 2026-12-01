@@ -1,0 +1,655 @@
+//! How Keyring answers, as the PHP package's `ChoosesFormat`, its response
+//! contracts and `RendersPages`: JSON for a client that asks for it, and for
+//! a browser that doesn't, the page rendered, a redirect with the status
+//! flashed, or a redirect back with the errors.
+
+use laravel::http::{IntoResponse, Json, Method, Redirect, Request, Response, StatusCode};
+use laravel::session::Session;
+use serde_json::{Map, Value, json};
+
+use crate::config::{KeyringConfig, Page};
+
+/// Where a status response flashes the data it carries besides its status,
+/// encrypted, for the page it goes to: the PHP package's
+/// `StatusResponse::RESULT`. Read it with [`result`].
+pub(crate) const RESULT: &str = "keyring.result";
+
+/// Whether to answer the request with JSON, as the PHP package's
+/// `ChoosesFormat::wantsJson()`: a client that expects it, unless it's an
+/// Inertia visit, which gets redirects as a page visit does.
+pub fn wants_json(request: &Request) -> bool {
+    request.expects_json() && request.header("x-inertia").is_none()
+}
+
+/// One of Keyring's answers, as the PHP package's response contracts
+/// (`AuthenticatedResponse` and the rest), which the application can give
+/// its own for with [`Responses::respond_with`](crate::config::Responses::respond_with).
+/// [`to_response`](Self::to_response) is Keyring's own.
+///
+/// A refused sign in or step-up (the PHP package's `FailedResponse` and
+/// `LockoutResponse`) is an error, laravel-rust's `InvalidInput`, which
+/// `Errors::render` renders differently.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub enum KeyringResponse {
+    /// Signed in, on to `redirect`: where the browser was going before it
+    /// was sent to sign in, or `home`. `alerts` are the "was this you?"
+    /// alerts the sign in raised, for a sign in.
+    Authenticated {
+        redirect: String,
+        alerts: Option<Vec<Value>>,
+    },
+    /// Registered and signed in, as [`Authenticated`](Self::Authenticated).
+    Registered {
+        redirect: String,
+        alerts: Option<Vec<Value>>,
+    },
+    /// A factor was right and more is needed: on to the `challenge` page at
+    /// sign in, or the `confirm` page for a step-up, at `redirect`.
+    Challenge { page: String, redirect: String },
+    /// The request needs a recent verification: on to the confirm page, at
+    /// `redirect`.
+    ConfirmationRequired { redirect: String },
+    /// The user has to set up another sign-in method first: on to
+    /// `enrollment_url`, if there is one.
+    EnrollmentRequired { redirect: Option<String> },
+    /// The user is held until they choose a new password: on to
+    /// `password_change_url`, if there is one.
+    PasswordChangeRequired { redirect: Option<String> },
+    /// The session ended, for `reason`: back to log in.
+    SignedOut { reason: String },
+    /// A verification link was opened signed out: on to log in, and back to
+    /// the link after.
+    SignInToVerify,
+    /// This browser signed out.
+    Logout,
+    /// What an action did, such as `password-updated`: the status, with the
+    /// data it gives the page, on to `redirect`, or back when there's none.
+    Status {
+        status: String,
+        data: Map<String, Value>,
+        redirect: Option<String>,
+    },
+    /// The address is verified, `just_now` by the link the browser
+    /// followed: on to `redirect`.
+    Verified { just_now: bool, redirect: String },
+}
+
+impl KeyringResponse {
+    /// A status with nothing more, back where the request came from.
+    pub(crate) fn status(status: &str) -> Self {
+        Self::Status {
+            status: status.to_owned(),
+            data: Map::new(),
+            redirect: None,
+        }
+    }
+
+    /// A status with data of its own.
+    pub(crate) fn status_with(
+        status: &str,
+        data: Map<String, Value>,
+        redirect: Option<String>,
+    ) -> Self {
+        Self::Status {
+            status: status.to_owned(),
+            data,
+            redirect,
+        }
+    }
+
+    /// Keyring's own answer, as the PHP package's response classes give it:
+    /// JSON for a request that [wants it](wants_json), and otherwise a
+    /// redirect, with the status flashed where there is one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the status's data can't be encrypted for the session, and
+    /// with a `403` for a browser that has nowhere to be sent.
+    pub fn to_response(&self, request: &Request) -> laravel::Result<Response> {
+        let json = wants_json(request);
+
+        Ok(match self {
+            Self::Authenticated { redirect, alerts } | Self::Registered { redirect, alerts } => {
+                if !json {
+                    return Ok(Redirect::to(redirect.clone()).into_response());
+                }
+
+                let mut body = Map::new();
+                body.insert("status".into(), json!("authenticated"));
+                body.insert("redirect".into(), json!(redirect));
+                if let Some(alerts) = alerts {
+                    body.insert("alerts".into(), json!(alerts));
+                }
+
+                Json(Value::Object(body)).into_response()
+            }
+            Self::Challenge { page, redirect } => {
+                if !json {
+                    return Ok(Redirect::to(redirect.clone()).into_response());
+                }
+
+                Response::new(Json(json!({
+                    "status": "challenge",
+                    "page": page,
+                    "redirect": redirect,
+                })))
+                .with_status(StatusCode::ACCEPTED)
+            }
+            Self::ConfirmationRequired { redirect } => {
+                if !json {
+                    return Ok(Redirect::to(redirect.clone()).into_response());
+                }
+
+                Response::new(Json(json!({
+                    "message": "Please confirm it's you to continue.",
+                    "page": "confirm",
+                    "redirect": redirect,
+                })))
+                .with_status(StatusCode::LOCKED)
+            }
+            Self::EnrollmentRequired { redirect } => {
+                held(request, json, "enroll-first", redirect.as_deref())?
+            }
+            Self::PasswordChangeRequired { redirect } => {
+                held(request, json, "change-password", redirect.as_deref())?
+            }
+            Self::SignedOut { .. } => {
+                let login = laravel::url::to("/login");
+
+                let response = if json {
+                    Response::new(Json(json!({
+                        "status": "signed-out",
+                        "message": status_message("signed-out"),
+                        "page": "login",
+                        "redirect": login,
+                    })))
+                    .with_status(StatusCode::UNAUTHORIZED)
+                } else {
+                    Response::new(Redirect::to(login)).with("status", "signed-out")
+                };
+
+                // As on sign out: nothing the session cached stays in the
+                // browser.
+                clear_site_data(response)
+            }
+            Self::SignInToVerify => {
+                let login = laravel::url::to("/login");
+
+                if json {
+                    return Ok(Response::new(Json(json!({
+                        "status": "sign-in-to-verify",
+                        "message": status_message("sign-in-to-verify"),
+                        "page": "login",
+                        "redirect": login,
+                    })))
+                    .with_status(StatusCode::UNAUTHORIZED));
+                }
+
+                Response::new(Redirect::to(login)).with("status", "sign-in-to-verify")
+            }
+            Self::Logout => clear_site_data(if json {
+                Response::new(StatusCode::NO_CONTENT)
+            } else {
+                Redirect::to(laravel::url::to("/")).into_response()
+            }),
+            Self::Status {
+                status,
+                data,
+                redirect,
+            } => {
+                if !json {
+                    return flash_status(request, status, data, redirect.as_deref());
+                }
+
+                let mut body = Map::new();
+                body.insert("status".into(), json!(status));
+                if let Some(message) = status_message(status) {
+                    body.insert("message".into(), json!(message));
+                }
+                if let Some(page) = redirect.as_deref().and_then(page_of) {
+                    body.insert("page".into(), json!(page));
+                }
+                if let Some(redirect) = redirect {
+                    body.insert("redirect".into(), json!(redirect));
+                }
+                body.extend(data.clone());
+
+                Json(Value::Object(body)).into_response()
+            }
+            Self::Verified { just_now, redirect } => {
+                if !json {
+                    return Ok(Redirect::to(redirect.clone()).into_response());
+                }
+
+                Json(json!({
+                    "status": "email-verified",
+                    "message": status_message("email-verified"),
+                    "justNow": just_now,
+                    "redirect": redirect,
+                }))
+                .into_response()
+            }
+        })
+    }
+}
+
+/// Answer with one of Keyring's responses: the application's own, when it
+/// gave one for it, or Keyring's.
+pub(crate) fn respond(request: &Request, response: &KeyringResponse) -> laravel::Result<Response> {
+    let config = super::config();
+
+    match config.responses.answer(request, response) {
+        Some(answer) => Ok(answer),
+        None => response.to_response(request),
+    }
+}
+
+/// A user held back from what they asked, as the PHP package's
+/// `EnrollmentRequiredResponse` and `PasswordChangeRequiredResponse`: a
+/// `403` naming the page that helps for JSON (as the setting has it, a path
+/// of a frontend's own often), and otherwise on to that page with the
+/// status, or a `403` when there's none, or it's this one.
+fn held(
+    request: &Request,
+    json: bool,
+    status: &str,
+    url: Option<&str>,
+) -> laravel::Result<Response> {
+    let message = status_message(status);
+
+    if json {
+        return Ok(Response::new(Json(json!({
+            "status": status,
+            "message": message,
+            "redirect": url,
+        })))
+        .with_status(StatusCode::FORBIDDEN));
+    }
+
+    match url {
+        Some(url) if path_of(url) != request.path() => {
+            Ok(Response::new(Redirect::to(page_url(url))).with("status", status))
+        }
+        _ => Err(laravel::abort_with(403, message.unwrap_or_default())),
+    }
+}
+
+/// A status for a browser, as the PHP package's `StatusResponse` answers
+/// one: on to `redirect`, or back, with the status flashed, and the data
+/// that goes with it flashed encrypted under `keyring.result`: it can hold
+/// a secret being set up or new recovery codes.
+fn flash_status(
+    request: &Request,
+    status: &str,
+    data: &Map<String, Value>,
+    redirect: Option<&str>,
+) -> laravel::Result<Response> {
+    let mut response = match redirect {
+        Some(redirect) => Redirect::to(redirect.to_owned()),
+        None => Redirect::back(),
+    }
+    .with("status", status);
+
+    if !data.is_empty() && request.extension::<Session>().is_some() {
+        let encrypted = laravel::crypt::encrypt_string(&serde_json::to_string(data)?)?;
+        response = response.with(RESULT, encrypted);
+    }
+
+    Ok(response.into_response())
+}
+
+/// What the last status response flashed for the page beside its status,
+/// such as new recovery codes, or one key of it, as the PHP package's
+/// `Keyring::result()`. It's kept encrypted in the session, so read it
+/// here. `None` when nothing was flashed, or the key isn't in it.
+pub fn result(session: &Session, key: Option<&str>) -> Option<Value> {
+    let payload = session.get::<String>(RESULT)?;
+    let decrypted = laravel::crypt::decrypt_string(&payload).ok()?;
+    let result: Value = serde_json::from_str(&decrypted).ok()?;
+
+    match key {
+        None => Some(result),
+        Some(key) => key
+            .split('.')
+            .try_fold(&result, |value, segment| value.get(segment))
+            .cloned(),
+    }
+}
+
+/// Render one of Keyring's pages, as the PHP package's `Keyring::render()`:
+/// the application's own answer for it, when it gave one, then the page's
+/// name and props for a JSON request, then the Inertia component when the
+/// request ran Inertia's middleware, and the view otherwise. With
+/// `pages.enabled` off, those last two are a `404`.
+pub(crate) fn render(request: &Request, name: &str, props: Value) -> laravel::Result<Response> {
+    let config = super::config();
+    let json = wants_json(request);
+    let page = config.pages.get(name);
+
+    // The application's own answer for the page, for JSON clients too: it
+    // may be how the application keeps a prop from being shown.
+    if let Some(Page::Render(render)) = page {
+        if !json {
+            remember_page(request);
+        }
+
+        return render(request, props);
+    }
+
+    if json {
+        return Ok(Json(json!({ "page": name, "props": props })).into_response());
+    }
+
+    // Nothing renders, so there's no page to come back to either.
+    if !config.pages.enabled {
+        return Err(laravel::abort(404));
+    }
+
+    remember_page(request);
+
+    let component = match page {
+        Some(Page::Component(component)) => component.clone(),
+        _ => format!("auth/{name}"),
+    };
+
+    render_page(request, name, &component, props, &config)
+}
+
+#[cfg(feature = "inertia")]
+fn render_page(
+    request: &Request,
+    name: &str,
+    component: &str,
+    props: Value,
+    config: &KeyringConfig,
+) -> laravel::Result<Response> {
+    if let Some(inertia) = request.inertia() {
+        return Ok(inertia.render(component, props).into_response());
+    }
+
+    render_view(name, component, props, config)
+}
+
+#[cfg(not(feature = "inertia"))]
+fn render_page(
+    _request: &Request,
+    name: &str,
+    component: &str,
+    props: Value,
+    config: &KeyringConfig,
+) -> laravel::Result<Response> {
+    render_view(name, component, props, config)
+}
+
+/// The page as a view: the component's name with dots for its slashes, as
+/// the PHP package's Blade fallback finds it.
+fn render_view(
+    name: &str,
+    component: &str,
+    props: Value,
+    _config: &KeyringConfig,
+) -> laravel::Result<Response> {
+    let view = component.replace('/', ".");
+
+    if !laravel::view::exists(&view) {
+        let props = props
+            .as_object()
+            .map(|props| props.keys().cloned().collect())
+            .unwrap_or_default();
+
+        return Err(laravel::Error::from(MissingPage {
+            page: name.to_owned(),
+            view,
+            props,
+        }));
+    }
+
+    Ok(laravel::view::view(view, props).into_response())
+}
+
+/// Note the page being rendered as the one a failed form goes back to, as
+/// the PHP package's `rememberPage()`. The pages emailed links open send no
+/// `Referer` (their URLs carry a token), and laravel-rust doesn't note an
+/// Inertia visit as the last page seen, so "back" would otherwise be
+/// whichever page was last loaded in full.
+fn remember_page(request: &Request) {
+    if request.method() == Method::GET
+        && !request.prefetch()
+        && let Some(session) = request.extension::<Session>()
+    {
+        session.put("_previous.url", request.full_url());
+    }
+}
+
+/// The page the request came from, as Laravel's `url()->previous()`: the
+/// `Referer`, or else the last page the session visited.
+pub(crate) fn previous_url(request: &Request, session: &Session) -> Option<String> {
+    request
+        .header("referer")
+        .filter(|referer| !referer.is_empty())
+        .map(laravel::url::to)
+        .or_else(|| session.previous_url())
+}
+
+/// One of Keyring's pages has nothing to render it, as the PHP package's
+/// `MissingPage`: there's no view of its name, and nothing else was given
+/// for it with [`Pages`](crate::config::Pages).
+#[derive(Debug, Clone)]
+pub struct MissingPage {
+    /// The page, such as `login`.
+    pub page: String,
+    /// The view looked for, such as `auth.login`.
+    pub view: String,
+    /// The props the page would have had, which the view is given.
+    pub props: Vec<String>,
+}
+
+impl std::fmt::Display for MissingPage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let props = if self.props.is_empty() {
+            "no data".to_owned()
+        } else {
+            self.props.join(", ")
+        };
+
+        write!(
+            f,
+            "Keyring's [{page}] page has no view. Create the view [{view}] (it receives {props}), \
+             or render something else with `KeyringConfig::pages`.",
+            page = self.page,
+            view = self.view,
+        )
+    }
+}
+
+impl std::error::Error for MissingPage {}
+
+/// The message for a status slug Keyring flashes or returns, such as
+/// `device-revoked`, as the PHP package's `Keyring::statusMessage()`.
+/// `None` for anything else.
+pub fn status_message(status: &str) -> Option<&'static str> {
+    Some(match status {
+        "authenticator-added" => "Sign-in method added.",
+        "authenticator-removed" => "Sign-in method removed.",
+        "authenticator-updated" => "Sign-in method updated.",
+        "change-password" => "Choose a new password to carry on.",
+        "code-sent" => "We sent you a new code.",
+        "device-reported" => {
+            "We've signed that device out. We recommend changing your password now."
+        }
+        "device-revoked" => "That device has been signed out.",
+        "email-change-cancelled" => "The email change was cancelled.",
+        "email-change-confirmed" => {
+            "Thanks! The change applies once the other address confirms too."
+        }
+        "email-change-invalid" => "That link has expired or was already used.",
+        "email-change-requested" => "Check your inbox to confirm the new address.",
+        "email-change-reverted" => {
+            "Your old email address is back and every session was signed out. Please reset your password."
+        }
+        "email-changed" => "Your email address has been changed.",
+        "email-verified" => "Your email address is verified.",
+        "enroll-first" => {
+            "Set up another way to sign in, like an authenticator app or a passkey, before going on."
+        }
+        "enrollment-started" => "Finish setting up your new sign-in method.",
+        "impersonating" => super::impersonation::IMPERSONATING,
+        "impersonation-ended" => super::impersonation::ENDED,
+        "impersonation-refused" => crate::impersonation::REFUSED,
+        "impersonation-started" => super::impersonation::STARTED,
+        "not-impersonating" => super::impersonation::NOT_IMPERSONATING,
+        "password-reset" => "Your password has been reset. Please sign in.",
+        "password-updated" => "Your password has been changed.",
+        "registered" => "Your account has been created. You can sign in once it's ready.",
+        "registration-received" => {
+            "Thanks for registering. We've emailed that address with what to do next."
+        }
+        "reset-link-sent" => {
+            "If that address has an account, we've emailed a link to reset the password."
+        }
+        "session-revoked" => "That session has been signed out.",
+        "sessions-revoked" => "You've been signed out everywhere else.",
+        "sign-in-to-verify" => "Sign in to finish verifying your email address.",
+        "sso-cancelled" => "Signing in was cancelled.",
+        "signed-out" => "You've been signed out. Please sign in again.",
+        "verification-link-sent" => "We've emailed you a new verification link.",
+        _ => return None,
+    })
+}
+
+/// The name of Keyring's page a URL is, as the PHP package's
+/// `StatusResponse::page()`.
+pub(crate) fn page_of(url: &str) -> Option<&'static str> {
+    [
+        ("/login", "login"),
+        ("/register", "register"),
+        ("/forgot-password", "forgot-password"),
+        ("/email/verify", "verify-email"),
+        (super::challenge::PAGE, "challenge"),
+        (crate::step_up::CONFIRM_PAGE, "confirm"),
+    ]
+    .into_iter()
+    .find(|(path, _)| laravel::url::to(path) == url)
+    .map(|(_, page)| page)
+}
+
+/// Have the browser drop what it cached and stored for the site, as on sign
+/// out. Not "cookies": that would also clear the device cookie and make the
+/// next sign in look like a new device.
+pub(crate) fn clear_site_data(response: Response) -> Response {
+    response.with_header("clear-site-data", "\"cache\", \"storage\"")
+}
+
+/// What Inertia answers with a full page visit to the URL, rather than
+/// swapping the next page into the app already running.
+pub(crate) fn load_in_full(url: &str) -> Response {
+    Response::new(StatusCode::CONFLICT).with_header("x-inertia-location", url)
+}
+
+/// The path of a URL or path from config.
+pub(crate) fn path_of(url: &str) -> String {
+    let path = match url.split_once("://") {
+        Some((_, rest)) => rest.find('/').map_or("/", |at| &rest[at..]),
+        None => url,
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    }
+}
+
+/// A page of the application's own from config: a full URL as it is, and a
+/// path from `APP_URL`, as the PHP package's `Url::page()`.
+pub(crate) fn page_url(url: &str) -> String {
+    if url.contains("://") {
+        url.to_owned()
+    } else {
+        crate::emails::link(&format!("/{}", url.trim_start_matches('/')))
+    }
+}
+
+/// Where to send the browser on from a sign in or a verified address: the
+/// page `url.intended` says to come back to, used up, when it's on this
+/// site, or `default`, as the PHP package's `Url::redirectToIntended()`.
+pub(crate) fn intended_or(session: &Session, default: &str) -> String {
+    pull_intended(session).unwrap_or_else(|| laravel::url::to(default))
+}
+
+/// The page `url.intended` says to come back to, used up, when it's on
+/// this site, as the PHP package's `Url::pullIntended()`.
+pub(crate) fn pull_intended(session: &Session) -> Option<String> {
+    let url = session.pull::<String>("url.intended")?;
+
+    if url.chars().any(char::is_control) {
+        return None;
+    }
+
+    if url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\") {
+        return Some(laravel::url::to(&url));
+    }
+
+    let root = laravel::config().app.url.trim_end_matches('/').to_owned();
+    let here = laravel::url::to("/");
+    let here = here.trim_end_matches('/');
+
+    [root.as_str(), here]
+        .iter()
+        .any(|root| {
+            !root.is_empty()
+                && (url == *root
+                    || url.starts_with(&format!("{root}/"))
+                    || url.starts_with(&format!("{root}?")))
+        })
+        .then_some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_status_keyring_answers_with_has_its_message() {
+        for status in [
+            "authenticator-added",
+            "authenticator-removed",
+            "authenticator-updated",
+            "code-sent",
+            "email-change-requested",
+            "enrollment-started",
+            "password-reset",
+            "registered",
+            "verification-link-sent",
+        ] {
+            assert!(status_message(status).is_some(), "{status}");
+        }
+
+        assert_eq!(status_message("an app's own"), None);
+    }
+
+    #[test]
+    fn a_missing_page_says_what_to_create_and_what_it_gets() {
+        let missing = MissingPage {
+            page: "login".to_owned(),
+            view: "auth.login".to_owned(),
+            props: vec!["status".to_owned(), "canRegister".to_owned()],
+        };
+
+        assert_eq!(
+            missing.to_string(),
+            "Keyring's [login] page has no view. Create the view [auth.login] (it receives \
+             status, canRegister), or render something else with `KeyringConfig::pages`."
+        );
+    }
+
+    #[test]
+    fn paths_of_settings_are_their_paths() {
+        assert_eq!(path_of("/settings/password?tab=1"), "/settings/password");
+        assert_eq!(path_of("https://example.test/settings#top"), "/settings");
+        assert_eq!(path_of("https://example.test"), "/");
+        assert_eq!(path_of("settings"), "/settings");
+    }
+}

@@ -12,13 +12,14 @@
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::container::Inject;
-use laravel::http::{IntoResponse, Json, Request, Response};
+use laravel::http::{IntoResponse, Request, Response};
 use laravel::notification::ReceivesMail;
 use laravel::session::Session;
 use laravel::validation::InvalidInput;
 use serde_json::{Value, json};
 
 use super::{config, home, page, status};
+
 use crate::actions::{self, Input};
 use crate::config::KeyringConfig;
 use crate::login::{self, Factor, Proof, attempts, normalise_username};
@@ -26,12 +27,15 @@ use crate::timebox::Timebox;
 use crate::user::IntegerId;
 
 /// `GET /register`.
-pub(super) async fn create<U: Authenticatable>(auth: Auth<U>) -> laravel::Result<Response> {
+pub(super) async fn create<U: Authenticatable>(
+    auth: Auth<U>,
+    request: Request,
+) -> laravel::Result<Response> {
     if auth.check().await? {
         return Ok(home(&config()).into_response());
     }
 
-    Ok(page("register", json!({})))
+    page(&request, "register", json!({}))
 }
 
 /// `POST /register`.
@@ -66,11 +70,11 @@ where
         timebox.wait().await;
         registered?;
 
-        return Ok(status(
+        return status(
+            &request,
             "registration-received",
-            "Thanks for registering. We've emailed that address with what to do next.",
-            Some(("login", "/login")),
-        ));
+            Some(laravel::url::to("/login")),
+        );
     }
 
     let user = openly(&*users, &config, input).await?;
@@ -98,12 +102,7 @@ where
     )
     .await?;
 
-    Ok(Json(json!({
-        "status": "authenticated",
-        "redirect": laravel::url::to(&config.home),
-        "alerts": alerts,
-    }))
-    .into_response())
+    super::authenticated(&request, &session, &config, Some(alerts), true)
 }
 
 /// Mail a new user their verification link, counted against the address.

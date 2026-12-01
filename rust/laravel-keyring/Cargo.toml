@@ -43,6 +43,9 @@ unicode-normalization.workspace = true
 # `PasskeyRecord`, which adds passkeys without an enrollment, for tests and
 # contract apps.
 testing = []
+# Keyring's pages as Inertia components, for an application that runs
+# laravel-rust's Inertia middleware. Without it they're views.
+inertia = ["laravel-rust/inertia"]
 
 [dev-dependencies]
 # The tests use `PasskeyRecord`.

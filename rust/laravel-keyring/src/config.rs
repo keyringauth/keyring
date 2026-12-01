@@ -125,6 +125,18 @@ pub struct KeyringConfig {
     /// PHP package's `password_change_except` (which names routes). A
     /// trailing `*` matches any path that starts with what comes before it.
     pub password_change_except: Vec<String>,
+    /// Where a user who has to set up another sign-in method before a
+    /// confirm can help is sent, as the PHP package's `enrollment_url`: a
+    /// path or a full URL. It's the `redirect` of the `403` `enroll-first`
+    /// answer, and a browser that doesn't ask for JSON is sent there with
+    /// the status. `None` answers that browser with a `403`.
+    pub enrollment_url: Option<String>,
+    /// How Keyring's pages render for a browser that doesn't ask for JSON,
+    /// as the PHP package's `pages` setting and `Keyring::page()`.
+    pub pages: Pages,
+    /// The application's own answers in place of Keyring's, as the PHP
+    /// package's `Keyring::respondWith()`.
+    pub responses: Responses,
     /// Risk signals and what to do about them, as the PHP package's `risk`
     /// section and `Keyring::risk()`.
     pub risk: RiskSettings,
@@ -141,6 +153,194 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
+}
+
+/// How Keyring renders its pages (`login`, `challenge`, `confirm`,
+/// `register`, `forgot-password`, `reset-password`, `verify-email`,
+/// `email-verification`, `email-change` and `device-report`), as the PHP
+/// package's `pages` setting and `Keyring::page()`.
+///
+/// A JSON request gets the page's name and props, `{ "page", "props" }`,
+/// for a frontend to render. Any other request gets the page as an Inertia
+/// component, `auth/{name}` by default, when the request ran laravel-rust's
+/// Inertia middleware (with the crate's `inertia` feature), or else as the
+/// view of that name (`auth.login`), given the props as its data. A view
+/// that doesn't exist is a [`MissingPage`](crate::http::MissingPage)
+/// error.
+///
+/// ```no_run
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     let pages = &mut config.section_mut::<laravel_keyring::KeyringConfig>().pages;
+///
+///     // Another component for the login page.
+///     pages.page("login", "Auth/SignIn");
+///     // An answer of the application's own for the challenge page, for
+///     // JSON requests too.
+///     pages.render_using("challenge", |_request, props| {
+///         Ok(laravel::http::IntoResponse::into_response(laravel::http::Json(props)))
+///     });
+/// })
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Pages {
+    /// Whether Keyring renders its pages, the PHP package's `pages`. Turn it
+    /// off when every page is in a frontend laravel-rust doesn't serve:
+    /// anything but a JSON request for a page is then a `404`, unless the
+    /// application renders that page itself with
+    /// [`render_using`](Self::render_using).
+    pub enabled: bool,
+    overrides: std::collections::BTreeMap<String, Page>,
+}
+
+/// What the application gave for one of Keyring's pages.
+#[derive(Clone)]
+pub(crate) enum Page {
+    /// Another Inertia component, or view, to render it as.
+    Component(String),
+    /// An answer of the application's own.
+    Render(RenderPage),
+}
+
+/// An answer of the application's own for one of Keyring's pages, given the
+/// request and the page's props.
+pub type RenderPage = std::sync::Arc<
+    dyn Fn(&laravel::http::Request, serde_json::Value) -> laravel::Result<laravel::http::Response>
+        + Send
+        + Sync,
+>;
+
+impl Pages {
+    /// Render a page as another Inertia component, or another view (the
+    /// component's slashes become dots), as the PHP package's
+    /// `Keyring::page('login', 'Auth/SignIn')`.
+    pub fn page(&mut self, name: &str, component: impl Into<String>) -> &mut Self {
+        self.overrides
+            .insert(name.to_owned(), Page::Component(component.into()));
+        self
+    }
+
+    /// Answer a page with the application's own response, given the props
+    /// Keyring would render it with, as the PHP package's `Keyring::page()`
+    /// with a closure. It answers JSON requests too, and pages that are off.
+    pub fn render_using(
+        &mut self,
+        name: &str,
+        render: impl Fn(
+            &laravel::http::Request,
+            serde_json::Value,
+        ) -> laravel::Result<laravel::http::Response>
+        + Send
+        + Sync
+        + 'static,
+    ) -> &mut Self {
+        self.overrides
+            .insert(name.to_owned(), Page::Render(std::sync::Arc::new(render)));
+        self
+    }
+
+    /// What the application gave for a page, if anything.
+    pub(crate) fn get(&self, name: &str) -> Option<&Page> {
+        self.overrides.get(name)
+    }
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            overrides: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Pages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pages")
+            .field("enabled", &self.enabled)
+            .field("overrides", &self.overrides.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+/// The application's own answers in place of Keyring's, as the PHP
+/// package's `Keyring::respondWith()` binds its own response contracts.
+/// Each function is asked about every [`KeyringResponse`](crate::http::KeyringResponse),
+/// the last added first, and gives a response for the ones it replaces and
+/// `None` for the rest, which Keyring answers its own way
+/// ([`KeyringResponse::to_response`](crate::http::KeyringResponse::to_response)).
+///
+/// ```no_run
+/// use laravel::http::{IntoResponse, Redirect};
+/// use laravel_keyring::http::KeyringResponse;
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config
+///         .section_mut::<laravel_keyring::KeyringConfig>()
+///         .responses
+///         .respond_with(|request, response| match response {
+///             // Signed out: to the application's own page.
+///             KeyringResponse::Logout if !laravel_keyring::http::wants_json(request) => {
+///                 Some(Redirect::to("/goodbye").into_response())
+///             }
+///             _ => None,
+///         });
+/// })
+/// # }
+/// ```
+#[derive(Clone, Default)]
+pub struct Responses {
+    respond: Vec<RespondWith>,
+}
+
+/// One of the application's answers, for [`Responses::respond_with`].
+pub type RespondWith = std::sync::Arc<
+    dyn Fn(
+            &laravel::http::Request,
+            &crate::http::KeyringResponse,
+        ) -> Option<laravel::http::Response>
+        + Send
+        + Sync,
+>;
+
+impl Responses {
+    /// Answer some of Keyring's responses the application's own way.
+    pub fn respond_with(
+        &mut self,
+        respond: impl Fn(
+            &laravel::http::Request,
+            &crate::http::KeyringResponse,
+        ) -> Option<laravel::http::Response>
+        + Send
+        + Sync
+        + 'static,
+    ) -> &mut Self {
+        self.respond.push(std::sync::Arc::new(respond));
+        self
+    }
+
+    /// The application's answer, from the last function added that gives
+    /// one.
+    pub(crate) fn answer(
+        &self,
+        request: &laravel::http::Request,
+        response: &crate::http::KeyringResponse,
+    ) -> Option<laravel::http::Response> {
+        self.respond
+            .iter()
+            .rev()
+            .find_map(|respond| respond(request, response))
+    }
+}
+
+impl std::fmt::Debug for Responses {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Responses")
+            .field("respond", &self.respond.len())
+            .finish()
+    }
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -961,6 +1161,9 @@ impl KeyringConfig {
             verification_expire: Duration::from_secs(60 * 60),
             password_change_url: None,
             password_change_except: Vec::new(),
+            enrollment_url: None,
+            pages: Pages::default(),
+            responses: Responses::default(),
             email_changes: EmailChanges {
                 confirmable_for: Duration::from_secs(24 * 60 * 60),
                 revertable_for: Duration::from_secs(7 * 24 * 60 * 60),
