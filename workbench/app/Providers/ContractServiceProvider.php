@@ -16,6 +16,7 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Event;
@@ -37,6 +38,7 @@ use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
 use Workbench\App\Http\Controllers\TestHooksController;
+use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
 use Workbench\App\Risk\OnlyWhenAsked;
@@ -158,6 +160,9 @@ class ContractServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom([dirname(__DIR__, 3).'/database/migrations', default_migration_path()]);
 
         $this->app->make(Kernel::class)->prependMiddleware(MoveClock::class);
+
+        // Inertia, so an Inertia visit gets Keyring's pages as page objects.
+        $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
 
         // Outside the web group: no session, cookies or CSRF token, so a hook
         // changes nothing about the browser a test is simulating.

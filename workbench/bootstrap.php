@@ -12,6 +12,7 @@ declare(strict_types=1);
  * through that file too, and would then analyse src/ against this app.
  */
 
+use Inertia\ServiceProvider as InertiaServiceProvider;
 use Keyring\KeyringServiceProvider;
 use Orchestra\Testbench\Foundation\Application;
 use Workbench\App\Providers\ContractServiceProvider;
@@ -29,6 +30,9 @@ return Application::create(
     options: [
         'extra' => [
             'providers' => [
+                // Keyring renders its pages through Inertia when it's
+                // installed, as it is here.
+                InertiaServiceProvider::class,
                 KeyringServiceProvider::class,
                 ContractServiceProvider::class,
             ],

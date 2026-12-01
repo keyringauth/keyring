@@ -94,20 +94,59 @@ export class Browser {
   /**
    * Send exactly this request, with no XSRF token unless the headers have one.
    */
-  async send(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+  send(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.fetch(method, path, body === undefined ? undefined : JSON.stringify(body), {
+      'Accept': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      ...headers,
+    })
+  }
+
+  /**
+   * A page visit, as a browser makes one without JavaScript: it asks for
+   * HTML, isn't an XMLHttpRequest, and posts a form's fields form-encoded,
+   * with the XSRF token as the header (as a page's form would send it in
+   * `_token`). `Referer` is the page the visit came from.
+   */
+  async visit(method: Method, path: string, form?: Record<string, string>, headers: Record<string, string> = {}): Promise<Answer> {
+    if (method !== 'GET' && !this.cookies.has('XSRF-TOKEN')) {
+      await this.get('/login')
+    }
+
+    const token = this.cookies.get('XSRF-TOKEN')?.value
+
+    return this.fetch(method, path, form === undefined ? undefined : new URLSearchParams(form).toString(), {
+      'Accept': 'text/html,application/xhtml+xml',
+      ...(form !== undefined && { 'Content-Type': 'application/x-www-form-urlencoded' }),
+      ...(method !== 'GET' && token !== undefined && { 'X-XSRF-TOKEN': decodeURIComponent(token) }),
+      ...headers,
+    })
+  }
+
+  /**
+   * An Inertia visit, as Inertia's client makes one: `X-Inertia`, asking
+   * for HTML, as an XMLHttpRequest, a form's fields as JSON.
+   */
+  inertia(method: Method, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
+    return this.request(method, path, body, {
+      'Accept': 'text/html, application/xhtml+xml',
+      'X-Inertia': 'true',
+      ...headers,
+    })
+  }
+
+  protected async fetch(method: Method, path: string, body: string | undefined, headers: Record<string, string>): Promise<Answer> {
     const response = await fetch(this.base + path, {
       method,
       redirect: 'manual',
       headers: {
-        'Accept': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
         'User-Agent': this.userAgent,
-        ...(body !== undefined && { 'Content-Type': 'application/json' }),
         ...(this.cookies.size > 0 && { Cookie: this.cookieHeader() }),
         ...(this.clock > 0 && { [CLOCK_HEADER]: String(this.clock) }),
         ...headers,
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body,
     })
 
     const set = this.store(response.headers.getSetCookie())

@@ -30,6 +30,12 @@ use crate::clock::{APP, MoveClock};
 use crate::users::{User, Users};
 use laravel::config::mail::MailerConfig;
 
+/// Inertia's middleware with nothing shared: the page objects carry only
+/// what Keyring gives them, and the errors a form flashed.
+struct HandleInertiaRequests;
+
+impl laravel::inertia::Middleware for HandleInertiaRequests {}
+
 fn main() -> ExitCode {
     let mut env = vec![
         // Bound to this machine alone, whatever the environment says.
@@ -154,6 +160,11 @@ fn main() -> ExitCode {
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_middleware(|middleware, _| {
             middleware.prepend(MoveClock::default());
+            // Inertia, as the PHP app has it, so an Inertia visit gets
+            // Keyring's pages as page objects.
+            middleware.web(|web| {
+                web.append(laravel::inertia::middleware(HandleInertiaRequests));
+            });
         })
         .with_routing(|routing, _| {
             routing.routes(hooks::routes);

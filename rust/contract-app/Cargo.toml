@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 laravel-rust = { workspace = true, features = ["database-sqlite"] }
-laravel-keyring = { path = "../laravel-keyring", features = ["testing"] }
+laravel-keyring = { path = "../laravel-keyring", features = ["testing", "inertia"] }
 serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
