@@ -100,13 +100,12 @@ impl SignedToken {
             return false;
         };
 
-        if jwk
-            .get("alg")
-            .is_some_and(|alg| alg.as_str() != Some(algorithm))
-            || jwk
-                .get("use")
-                .is_some_and(|usage| usage.as_str() != Some("sig"))
-            || jwk.get("key_ops").is_some_and(|ops| {
+        // A member that's null isn't there, as PHP's `isset()` reads it.
+        let member = |name: &str| jwk.get(name).filter(|value| !value.is_null());
+
+        if member("alg").is_some_and(|alg| alg.as_str() != Some(algorithm))
+            || member("use").is_some_and(|usage| usage.as_str() != Some("sig"))
+            || member("key_ops").is_some_and(|ops| {
                 !ops.as_array()
                     .is_some_and(|ops| ops.iter().any(|op| op.as_str() == Some("verify")))
             })

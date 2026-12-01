@@ -173,6 +173,28 @@ pub(crate) async fn linked(identity: &Identity) -> laravel::Result<Option<Link>>
     )
 }
 
+/// Whether the account at the provider is any other user's row, confirmed
+/// or not: what the unique `credential_id` turns a second link of it away
+/// for.
+pub(crate) async fn taken_by_another(
+    identity: &Identity,
+    config: &KeyringConfig,
+    user: i64,
+) -> laravel::Result<bool> {
+    let credential = super::credential_id(&identity.issuer, &identity.subject);
+    let kind = &config.authenticatable_type;
+
+    Ok(db::query!(
+        "SELECT COUNT(*) FROM keyring_authenticators
+        WHERE credential_id = {credential}
+            AND NOT (authenticatable_type = {kind} AND authenticatable_id = {user})"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap_or(0)
+        > 0)
+}
+
 /// The link as it is now, after [`bring_up_to_date`].
 pub(crate) async fn reload(id: &str) -> laravel::Result<Option<Link>> {
     find(

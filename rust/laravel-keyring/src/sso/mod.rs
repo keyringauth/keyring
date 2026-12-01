@@ -267,8 +267,10 @@ pub(crate) fn freshness_of(config: &KeyringConfig, name: Option<&str>) -> Option
         .map(|provider| provider.freshness())
 }
 
-/// Whether single sign-on's routes are there: the factor is on and a
-/// provider is configured, as the PHP package registers them.
+/// Whether single sign-on is on: `features.sso`, with at least one provider
+/// in `sso.providers`. Only then are its routes registered, as the PHP
+/// package only registers them with a provider, and only then do the
+/// confirm page and `POST /user/authenticators/sso` offer it.
 pub(crate) fn enabled(config: &KeyringConfig) -> bool {
     config.features.sso && !config.sso.providers.is_empty()
 }
@@ -289,7 +291,7 @@ pub(crate) fn buttons(config: &KeyringConfig) -> Vec<Value> {
             Ok(provider) => Some(serde_json::json!({
                 "name": provider.name(),
                 "label": provider.label(),
-                "url": laravel::url::to(&format!("/auth/{}/redirect", provider.name())),
+                "url": crate::emails::link(&format!("/auth/{}/redirect", provider.name())),
             })),
             Err(error) => {
                 laravel::report(error);

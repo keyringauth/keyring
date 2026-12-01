@@ -160,8 +160,9 @@ pub struct Features {
     pub manage_authenticators: bool,
     /// Signing in with an identity provider from `sso.providers`, linking
     /// an account there and confirming a step-up through it: the PHP
-    /// package's `SingleSignOn` factor. Its routes are there once a
-    /// provider is configured too.
+    /// package's `SingleSignOn` factor. Its routes are only registered
+    /// while `sso.providers` lists a provider too, and linking, `POST
+    /// /user/authenticators/sso`, needs `manage_authenticators`.
     pub sso: bool,
 }
 

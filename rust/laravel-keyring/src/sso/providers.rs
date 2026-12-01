@@ -538,7 +538,7 @@ impl Provider {
             }
         }
 
-        if let Some(error) = query.get("error") {
+        if let Some(error) = query.get("error").filter(|error| !error.is_null()) {
             if error.as_str() == Some("access_denied") {
                 return Err(SsoFailed::because(
                     SsoFailure::Denied,
@@ -672,8 +672,11 @@ impl Provider {
         };
 
         // Some providers (GitHub) answer a refused code with a 200 and an
-        // error in the body.
-        let error = tokens.as_ref().and_then(|tokens| tokens.get("error"));
+        // error in the body. A null one is none, as PHP's `isset()` reads it.
+        let error = tokens
+            .as_ref()
+            .and_then(|tokens| tokens.get("error"))
+            .filter(|error| !error.is_null());
 
         let tokens = match tokens {
             Some(tokens) if error.is_none() && response.successful() => tokens,
@@ -1174,47 +1177,47 @@ fn is_tenant_issuer(issuer: &str) -> bool {
 }
 
 /// A provider's name as a label, as Laravel's `Str::headline()` writes it:
-/// `my_provider` and `my-provider` are `My Provider`.
+/// split before each capital letter, each piece in title case, and `-` and
+/// `_` as spaces. So `my_provider` is `My Provider`, and `AzureAD` is
+/// `Azure A D`, as it is in the PHP package.
 fn headline(name: &str) -> String {
-    let mut words: Vec<String> = Vec::new();
-    let mut word = String::new();
-    let mut previous_lower = false;
+    let mut pieces: Vec<String> = Vec::new();
 
     for character in name.chars() {
-        if character == '_' || character == '-' || character == ' ' {
-            if !word.is_empty() {
-                words.push(std::mem::take(&mut word));
-            }
-            previous_lower = false;
-            continue;
+        match pieces.last_mut() {
+            Some(piece) if !character.is_uppercase() => piece.push(character),
+            _ => pieces.push(character.to_string()),
         }
-
-        if character.is_uppercase() && previous_lower && !word.is_empty() {
-            words.push(std::mem::take(&mut word));
-        }
-
-        previous_lower = character.is_lowercase() || character.is_ascii_digit();
-        word.push(character);
     }
 
-    if !word.is_empty() {
-        words.push(word);
-    }
-
-    words
-        .into_iter()
-        .map(|word| {
-            let mut characters = word.chars();
-
-            characters.next().map_or_else(String::new, |first| {
-                first
-                    .to_uppercase()
-                    .chain(characters.flat_map(char::to_lowercase))
-                    .collect()
-            })
-        })
+    pieces
+        .iter()
+        .map(|piece| title(piece))
+        .collect::<Vec<_>>()
+        .join("_")
+        .split(['-', '_', ' '])
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// PHP's `MB_CASE_TITLE`: each word's first letter in capitals, the rest
+/// in lower case.
+fn title(piece: &str) -> String {
+    let mut titled = String::new();
+    let mut in_word = false;
+
+    for character in piece.chars() {
+        if in_word {
+            titled.extend(character.to_lowercase());
+        } else {
+            titled.extend(character.to_uppercase());
+        }
+
+        in_word = character.is_alphanumeric();
+    }
+
+    titled
 }
 
 /// RFC 3986 percent-encoding, as PHP's `http_build_query()` with
@@ -1256,10 +1259,19 @@ mod tests {
 
     #[test]
     fn labels_default_to_the_name_as_a_headline() {
-        assert_eq!(headline("acme"), "Acme");
-        assert_eq!(headline("my_provider"), "My Provider");
-        assert_eq!(headline("okta-workforce"), "Okta Workforce");
-        assert_eq!(headline("myProvider"), "My Provider");
+        // As Laravel's `Str::headline()` gives them.
+        for (name, label) in [
+            ("acme", "Acme"),
+            ("my_provider", "My Provider"),
+            ("okta-workforce", "Okta Workforce"),
+            ("myProvider", "My Provider"),
+            ("AzureAD", "Azure A D"),
+            ("azure_ad", "Azure Ad"),
+            ("OKTA", "O K T A"),
+            ("keycloak2", "Keycloak2"),
+        ] {
+            assert_eq!(headline(name), label, "{name}");
+        }
     }
 
     #[test]

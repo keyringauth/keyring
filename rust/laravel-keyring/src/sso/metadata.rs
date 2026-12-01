@@ -261,6 +261,18 @@ fn host(url: &str) -> String {
 /// client would reach. This can't stop DNS rebinding: the client resolves
 /// the name again for itself.
 pub(crate) async fn is_inward(url: &str) -> bool {
+    is_inward_with(url, async |host| {
+        match tokio::net::lookup_host((host, 443)).await {
+            Ok(found) => found.map(|address| address.ip()).collect(),
+            Err(_) => Vec::new(),
+        }
+    })
+    .await
+}
+
+/// [`is_inward`], resolving names with `resolve`: every address a name has,
+/// or none when it can't be resolved.
+async fn is_inward_with(url: &str, resolve: impl AsyncFnOnce(&str) -> Vec<IpAddr>) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return true;
     };
@@ -282,11 +294,7 @@ pub(crate) async fn is_inward(url: &str) -> bool {
                 return true;
             }
 
-            let addresses: Vec<IpAddr> = match tokio::net::lookup_host((domain.as_str(), 443)).await
-            {
-                Ok(found) => found.map(|address| address.ip()).collect(),
-                Err(_) => Vec::new(),
-            };
+            let addresses = resolve(&domain).await;
 
             if addresses.is_empty() {
                 return !domain.contains('.');
@@ -337,7 +345,10 @@ pub(crate) fn is_public(address: IpAddr) -> bool {
                 )));
             }
 
+            // IPv4-compatible (::/96) and IPv4-translated (::ffff:0:0/96),
+            // which reach the IPv4 address in their last 32 bits too.
             !(segments[..6] == [0; 6]
+                || segments[..6] == [0, 0, 0, 0, 0xffff, 0]
                 || (segments[0] == 0x64 && segments[1] == 0xff9b && segments[2] == 1)
                 || segments[..4] == [0x100, 0, 0, 0]
                 || (segments[0] == 0x2001 && segments[1] < 0x200)
@@ -403,6 +414,8 @@ mod tests {
             "::",
             "::7f00:1",
             "::ffff:127.0.0.1",
+            "::ffff:0:a00:1",
+            "::ffff:0:808:808",
             "64:ff9b::a00:1",
             "64:ff9b:1::1",
             "fc00::1",
@@ -424,6 +437,20 @@ mod tests {
 
     #[tokio::test]
     async fn hosts_that_point_inward_count_however_theyre_written() {
+        // As a resolver would answer, without asking any DNS.
+        let resolve = async |host: &str| -> Vec<IpAddr> {
+            match host {
+                "idp.example.com" => vec!["93.184.216.34".parse().unwrap()],
+                "metadata.example.com" => vec!["169.254.169.254".parse().unwrap()],
+                "split.example.com" => {
+                    vec!["93.184.216.34".parse().unwrap(), "::1".parse().unwrap()]
+                }
+                "intranet" => vec!["10.0.0.1".parse().unwrap()],
+                _ => Vec::new(),
+            }
+        };
+        let inward = async |url: &str| is_inward_with(url, resolve).await;
+
         for url in [
             "https://localhost/x",
             "https://api.localhost/x",
@@ -434,12 +461,19 @@ mod tests {
             "https://169.254.169.254/latest",
             "https://10.0.0.%31/x",
             "https://intranet/x",
+            "https://[::ffff:0:a00:1]/x",
+            // A name that resolves inward, by any of its addresses.
+            "https://metadata.example.com/x",
+            "https://split.example.com/x",
+            // One without a dot that resolves to nothing.
+            "https://nowhere/x",
         ] {
-            assert!(is_inward(url).await, "{url} isn't inward");
+            assert!(inward(url).await, "{url} isn't inward");
         }
 
-        assert!(!is_inward("https://8.8.8.8/x").await);
+        assert!(!inward("https://8.8.8.8/x").await);
+        assert!(!inward("https://idp.example.com/x").await);
         // A name with a dot that doesn't resolve fails when it's fetched.
-        assert!(!is_inward("https://nothing-here.invalid/x").await);
+        assert!(!inward("https://nothing-here.example/x").await);
     }
 }

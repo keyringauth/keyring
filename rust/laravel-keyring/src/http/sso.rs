@@ -872,12 +872,11 @@ where
         }
         Err(Refused::Error(error)) => {
             // Two links of the same account raced, and the other was saved
-            // first: the unique credential ID turned this one away.
-            if flow::linked(&identity)
+            // first: the unique credential ID turned this one away. Refused
+            // as any account linked to someone else is.
+            if flow::taken_by_another(&identity, config, id)
                 .await
-                .ok()
-                .flatten()
-                .is_some_and(|linked| !linked.belongs_to(config, id))
+                .unwrap_or(false)
             {
                 return refuse().await;
             }
