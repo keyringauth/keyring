@@ -131,6 +131,7 @@ Registration, password resets, changing the password and email verification star
 ```rust
 use laravel::auth::UserProvider;
 use laravel::db;
+use serde_json::Value;
 use laravel_keyring::{
     CreatesNewUsers, Input, KeyringConfig, KeyringServiceProvider, PasswordRules,
     ResetsUserPasswords, UpdatesUserPasswords,
@@ -140,16 +141,17 @@ struct Accounts;
 
 impl CreatesNewUsers<User> for Accounts {
     async fn validate(&self, input: Input) -> laravel::Result<Input> {
-        // There's no user yet, so the address given counts as their own.
-        let email = input["email"].as_str().unwrap_or_default().to_owned();
-        PasswordRules::new().context([email]).check(&input).await?;
+        // There's no user yet, so the name and address given count as theirs.
+        let given = ["name", "email"].map(|field| input.get(field).and_then(Value::as_str));
+        PasswordRules::new().context(given.into_iter().flatten()).check(&input).await?;
 
         Ok(input)
     }
 
     async fn create(&self, input: Input) -> laravel::Result<User> {
-        let email = input["email"].as_str().unwrap_or_default();
-        let hash = laravel::hash::make(input["password"].as_str().unwrap_or_default()).await?;
+        let email = input.get("email").and_then(Value::as_str).unwrap_or_default();
+        let password = input.get("password").and_then(Value::as_str).unwrap_or_default();
+        let hash = laravel::hash::make(password).await?;
         let hash = hash.as_str();
 
         db::query!("INSERT INTO users (email, password) VALUES ({email}, {hash})").insert().await?;
@@ -204,7 +206,7 @@ laravel::Application::configure()
 
 `ResetsUserPasswords::reset()` and `UpdatesUserPasswords::update()` validate the new password and save its hash with your provider's `update_password()`. Keyring checks the current password itself, refuses one bcrypt would cut short, and does everything around the save, as the PHP package does.
 
-`laravel_keyring::PasswordRules` is the PHP package's `PasswordRules::for()`, with the same rules, order and messages, all on `password`, as [Password Rules](protected-changes.md#password-rules) describes them: confirmed, `passwords.min_with_mfa` or `min_without_mfa` characters (8 once the user has a second factor, 15 otherwise and at registration) up to `passwords.max`, not breached when `passwords.uncompromised` asks (in production by default, failing closed with `passwords.refuse_unchecked`), not one of the most common passwords, not made up of `app.name`, `passwords.context` or the user's own words, and within bcrypt's 72 bytes. `PasswordRules::for_user(&user)` reads the user's second factor, and the name and address of their `mail_address()`, which stand in for the PHP package's `name`, username and email attributes. `PasswordRules::new()` is for registration, with `.context([...])` for the name and address given. `check(&input)` returns the password or an `InvalidInput`, and `validate(&input, &mut errors)` adds to errors of your own. `.min(20)` asks for more, as adjusting the PHP package's `Password` rule does.
+`laravel_keyring::PasswordRules` is the PHP package's `PasswordRules::for()`, with the same rules, order and messages, all on `password`, as [Password Rules](protected-changes.md#password-rules) describes them: confirmed, `passwords.min_with_mfa` or `min_without_mfa` characters (8 once the user has a second factor, 15 otherwise and at registration) up to `passwords.max`, not breached when `passwords.uncompromised` asks (in production by default, failing closed with `passwords.refuse_unchecked`), not one of the most common passwords, not made up of `app.name`, `passwords.context` or the user's own words, and within bcrypt's 72 bytes. `PasswordRules::for_user(&user)` reads the user's second factor, and the name and address of their `mail_address()`, which stand in for the PHP package's `name`, username and email attributes. `PasswordRules::new()` is for registration, with `.context([...])` for the name and address given. `check(&input)` returns the password or an `InvalidInput`, and `validate(&input, &mut errors)` adds to errors of your own. `.min(20)` asks for more, as adding `min:20` to the PHP package's `Password` rule does; it only ever raises the minimum, and never under eight. A password bcrypt can't take is refused on a change or a reset before your action runs, with every rule it breaks, as your action would answer it.
 
 `verify_emails()` is for a user type that derives laravel-rust's `MustVerifyEmail`, with a provider that implements `mark_email_as_verified()`. laravel-rust asks such an application to mark its verification page, which a service provider can't do, so `verification_page()` marks Keyring's in `with_auth`. A feature that's on without what it needs stops the application booting, and so does registration that hides who has an account (the default) without email verification.
 
@@ -392,17 +394,19 @@ Routes of your own start and stop one with `impersonation::impersonate()` and `s
 
 ```rust
 use laravel::auth::Auth;
-use laravel::http::{Redirect, Request};
+use laravel::http::{IntoResponse, Redirect, Request, Response};
 use laravel::session::Session;
-use laravel_keyring::impersonation::{self, ImpersonationRefused};
+use laravel_keyring::impersonation::{self, ImpersonationStart};
 
-async fn start(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Redirect> {
+async fn start(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Response> {
     let user = find_user(&request).await?;
 
     // Fails with ImpersonationRefused, a 403, whose reason() says why.
-    impersonation::impersonate(&auth, &session, &request, &user).await?;
-
-    Ok(Redirect::to("/dashboard"))
+    match impersonation::impersonate(&auth, &session, &request, &user).await? {
+        ImpersonationStart::Started => Ok(Redirect::to("/dashboard").into_response()),
+        // The step-up first: the confirm page, or enroll-first.
+        ImpersonationStart::StepUp(answer) => Ok(answer),
+    }
 }
 
 async fn stop(auth: Auth<User>, session: Session, request: Request) -> laravel::Result<Redirect> {
@@ -417,7 +421,7 @@ async fn stop(auth: Auth<User>, session: Session, request: Request) -> laravel::
 }
 ```
 
-Put the start on a `POST` in the `web` group, behind `RequireFreshVerification` and `RefuseWhileImpersonating`, as Keyring's route asks for a recent verification and refuses a second impersonation. Keyring's session lock only covers its own routes, so `impersonate()` takes a lock of its own and refuses a start from a session an impersonation that hasn't ended already started from, which two starts sent at once would be. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do. `impersonation::refusal(&impersonator, &user)` says why one may not impersonate another, an `ImpersonationRefusal` (`Myself` is the PHP package's `Self`), or `None` when they may.
+Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation. Keyring's session lock only covers its own routes, so list the start route in `sessions.block`, as `->block()` would, so two starts sent at once take turns. `impersonate()` asks what Keyring's route asks first (`impersonation.requires_aal2` and `fresh_for`), and returns `ImpersonationStart::StepUp` with the answer to send (the `423` naming the confirm page, or `enroll-first`) without starting anything. A start, from your route or Keyring's, from a session an impersonation that hasn't ended already started from (a copy of the session from before it) is refused as `impersonating`, and that impersonation ends. Send `Clear-Site-Data: "cache", "storage"` yourself, as Keyring's routes do. `impersonation::refusal(&impersonator, &user)` says why one may not impersonate another, an `ImpersonationRefusal` (`Myself` is the PHP package's `Self`), or `None` when they may.
 
 Someone's name, in the banner and the user's sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute and username. Your application's own session data carries over as the browser changes hands, both ways, as the PHP package's does: Keyring only forgets its own keys, the password confirmation and the intended URL. Look up roles and "is admin" flags from the signed-in user rather than keeping them in the session.
 
@@ -596,7 +600,8 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `sessions.remember_idle` | 14 days | How long a session that ticked "remember me" may go unused, in place of the idle timeout. |
 | `sessions.remember_cookie` | `None` | The name of the cookie that ties "remember me" to its session. `None` gives `remembered_session`, prefixed over HTTPS like the device cookie. |
 | `sessions.remember_grace` | 10 seconds | How long after "remember me" brings a session back the browser's other requests sent alongside join it. |
-| `sessions.continue_as_guest` | Empty | Paths of your own pages that also serve guests: a `GET` page visit there whose session ended is sent back to the same URL, signed out, with `signed-out` flashed, rather than to log in. A trailing `*` matches the rest. The PHP package's option names routes. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
+| `sessions.block` | Empty | Routes of your own that take the session lock, as `->block()`: a method and the route's URI as registered, such as `(Method::POST, "/admin/users/{user}/impersonate")`. |
+| `sessions.continue_as_guest` | Empty | Paths of your own pages that also serve guests: a `GET` page visit there whose session ended is sent back to the same URL, signed out, with `signed-out` flashed, rather than to log in. A trailing `*` matches the rest, and one that doesn't start with `/` is warned about at boot. The PHP package's option names routes. See [Pages That Also Serve Guests](devices-and-sessions.md#pages-that-also-serve-guests). |
 | `policy` | `Requirement::aal2().if_enrolled()` | What signing in asks, as `Keyring::policy()`. |
 | `authenticator_changes.established_after` | 7 days | How long before a new authenticator raises what's asked, and how long the freeze lasts. `0` turns the freeze off. |
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
@@ -785,7 +790,7 @@ laravel::Application::configure()
 - **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address. They can't be replaced one by one, as `Keyring::notifications()` does.
 - **Remember me.** It's carried on as in the PHP package, but a session an application signs in itself with `Auth::login(..).remember(true)` isn't recorded as remembered, as laravel-rust doesn't say a remember cookie was set, so its remember cookie brings nobody back. Any browser signed out, by Keyring when its session runs out too, gives the user a new remember token (see the next point), so "remember me" stops in their other browsers as well.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too. Signing out while impersonating is the exception: it leaves every remember token as it is, as in the PHP package.
-- **Impersonation.** Who may is given to the provider. `impersonate()` on a route of your own takes a lock of its own rather than the session lock, and refuses a start from a session record an impersonation already parked, so it doesn't need `->block()`. `ImpersonationRefusal::Myself` stands for `Self`. Starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware, and the confirm for AAL2 asks for both factors afresh, where the PHP package builds on what still counts toward it. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s. A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the `remember_web` cookie as it does, so the admin keeps their session and `remembered_session` without the cookie that would sign them back in once it runs out. Names are the `mail_address()`'s display name, else the address. Your own session data carries over both ways, as in the PHP package.
+- **Impersonation.** Who may is given to the provider. `->block()` is `sessions.block`. `impersonate()` asks what Keyring's route's middleware would, and returns its answer as `ImpersonationStart::StepUp`. A start from a session record an impersonation that hasn't ended already parked is refused, and ends that impersonation. `ImpersonationRefusal::Myself` stands for `Self`. Starting asks `impersonation.requires_aal2` and `fresh_for` rather than a list of middleware, and the confirm for AAL2 asks for both factors afresh, where the PHP package builds on what still counts toward it. The claim that only one request ends an impersonation is in the default cache store, not `cache.limiter`'s. A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the `remember_web` cookie as it does, so the admin keeps their session and `remembered_session` without the cookie that would sign them back in once it runs out. Names are the `mail_address()`'s display name, else the address. Your own session data carries over both ways, as in the PHP package.
 - **Pages that also serve guests.** `sessions.continue_as_guest` lists paths, not route names, and the URL a page visit is sent back to keeps its query string in the order it came, where Laravel sorts it.
 - **Ending another session.** Its browser is signed out on its next request, but its session data stays in the store until it expires.
 - **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
