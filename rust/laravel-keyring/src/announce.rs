@@ -30,10 +30,11 @@ use std::pin::Pin;
 use std::sync::Mutex;
 
 use laravel::crypt::Encrypter;
-use laravel::db;
+use laravel::db::{self, col};
 
 use crate::events::{EveryoneSignedOut, RegisteredSessionEnded};
 use crate::login::unix_now;
+use crate::registry::{self, DatabaseSessionRegistry, Registry, SessionRecord};
 use crate::sessions::{EndReason, Idle};
 
 /// What `end_reason` holds for the records a sign-out of everyone ended,
@@ -80,12 +81,14 @@ pub(crate) struct Ended {
 
 /// A record a call just ended: which, why and when, as the call ended it,
 /// so its announcement says what the call did rather than what the row
-/// says by the time it's read.
+/// says by the time it's read. A driver other than the database hands back
+/// the record it ended, which is announced as it was handed back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Revoked {
     pub id: String,
     pub reason: EndReason,
     pub at: i64,
+    pub record: Option<Box<SessionRecord>>,
 }
 
 impl Revoked {
@@ -94,6 +97,17 @@ impl Revoked {
             id: id.into(),
             reason,
             at,
+            record: None,
+        }
+    }
+
+    /// A record the registry handed back as it ended it.
+    pub fn of(record: SessionRecord, reason: EndReason, at: i64) -> Self {
+        Self {
+            id: record.id.clone(),
+            reason,
+            at: record.revoked_at.unwrap_or(at),
+            record: Some(Box::new(record)),
         }
     }
 }
@@ -141,16 +155,75 @@ pub(crate) fn revoked(revoked: Vec<Revoked>) -> Pin<Box<dyn Future<Output = ()> 
             return;
         }
 
-        let ids: Vec<String> = revoked.iter().map(|one| one.id.clone()).collect();
+        let (handed, revoked): (Vec<Revoked>, Vec<Revoked>) =
+            revoked.into_iter().partition(|one| one.record.is_some());
 
-        match load(&ids).await {
-            Ok(rows) => announce_all(as_revoked(rows, &revoked)).await,
+        // As the registry handed them back: nowhere to note them.
+        announce_all(handed.into_iter().filter_map(handed_back).collect(), None).await;
+
+        if revoked.is_empty() {
+            return;
+        }
+
+        let database = match registry::current() {
+            Ok(Registry::Database(database)) => database,
+            Ok(Registry::Other(other)) => {
+                announce_all(found(other.as_ref(), &revoked).await, None).await;
+                return;
+            }
             Err(error) => {
                 laravel::report(error);
-                note(Vec::new(), ids).await;
+                return;
+            }
+        };
+        let ids: Vec<String> = revoked.iter().map(|one| one.id.clone()).collect();
+
+        match load(&database, &ids).await {
+            Ok(rows) => announce_all(as_revoked(rows, &revoked), Some(&database)).await,
+            Err(error) => {
+                laravel::report(error);
+                note(&database, Vec::new(), ids).await;
             }
         }
     })
+}
+
+/// A record the registry handed back, as its announcement needs it, with
+/// why and when it ended as the call that ended it says. One that isn't
+/// ended is left out, as a row is.
+fn handed_back(revoked: Revoked) -> Option<Ended> {
+    let record = revoked.record?;
+
+    record.revoked_at.is_some().then(|| Ended {
+        id: record.id,
+        origin: record.origin,
+        user_id: record.user_id,
+        user_type: record.user_type,
+        guard: record.guard,
+        device_id: record.device_id,
+        revoked_at: Some(revoked.at),
+        replaced_by: record.replaced_by,
+        end_reason: Some(revoked.reason.as_str().to_owned()),
+    })
+}
+
+/// The records with these IDs from a registry other than the database, for
+/// a call that ended them without the registry handing them back.
+async fn found(registry: &dyn registry::ErasedRegistry, revoked: &[Revoked]) -> Vec<Ended> {
+    let mut ended = Vec::new();
+
+    for one in revoked {
+        match registry.find(&one.id).await {
+            Ok(Some(record)) => ended.extend(handed_back(Revoked {
+                record: Some(Box::new(record)),
+                ..one.clone()
+            })),
+            Ok(None) => {}
+            Err(error) => laravel::report(error),
+        }
+    }
+
+    ended
 }
 
 /// The loaded rows, each with why and when it ended as the call that ended
@@ -169,19 +242,32 @@ fn as_revoked(rows: Vec<Ended>, revoked: &[Revoked]) -> Vec<Ended> {
 }
 
 /// The records with these IDs, as their announcements need them.
-async fn load(ids: &[String]) -> laravel::Result<Vec<Ended>> {
+async fn load(database: &DatabaseSessionRegistry, ids: &[String]) -> laravel::Result<Vec<Ended>> {
     let mut ended = Vec::with_capacity(ids.len());
 
     for chunk in ids.chunks(CHUNK) {
         ended.extend(
-            db::query!(
-                "SELECT id, origin, user_id, user_type, guard, device_id, revoked_at, replaced_by,
-                    end_reason
-                FROM keyring_sessions WHERE id IN ({...chunk})"
-            )
-            .use_write_connection()
-            .select_as::<Ended>()
-            .await?,
+            database
+                .on(async {
+                    database
+                        .table()
+                        .select([
+                            "id",
+                            "origin",
+                            "user_id",
+                            "user_type",
+                            "guard",
+                            "device_id",
+                            "revoked_at",
+                            "replaced_by",
+                            "end_reason",
+                        ])
+                        .filter(db::raw!("id IN ({...chunk})"))
+                        .use_write_connection()
+                        .get::<Ended>()
+                        .await
+                })
+                .await?,
         );
     }
 
@@ -191,8 +277,9 @@ async fn load(ids: &[String]) -> laravel::Result<Vec<Ended>> {
 /// Announce each record that ended but was not replaced, and note which
 /// went out, a chunk at a time, so a run that's killed part way, or a
 /// listener that dies on one record, doesn't leave every one before it to
-/// be announced again.
-pub(crate) async fn announce_all(ended: Vec<Ended>) {
+/// be announced again. Only the database driver keeps notes, as the PHP
+/// package's `SweepsSessions`; on any other, `notes` is `None`.
+pub(crate) async fn announce_all(ended: Vec<Ended>, notes: Option<&DatabaseSessionRegistry>) {
     let ended: Vec<Ended> = ended
         .into_iter()
         .filter(|one| one.replaced_by.is_none())
@@ -206,7 +293,15 @@ pub(crate) async fn announce_all(ended: Vec<Ended>) {
         Ok(encrypter) => encrypter,
         Err(error) => {
             laravel::report(laravel::Error::from(error));
-            note(Vec::new(), ended.into_iter().map(|one| one.id).collect()).await;
+
+            if let Some(database) = notes {
+                note(
+                    database,
+                    Vec::new(),
+                    ended.into_iter().map(|one| one.id).collect(),
+                )
+                .await;
+            }
 
             return;
         }
@@ -223,7 +318,9 @@ pub(crate) async fn announce_all(ended: Vec<Ended>) {
             }
         }
 
-        note(announced, failed).await;
+        if let Some(database) = notes {
+            note(database, announced, failed).await;
+        }
     }
 }
 
@@ -263,54 +360,84 @@ async fn dispatch<E: Send + Sync + 'static>(event: E) -> bool {
 
 /// Note which records were announced, and count a failed try against the
 /// rest. A write that fails is reported, and changes nothing else.
-async fn note(announced: Vec<String>, failed: Vec<String>) {
-    if let Err(error) = noted(&announced, &failed, unix_now()).await {
+async fn note(database: &DatabaseSessionRegistry, announced: Vec<String>, failed: Vec<String>) {
+    if let Err(error) = noted(database, &announced, &failed, unix_now()).await {
         laravel::report(error);
     }
 }
 
-async fn noted(announced: &[String], failed: &[String], at: i64) -> laravel::Result<()> {
+async fn noted(
+    database: &DatabaseSessionRegistry,
+    announced: &[String],
+    failed: &[String],
+    at: i64,
+) -> laravel::Result<()> {
     for chunk in announced.chunks(CHUNK) {
-        db::query!("UPDATE keyring_sessions SET announced_at = {at} WHERE id IN ({...chunk})")
-            .update()
-            .await?;
+        mark_announced(database, chunk, at).await?;
     }
 
     for chunk in failed.chunks(CHUNK) {
-        count_failure(chunk, at).await?;
+        count_failure(database, chunk, at).await?;
     }
+
+    Ok(())
+}
+
+/// Note that these records were announced at `at`.
+async fn mark_announced(
+    database: &DatabaseSessionRegistry,
+    ids: &[String],
+    at: i64,
+) -> laravel::Result<()> {
+    database
+        .on(async {
+            database
+                .table()
+                .filter(db::raw!("id IN ({...ids})"))
+                .update(db::values! { announced_at: at })
+                .await
+        })
+        .await?;
 
     Ok(())
 }
 
 /// Count a failed try against each record, and put its next one off by how
 /// many tries it has had. Most tries first, so none is counted twice.
-async fn count_failure(ids: &[String], at: i64) -> laravel::Result<()> {
-    let mut tries: Vec<i64> = db::query!(
-        "SELECT DISTINCT announce_attempts FROM keyring_sessions WHERE id IN ({...ids})"
-    )
-    .select()
-    .await?
-    .iter()
-    .map(|row| row.try_get::<i64>("announce_attempts"))
-    .collect::<laravel::Result<_>>()?;
-    tries.sort_unstable_by(|a, b| b.cmp(a));
+async fn count_failure(
+    database: &DatabaseSessionRegistry,
+    ids: &[String],
+    at: i64,
+) -> laravel::Result<()> {
+    database
+        .on(async {
+            let mut tries: Vec<i64> = database
+                .table()
+                .select(["announce_attempts"])
+                .distinct()
+                .filter(db::raw!("id IN ({...ids})"))
+                .pluck::<i64>("announce_attempts")
+                .await?;
+            tries.sort_unstable_by(|a, b| b.cmp(a));
 
-    for attempts in tries {
-        // The column holds up to 255, and the wait stops growing long
-        // before that.
-        let next = (attempts + 1).min(255);
-        let after = at.saturating_add(retry_after(next));
+            for attempts in tries {
+                // The column holds up to 255, and the wait stops growing long
+                // before that.
+                let next = (attempts + 1).min(255);
+                let after = at.saturating_add(retry_after(next));
 
-        db::query!(
-            "UPDATE keyring_sessions SET announce_attempts = {next}, announce_after = {after}
-            WHERE id IN ({...ids}) AND announce_attempts = {attempts}"
-        )
-        .update()
-        .await?;
-    }
+                database
+                    .table()
+                    .filter(db::raw!(
+                        "id IN ({...ids}) AND announce_attempts = {attempts}"
+                    ))
+                    .update(db::values! { announce_attempts: next, announce_after: after })
+                    .await?;
+            }
 
-    Ok(())
+            Ok(())
+        })
+        .await
 }
 
 /// Sign every user out of every session, as the PHP package's
@@ -318,71 +445,96 @@ async fn count_failure(ids: &[String], at: i64) -> laravel::Result<()> {
 /// ID, until none are left, those that started after this did left alone.
 /// Each is marked to be announced by the one [`EveryoneSignedOut`], which
 /// goes out whether or not every round worked, as a sign-out of everyone
-/// that failed part way still ended some.
+/// that failed part way still ended some. On a driver other than the
+/// database, the driver revokes them its own way, and the event goes out
+/// all the same, with nothing noted.
 pub(crate) async fn revoke_everyone() -> laravel::Result<()> {
     let from = unix_now();
-    let revoked = everyone(from).await;
+
+    let database = match registry::current()? {
+        Registry::Database(database) => database,
+        Registry::Other(other) => {
+            let revoked = other.revoke_everyone(from).await;
+            dispatch(EveryoneSignedOut { at: unix_now() }).await;
+
+            return revoked;
+        }
+    };
+    let revoked = everyone(&database, from).await;
 
     let at = unix_now();
     let announced = dispatch(EveryoneSignedOut { at }).await;
 
-    if let Err(error) = everyone_announced(from, at, announced, unix_now()).await {
+    if let Err(error) = everyone_announced(&database, from, at, announced, unix_now()).await {
         laravel::report(error);
     }
 
     revoked
 }
 
-async fn everyone(now: i64) -> laravel::Result<()> {
+/// End every record that signed in up to `now` and is still open, a
+/// thousand at a time, marked for [`EveryoneSignedOut`].
+pub(crate) async fn everyone(database: &DatabaseSessionRegistry, now: i64) -> laravel::Result<()> {
     let reason = EVERYONE;
 
-    loop {
-        let ids: Vec<String> = db::query!(
-            "SELECT id FROM keyring_sessions
-            WHERE revoked_at IS NULL AND authenticated_at <= {now} AND expires_at > {now}
-            ORDER BY id LIMIT 1000"
-        )
-        .use_write_connection()
-        .select()
-        .await?
-        .iter()
-        .map(|row| row.try_get::<String>("id"))
-        .collect::<laravel::Result<_>>()?;
+    database
+        .on(async {
+            loop {
+                let ids: Vec<String> = database
+                    .table()
+                    .filter(db::raw!(
+                        "revoked_at IS NULL AND authenticated_at <= {now} AND expires_at > {now}"
+                    ))
+                    .order_by("id")
+                    .limit(1000)
+                    .use_write_connection()
+                    .pluck::<String>("id")
+                    .await?;
 
-        if ids.is_empty() {
-            return Ok(());
-        }
+                if ids.is_empty() {
+                    return Ok(());
+                }
 
-        for chunk in ids.chunks(CHUNK) {
-            db::query!(
-                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {reason}
-                WHERE id IN ({...chunk}) AND revoked_at IS NULL"
-            )
-            .update()
-            .await?;
-        }
-    }
+                for chunk in ids.chunks(CHUNK) {
+                    database
+                        .table()
+                        .filter(db::raw!("id IN ({...chunk}) AND revoked_at IS NULL"))
+                        .update(db::values! { revoked_at: now, end_reason: reason })
+                        .await?;
+                }
+            }
+        })
+        .await
 }
 
 /// The moments everyone was signed out at, between `from` and `until`,
 /// whose [`EveryoneSignedOut`] never went out and that are due a try at
 /// `now`, latest first.
-async fn everyone_unannounced(from: i64, until: i64, now: i64) -> laravel::Result<Vec<i64>> {
+async fn everyone_unannounced(
+    database: &DatabaseSessionRegistry,
+    from: i64,
+    until: i64,
+    now: i64,
+) -> laravel::Result<Vec<i64>> {
     let reason = EVERYONE;
 
-    db::query!(
-        "SELECT DISTINCT revoked_at FROM keyring_sessions
-        WHERE end_reason = {reason} AND announced_at IS NULL
-            AND revoked_at > {from} AND revoked_at <= {until}
-            AND (announce_after IS NULL OR announce_after <= {now})
-        ORDER BY revoked_at DESC"
-    )
-    .use_write_connection()
-    .select()
-    .await?
-    .iter()
-    .map(|row| row.try_get::<i64>("revoked_at"))
-    .collect()
+    database
+        .on(async {
+            database
+                .table()
+                .select(["revoked_at"])
+                .distinct()
+                .filter(db::raw!(
+                    "end_reason = {reason} AND announced_at IS NULL
+                    AND revoked_at > {from} AND revoked_at <= {until}
+                    AND (announce_after IS NULL OR announce_after <= {now})"
+                ))
+                .order_by(col("revoked_at").desc())
+                .use_write_connection()
+                .pluck::<i64>("revoked_at")
+                .await
+        })
+        .await
 }
 
 /// Note how the [`EveryoneSignedOut`] for the sign-out made between `from`
@@ -390,6 +542,7 @@ async fn everyone_unannounced(from: i64, until: i64, now: i64) -> laravel::Resul
 /// (each ended sessions that signed in before its moment, and this one's is
 /// later), or to be tried again later. A thousand records at a time.
 async fn everyone_announced(
+    database: &DatabaseSessionRegistry,
     from: i64,
     until: i64,
     announced: bool,
@@ -402,18 +555,21 @@ async fn everyone_announced(
     let mut after = String::new();
 
     loop {
-        let ids: Vec<String> = db::query!(
-            "SELECT id FROM keyring_sessions
-            WHERE end_reason = {reason} AND announced_at IS NULL
-                AND revoked_at <= {until} AND revoked_at >= {since} AND id > {after}
-            ORDER BY id LIMIT 1000"
-        )
-        .use_write_connection()
-        .select()
-        .await?
-        .iter()
-        .map(|row| row.try_get::<String>("id"))
-        .collect::<laravel::Result<_>>()?;
+        let ids: Vec<String> = database
+            .on(async {
+                database
+                    .table()
+                    .filter(db::raw!(
+                        "end_reason = {reason} AND announced_at IS NULL
+                        AND revoked_at <= {until} AND revoked_at >= {since} AND id > {after}"
+                    ))
+                    .order_by("id")
+                    .limit(1000)
+                    .use_write_connection()
+                    .pluck::<String>("id")
+                    .await
+            })
+            .await?;
 
         let Some(last) = ids.last().cloned() else {
             return Ok(());
@@ -421,15 +577,11 @@ async fn everyone_announced(
 
         if announced {
             for chunk in ids.chunks(CHUNK) {
-                db::query!(
-                    "UPDATE keyring_sessions SET announced_at = {at} WHERE id IN ({...chunk})"
-                )
-                .update()
-                .await?;
+                mark_announced(database, chunk, at).await?;
             }
         } else {
             for chunk in ids.chunks(CHUNK) {
-                count_failure(chunk, at).await?;
+                count_failure(database, chunk, at).await?;
             }
         }
 
@@ -442,26 +594,43 @@ async fn everyone_announced(
 /// first, and whether more are left. One a sign-out of everyone ended is
 /// left to its [`EveryoneSignedOut`].
 async fn unannounced(
+    database: &DatabaseSessionRegistry,
     from: i64,
     until: i64,
     now: i64,
     limit: usize,
 ) -> laravel::Result<(Vec<Ended>, bool)> {
     let reason = EVERYONE;
-    let asked = i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1);
+    let asked = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
 
-    let mut found = db::query!(
-        "SELECT id, origin, user_id, user_type, guard, device_id, revoked_at, replaced_by,
-            end_reason
-        FROM keyring_sessions
-        WHERE announced_at IS NULL AND revoked_at > {from} AND revoked_at <= {until}
-            AND replaced_by IS NULL AND (end_reason IS NULL OR end_reason != {reason})
-            AND (announce_after IS NULL OR announce_after <= {now})
-        ORDER BY revoked_at, id LIMIT {asked}"
-    )
-    .use_write_connection()
-    .select_as::<Ended>()
-    .await?;
+    let mut found = database
+        .on(async {
+            database
+                .table()
+                .select([
+                    "id",
+                    "origin",
+                    "user_id",
+                    "user_type",
+                    "guard",
+                    "device_id",
+                    "revoked_at",
+                    "replaced_by",
+                    "end_reason",
+                ])
+                .filter(db::raw!(
+                    "announced_at IS NULL AND revoked_at > {from} AND revoked_at <= {until}
+                    AND replaced_by IS NULL AND (end_reason IS NULL OR end_reason != {reason})
+                    AND (announce_after IS NULL OR announce_after <= {now})"
+                ))
+                .order_by("revoked_at")
+                .order_by("id")
+                .limit(asked)
+                .use_write_connection()
+                .get::<Ended>()
+                .await
+        })
+        .await?;
 
     let more = found.len() > limit;
     found.truncate(limit);
@@ -488,37 +657,47 @@ pub(crate) struct Swept {
 /// announced, and are left for the next run; those revoked over a day ago
 /// ([`GIVE_UP_AFTER`]) are given up on.
 pub(crate) async fn sweep(limit: usize, idle: Idle) -> laravel::Result<Swept> {
+    // Only the database driver sweeps, as only it can find what timed out.
+    let Registry::Database(database) = registry::current()? else {
+        return Ok(Swept {
+            ended: 0,
+            announced_again: 0,
+            more: false,
+        });
+    };
+    let database = &database;
     let now = unix_now();
 
     // A sign-out of everyone whose event was lost goes again, as itself:
     // the latest, whose moment covers those before it. Its next try is put
     // off before this one, as if it failed, so a listener that dies on it
     // holds up the rest of the sweep once, not every run.
-    let latest = everyone_unannounced(now - GIVE_UP_AFTER, now - GRACE, now)
+    let latest = everyone_unannounced(database, now - GIVE_UP_AFTER, now - GRACE, now)
         .await?
         .first()
         .copied();
 
     if let Some(at) = latest {
-        if let Err(error) = everyone_announced(at, at, false, unix_now()).await {
+        if let Err(error) = everyone_announced(database, at, at, false, unix_now()).await {
             laravel::report(error);
         }
 
         if dispatch(EveryoneSignedOut { at }).await
-            && let Err(error) = everyone_announced(at, at, true, unix_now()).await
+            && let Err(error) = everyone_announced(database, at, at, true, unix_now()).await
         {
             laravel::report(error);
         }
     }
 
-    let (again, more_again) = unannounced(now - GIVE_UP_AFTER, now - GRACE, now, limit).await?;
+    let (again, more_again) =
+        unannounced(database, now - GIVE_UP_AFTER, now - GRACE, now, limit).await?;
     let announced_again = again.len();
-    announce_all(again).await;
+    announce_all(again, Some(database)).await;
 
     // A fresh moment: announcing may have taken a while. What it ended is
     // announced whether or not it got through them all.
     let mut ended = Vec::new();
-    let more_ended = timed_out(unix_now(), idle, limit, &mut ended).await;
+    let more_ended = timed_out(database, unix_now(), idle, limit, &mut ended).await;
     let count = ended.len();
     revoked(ended).await;
 
@@ -541,47 +720,61 @@ pub(crate) async fn sweep(limit: usize, idle: Idle) -> laravel::Result<Swept> {
 /// laravel-rust has no `RETURNING` on every database, and a statement for
 /// many records couldn't say which of them this call ended.
 async fn timed_out(
+    database: &DatabaseSessionRegistry,
     now: i64,
     idle: Idle,
     limit: usize,
     ended: &mut Vec<Revoked>,
 ) -> laravel::Result<bool> {
-    let asked = i64::try_from(limit).unwrap_or(i64::MAX).saturating_add(1);
+    let asked = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
 
     // When each timed out, by ID.
     let mut due: HashMap<String, i64> = HashMap::new();
 
-    for row in db::query!(
-        "SELECT id, expires_at FROM keyring_sessions
-        WHERE revoked_at IS NULL AND replaced_by IS NULL AND expires_at <= {now}
-        ORDER BY expires_at LIMIT {asked}"
-    )
-    .use_write_connection()
-    .select()
-    .await?
-    {
-        due.insert(row.try_get("id")?, row.try_get("expires_at")?);
+    let expired_rows: Vec<(String, i64)> = database
+        .on(async {
+            database
+                .table()
+                .select(["id", "expires_at"])
+                .filter(db::raw!(
+                    "revoked_at IS NULL AND replaced_by IS NULL AND expires_at <= {now}"
+                ))
+                .order_by("expires_at")
+                .limit(asked)
+                .use_write_connection()
+                .get::<(String, i64)>()
+                .await
+        })
+        .await?;
+
+    for (id, expires_at) in expired_rows {
+        due.insert(id, expires_at);
     }
 
     for remembered in [false, true] {
         let limit_for = idle.limit(remembered);
         let before = now.saturating_sub(limit_for);
 
-        for row in db::query!(
-            "SELECT id, last_activity_at FROM keyring_sessions
-            WHERE revoked_at IS NULL AND replaced_by IS NULL AND remembered = {remembered}
-                AND last_activity_at < {before}
-            ORDER BY last_activity_at LIMIT {asked}"
-        )
-        .use_write_connection()
-        .select()
-        .await?
-        {
-            let at = row
-                .try_get::<i64>("last_activity_at")?
-                .saturating_add(limit_for)
-                .saturating_add(1);
-            let entry = due.entry(row.try_get("id")?).or_insert(at);
+        let idle_rows: Vec<(String, i64)> = database
+            .on(async {
+                database
+                    .table()
+                    .select(["id", "last_activity_at"])
+                    .filter(db::raw!(
+                        "revoked_at IS NULL AND replaced_by IS NULL AND remembered = {remembered}
+                        AND last_activity_at < {before}"
+                    ))
+                    .order_by("last_activity_at")
+                    .limit(asked)
+                    .use_write_connection()
+                    .get::<(String, i64)>()
+                    .await
+            })
+            .await?;
+
+        for (id, last_activity_at) in idle_rows {
+            let at = last_activity_at.saturating_add(limit_for).saturating_add(1);
+            let entry = due.entry(id).or_insert(at);
             *entry = (*entry).min(at);
         }
     }
@@ -602,26 +795,37 @@ async fn timed_out(
         #[cfg(test)]
         faults::check()?;
 
-        let by_expiry = db::query!(
-            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {expired}
-            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at <= {now}"
-        )
-        .update()
-        .await?;
+        let by_expiry = database
+            .on(async {
+                database
+                    .table()
+                    .filter(db::raw!(
+                        "id = {id} AND revoked_at IS NULL AND replaced_by IS NULL
+                        AND expires_at <= {now}"
+                    ))
+                    .update(db::values! { revoked_at: now, end_reason: expired })
+                    .await
+            })
+            .await?;
 
         if by_expiry > 0 {
             ended.push(Revoked::new(id, EndReason::Expired, now));
             continue;
         }
 
-        let by_idling = db::query!(
-            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = {idled}
-            WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL
-                AND ((remembered = {yes} AND last_activity_at < {kept})
-                    OR (remembered = {no} AND last_activity_at < {plain}))"
-        )
-        .update()
-        .await?;
+        let by_idling = database
+            .on(async {
+                database
+                    .table()
+                    .filter(db::raw!(
+                        "id = {id} AND revoked_at IS NULL AND replaced_by IS NULL
+                        AND ((remembered = {yes} AND last_activity_at < {kept})
+                            OR (remembered = {no} AND last_activity_at < {plain}))"
+                    ))
+                    .update(db::values! { revoked_at: now, end_reason: idled })
+                    .await
+            })
+            .await?;
 
         if by_idling > 0 {
             ended.push(Revoked::new(id, EndReason::Idle, now));
@@ -643,21 +847,35 @@ async fn timed_out(
 /// when no sweep runs. Returns how many went.
 pub(crate) async fn prune() -> laravel::Result<u64> {
     let now = unix_now();
+
+    match registry::current()? {
+        Registry::Database(database) => prune_at(&database, now).await,
+        Registry::Other(other) => other.prune(now).await,
+    }
+}
+
+/// [`prune`] on the database, as of `now`.
+pub(crate) async fn prune_at(database: &DatabaseSessionRegistry, now: i64) -> laravel::Result<u64> {
     let give_up = now - GIVE_UP_AFTER;
     let (idle, expired) = (EndReason::Idle.as_str(), EndReason::Expired.as_str());
 
-    db::query!(
-        "DELETE FROM keyring_sessions
-        WHERE (replaced_by IS NOT NULL AND expires_at <= {now})
-            OR (revoked_at IS NOT NULL AND replaced_by IS NULL
-                AND (announced_at IS NOT NULL OR revoked_at <= {give_up})
-                AND (origin IS NULL OR expires_at <= {now})
-                AND (end_reason IS NULL OR end_reason NOT IN ({idle}, {expired})
-                    OR expires_at <= {give_up}))
-            OR (revoked_at IS NULL AND expires_at <= {give_up})"
-    )
-    .delete()
-    .await
+    database
+        .on(async {
+            database
+                .table()
+                .filter(db::raw!(
+                    "(replaced_by IS NOT NULL AND expires_at <= {now})
+                    OR (revoked_at IS NOT NULL AND replaced_by IS NULL
+                        AND (announced_at IS NOT NULL OR revoked_at <= {give_up})
+                        AND (origin IS NULL OR expires_at <= {now})
+                        AND (end_reason IS NULL OR end_reason NOT IN ({idle}, {expired})
+                            OR expires_at <= {give_up}))
+                    OR (revoked_at IS NULL AND expires_at <= {give_up})"
+                ))
+                .delete()
+                .await
+        })
+        .await
 }
 
 /// A failure a test can have the next statement that ends a session meet,

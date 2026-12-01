@@ -70,6 +70,7 @@ pub mod policy;
 pub mod primary;
 pub mod protection;
 mod provider;
+pub mod registry;
 mod remember;
 pub mod risk;
 pub mod security_log;
@@ -114,6 +115,7 @@ pub use self::passwords::{
     requires_password_change,
 };
 pub use self::provider::KeyringServiceProvider;
+pub use self::registry::SessionEndReason;
 pub use self::risk::unlock;
 pub use self::sessions::describe_user_agent;
 pub use self::user::IntegerId;

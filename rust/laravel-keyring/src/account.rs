@@ -47,6 +47,14 @@ impl Account {
     pub fn session_user_id(&self) -> String {
         self.id.to_string()
     }
+
+    /// Whose sessions these are, as the registry names them.
+    pub fn session_owner(&self) -> crate::registry::SessionOwner {
+        crate::registry::SessionOwner {
+            user_type: self.session_kind.clone(),
+            user_id: self.session_user_id(),
+        }
+    }
 }
 
 #[cfg(test)]

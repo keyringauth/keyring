@@ -7,7 +7,6 @@ use std::marker::PhantomData;
 
 use laravel::auth::{Auth, Authenticatable, UserProvider};
 use laravel::crypt::Encrypter;
-use laravel::db;
 use laravel::http::Request;
 use laravel::session::Session;
 use serde_json::Value;
@@ -315,10 +314,9 @@ where
         let Some(session) = Self::find(user, handle).await? else {
             return Ok(false);
         };
-        let id = session.id;
-        let guard = db::query!("SELECT guard FROM keyring_sessions WHERE id = {id}")
-            .scalar::<String>()
-            .await?;
+        let guard = sessions::find(&session.id)
+            .await?
+            .map(|record| record.guard);
 
         Ok(guard.as_deref() == Some(config().guard.as_str()))
     }
