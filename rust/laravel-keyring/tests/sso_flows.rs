@@ -15,6 +15,7 @@ use laravel::Application;
 use laravel::db;
 use laravel::testing::prelude::*;
 use laravel_keyring::KeyringConfig;
+use laravel_keyring::pipeline::{self, Context, Flow, Handling, Step};
 use laravel_keyring::sso::{SsoFreshness, SsoProvider};
 use serde_json::{Value, json};
 
@@ -81,6 +82,50 @@ async fn signed_in_through_link<'a>(
     browser.last().assert_ok();
 
     browser
+}
+
+/// A pipeline step of the application's own that refuses every sign in
+/// through an identity provider.
+#[derive(Debug)]
+struct RefuseLinks;
+
+impl Step for RefuseLinks {
+    fn handle<'a>(&'a self, context: &'a mut Context<'_>) -> Handling<'a> {
+        Box::pin(async move {
+            Ok(if context.factor == "sso" {
+                Flow::Fail
+            } else {
+                Flow::Next
+            })
+        })
+    }
+}
+
+fn refusing_links() -> Application {
+    let app = support::configure_with(idp::configure, |provider| {
+        provider.pipeline(|steps| steps.after(pipeline::RESOLVE_DEVICE, RefuseLinks))
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = refusing_links)]
+async fn a_step_of_the_applications_own_runs_for_a_sign_in_through_a_link(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let provider = Idp::serve(vec![key.jwk("k")]);
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let url = away(&mut browser, &format!("/auth/{}/redirect", idp::NAME)).await;
+    back(&mut browser, &provider, &key, &url, SUBJECT, |_| {}).await;
+
+    browser.last().assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
 }
 
 fn at_app_url() -> Application {
