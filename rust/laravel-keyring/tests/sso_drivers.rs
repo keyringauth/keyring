@@ -5,10 +5,14 @@
 
 mod support;
 
+use std::time::Duration;
+
 use laravel::Application;
+use laravel::auth::UserProvider;
 use laravel::db;
 use laravel::http::{IntoResponse, Json, Request, Response};
 use laravel::session::Session;
+use laravel::testing::prelude::*;
 use laravel_keyring::KeyringConfig;
 use laravel_keyring::sso::{
     self, AuthorizationRequest, Identity, IdentityProvider, SsoFailed, SsoFailure, SsoFreshness,
@@ -16,7 +20,7 @@ use laravel_keyring::sso::{
 };
 use serde_json::{Map, Value, json};
 
-use self::support::{Browser, MORPH_CLASS, user};
+use self::support::{Browser, PASSWORD, Users, user, user_without_password};
 
 const EMAIL: &str = "taylor@example.test";
 const ISSUER: &str = "https://acme.test";
@@ -24,6 +28,7 @@ const ISSUER: &str = "https://acme.test";
 /// A provider of the application's own: it sends the user to acme.test,
 /// and takes `?code=good&sub=...` back as whoever `sub` names. What it's
 /// built with says the name it reports and whether it can reauthenticate.
+/// `&lie=1` has it say it's another provider, which Keyring doesn't take.
 struct Acme {
     name: String,
     reauthenticates: bool,
@@ -62,47 +67,54 @@ impl IdentityProvider for Acme {
             );
         }
 
+        let provider = if query.contains_key("lie") {
+            "someone-else"
+        } else {
+            &self.name
+        };
+        let subject = query.get("sub").and_then(Value::as_str).unwrap_or_default();
+
         Ok(Identity {
-            request: request.clone(),
-            provider: self.name.clone(),
-            issuer: ISSUER.to_owned(),
-            subject: query
-                .get("sub")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
             email: Some(EMAIL.to_owned()),
             email_verified: true,
-            name: None,
-            auth_time: None,
-            amr: Vec::new(),
-            acr: None,
-            claims: Map::new(),
+            ..Identity::new(request, provider, ISSUER, subject)
         })
     }
 }
 
-/// `acme` with the driver registered, and the providers that can't be
-/// built beside it: one reporting another name, one asked to
-/// reauthenticate that can't, and one whose driver nobody registered.
+/// Acme built from its entry, reporting the name `options.reports` gives.
+fn build_acme(provider: &SsoProvider) -> laravel::Result<Acme> {
+    Ok(Acme {
+        name: provider
+            .options
+            .get("reports")
+            .and_then(Value::as_str)
+            .unwrap_or(&provider.name)
+            .to_owned(),
+        reauthenticates: false,
+    })
+}
+
+/// `acme` with the driver registered, `acme-fresh` with it and a config
+/// `freshness` of `round_trip` over the driver's `never`, and the providers
+/// that can't be built beside them: one reporting another name, one asked
+/// to reauthenticate that can't, one whose driver nobody registered, and
+/// one whose driver fails to build it.
 fn acme() -> Application {
     let app = support::configure(|keyring: &mut KeyringConfig| {
         keyring.features.sso = true;
-        keyring.sso.extend("acme", |provider| {
-            Ok(Acme {
-                name: provider
-                    .options
-                    .get("reports")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&provider.name)
-                    .to_owned(),
-                reauthenticates: false,
-            })
+        keyring.sso.extend("acme", build_acme);
+        keyring.sso.extend("failing", |_| -> laravel::Result<Acme> {
+            Err(laravel::Error::msg("the driver is down"))
         });
         keyring
             .sso
             .providers
             .push(SsoProvider::custom("acme", "acme", "client", None));
+        keyring.sso.providers.push(SsoProvider {
+            freshness: Some(SsoFreshness::RoundTrip),
+            ..SsoProvider::custom("acme-fresh", "acme", "client", None)
+        });
 
         let mut misnamed = SsoProvider::custom("misnamed", "acme", "client", None);
         misnamed
@@ -118,6 +130,10 @@ fn acme() -> Application {
             .sso
             .providers
             .push(SsoProvider::custom("unknown", "nobody", "client", None));
+        keyring
+            .sso
+            .providers
+            .push(SsoProvider::custom("failing", "failing", "client", None));
     })
     .with_routing(|routing, _| {
         routing.web(|route| {
@@ -131,26 +147,24 @@ fn acme() -> Application {
 }
 
 /// The application's own route that sends the user to the provider, for
-/// its own purpose, with data of its own. `?max_age` asks for a recent
-/// sign in.
+/// the purpose `?purpose` names (`sign-up` without one), with data of its
+/// own. `?max_age` asks for a recent sign in.
 async fn sign_up(session: Session, request: Request) -> laravel::Result<Response> {
     let provider = request.route("provider").unwrap_or_default().to_owned();
+    let query = sso_query(&request);
     let mut data = Map::new();
     data.insert("plan".to_owned(), json!("pro"));
-    let max_age = request
-        .uri()
-        .query()
-        .and_then(|query| query.strip_prefix("max_age="))
-        .and_then(|max_age| max_age.parse().ok());
 
     let url = sso::start(
         &session,
         &provider,
-        "sign-up",
-        &laravel::url::to(&format!("/sign-up/{provider}/callback")),
+        query.get("purpose").map_or("sign-up", String::as_str),
+        &sso::redirect_uri(&format!("/sign-up/{provider}/callback")),
         StartOptions {
             data,
-            max_age,
+            max_age: query
+                .get("max_age")
+                .and_then(|max_age| max_age.parse().ok()),
             ..StartOptions::default()
         },
     )
@@ -159,24 +173,44 @@ async fn sign_up(session: Session, request: Request) -> laravel::Result<Response
     Ok(Json(json!({ "url": url })).into_response())
 }
 
+fn sso_query(request: &Request) -> std::collections::HashMap<String, String> {
+    url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes())
+        .into_owned()
+        .collect()
+}
+
 /// The application's own callback: who the provider vouched for, or why
-/// it didn't.
+/// it didn't. `?link` links the account to a new user made for it.
 async fn signed_up(session: Session, request: Request) -> laravel::Result<Response> {
     let provider = request.route("provider").unwrap_or_default().to_owned();
 
-    match sso::complete(&session, &request, &provider).await {
-        Ok(identity) => Ok(Json(json!({
-            "subject": identity.subject,
-            "purpose": identity.request.purpose,
-            "data": identity.request.data,
-            "credential": sso::credential_id(&identity.issuer, &identity.subject),
-        }))
-        .into_response()),
-        Err(error) => match error.downcast_ref::<SsoFailed>() {
-            Some(failed) => Ok(Json(json!({ "failed": failed.reason.key() })).into_response()),
-            None => Err(error),
-        },
-    }
+    let identity = match sso::complete(&session, &request, &provider).await {
+        Ok(identity) => identity,
+        Err(error) => {
+            return match error.downcast_ref::<SsoFailed>() {
+                Some(failed) => Ok(Json(json!({ "failed": failed.reason.key() })).into_response()),
+                None => Err(error),
+            };
+        }
+    };
+
+    let linked = if sso_query(&request).contains_key("link") {
+        let id = user_without_password("new@example.test").await?;
+        let user = Users.find(&id).await?.expect("the new user");
+
+        Some(sso::link_new_account(&user, &identity).await?)
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "provider": identity.provider,
+        "subject": identity.subject,
+        "purpose": identity.request.purpose,
+        "data": identity.request.data,
+        "linked": linked,
+    }))
+    .into_response())
 }
 
 /// The state in the URL a user was sent to.
@@ -189,31 +223,54 @@ fn state_in(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Link an account at acme.test to the user.
-async fn link(user: i64, subject: &str) -> laravel::Result<()> {
-    let id = laravel::str::ulid().to_string().to_lowercase();
-    let credential = sso::credential_id(ISSUER, subject);
-    let meta = json!({ "provider": "acme", "issuer": ISSUER, "subject": subject, "email": null });
+/// Where a route sends the user, from its JSON.
+async fn away(browser: &mut Browser<'_>, path: &str) -> String {
+    browser.get(path).await.json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
 
-    db::query!(
-        "INSERT INTO keyring_authenticators
-            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, meta,
-                confirmed_at, created_at, updated_at)
-        VALUES ({id}, {MORPH_CLASS}, {user}, 'sso', 'Acme', {credential}, {meta},
-            '2026-01-01 00:00:00', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+/// A user with no password, made with an account at acme.test linked
+/// through `provider`, as the sign-up route links one. Returns the user's
+/// ID.
+async fn signed_up_through(
+    browser: &mut Browser<'_>,
+    provider: &str,
+    subject: &str,
+) -> laravel::Result<i64> {
+    let url = away(browser, &format!("/sign-up/{provider}")).await;
+    browser
+        .get(&format!(
+            "/sign-up/{provider}/callback?state={}&code=good&sub={subject}&link=1",
+            state_in(&url)
+        ))
+        .await
+        .assert_ok();
+
+    Ok(
+        db::query!("SELECT id FROM users WHERE email = 'new@example.test'")
+            .scalar::<i64>()
+            .await?
+            .expect("the new user"),
     )
-    .insert()
-    .await?;
+}
 
-    Ok(())
+/// Sign in through a provider's Keyring routes, as `subject`.
+async fn sign_in_through(browser: &mut Browser<'_>, provider: &str, subject: &str) {
+    let url = away(browser, &format!("/auth/{provider}/redirect")).await;
+    browser
+        .get(&format!(
+            "/auth/{provider}/callback?state={}&code=good&sub={subject}",
+            state_in(&url)
+        ))
+        .await;
 }
 
 #[laravel::test(app = acme)]
 async fn a_driver_of_the_applications_own_signs_in_through_keyrings_routes(
     app: Application,
 ) -> laravel::Result<()> {
-    let id = user(EMAIL).await?;
-    link(id, "taylor").await?;
     let mut browser = Browser::new(&app, "Browser 1");
 
     // Only the providers that can be built are offered, Acme by its label.
@@ -224,26 +281,21 @@ async fn a_driver_of_the_applications_own_signs_in_through_keyrings_routes(
         .iter()
         .filter_map(|provider| provider["name"].as_str())
         .collect();
-    assert_eq!(names, ["acme"]);
+    assert_eq!(names, ["acme", "acme-fresh"]);
     assert_eq!(providers[0]["label"], "Acme");
 
-    let url = browser.get("/auth/acme/redirect").await.json()["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let url = away(&mut browser, "/auth/acme/redirect").await;
     assert!(
         url.starts_with("https://acme.test/authorize?state="),
         "{url}"
     );
     assert!(url.ends_with("/auth/acme/callback"), "{url}");
 
-    browser
-        .get(&format!(
-            "/auth/acme/callback?state={}&code=good&sub=taylor",
-            state_in(&url)
-        ))
-        .await
-        .assert_ok();
+    let mut signing_up = Browser::new(&app, "Browser 2");
+    signed_up_through(&mut signing_up, "acme", "taylor").await?;
+
+    sign_in_through(&mut browser, "acme", "taylor").await;
+    browser.last().assert_ok();
     assert!(browser.signed_in().await);
 
     Ok(())
@@ -253,7 +305,7 @@ async fn a_driver_of_the_applications_own_signs_in_through_keyrings_routes(
 async fn a_provider_that_cant_be_built_fails_its_routes(app: Application) -> laravel::Result<()> {
     let mut browser = Browser::new(&app, "Browser 1");
 
-    for name in ["misnamed", "stale", "unknown"] {
+    for name in ["misnamed", "stale", "unknown", "failing"] {
         browser
             .get(&format!("/auth/{name}/redirect"))
             .await
@@ -269,11 +321,12 @@ async fn the_application_starts_and_finishes_a_sign_in_of_its_own(
 ) -> laravel::Result<()> {
     let mut browser = Browser::new(&app, "Browser 1");
 
-    let url = browser.get("/sign-up/acme").await.json()["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(url.ends_with("/sign-up/acme/callback"), "{url}");
+    let url = away(&mut browser, "/sign-up/acme").await;
+    // From APP_URL, whatever host the request names.
+    assert!(
+        url.ends_with("redirect_uri=http://localhost/sign-up/acme/callback"),
+        "{url}"
+    );
     let state = state_in(&url);
 
     browser
@@ -284,8 +337,7 @@ async fn the_application_starts_and_finishes_a_sign_in_of_its_own(
         .assert_ok()
         .assert_json_path("subject", "new-user")
         .assert_json_path("purpose", "sign-up")
-        .assert_json_path("data", json!({ "plan": "pro" }))
-        .assert_json_path("credential", sso::credential_id(ISSUER, "new-user"));
+        .assert_json_path("data", json!({ "plan": "pro" }));
     assert!(!browser.signed_in().await);
 
     // The request is spent once it's back.
@@ -301,15 +353,81 @@ async fn the_application_starts_and_finishes_a_sign_in_of_its_own(
 }
 
 #[laravel::test(app = acme)]
+async fn a_redirect_uri_is_app_urls_whatever_host_the_request_names(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let url = browser
+        .send(app.get("/sign-up/acme").header("host", "evil.example"))
+        .await
+        .json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+
+    assert!(
+        url.ends_with("redirect_uri=http://localhost/sign-up/acme/callback"),
+        "{url}"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn the_application_cant_start_a_sign_in_for_keyrings_own_purposes(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    for purpose in ["login", "link", "confirm"] {
+        browser
+            .get(&format!("/sign-up/acme?purpose={purpose}"))
+            .await
+            .assert_status(500);
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn an_identity_is_the_providers_the_callback_came_to_and_names_an_account(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // The driver says it's someone else: it's the provider the callback
+    // came to, whatever it says.
+    let url = away(&mut browser, "/sign-up/acme").await;
+    browser
+        .get(&format!(
+            "/sign-up/acme/callback?state={}&code=good&sub=new-user&lie=1",
+            state_in(&url)
+        ))
+        .await
+        .assert_ok()
+        .assert_json_path("provider", "acme");
+
+    // Nobody: refused.
+    let url = away(&mut browser, "/sign-up/acme").await;
+    browser
+        .get(&format!(
+            "/sign-up/acme/callback?state={}&code=good&sub=",
+            state_in(&url)
+        ))
+        .await
+        .assert_ok()
+        .assert_json_path("failed", "invalid_response");
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
 async fn keyrings_callback_spends_a_request_of_the_applications_own(
     app: Application,
 ) -> laravel::Result<()> {
     let mut browser = Browser::new(&app, "Browser 1");
-    let url = browser.get("/sign-up/acme").await.json()["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let state = state_in(&url);
+    let state = state_in(&away(&mut browser, "/sign-up/acme").await);
 
     browser
         .get(&format!(
@@ -334,10 +452,7 @@ async fn a_failure_of_the_drivers_comes_back_as_its_reason(
     app: Application,
 ) -> laravel::Result<()> {
     let mut browser = Browser::new(&app, "Browser 1");
-    let url = browser.get("/sign-up/acme").await.json()["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let url = away(&mut browser, "/sign-up/acme").await;
 
     browser
         .get(&format!(
@@ -363,6 +478,174 @@ async fn a_provider_that_cant_reauthenticate_cant_be_asked_for_a_recent_sign_in(
         .assert_status(500);
     // A provider nobody configured is nowhere.
     browser.get("/sign-up/nowhere").await.assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn a_new_account_is_linked_as_keyrings_own_links_are(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+    let id = signed_up_through(&mut browser, "acme", "new-user").await?;
+
+    let row = db::query!(
+        "SELECT factor, name, credential_id, meta, confirmed_at FROM keyring_authenticators
+        WHERE authenticatable_id = {id}"
+    )
+    .select_one()
+    .await?
+    .expect("the link");
+    assert_eq!(row.try_get::<String>("factor")?, "sso");
+    assert_eq!(row.try_get::<String>("name")?, format!("Acme ({EMAIL})"));
+    assert_eq!(
+        row.try_get::<String>("credential_id")?,
+        sso::credential_id(ISSUER, "new-user")
+    );
+    let meta: Value = serde_json::from_str(&row.try_get::<String>("meta")?)?;
+    assert_eq!(meta["provider"], "acme");
+    assert_eq!(meta["subject"], "new-user");
+    assert!(row.try_get::<Option<String>>("confirmed_at")?.is_some());
+
+    // The same account again, for another new user, is refused.
+    let url = away(&mut browser, "/sign-up/acme").await;
+    db::query!("DELETE FROM users WHERE email = 'new@example.test'")
+        .delete()
+        .await?;
+    browser
+        .get(&format!(
+            "/sign-up/acme/callback?state={}&code=good&sub=new-user&link=1",
+            state_in(&url)
+        ))
+        .await
+        .assert_status(500);
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn an_account_with_a_sign_in_method_isnt_linked_without_one(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let user = Users.find(&id).await?.expect("the user");
+    let request = AuthorizationRequest {
+        provider: "acme".into(),
+        purpose: "sign-up".into(),
+        redirect_uri: String::new(),
+        state: String::new(),
+        nonce: String::new(),
+        code_verifier: String::new(),
+        expires_at: 0,
+        data: Map::new(),
+        max_age: None,
+        created_at: 0,
+        login_hint: None,
+    };
+
+    // A password is a sign-in method.
+    let refused = sso::link_new_account(&user, &Identity::new(&request, "acme", ISSUER, "x")).await;
+    assert!(refused.is_err());
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn a_driver_of_the_applications_own_links_an_account_from_settings(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let url = browser
+        .post(
+            "/user/authenticators/sso",
+            json!({ "provider": "acme", "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    browser
+        .get(&format!(
+            "/auth/acme/callback?state={}&code=good&sub=taylor",
+            state_in(&url)
+        ))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticator-added");
+
+    let linked =
+        db::query!("SELECT credential_id FROM keyring_authenticators WHERE factor = 'sso'")
+            .scalar::<String>()
+            .await?;
+    assert_eq!(linked, Some(sso::credential_id(ISSUER, "taylor")));
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn the_configs_freshness_wins_over_the_drivers(app: Application) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(&app, "Browser 1");
+    signed_up_through(&mut signing_up, "acme-fresh", "taylor").await?;
+
+    // acme-fresh is a round trip, so a sign in through it is fresh, where
+    // the driver's own `never` would leave it stale.
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_through(&mut browser, "acme-fresh", "taylor").await;
+    browser.last().assert_ok();
+    browser.delete("/user/sessions").await.assert_ok();
+
+    // And a step-up goes back there, and counts once it's back.
+    app.travel(Duration::from_secs(16 * 60));
+    browser.delete("/user/sessions").await.assert_status(423);
+
+    let page = browser.get("/confirm/sso").await.json();
+    let link = url::Url::parse(
+        page["props"]["challenge"]["url"]
+            .as_str()
+            .unwrap_or_default(),
+    )
+    .expect("the link's redirect");
+    let url = away(
+        &mut browser,
+        &format!("{}?{}", link.path(), link.query().unwrap_or_default()),
+    )
+    .await;
+    assert!(url.starts_with("https://acme.test/authorize"), "{url}");
+
+    browser
+        .get(&format!(
+            "/auth/acme-fresh/callback?state={}&code=good&sub=taylor",
+            state_in(&url)
+        ))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    browser.delete("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = acme)]
+async fn a_driver_never_fresh_by_default_isnt_a_recent_verification(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut signing_up = Browser::new(&app, "Browser 1");
+    signed_up_through(&mut signing_up, "acme", "taylor").await?;
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    sign_in_through(&mut browser, "acme", "taylor").await;
+    browser.last().assert_ok();
+    // Not fresh, and nothing the account has can be: it has to enroll first.
+    browser
+        .delete("/user/sessions")
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "enroll-first");
 
     Ok(())
 }
@@ -395,10 +678,7 @@ async fn one_of_keyrings_drivers_can_be_replaced(app: Application) -> laravel::R
     let providers = browser.get("/login").await.json()["props"]["providers"].clone();
     assert_eq!(providers[0]["label"], "Acme");
 
-    let url = browser.get("/auth/github/redirect").await.json()["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let url = away(&mut browser, "/auth/github/redirect").await;
     assert!(url.starts_with("https://acme.test/authorize"), "{url}");
 
     Ok(())

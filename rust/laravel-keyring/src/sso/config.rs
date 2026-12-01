@@ -268,7 +268,10 @@ impl SsoProvider {
     }
 
     /// A provider whose driver is the application's own, registered under
-    /// `driver` with [`SsoConfig::extend`].
+    /// `driver` with [`SsoConfig::extend`]. Naming one of Keyring's drivers
+    /// (`oidc`, `google`, `microsoft`, `github`) here doesn't make it that
+    /// driver: without `extend()` for that name, it can't be built. Use
+    /// [`oidc`](Self::oidc) and the others for Keyring's own.
     pub fn custom(
         name: impl Into<String>,
         driver: impl Into<String>,

@@ -385,7 +385,7 @@ Each provider's redirect URI is `/auth/{name}/callback` on `APP_URL`, such as `h
 
 Users link accounts from your settings page, with `manage_authenticators` on: `POST /user/authenticators/sso` `{ "provider", "password" }` answers `{ "enrollment": { "provider", "url" } }` to send them to, and the provider's callback finishes it. The password is needed as for any new factor: when the account has one and no established second factor.
 
-A driver of your own, as `Keyring::sso()->extend()` registers one, implements `sso::IdentityProvider`: `name()` (the name it's configured under), `label()`, `supports_reauthentication()` and `freshness()` (`false` and `Never` unless you say otherwise), `authorization_url()` from the `AuthorizationRequest` Keyring made and keeps in the session, and `identify()` from the callback's query string, failing with an `SsoFailed`. There's no `OAuth2Provider` to build on, so send the request's `state` and `code_challenge()` and exchange the code with its `code_verifier` yourself, and follow the [checklist](sso-providers.md#writing-your-own). Register it under a driver name, or one of Keyring's to replace that, and configure providers with it. Whatever else it reads goes in the provider's `options`:
+A driver of your own, as `Keyring::sso()->extend()` registers one, implements `sso::IdentityProvider`: `name()` (the name it's configured under), `label()`, `supports_reauthentication()` and `freshness()` (`false` and `Never` unless you say otherwise), `authorization_url()` from the `AuthorizationRequest` Keyring made and keeps in the session, and `identify()` from the callback's query string, returning an `Identity` (`Identity::new(request, name, issuer, subject)`, then whichever of the rest the provider says) or failing with an `SsoFailed`. Keyring puts the provider's name and the request it took from the session on the identity, whatever the driver says, and refuses one with no issuer or subject. There's no `OAuth2Provider` to build on, so send the request's `state` and `code_challenge()` and exchange the code with its `code_verifier` yourself, and follow the [checklist](sso-providers.md#writing-your-own). Register it under a driver name, or one of Keyring's to replace that, and configure providers with it. Whatever else it reads goes in the provider's `options`:
 
 ```rust
 use laravel_keyring::sso::SsoProvider;
@@ -400,18 +400,22 @@ sso.providers.push(SsoProvider::custom(
 ));
 ```
 
-`sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do, to [sign people up with a provider](sso.md#signing-up-with-a-provider), say. Give the request a purpose other than `login`, `link` or `confirm`, and check it when it comes back. `sso::credential_id()` is what to store a link under, as `SingleSignOn::credentialId()`:
+`sso::start()` and `sso::complete()` send users to a provider and take them back at routes of your own, as `Keyring::sso()->start()` and `complete()` do, to [sign people up with a provider](sso.md#signing-up-with-a-provider), say. Give the request a purpose other than `login`, `link` or `confirm` (those are refused), build the URL the provider sends users back to with `sso::redirect_uri()`, from `APP_URL` as Keyring's own callback is, never with `laravel::url::to()`, which goes by the request's host, and check the purpose when the identity comes back. `sso::link_new_account(&user, &identity)` links the provider's account to a user you just created with it, as the PHP example's `authenticators()->create()` does, stored under `sso::credential_id()` (`SingleSignOn::credentialId()`) so Keyring's own button signs them in, and dispatching `AuthenticatorAdded`. It refuses a user who already has any sign-in method, a password included, since it skips the password and the freeze adding one asks for, and an account someone already linked:
 
 ```rust
 use laravel_keyring::sso::{self, StartOptions};
 
-let url = sso::start(&session, "google", "sign-up", &laravel::url::to("/sign-up/google/callback"), StartOptions::default()).await?;
+let url = sso::start(&session, "google", "sign-up", &sso::redirect_uri("/sign-up/google/callback"), StartOptions::default()).await?;
 
 // In the callback's route:
 let identity = sso::complete(&session, &request, "google").await?;
 if identity.request.purpose != "sign-up" {
     return Err(laravel::abort(404));
 }
+
+// Once the address is one Google vouches for, and nobody has it:
+let user = create_user(&identity).await?;
+sso::link_new_account(&user, &identity).await?;
 ```
 
 ### Impersonation
@@ -645,7 +649,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `webauthn.require_user_verification` | `true` | Whether a passkey on the challenge page has to verify the user. Signing in with a passkey alone always asks for it. |
 | `webauthn.require_attestation`, `aaguids` | `false`, `None` | Passkeys' attestation and the only models taken, as `requireAttestation()` and `allowOnly()`. |
 | `webauthn.security_keys` | `None` | Security keys' `KeyProfile` (`KeyProfile::security_keys()`), with `require_user_verification`, `require_attestation` and `aaguids`. `None` leaves the factor out. |
-| `webauthn.attestation_roots` | Empty | The PEM root certificates attestation has to chain to., for every model. |
+| `webauthn.attestation_roots` | Empty | The PEM root certificates attestation has to chain to, for every model. |
 | `webauthn.trusts` | `None` | Your own `Arc<dyn TrustsAuthenticators>`, the roots each model's attestation may chain to by its AAGUID, in place of `attestation_roots`, as binding `Keyring\Contracts\TrustsAuthenticators`. Return PEM certificates or the bare base64 a metadata statement lists, and none for a model you don't trust. |
 | `webauthn.algorithms`, `minimum_rsa_bits` | `ES256`, 2048 | The signatures keys may use. `RS256` is taken when listed. `EdDSA` can't be checked here, so it's left out. |
 | `security_log.enabled` | `true` | Whether entries go to `keyring_events`, as `Features::securityLog()`. Off, each is a `tracing` event under `keyring::security_log`. |
@@ -813,7 +817,7 @@ laravel::Application::configure()
 - **User IDs.** They're integers. Each application has one user type.
 - **Risk.** Signals are values in `risk.signals`, with their options as fields, and `risk.respond` is a plain function that can't capture anything. There's no pipeline step to move, and you can't run `assess()` or `enforce()` yourself or read the risk in a policy. Locks are in the default cache store, as there's no `risk.store`. A reason names a duration in its largest whole unit (`15m`), where the PHP package writes the config's text.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. One kind's email is replaced with a closure given the notice, `notifications.mail(kind, ...)`, rather than a notification class, so it's always an email, and `notifications.mail_using` replaces every other kind's. The emails a flow needs (`confirm_email_change`, `email_change_notice`, `email_address_in_use` and `already_registered`) are always Keyring's own, and the emailed code's is replaced with `email_codes.mail_using`. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
-- **Single sign-on.** Providers are `SsoProvider` values. A driver of your own is an `IdentityProvider` registered with `sso.extend()`, given the provider's `SsoProvider` (with what else it reads in `options`), and there's no `OAuth2Provider` or `OidcProvider` to build it on. `sso::start()` and `sso::complete()` take the session, and answer `404` for a provider that isn't configured. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
+- **Single sign-on.** Providers are `SsoProvider` values. A driver of your own is an `IdentityProvider` registered with `sso.extend()`, given the provider's `SsoProvider` (with what else it reads in `options`), and there's no `OAuth2Provider` or `OidcProvider` to build it on. `sso::start()` and `sso::complete()` take the session, and answer `404` for a provider that isn't configured. `sso::start()` refuses `login`, `link` and `confirm` as purposes, and an identity from your driver is given its provider's name and request and refused without an issuer or subject. RSA keys with a public exponent over 33 bits are refused (providers use 65537). A discovery document or key set the PHP side cached in a store both share is fetched again rather than read.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
 - **Code factors.** A factor is named by its key wherever it's kept, so how your code factor is classified (the categories it proves, one per user or many) goes with its key across the process: two applications in one process can't classify one key differently. Its settings are your application's own. More than 18 digits, or no wrong guesses allowed, stops the application booting, beyond the PHP package's bounds. Beginning an enrollment (`POST /user/authenticators/{factor}`) is under `limits.forms`, where the PHP package doesn't limit it. Yours proves the same categories for every one of its authenticators, where a PHP `categories()` is given the authenticator, and one that proves none stops the application booting. Its own `limits()` replace those of the four per-minute and in-a-row limits it gives, where a PHP `limits()` returns any limits at all. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
 

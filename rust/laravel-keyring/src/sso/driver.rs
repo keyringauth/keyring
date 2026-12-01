@@ -243,7 +243,37 @@ impl Provider {
     ) -> laravel::Result<Identity> {
         match self {
             Self::Keyring(provider) => provider.identify(keyring, request, query).await,
-            Self::App { provider, .. } => provider.identify(request, query).await,
+            Self::App { provider, .. } => {
+                let identity = provider.identify(request, query).await?;
+
+                vouched(identity, provider.name(), request)
+            }
         }
     }
+}
+
+/// What the application's driver said, held to what Keyring knows: the
+/// provider is the one the callback came to, the request the one its state
+/// named, whatever the driver put there, since a link's provider and
+/// freshness, and what a callback was for, are read from them. An identity
+/// without an issuer or a subject names no account at all, so it's
+/// refused.
+fn vouched(
+    identity: Identity,
+    name: &str,
+    request: &AuthorizationRequest,
+) -> laravel::Result<Identity> {
+    if identity.issuer.is_empty() || identity.subject.is_empty() {
+        return Err(super::SsoFailed::because(
+            super::SsoFailure::InvalidResponse,
+            format!("[{name}] said who signed in without an issuer or a subject."),
+        )
+        .into());
+    }
+
+    Ok(Identity {
+        provider: name.to_owned(),
+        request: request.clone(),
+        ..identity
+    })
 }
