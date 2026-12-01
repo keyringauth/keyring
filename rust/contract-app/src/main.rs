@@ -14,6 +14,7 @@ mod actions;
 mod clock;
 mod hooks;
 mod mail;
+mod risk;
 mod users;
 
 use std::process::ExitCode;
@@ -88,6 +89,14 @@ fn main() -> ExitCode {
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
+            // Locations from Cloudflare's headers, which only the risk tests
+            // send, as the PHP app's locator.
+            keyring.devices.locator = Some(std::sync::Arc::new(
+                laravel_keyring::location::HeaderLocator::cloudflare(),
+            ));
+            // Each risk signal only for a request that names it in
+            // X-Keyring-Test-Signals, as in the PHP app.
+            keyring.risk.signals = risk::signals();
 
             config
                 .mail

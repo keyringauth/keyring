@@ -22,6 +22,8 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Str;
+use Keyring\Contracts\Signal;
+use Keyring\Devices\HeaderLocator;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\EmailCode;
 use Keyring\Factors\Password;
@@ -29,12 +31,14 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
 use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
+use Workbench\App\Risk\OnlyWhenAsked;
 
 use function Orchestra\Testbench\default_migration_path;
 
@@ -46,6 +50,24 @@ use function Orchestra\Testbench\default_migration_path;
  */
 class ContractServiceProvider extends ServiceProvider
 {
+    /**
+     * The risk signals a request can ask for, by the name it asks with:
+     * every one that runs without the network.
+     *
+     * @var array<string, class-string<Signal>>
+     */
+    private const array SIGNALS = [
+        'new_device' => Signals\NewDevice::class,
+        'new_country' => Signals\NewCountry::class,
+        'impossible_travel' => Signals\ImpossibleTravel::class,
+        'repeated_factor_failures' => Signals\RepeatedFactorFailures::class,
+        'success_after_failures' => Signals\SuccessAfterFailures::class,
+        'credential_stuffing' => Signals\CredentialStuffing::class,
+        'inactive_account' => Signals\InactiveAccount::class,
+        'recently_changed_recovery' => Signals\RecentlyChangedRecovery::class,
+        'session_fingerprint_changed' => Signals\SessionFingerprintChanged::class,
+    ];
+
     public function register(): void
     {
         // Like Laravel's starter kits, so nothing relies on mutable dates.
@@ -72,6 +94,9 @@ class ContractServiceProvider extends ServiceProvider
             // Where a held user changes their password: a frontend's own
             // page, which the 403 names as it's set.
             'keyring.password_change_url' => '/settings/password',
+            // Locations from Cloudflare's headers, which only the risk tests
+            // send.
+            'keyring.devices.locator' => HeaderLocator::class,
         ]);
 
         // Where this run keeps its data and is served, which contract/bin/run-php
@@ -101,6 +126,14 @@ class ContractServiceProvider extends ServiceProvider
             ->validateEmailChangesUsing(ValidateEmailChange::class);
 
         Event::listen(Registered::class, SendEmailVerificationNotification::class);
+
+        // Each signal only for a request that names it in
+        // X-Keyring-Test-Signals, so the other tests never see one fire.
+        Keyring::risk()->signals(array_map(
+            fn (string $signal, string $name) => new OnlyWhenAsked($name, $this->app->make($signal)),
+            self::SIGNALS,
+            array_keys(self::SIGNALS),
+        ));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.
