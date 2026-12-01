@@ -479,20 +479,7 @@ fn from_record(
     config: &KeyringConfig,
 ) -> Option<Credential> {
     let cred_id = decode(record.get("publicKeyCredentialId")?.as_str()?)?;
-    let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
-    let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&key).ok()?;
-    let cred = COSEKey::try_from(&key).ok()?;
-
-    if !super::registration::algorithms(config).contains(&cred.type_) {
-        return None;
-    }
-
-    if let webauthn_rs_core::proto::COSEKeyType::RSA(rsa) = &cred.key
-        && super::registration::rsa_bits(&rsa.n) < config.webauthn.minimum_rsa_bits.max(2048)
-    {
-        return None;
-    }
-
+    let cred = verifiable_key(record, config)?;
     let counter = u32::try_from(record.get("counter")?.as_u64()?).ok()?;
     let backup_eligible = record
         .get("backupEligible")
@@ -518,6 +505,79 @@ fn from_record(
             metadata: AttestationMetadata::None,
         },
         attestation_format: AttestationFormat::None,
+    })
+}
+
+/// The public key of a record, as sign in checks signatures with it, or
+/// `None` when it can't: as the PHP package's `Ceremonies::canVerify()`,
+/// its algorithm is one the application takes now (and this crate can
+/// check), and an RSA key is at least `minimum_rsa_bits` long.
+fn verifiable_key(record: &Map<String, Value>, config: &KeyringConfig) -> Option<COSEKey> {
+    let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&key).ok()?;
+    let cred = COSEKey::try_from(&key).ok()?;
+
+    if !super::registration::algorithms(config).contains(&cred.type_) {
+        return None;
+    }
+
+    if let webauthn_rs_core::proto::COSEKeyType::RSA(rsa) = &cred.key
+        && super::registration::rsa_bits(&rsa.n) < config.webauthn.minimum_rsa_bits.max(2048)
+    {
+        return None;
+    }
+
+    Some(cred)
+}
+
+/// Whether a passkey with this record could sign in here, as the PHP
+/// package's `Ceremonies::canVerify()` asks.
+pub(crate) fn can_verify(record: &Map<String, Value>, config: &KeyringConfig) -> bool {
+    verifiable_key(record, config).is_some()
+}
+
+/// The algorithm a record's key signs with, as `webauthn.algorithms` would
+/// name it, or its COSE number when it's none of those, as the PHP
+/// package's `Ceremonies::algorithmOf()`. `None` when the key can't be read
+/// as a COSE key that names its algorithm, or an RS256 key as an RSA key.
+pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
+    use serde_cbor_2::Value as Cbor;
+
+    let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    let Cbor::Map(key) = serde_cbor_2::from_slice::<Cbor>(&key).ok()? else {
+        return None;
+    };
+    let get = |label: i128| key.get(&Cbor::Integer(label));
+    // An integer, or one written as text, as cose-lib reads a label.
+    let integer = |value: &Cbor| match value {
+        Cbor::Integer(value) => Some(*value),
+        Cbor::Text(value) => value.parse::<i128>().ok(),
+        _ => None,
+    };
+
+    // cose-lib's `Key` needs a key type, and `alg()` an integer.
+    let kty = get(1)?;
+    let algorithm = integer(get(3)?)?;
+
+    // An RS256 key is read as an RSA key: of that type, with a modulus and
+    // an exponent that are bytes, and a modulus that isn't zero.
+    if algorithm == -257 {
+        let rsa = matches!(kty, Cbor::Text(kty) if kty == "RSA") || integer(kty) == Some(3);
+        let bytes = |label| match get(label) {
+            Some(Cbor::Bytes(bytes)) if !bytes.is_empty() => Some(bytes),
+            _ => None,
+        };
+
+        if !rsa || bytes(-2).is_none() || bytes(-1)?.iter().all(|byte| *byte == 0) {
+            return None;
+        }
+    }
+
+    Some(match algorithm {
+        -7 => "ES256".to_owned(),
+        -8 => "EdDSA".to_owned(),
+        -257 => "RS256".to_owned(),
+        other => format!("COSE algorithm {other}"),
     })
 }
 
@@ -627,7 +687,7 @@ pub(crate) fn check_origins(config: &KeyringConfig) -> laravel::Result<()> {
 
 /// Base64url, or plain base64, with or without padding, as webauthn-lib's
 /// `Base64::decode()` reads what it stored.
-fn decode(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(value: &str) -> Option<Vec<u8>> {
     let normalised: String = value
         .trim_end_matches('=')
         .chars()

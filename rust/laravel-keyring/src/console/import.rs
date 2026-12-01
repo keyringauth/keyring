@@ -1,5 +1,9 @@
 //! `keyring:import`, the PHP package's `ImportCommand`, for Fortify's
-//! two-factor columns.
+//! two-factor columns and laravel/passkeys' passkeys.
+
+mod passkeys;
+
+use std::collections::HashMap;
 
 use laravel::console::{Console, clap};
 use laravel::db::{self, col};
@@ -9,29 +13,29 @@ use serde_json::{Map, Value, json};
 use super::{FAILURE, SUCCESS, config};
 use crate::config::KeyringConfig;
 
-/// Copies Fortify's two-factor columns into Keyring's authenticators: the
-/// authenticator app's secret, and the recovery codes as keyed hashes of the
-/// codes exactly as Fortify showed them, case included, which keeps them
-/// above the 112 random bits OWASP ASVS 5.0.0 (6.5.2) asks of a code stored
-/// that way. Both stay encrypted with the application key, as Fortify kept
-/// them and Keyring keeps its own.
+/// Copies Fortify's two-factor columns and laravel/passkeys' `passkeys`
+/// table into Keyring's authenticators: the authenticator app's secret, the
+/// recovery codes as keyed hashes of the codes exactly as Fortify showed
+/// them, case included, which keeps them above the 112 random bits OWASP
+/// ASVS 5.0.0 (6.5.2) asks of a code stored that way, and each passkey's
+/// webauthn-lib `CredentialRecord`, which Keyring stores as laravel/passkeys
+/// does. The secrets stay encrypted with the application key, as Fortify
+/// kept them and Keyring keeps its own.
 ///
 /// Safe to run more than once: it only fills in users with no sign-in
 /// methods in Keyring yet, so a later run can't bring back one a user
-/// removed. It never deletes Fortify's data, so drop its columns yourself
-/// when you're happy.
+/// removed, and a passkey whose credential ID Keyring has already is left
+/// alone. It never deletes Fortify's data or the `passkeys` table, so drop
+/// them yourself when you're happy.
 ///
 /// It reads the user provider's table (the one `session_user_type` names)
 /// unless `--table` names another, and files each authenticator under
-/// `authenticatable_type` and the row's ID, as the provider's users are.
-///
-/// laravel/passkeys' passkeys aren't imported here, and a `passkeys` table
-/// with rows in it fails the run, so it isn't dropped by mistake: the PHP
-/// package's `keyring:import fortify` imports them into the same tables.
+/// `authenticatable_type` and the row's ID, as the provider's users are. A
+/// passkey's `user_id` is looked for in the same table.
 #[derive(clap::Parser)]
 #[command(
     name = "keyring:import",
-    about = "Import authenticators from Fortify (TOTP and recovery codes)"
+    about = "Import authenticators from Fortify (TOTP, recovery codes and passkeys)"
 )]
 pub struct Import {
     /// Where to import from (only "fortify" for now)
@@ -73,9 +77,17 @@ struct FortifyUser {
 struct Run {
     totp: u64,
     recovery: u64,
+    passkey: u64,
     already_imported: u64,
     skipped: Vec<String>,
     failed: Vec<String>,
+    /// The passkeys that came across but the app refuses at sign in: the
+    /// user each belongs to, by the algorithm it signs with, in the order
+    /// they were met.
+    refused: Vec<(String, Vec<i64>)>,
+    /// Whether each user already had sign-in methods in Keyring when this
+    /// run first came to them.
+    in_keyring: HashMap<i64, bool>,
 }
 
 #[laravel::console::command]
@@ -156,16 +168,16 @@ impl Import {
             }
         }
 
-        // A failure, so it isn't missed: dropping the table afterwards would
-        // lose every user's passkeys.
         if has_passkeys {
-            run.failed.push(
-                "laravel/passkeys' passkeys: this crate doesn't import them, and they're lost if the passkeys table is dropped. Import them with the PHP package's keyring:import fortify, which writes the same tables".to_owned(),
-            );
+            passkeys::import(&config, &mut run, &table, self.dry_run).await?;
         }
+
+        let refused = run.refused.iter().map(|(_, users)| users.len() as u64);
 
         detail(console, "Authenticator apps", run.totp);
         detail(console, "Recovery code sets", run.recovery);
+        detail(console, "Passkeys", run.passkey);
+        detail(console, "Passkeys refused at sign in", refused.sum());
         detail(console, "Already imported", run.already_imported);
         detail(console, "Skipped", run.skipped.len() as u64);
         detail(console, "Failed", run.failed.len() as u64);
@@ -176,6 +188,10 @@ impl Import {
 
         for issue in &run.failed {
             console.error(format!("Failed {issue}"));
+        }
+
+        for (algorithm, users) in &run.refused {
+            console.warn(passkeys::refusal(&config, algorithm, users));
         }
 
         if self.dry_run {
@@ -205,7 +221,7 @@ impl Import {
         let owned = Owned::of(config, id).await?;
 
         // A stand-in is an import that failed before, still to be finished.
-        if owned.unusable.is_empty() && owned.already_in_keyring(run, id) {
+        if owned.unusable.is_empty() && owned.already_in_keyring(run, id, "fortify", "") {
             return Ok(());
         }
 
@@ -451,9 +467,20 @@ impl Owned {
     /// other than a failed import's stand-in. Once they have, what they
     /// have is theirs: importing again would bring back a factor they
     /// removed, or a second set of recovery codes, including ones already
-    /// spent. Something left out is said so.
-    fn already_in_keyring(&self, run: &mut Run, id: i64) -> bool {
-        if self.others.is_empty() {
+    /// spent. What this run itself added doesn't count: the first time it
+    /// comes to a user decides, so a user's passkeys come across along with
+    /// the authenticator app imported a moment before.
+    ///
+    /// Something left out is said so, prefixed with `what`. A `source`
+    /// imported before is counted as already imported, while one a past
+    /// run brought nothing from is listed as skipped: it failed then, or
+    /// the user removed it since, and nothing here can tell which.
+    fn already_in_keyring(&self, run: &mut Run, id: i64, source: &str, what: &str) -> bool {
+        if !*run
+            .in_keyring
+            .entry(id)
+            .or_insert_with(|| !self.others.is_empty())
+        {
             return false;
         }
 
@@ -466,7 +493,7 @@ impl Owned {
         if self
             .others
             .iter()
-            .any(|meta| imported_from(meta) == Some(json!("fortify")))
+            .any(|meta| imported_from(meta) == Some(json!(source)))
         {
             run.already_imported += 1;
         } else {
@@ -475,7 +502,7 @@ impl Owned {
             } else {
                 "they already have sign-in methods in Keyring, so Fortify's are left out"
             };
-            let issue = format!("user {id}: {reason}");
+            let issue = format!("{what}user {id}: {reason}");
 
             if !run.skipped.contains(&issue) {
                 run.skipped.push(issue);

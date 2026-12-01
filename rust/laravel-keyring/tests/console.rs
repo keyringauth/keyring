@@ -1024,26 +1024,6 @@ async fn a_user_with_sign_in_methods_already_keeps_them(app: Application) -> lar
 }
 
 #[laravel::test(app = app)]
-async fn passkeys_left_behind_fail_the_import(app: Application) -> laravel::Result<()> {
-    let id = fortify_user(EMAIL, true, None).await?;
-    db::query!("INSERT INTO passkeys (id, name) VALUES (1, 'Phone')")
-        .insert()
-        .await?;
-
-    app.command("keyring:import fortify")
-        .await
-        .assert_exit_code(1)
-        .assert_error_output_contains(
-            "Failed laravel/passkeys' passkeys: this crate doesn't import them",
-        );
-
-    // The authenticator app came across all the same.
-    assert_eq!(factors(id).await?.len(), 1);
-
-    Ok(())
-}
-
-#[laravel::test(app = app)]
 async fn importing_reads_the_providers_table_unless_told_otherwise(
     app: Application,
 ) -> laravel::Result<()> {
