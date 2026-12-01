@@ -737,7 +737,7 @@ async fn the_application_can_name_devices_its_own_way(app: Application) -> larav
             .map(|row| {
                 Ok((
                     row.try_get::<String>("type")?,
-                    serde_json::from_str(&row.try_get::<String>("meta")?)?,
+                    row.try_get::<Value>("meta")?,
                 ))
             })
             .collect::<laravel::Result<_>>()?;
