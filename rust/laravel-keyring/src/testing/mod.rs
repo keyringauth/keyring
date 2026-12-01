@@ -27,6 +27,8 @@ pub(crate) mod acting;
 pub(crate) mod factory;
 pub(crate) mod fake;
 pub(crate) mod timebox;
+pub(crate) mod virtual_key;
+mod x509;
 
 pub use self::acting::{
     InteractsWithKeyring, Proofs, SessionErrors, totp_code, totp_code_for_secret,
@@ -34,3 +36,4 @@ pub use self::acting::{
 pub use self::factory::{AuthenticatorFactory, RECOVERY_CODES, TestAuthenticator};
 pub use self::fake::{KeyringFake, fake};
 pub use self::timebox::{InstantTimebox, instant_timebox};
+pub use self::virtual_key::{AttestationFormat, VirtualAuthenticator, VirtualManufacturer};

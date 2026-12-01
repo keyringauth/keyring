@@ -39,11 +39,16 @@ p256.workspace = true
 ed25519-dalek.workspace = true
 unicode-normalization.workspace = true
 regex.workspace = true
+# The system's randomness as a `rand_core` generator, which RSA's key
+# generation takes, for the testing helpers' RSA keys: the version `rsa`
+# builds with.
+getrandom_sys = { package = "getrandom", version = "0.4", features = ["sys_rng"], optional = true }
 
 [features]
+# The helpers for an application's tests in `laravel_keyring::testing`, and
 # `PasskeyRecord`, which adds passkeys without an enrollment, for tests and
 # contract apps.
-testing = []
+testing = ["dep:getrandom_sys"]
 # Keyring's pages as Inertia components, for an application that runs
 # laravel-rust's Inertia middleware. Without it they're views.
 inertia = ["laravel-rust/inertia"]
