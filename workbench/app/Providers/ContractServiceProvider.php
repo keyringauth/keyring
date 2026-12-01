@@ -33,6 +33,10 @@ use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\Login\Attempt;
+use Keyring\Login\Requirement;
+use Keyring\Pipeline\Steps;
+use Keyring\Pipeline\Steps\ResolveDevice;
 use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
@@ -42,6 +46,7 @@ use Workbench\App\Http\Controllers\TestHooksController;
 use Workbench\App\Http\Middleware\HandleInertiaRequests;
 use Workbench\App\Http\Middleware\MoveClock;
 use Workbench\App\Models\User;
+use Workbench\App\Pipeline\RefuseBlocked;
 use Workbench\App\Risk\OnlyWhenAsked;
 
 use function Orchestra\Testbench\default_migration_path;
@@ -157,6 +162,18 @@ class ContractServiceProvider extends ServiceProvider
         // Someone whose name starts with "Admin" may sign in as anyone whose
         // name doesn't, as the Rust app has it.
         Keyring::allowImpersonationWhen(fn (User $impersonator, User $user) => str_starts_with($impersonator->name, 'Admin') && ! str_starts_with($user->name, 'Admin'));
+        // A policy only users with certain names notice: "Trusting" signs in
+        // with the password alone on a device they trust, and "Wary" with
+        // the password alone unless the new_device signal found something.
+        // Everyone else has the default.
+        Keyring::require(fn (User $user, Attempt $attempt) => match (true) {
+            str_starts_with($user->name, 'Trusting') && $attempt->device()?->isTrusted() === true => Requirement::aal1(),
+            str_starts_with($user->name, 'Wary') => $attempt->risk?->has('new_device') === true ? Requirement::aal2()->ifEnrolled() : Requirement::aal1(),
+            default => Requirement::aal2()->ifEnrolled(),
+        });
+        // A step of the app's own: anyone whose name starts with "Blocked"
+        // is refused as a wrong password is.
+        Keyring::pipeline(fn (Steps $steps) => $steps->after(ResolveDevice::class, RefuseBlocked::class));
 
         // Keyring's tables, and the users, cache and jobs tables of a new
         // Laravel app, which testbench's skeleton keeps.
@@ -179,6 +196,13 @@ class ContractServiceProvider extends ServiceProvider
             Route::post('/session-records', [TestHooksController::class, 'sessionRecords']);
             Route::post('/mail', [TestHooksController::class, 'mail']);
             Route::post('/password-hold', [TestHooksController::class, 'passwordHold']);
+        });
+
+        // Routes of the app's own behind the assurance middleware, for the
+        // policy tests.
+        Route::middleware('web')->group(function () {
+            Route::get('/contract/aal2', fn () => ['reached' => true])->middleware('keyring:aal2');
+            Route::get('/contract/aal2-device-bound', fn () => ['reached' => true])->middleware('keyring:aal2,device-bound');
         });
 
         // Every email the array mailer is given, kept in a file next to the
