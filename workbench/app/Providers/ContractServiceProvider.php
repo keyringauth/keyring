@@ -14,6 +14,7 @@ use Illuminate\Auth\Listeners\SendEmailVerificationNotification;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Http\Kernel;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Routing\Router;
@@ -98,6 +99,9 @@ class ContractServiceProvider extends ServiceProvider
             // Where a held user changes their password: a frontend's own
             // page, which the 403 names as it's set.
             'keyring.password_change_url' => '/settings/password',
+            // Where keyring.enrolled sends a user who still has to add a
+            // second factor: a frontend's own page, as the installer sets it.
+            'keyring.enrollment_url' => '/settings/security',
             // Locations from Cloudflare's headers, which only the risk tests
             // send.
             'keyring.devices.locator' => HeaderLocator::class,
@@ -166,6 +170,11 @@ class ContractServiceProvider extends ServiceProvider
 
         // Inertia, so an Inertia visit gets Keyring's pages as page objects.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
+
+        // Pages of the app's own behind keyring.enrolled: one that needs a
+        // second factor, and one that needs a phishing-resistant one.
+        Route::middleware(['web', 'keyring.enrolled'])->get('/enrolled', fn () => new JsonResponse(['page' => 'enrolled']));
+        Route::middleware(['web', 'keyring.enrolled:aal2,phishing-resistant'])->get('/enrolled/keys', fn () => new JsonResponse(['page' => 'keys']));
 
         // Outside the web group: no session, cookies or CSRF token, so a hook
         // changes nothing about the browser a test is simulating.

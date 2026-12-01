@@ -23,8 +23,9 @@ mod users;
 use std::process::ExitCode;
 
 use laravel::Application;
+use laravel_keyring::http::RequireEnrollment;
 use laravel_keyring::sso::SsoProvider;
-use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::clock::{APP, MoveClock};
@@ -36,6 +37,16 @@ use laravel::config::mail::MailerConfig;
 struct HandleInertiaRequests;
 
 impl laravel::inertia::Middleware for HandleInertiaRequests {}
+
+/// `GET /enrolled`, a page of the app's own that needs a second factor.
+async fn enrolled() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "enrolled" }))
+}
+
+/// `GET /enrolled/keys`, one that needs a phishing-resistant one.
+async fn keys() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "keys" }))
+}
 
 fn main() -> ExitCode {
     let mut env = vec![
@@ -111,6 +122,9 @@ fn main() -> ExitCode {
             keyring.limits.guest_forms = Some(10_000);
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
+            // Where `RequireEnrollment` sends a user who still has to add a
+            // second factor, as in the PHP app.
+            keyring.enrollment_url = Some("/settings/security".to_owned());
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
@@ -172,6 +186,23 @@ fn main() -> ExitCode {
         })
         .with_routing(|routing, _| {
             routing.routes(hooks::routes);
+            // Pages of the app's own behind `RequireEnrollment`, as the PHP
+            // app has them behind keyring.enrolled: one that needs a second
+            // factor, and one that needs a phishing-resistant one.
+            routing.web(|route| {
+                route
+                    .middleware(RequireEnrollment::<Users>::new())
+                    .group(|route| {
+                        route.get("/enrolled", enrolled);
+                    });
+                route
+                    .middleware(RequireEnrollment::<Users>::requiring(
+                        Requirement::aal2().phishing_resistant(),
+                    ))
+                    .group(|route| {
+                        route.get("/enrolled/keys", keys);
+                    });
+            });
         })
         .create();
 

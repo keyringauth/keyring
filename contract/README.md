@@ -99,6 +99,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
+- `enrollment_url` is `/settings/security`, a frontend's own page too, which the `403` `enroll-first` names as it's set. Two pages of the app's own, in the `web` group, answer `200` `{ "page" }` past the enrollment middleware (the PHP package's `keyring.enrolled`, the Rust crate's `RequireEnrollment`): `GET /enrolled` behind it as it comes (AAL2), and `GET /enrolled/keys` at `aal2,phishing-resistant`.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
@@ -401,6 +402,14 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - `GET /reset-password/{token}?email=...`: `200` `{ "page": "reset-password", "props": { "token", "email" } }`.
 - `POST /reset-password` `{ "token", "email", "password", "password_confirmation" }` with the link's token: `200` `{ "status": "password-reset", "message", "page": "login", "redirect" }`. Every session is signed out (the `signed-out` `401`), nobody is signed in, the old password is refused and the new one works, and the link works once. The log has `password_reset` (`notice`, `meta` `{ "sign_in_locks_cleared": true }`), and the owner is mailed "Your password was changed".
 - Another token, or an address nobody has: `422` on `email`, and the link still works. A new password the action refuses: `422` on `password`. Fields missing: `422` on `token`, `email` and `password`.
+
+### Requiring a second factor (`enrollment.test.ts`)
+
+- A user signed in with a password alone gets `403` `{ "status": "enroll-first", "message", "redirect": "/settings/security" }` from `GET /enrolled`, the app's `enrollment_url` as it's set, and a page visit is redirected there. Recovery codes and an emailed code don't count. A guest, and a user signed in with an authenticator app, get the page. The app isn't enough for `/enrolled/keys`, which asks for a phishing-resistant key.
+- The routes for adding a sign-in method, the sessions list and signing out are let through.
+- A page the browser navigated to (a page visit with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, or an Inertia visit) and was sent away from comes back as `continue` in the `authenticator-added` answer of the authenticator app added next, as a full URL with its query. A `fetch()`, a prefetch (`Sec-Purpose: prefetch;prerender`) and a visit without `Sec-Fetch-*` aren't remembered, and the answer has no `continue`.
+- An emailed code added first answers no `continue`, as it isn't a second factor, and the app added after it does. An app answers none for `/enrolled/keys`.
+- A page saved for one account isn't handed to the next to sign in on the browser.
 
 ### Changing the password (`password-change.test.ts`)
 
