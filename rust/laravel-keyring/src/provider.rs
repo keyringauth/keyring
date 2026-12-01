@@ -198,6 +198,19 @@ where
         crate::login::check_window(config.totp_window)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
+
+        // A path is matched as a request's path, which always starts with a
+        // slash: one written as a route name, or without its slash, never
+        // matches, and an empty one leaves the whole list out.
+        for entry in &config.sessions.continue_as_guest {
+            if !entry.starts_with('/') {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring's sessions.continue_as_guest lists {entry:?}, which isn't a path starting with /. It never matches{}.",
+                    if entry.is_empty() { ", and leaves the whole list out" } else { "" }
+                );
+            }
+        }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
 
