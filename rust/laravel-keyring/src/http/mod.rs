@@ -36,7 +36,9 @@ pub use self::hold::RequirePasswordChange;
 pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
-pub use self::respond::{KeyringResponse, MissingPage, result, status_message, wants_json};
+pub use self::respond::{
+    KeyringResponse, MissingPage, pull_intended, result, status_message, wants_json,
+};
 pub(crate) use self::respond::{previous_url, respond};
 pub use self::session::AuthenticateSession;
 pub(crate) use self::session::{reused, say};
