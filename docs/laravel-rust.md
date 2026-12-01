@@ -679,7 +679,7 @@ The routes are at the root of the application, with no prefix, and answer the JS
 
 The eight before single sign-on's three, the five under `/user/authenticators`, the device routes and the email change routes are there while their feature is on. Single sign-on's are there while `features.sso` is on and a provider is configured, and answer `404` for a provider that isn't; linking is `POST /user/authenticators/sso`. The two impersonation routes are there while `features.impersonation` is on.
 
-A JSON client gets the JSON the contract describes. Any other request gets what the PHP package gives it, as [Pages and Redirects](#pages-and-redirects) describes. A signed-in browser at a guest page is redirected to `home` whatever the request accepts, as in the PHP package.
+A JSON client gets the JSON the contract describes. Any other request gets what the PHP package gives it, as [Pages and Redirects](#pages-and-redirects) describes. A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest) is redirected to `home` whatever the request accepts. The PHP package puts Laravel's `guest` middleware there, which sends it where `RedirectIfAuthenticated` does: `/`, unless the application calls `redirectUsersTo()`. Set `home` to the same place to match.
 
 ### Pages and Redirects
 
@@ -687,7 +687,7 @@ A request wants JSON when it expects JSON and isn't an Inertia visit (`X-Inertia
 
 - For one of Keyring's pages (`login`, `challenge`, `confirm`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification`, `email-change`, `device-report`) gets the Inertia component `auth/{page}` with the page's props, when the request ran laravel-rust's Inertia middleware and the crate's `inertia` feature is on. Otherwise it gets the view of the same name with dots (`auth.login`), given the props as its data, and a `MissingPage` error naming the view and its props when there's none.
 - After an action, is redirected where the JSON answer's `redirect` names, or back, with `status` flashed, and any data that came with it (a secret being set up, new recovery codes) flashed encrypted, which `laravel_keyring::http::result(&session, Some("enrollment.secret"))` reads.
-- Signing in or verifying the address goes on to `url.intended` when it's on this site, or `home`. A challenge goes to its page, a step-up to the confirm page and back where it was asked for, signing out to `/`, and a session that ended to `/login` with `signed-out`. A user who has to set up another sign-in method or change their password goes to `enrollment_url` or `password_change_url` with the status, or gets a `403` without one.
+- Signing in or verifying the address goes on to `url.intended` when it's on this site, or `home`, for a JSON client's `redirect` too. A session that ended notes the page it was on (or the `Referer`, or the site's root) there, so the next sign in goes back to it. A challenge goes to its page, a step-up to the confirm page and back where it was asked for, signing out to `/`, and a session that ended to `/login` with `signed-out`. A user who has to set up another sign-in method or change their password goes to `enrollment_url` or `password_change_url` with the status, or gets a `403` without one.
 - A refusal goes back with its errors on their fields and the input (passwords left out), whatever status a JSON client gets for it, a lockout's `429` included.
 
 ```rust
