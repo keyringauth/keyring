@@ -14,6 +14,7 @@
     - [The Two User Types](#the-two-user-types)
     - [Middleware](#middleware)
     - [Your Own Routes](#your-own-routes)
+    - [Requiring a Second Factor](#requiring-a-second-factor)
     - [Events](#events)
     - [Console Commands](#console-commands)
 - [Settings](#settings)
@@ -50,7 +51,7 @@ Compared with the PHP package:
 | Email codes | Yes, with `email_codes` | `EmailCodes::as_extra_step()`, as `EmailCode::asExtraStep()`: sending (`/login/challenge/email-code/send`), signing in, step-up and adding one, a step that's never a factor. See [Email Codes](#email-codes-and-code-factors-of-your-own). |
 | Code factors of your own | Yes | `code_factor()` with your `SendsCodes`, as a `CodeFactor` subclass, such as text messages. |
 | Security keys | Yes | `webauthn.security_keys`, as `WebAuthn::securityKeys()`, with attestation against `webauthn.attestation_roots` when a profile asks for it. |
-| Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key. Nothing hands back `continue`. |
+| Managing authenticators | Yes, with `features.manage_authenticators` | `/user/authenticators`: adding, confirming, renaming, choosing the default and removing, the password for a first second factor or to remove the last one, the freeze, and proving a change with an established key, with `allow_enrollment_when()` for who may add one (`Keyring::allowEnrollmentWhen()`). |
 | Sessions and devices | Yes, devices with `features.devices` | Listing sessions, ending one or every other one, the `known_device` cookie (moved over from its plain name once the app is on HTTPS), `/user/devices`, signing a device out, trusted devices, the "this wasn't me" link, locations from `devices.locator` (`HeaderLocator` for a proxy's headers), and every session that ends announced (`RegisteredSessionEnded`), with `keyring:sweep` announcing again any that were lost. |
 | Remember me | Yes | `"remember": true` on the login form, carried on by Keyring's `remembered_session` cookie as in the PHP package: once, while the session's record lasts (`sessions.remember_idle`), with a cookie used twice ending the session for both browsers. |
 | Step-up | Yes | `/confirm`, and `RequireFreshVerification` on an application's own routes. A fresh verification asks for an established key that can't leave its device when the account has one, and AAL3 for an attested one. Each level lapses on its own clock (`sessions.levels`, `sessions.end_on_lapse`). |
@@ -62,21 +63,21 @@ Compared with the PHP package:
 | Password resets | Yes | `/forgot-password` and `/reset-password`, through your `ResetsUserPasswords`, with links kept in Laravel's `password_reset_tokens` table, so one either side sends works on the other. |
 | Changing the password | Yes | `PUT /user/password`, through your `UpdatesUserPasswords`. |
 | Password holds | Yes | `require_password_change()` and the rest, in `keyring_password_holds`. |
+| Requiring a second factor | Yes | `RequireEnrollment` (`keyring.enrolled`), sending users to `enrollment_url` until they have one, and `continue` once they do. See [Requiring a Second Factor](#requiring-a-second-factor). |
 | Risk signals | Yes | Every built-in signal, with the PHP package's scores and findings, and your own through `risk::Signal`. Keyring's own response, or yours in `risk.respond`, at sign in and on signed-in requests, with risk locks and `unlock()`. See [Risk Signals](#risk-signals). |
 | Email verification | Yes | `/email/verify` and its emailed link, signed relative to the site as Laravel signs it. |
 | Email changes | Yes, with `features.email_changes` | `/user/email` and its emailed links, through your `ChangesEmails`: the new address confirms, the current one too unless the session proved an established second factor, and the old one can undo it while it stays reserved. See [Email Changes](#email-changes). |
 | Protected attributes | Yes, called from your code | `protection::guard()` where you save users, and `protection::without_protection()` for admin tooling. There are no model events to check every save, as [the caveats](#caveats) say. |
 | Single sign-on | Yes | Signing in, linking an account (`POST /user/authenticators/sso`) and confirming a step-up with Google, Microsoft, GitHub and any OpenID Connect provider. A password reset unlinks them, as in the PHP package. Drivers of your own aren't ported. |
-| Console commands | Yes | `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import fortify` (two-factor columns only), and a `keyring:install` that prints the config to set. Prune and sweep are scheduled as in the PHP package. See [Console Commands](#console-commands). |
+| Console commands | Yes | `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import fortify` (two-factor columns only), and a `keyring:install` that prints the config to set, requiring a second factor by default once there's one to set up. Prune and sweep are scheduled as in the PHP package. See [Console Commands](#console-commands). |
 | Impersonation | Yes, with `features.impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`, with who may impersonate whom given to the provider, the time limit, going back to the impersonator's own session, the refusals while it runs, the sessions list and the log. There's no `Keyring::impersonate()` for routes of your own. |
 
 Not yet:
 
-- The enrollment page (`keyring.enrolled`; `enrollment_url` is where `enroll-first` sends a browser), and `Keyring::allowEnrollmentWhen()`.
 - Single sign-on drivers of your own (`Keyring::sso()->extend()`), and starting a sign in at a provider for something of your own.
 - The events, log entries and emails of the features above, which come with them. Laravel's own `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events, which laravel-rust doesn't have.
 - `Keyring::describeDevicesUsing()`: a device's name is always Keyring's own reading of the user agent.
-- A `keyring:aal2` middleware for routes of your own. `RequireFreshVerification` is the only one.
+- A `keyring:aal2` middleware for routes of your own. `RequireFreshVerification` and `RequireEnrollment` are the only ones.
 - `keyring:install` publishing anything, and `keyring:import` for laravel/passkeys' passkeys (the PHP package's imports them into the same tables).
 
 The [crate's README](../rust/laravel-keyring/README.md#not-ported-yet) has the full list, and what each missing piece would take.
@@ -508,6 +509,39 @@ laravel::Application::configure()
 
 `delete_account` is your handler. `RequireFreshVerification::<Users>::within(duration)` gives a route a window of its own. A JSON request that's too old gets a `423` naming the confirm page, and any other request is redirected there. Put these routes in the `web` group, after the session has started. Without a session the middleware is a server error, not a way past it.
 
+### Requiring a Second Factor
+
+`RequireEnrollment` is the PHP package's `keyring.enrolled`: it sends a signed-in user who hasn't set up a second factor to `enrollment_url` before they go any further. Append it to the `web` group to require one from everyone, and point `enrollment_url` at your page for adding one:
+
+```rust
+use laravel_keyring::KeyringConfig;
+use laravel_keyring::http::RequireEnrollment;
+
+laravel::Application::configure()
+    .with_config(|config, _| {
+        let keyring = config.section_mut::<KeyringConfig>();
+        keyring.enrollment_url = Some("/settings/security".to_owned());
+    })
+    .with_middleware(|middleware, _| {
+        middleware.web(|web| {
+            web.append(RequireEnrollment::<Users>::new());
+        });
+    });
+```
+
+Your `with_middleware` runs after the provider's, so it lands after `AuthenticateSession`. It also works on a route or a group of your own, as `RequireFreshVerification` does. `RequireEnrollment::<Users>::requiring(Requirement::aal3())` asks for an attested key that stays on its device, and `Requirement::aal2().device_bound()` for any key that does, as `keyring.enrolled:aal3` and `keyring.enrolled:aal2,device-bound`.
+
+A JSON request gets the `403` `{ "status": "enroll-first", "message", "redirect" }`, with `enrollment_url` as it's set, and a page visit is sent there with the `enroll-first` status, or gets a `403` without one. Recovery codes and email codes don't count. Guests go through, for the route's own `auth`, and so does a browser impersonating someone. So do Keyring's routes for adding a sign-in method, confirming, sessions and devices, signing out, email verification, changing the password and the `enrollment_url` page. Name anything else your enrollment page calls in `enrollment_except`, as paths.
+
+As in the PHP package, the page a browser navigated to is remembered, with what it needed, and once the user adds a sign-in method that meets it, the `authenticator-added` answer carries it as `continue`. See [Carrying On Afterwards](policies.md#carrying-on-afterwards).
+
+Who may add a sign-in method at all is Keyring's rule unless you say otherwise: a user type that derives `MustVerifyEmail` verifies its address first, and with `features.registration` on, adding one without `verify_emails()` and `features.email_verification` is a server error saying what to change. If you prove addresses another way, give the provider `allow_enrollment_when()`, as `Keyring::allowEnrollmentWhen()`:
+
+```rust
+KeyringServiceProvider::<Users>::new()
+    .allow_enrollment_when(|user: &User| user.approved_at.is_some());
+```
+
 ### Events
 
 Keyring's events are in `laravel_keyring::events`. Those about a user are generic over your user type, so a listener names it:
@@ -538,7 +572,7 @@ The provider registers Keyring's commands with your application's console, under
 | `keyring:sweep` | Ends sessions that timed out with no request to end them, and announces again any ended session whose announcement was lost. |
 | `keyring:sign-out {user}` | Signs one user out of every session, by ID or username (`--id` for an ID alone). `--all` signs everyone out, asking first unless `--force`. |
 | `keyring:import fortify` | Copies Fortify's two-factor columns into Keyring's authenticators, with `--dry-run`, `--unconfirmed`, `--fortify-confirm=on\|off` and `--table` (the user provider's table, as `session_user_type` names it, by default). A `passkeys` table with rows fails it. |
-| `keyring:install` | Checks `--factor` and `--feature` and prints the `with_config` that turns them on, with what's left to do. |
+| `keyring:install` | Checks `--factor` and `--feature` and prints the `with_config` that turns them on, with what's left to do. With an authenticator app, passkeys or security keys it also sets `enrollment_url` and prints the `with_middleware` that adds `RequireEnrollment`, unless `--optional-second-factor`. |
 
 `keyring:prune` runs every day at `prune_at`, and `keyring:sweep` every `sessions.sweep_every` once it's set, through laravel-rust's scheduler, so run your application's `schedule:run` every minute, or `schedule:work` locally:
 
@@ -633,6 +667,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`, as it's set. |
 | `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`, as it's set. |
+| `enrollment_except` | Empty | Paths of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. The PHP package's option names routes. |
 | `pages.enabled` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`. |
 | `pages`, `responses` | Keyring's | `pages.page()`, `pages.render_using()` and `responses.respond_with()`. See [Pages and Redirects](#pages-and-redirects). |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
@@ -759,7 +794,8 @@ laravel::Application::configure()
 - **Pending logins.** They end when the password or the email address changes, as the PHP package's do, reading the address through your `ChangesEmails`, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`. With neither, Keyring can't read the address, and only the password counts.
 - **Account emails.** The reset link, the verification link and the "you already have an account" email are Keyring's own plain-text and HTML emails, with the wording of Laravel's `ResetPassword` and `VerifyEmail` and Keyring's `AlreadyRegistered`. There's no Laravel `Registered` or `Verified` event to send or replace them through.
 - **Key algorithms.** ES256, and RS256 when `webauthn.algorithms` lists it. webauthn-rs-core can't verify Ed25519, so EdDSA is never offered, and an Ed25519 key added on the PHP side is refused like a wrong answer.
-- **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config, and never hand back `continue`. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
+- **Managing authenticators.** The routes are off until `features.manage_authenticators` turns them on, as in the PHP package's config. An authenticator app is set up with SHA-1, the application's name as the issuer and the user's mail address as the account. Attestation roots are trusted for every model.
+- **Requiring a second factor.** `RequireEnrollment` lets Keyring's routes through by their paths, and `enrollment_except` takes paths, where the PHP package names routes. The page remembered for `continue` is saved with the middleware's own requirement: there's no `keyring:aal2` on your routes for it to add, as the PHP package does.
 - **Locks on users.** Every change to a user's sessions, password or sign-in methods takes one cache lock keyed on the user. The PHP package uses a row lock on the user's model.
 - **Pages.** Keyring renders through Inertia only with the crate's `inertia` feature, for a request that ran laravel-rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. A component that doesn't exist isn't checked for. A refused sign in or step-up is laravel-rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with `Errors::render`.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.
