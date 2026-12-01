@@ -1,5 +1,5 @@
 import { webauthnOrigin } from './config'
-import { addPasskey, type User } from './hooks'
+import { type Added, addPasskey, type User } from './hooks'
 
 /**
  * A software passkey: a P-256 key pair that answers
@@ -22,12 +22,12 @@ export class VirtualPasskey {
     return new VirtualPasskey(crypto.getRandomValues(new Uint8Array(32)), keys)
   }
 
-  /** A new passkey, registered for the user. */
-  static async for(user: User): Promise<VirtualPasskey> {
+  /** A new passkey, registered for the user, now or `addedDaysAgo` days ago. */
+  static async for(user: User, added: Added = {}): Promise<VirtualPasskey> {
     const passkey = await VirtualPasskey.create()
     const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', passkey.keys.publicKey)
 
-    passkey.userHandle = await addPasskey(user, passkey.id, { kty, crv, x, y })
+    passkey.userHandle = await addPasskey(user, passkey.id, { kty, crv, x, y }, added)
 
     return passkey
   }

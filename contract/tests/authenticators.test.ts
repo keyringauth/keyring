@@ -10,8 +10,8 @@ import { VirtualPasskey } from '../src/passkey'
 // over. Every route needs a verification from the last 15 minutes, which a
 // sign in a moment ago is.
 
-/** Long enough for what the hooks add to be established (7 days). */
-const EIGHT_DAYS = 8 * 24 * 60 * 60
+/** Added long enough ago to be established (7 days). */
+const ESTABLISHED = { addedDaysAgo: 8 }
 
 /** A validation error on one field, as a 422 answers it. */
 function expectError(answer: { status: number, body: any }, field: string, message?: string) {
@@ -37,8 +37,8 @@ async function signInWithPasskey(browser: Browser, passkey: VirtualPasskey) {
 }
 
 /** The ID of the authenticator the challenge page shows after the password. */
-async function shownAfterPassword(user: User, clock: number): Promise<string> {
-  const browser = new Browser().travel(clock)
+async function shownAfterPassword(user: User): Promise<string> {
+  const browser = new Browser()
 
   expect((await browser.post('/login', { email: user.email, password: user.password })).status).toBe(202)
 
@@ -241,7 +241,7 @@ describe('renaming and choosing the default', () => {
     const user = await createUser()
     const { secret } = await addTotp(user)
     await addRecoveryCodes(user)
-    const id = await shownAfterPassword(user, 0)
+    const id = await shownAfterPassword(user)
     const browser = new Browser()
     await signInWithCode(browser, user, secret)
 
@@ -275,7 +275,7 @@ describe('removing an authenticator', () => {
     const user = await createUser()
     const { secret } = await addTotp(user)
     await addRecoveryCodes(user)
-    const id = await shownAfterPassword(user, 0)
+    const id = await shownAfterPassword(user)
     const browser = new Browser()
     await signInWithCode(browser, user, secret)
 
@@ -295,7 +295,7 @@ describe('removing an authenticator', () => {
   test('someone else\'s authenticator is a 404, and goes on record', async () => {
     const owner = await createUser()
     await addTotp(owner)
-    const theirs = await shownAfterPassword(owner, 0)
+    const theirs = await shownAfterPassword(owner)
     const user = await createUser()
     const browser = new Browser()
     await signInWithPassword(browser, user)
@@ -309,10 +309,10 @@ describe('removing an authenticator', () => {
 describe('the freeze', () => {
   test('an established method can\'t be removed while a new one settles in, and the new one can', async () => {
     const user = await createUser()
-    const { secret } = await addTotp(user)
-    await addRecoveryCodes(user)
-    const id = await shownAfterPassword(user, EIGHT_DAYS)
-    const browser = new Browser().travel(EIGHT_DAYS)
+    const { secret } = await addTotp(user, ESTABLISHED)
+    await addRecoveryCodes(user, ESTABLISHED)
+    const id = await shownAfterPassword(user)
+    const browser = new Browser()
     await signInWithCode(browser, user, secret)
 
     // A passkey added from this session, perhaps a stolen one.
@@ -335,10 +335,10 @@ describe('the freeze', () => {
 
   test('an established passkey proves one change', async () => {
     const user = await createUser()
-    await addTotp(user)
-    const passkey = await VirtualPasskey.for(user)
-    const id = await shownAfterPassword(user, EIGHT_DAYS)
-    const browser = new Browser().travel(EIGHT_DAYS)
+    await addTotp(user, ESTABLISHED)
+    const passkey = await VirtualPasskey.for(user, ESTABLISHED)
+    const id = await shownAfterPassword(user)
+    const browser = new Browser()
     await signInWithPasskey(browser, passkey)
 
     // A second app, added now: the account is frozen.
