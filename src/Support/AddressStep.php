@@ -28,13 +28,14 @@ final class AddressStep
      * copy of a session could add one sent to itself, and every sign in
      * after would need it, which a password reset wouldn't undo.
      *
-     * Any address step but the emailed code is taken to be one, whether or
-     * not it asks for an address of its own: Keyring can't tell where a
-     * factor sends its codes.
+     * Any address step but Keyring's own EmailCode is taken to be one,
+     * whether or not it asks for an address of its own: Keyring can't tell
+     * where a factor sends its codes. A subclass of EmailCode is one too,
+     * since it may send them somewhere else.
      */
     public static function bringsItsOwnAddress(Factor $factor, Authenticator $authenticator): bool
     {
-        return ! $factor instanceof EmailCode
+        return $factor::class !== EmailCode::class
             && in_array(Category::Address, $factor->categories($authenticator), true);
     }
 }

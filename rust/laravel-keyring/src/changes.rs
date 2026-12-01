@@ -201,12 +201,15 @@ where
 }
 
 /// Whether the account counts on it: a factor, or recovery codes with some
-/// left, that it has had for `established_after`. The PHP package's
-/// `countedOn()`.
+/// left, that it has had for `established_after`, or a step to an address
+/// of its own ([`Factor::brings_its_own_address`]) it has had that long,
+/// which the owner's sign ins go through as they would a factor. The PHP
+/// package's `countedOn()`.
 fn counted_on(authenticator: &Authenticator, config: &KeyringConfig) -> bool {
     keyring::is_established(authenticator, config)
         && authenticator.usable()
-        && Proof::new(authenticator.factor.clone()).authenticates()
+        && (Proof::new(authenticator.factor.clone()).authenticates()
+            || authenticator.factor.brings_its_own_address())
 }
 
 /// When the account last lost something it counted on, from

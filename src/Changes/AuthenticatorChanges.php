@@ -339,13 +339,19 @@ class AuthenticatorChanges
 
     /**
      * Whether the account counts on it: a factor, or recovery codes with
-     * some left, that it has had for "authenticator_changes.established_after".
-     * Not an emailed code, which isn't a factor.
+     * some left, that it has had for "authenticator_changes.established_after",
+     * or a step to an address of its own it has had that long
+     * (AddressStep::bringsItsOwnAddress()), which the owner's sign ins go
+     * through as they would a factor. Not an emailed code, which isn't a
+     * factor and goes to the account's own address.
      */
     protected function countedOn(UserKeyring $keyring, Authenticator $authenticator): bool
     {
+        $factor = $authenticator->factor();
+
         return $keyring->isEstablished($authenticator)
-            && array_any($authenticator->factor()->categories($authenticator), fn (Category $category) => $category->authenticates());
+            && (array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates())
+                || AddressStep::bringsItsOwnAddress($factor, $authenticator));
     }
 
     /**
