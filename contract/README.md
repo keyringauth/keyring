@@ -80,20 +80,21 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 
 - Served at a URL whose host is `localhost`, bound to `127.0.0.1`. The WebAuthn relying party ID is that URL's host and the allowed origin is its origin (`http://localhost:PORT`), since an IP address isn't a valid relying party ID.
 - Keyring's routes at the root, with no prefix and pages on, so a JSON request for a page gets its name and props.
-- Every feature on.
+- Every feature on, registration among them, answering the same for every address (`registration.reveal_taken` off), with account actions like the PHP package's published ones. Their password rules differ between the two apps (the PHP app's are `PasswordRules::for()`, the Rust app's only ask for 15 to 128 characters, confirmed), so the suite's new passwords are long passphrases both take, and its refused one is five characters.
 - The factors `password`, `passkey` (WebAuthn passkeys, which can start a sign in and must verify the user), `totp` and `recovery`.
 - The default policy: a second factor once the user has one, where a passkey that verified the user counts as two.
 - `home` is `/dashboard`.
 - Signing out other sessions needs a verification from the last 15 minutes (`keyring.fresh:15m`).
-- The default rate limits for an account: five sign-in attempts a minute. Every request comes from `127.0.0.1`, so the limit for one IP address is raised out of the way (the PHP app sets it to 10,000 a minute).
+- The default rate limits for an account: five sign-in attempts a minute, and six a minute on the form routes for a signed-in user (the `keyring` limiter). Every request comes from `127.0.0.1`, so the limits for one IP address are raised out of the way: sign-in attempts (the PHP app sets it to 10,000 a minute), and the form routes for a guest (registering, asking for a reset link, resetting), which the PHP app does with a `keyring` limiter of its own and the Rust app with `limits.guest_forms`.
 - Sessions that stay idle for at least 120 minutes (Laravel's default): the suite moves a browser's clock 16 minutes on to make a verification stale, and a session mustn't expire from that. Garbage collection of sessions is off, so a request on a moved clock sweeps nobody else's.
-- Database sessions, a database cache, and JSON session serialization. Nothing is ever emailed, and no mail leaves the app: the PHP app keeps it in memory (`MAIL_MAILER=array`), and the Rust app writes it to its log (`MAIL_MAILER=log`), since laravel-rust has no mailer that keeps mail in memory. Both run queued work, such as the security emails, at once on the `sync` queue connection.
+- Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
+- Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 
 ## Test Hooks
 
 Routes under `/_keyring-test` that set up what a test needs. Only the contract app has them, never the implementation itself. They're outside the web middleware: no session, cookies or CSRF token, so calling one changes nothing about the browser a test simulates.
 
-Each takes a JSON body and answers `201` with a JSON body, but for the security log's, which reads and answers `200`. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`. Users are named by their address everywhere, never by an ID.
+Each takes a JSON body and answers `201` with a JSON body, but for the security log's and the mail's, which read and answer `200`. A body that fails validation is a `422` (a `publicKey` coordinate that isn't base64url included), and an `email` that has no account is a `404` with a `message`, but for the mail hook's, which reads mail to any address. Users are named by their address everywhere, never by an ID.
 
 ### `POST /_keyring-test/users`
 
@@ -154,6 +155,35 @@ Registers a passkey whose private key the test holds, without running an enrollm
 ```
 
 `userHandle` is the user handle the server keeps for the user, base64url. The passkey sends it back as `response.userHandle` when it signs. The passkey is registered as user-verified, not backed up, with a counter of zero and `none` attestation.
+
+### `POST /_keyring-test/mail`
+
+The email sent to an address, oldest first. The address needn't have an account. A read, so a `200`.
+
+| Field | |
+|---|---|
+| `email` | Required. Lowercased. |
+
+```json
+{ "mail": [{ "subject": "Reset Password Notification", "text": "...", "html": "..." }] }
+```
+
+`text` and `html` are the bodies, either of which may be `null`. Tests read links from them, such as `/reset-password/...` and `/email/verify/...`, as full URLs on the app. Some email goes out after the answer that caused it, so `mailTo()` in `src/hooks.ts` waits up to two seconds for it.
+
+### `POST /_keyring-test/password-hold`
+
+Holds the user until they choose a new password, as `Keyring::requirePasswordChange()` does.
+
+| Field | |
+|---|---|
+| `email` | Required. |
+| `reason` | Optional. |
+
+```json
+{ "held": true }
+```
+
+`held` is `false` for a user without a password. A session that found no hold in the last minute finds this one when that minute is up, so a test places it before the user signs in.
 
 ### `POST /_keyring-test/security-log`
 
@@ -233,6 +263,36 @@ Read through the [security log hook](#post-_keyring-testsecurity-log).
 - Asking to end a session that isn't the user's writes `access_refused` (`meta` `{ "resource": "session", "id" }`, the handle sent). Ending another session writes `sessions_revoked` (`{ "count": 1 }`), and that browser's next request `session_ended` (`{ "reason": "revoked" }`).
 - A confirm writes `confirmed` (`{ "factors": ["password"] }`), and signing out everywhere else `sessions_revoked` with how many ended.
 
+### Registration (`registration.test.ts`)
+
+- `GET /register`: `200` `{ "page": "register", "props": {} }`, and the login page's `canRegister` and `canResetPassword` are `true`.
+- `POST /register` `{ "name", "email", "password", "password_confirmation" }` with fields missing: `422` on `name`, `email` and `password`. A password over 72 bytes: `422` on `password`.
+- A new address: `200` `{ "status": "registration-received", "message", "page": "login", "redirect" }`, and nobody is signed in. The address is mailed a link to `/email/verify/{id}/{hash}?expires=...&signature=...` (`hash` the SHA-1 of the address, `signature` 64 hex characters), and its right password is refused with the `422` a wrong one gets.
+- A taken address: the same answer. It's mailed a link to `/login` and no verification link, and its account is as it was. An address registered again before it's verified is mailed another verification link.
+- The link opened signed out: `401` `{ "status": "sign-in-to-verify", "message", "page": "login", "redirect" }`. Signing in from that browser then works, and verifies the address, so any browser can sign in after. The link opened by another browser doesn't let this one sign in.
+
+### Password resets (`password-reset.test.ts`)
+
+- `GET /forgot-password`: `200` `{ "page": "forgot-password", "props": { "status": null } }`.
+- `POST /forgot-password` `{ "email" }`: `200` `{ "status": "reset-link-sent", "message" }` for an address with an account, which is mailed a link to `/reset-password/{token}?email=...` (`token` 64 hex characters), and the same for one nobody has, which gets no email. Something that isn't an address: `422` on `email`.
+- `GET /reset-password/{token}?email=...`: `200` `{ "page": "reset-password", "props": { "token", "email" } }`.
+- `POST /reset-password` `{ "token", "email", "password", "password_confirmation" }` with the link's token: `200` `{ "status": "password-reset", "message", "page": "login", "redirect" }`. Every session is signed out (the `signed-out` `401`), nobody is signed in, the old password is refused and the new one works, and the link works once. The log has `password_reset` (`notice`, `meta` `{ "sign_in_locks_cleared": true }`), and the owner is mailed "Your password was changed".
+- Another token, or an address nobody has: `422` on `email`, and the link still works. A new password the action refuses: `422` on `password`. Fields missing: `422` on `token`, `email` and `password`.
+
+### Changing the password (`password-change.test.ts`)
+
+- `PUT /user/password` `{ "current_password", "password", "password_confirmation" }`: `200` `{ "status": "password-updated", "message" }`. This browser stays signed in on a new session, a copy of its cookies is signed out, and every other browser gets the `signed-out` `401`. The old password is refused and the new one works. The log has `password_changed` (`notice`, no `meta`), and the owner is mailed "Your password was changed".
+- `sign_out_others: false` is taken, and this browser stays signed in. Whether the others do isn't part of the contract: laravel-rust's guard signs out every session made before a password changed. Anything but a boolean: `422` on `sign_out_others`.
+- A wrong or missing `current_password`: `422` on it. The current password again, or one the action refuses: `422` on `password`.
+- More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
+- A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": null }` from `GET /user/sessions`, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
+
+### Email verification (`email-verification.test.ts`)
+
+- For a verified user, `GET /email/verify` and `POST /email/verification-notification` answer `200` `{ "status": "email-verified", "message", "justNow": false, "redirect" }`. The seventh `POST /email/verification-notification` in a minute is a `429` `{ "message" }`, logged as `rate_limited` (`meta` `{ "limiter": "keyring", "route": "verification.send" }`).
+- The emailed link, opened by its owner once verified: the same, with `justNow` `false`. Its page's button, `POST` to the link's path with `{ "expires", "signature" }`: `justNow` `true`.
+- The link with another signature, opened or posted, or opened after it ran out (an hour): `403`. Opened by another user: `403`, logged as `access_refused` (`meta` `{ "resource": "email_verification" }`).
+
 ### Logout (`logout.test.ts`)
 
 - `POST /logout`: `204`, no body. The browser is signed out, on a new session, and a copy of its old cookies is signed out too. Other browsers stay signed in.
@@ -245,10 +305,11 @@ What the PHP package does that's easy to get wrong:
 - **CSRF.** The `XSRF-TOKEN` cookie holds an encrypted copy of the token, and the header carries that value back. An implementation can put anything in the cookie, as long as sending the cookie's value back in `X-XSRF-TOKEN` passes and anything else is a `419`. Echoing isn't enough: the token must belong to the session, so another browser's token, sent as both cookie and header, is a `419`. The cookie is set on every answer from Keyring's routes, a JSON page's included.
 - **Cookies.** Over plain HTTP the PHP app sets `laravel_session` and `XSRF-TOKEN`, and after a sign in `known_device`, all `Path=/` and `SameSite=Lax`, with `HttpOnly` on all but `XSRF-TOKEN`. A sign in, a confirm and a sign out each move the browser to a new session, and a copy of the old cookies is signed out. The suite checks it that way, not by comparing cookie values: Laravel encrypts the session cookie again on every response, so its value changes anyway.
 - **Signing out.** `POST /logout` answers `204` with `Clear-Site-Data: "cache", "storage"`, and sets a new session and `XSRF-TOKEN` for the guest that's left.
-- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, and `DELETE /user/sessions`. `POST /logout` doesn't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
+- **Session locking.** The routes that read and then write Keyring's session state take a lock on the session, so two requests with one session ID run one after the other: `POST /login`, `GET /login/passkey/options`, `POST /login/passkey`, every challenge and confirm route, `DELETE /user/sessions` and `PUT /user/password`. `POST /logout` doesn't. The lock is held for 10 seconds at most, and a request waits up to 10 seconds for it, trying again every 50 milliseconds. One that waits the full 10 fails with a `500`: in PHP Laravel's `LockTimeoutException` goes unrendered, and the Rust crate answers its own lock timeout with a server error to match, rather than laravel-rust's `423`, which a client would read as a step-up. The suite sends one request at a time, so it doesn't check this yet.
 - **Empty objects.** The challenge page's `challenge` prop is `[]` for a factor with nothing to send, such as `totp` or `password`, since PHP writes an empty array that way. Clients don't read it for those factors.
 - **Redirects.** The `redirect` in answers is an absolute URL on the server, such as `http://localhost:8765/dashboard` after a sign in. After a confirm for a JSON request, the PHP app answers `APP_URL` itself. The suite only checks that there is one: a headless client goes by `page` and its own routes.
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
 - **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such.
 - **Session handles.** A session's `id` in the list is the PHP package's handle: HMAC-SHA256, in hex, of the ID of the record the session started on, keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:session-handles`. The record's own ID, 40 random characters, never leaves the server.
 - **Not found.** A session handle that isn't the user's is a `404` `{ "message": "" }`.
+- **Emailed links.** Links in email are built from `APP_URL`, not the request's host. A verification link is signed as Laravel's `temporarySignedRoute(..., absolute: false)` signs it: HMAC-SHA256, in hex, of the path and query without `signature`, keyed with `APP_KEY` as the text it is (`base64:` and all). A reset link's token is kept as its bcrypt hash in `password_reset_tokens`, by address, with its `created_at`, as Laravel's password broker keeps it. Either way, a link one implementation sent works on the other when they share `APP_KEY` and a database.
