@@ -87,7 +87,7 @@ pub use self::actions::{
     AuthorizesEnrollment, AuthorizesImpersonation, ChangesEmails, CreatesNewUsers, Input,
     ResetsUserPasswords, UpdatesUserPasswords,
 };
-pub use self::api::{Assurance, SessionAssurance};
+pub use self::api::{Assurance, RegisteredSession, SessionAssurance, Sessions};
 pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::codes::Category;
 pub use self::config::KeyringConfig;

@@ -4,5 +4,7 @@
 //! middleware run, so the two never disagree.
 
 mod assurance;
+mod sessions;
 
 pub use self::assurance::{Assurance, SessionAssurance};
+pub use self::sessions::{RegisteredSession, Sessions};

@@ -38,11 +38,27 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    let sessions = list(&*user, &session, request.encrypter()?).await?;
+
+    Ok(Json(json!({ "sessions": sessions })))
+}
+
+/// The user's sessions as `GET /user/sessions` lists them, as the PHP
+/// package's `Sessions::list()`: most recently active first, each under its
+/// handle, `current` for the one `session` is on.
+pub(crate) async fn list<U>(
+    user: &U,
+    session: &Session,
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<Vec<Value>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
     let config = config();
-    let account = Account::of(&*user, &config)?;
+    let account = Account::of(user, &config)?;
     let current = session.get::<String>(sessions::KEY);
     let records = sessions::active(&account, unix_now(), idle(&config)).await?;
-    let encrypter = request.encrypter()?;
     let mut sessions = Vec::with_capacity(records.len());
 
     for record in records {
@@ -87,7 +103,7 @@ where
         });
     }
 
-    Ok(Json(json!({ "sessions": sessions })))
+    Ok(sessions)
 }
 
 /// Whether the route's parameter is shaped like a handle: 64 lowercase hex
@@ -329,20 +345,43 @@ where
     )
     .await?;
 
+    sign_out_others_here(users, &user, &account, session, request, now).await?;
+
+    super::status(request, "sessions-revoked", None)
+}
+
+/// Sign out everywhere but here, as the PHP package's
+/// `Sessions::signOutOthers()`, for `DELETE /user/sessions` and for the
+/// application's own code: everywhere else is signed out
+/// ([`sign_out_everywhere`]), this session moves to a new ID and record,
+/// and [`SessionsRevoked`](events::SessionsRevoked) says how many ended.
+/// Returns how many ended.
+pub(crate) async fn sign_out_others_here<P>(
+    users: &P,
+    user: &P::User,
+    account: &Account,
+    session: &Session,
+    request: &Request,
+    now: i64,
+) -> laravel::Result<u64>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
     let current = session.get::<String>(sessions::KEY);
     let signed_out = sign_out_everywhere(
         users,
-        &user,
-        &account,
+        user,
+        account,
         current.as_deref(),
         EndReason::SignedOutEverywhere,
         now,
     )
     .await;
-    let rotated = sessions::rotate(&account, session, now).await;
+    let rotated = sessions::rotate(account, session, now).await;
 
     let count = signed_out?;
-    contested(&*user, rotated?, request.encrypter()?).await?;
+    contested(user, rotated?, request.encrypter()?).await?;
 
     // The session's new record, for `EndUnsavedSignIns` to end if the
     // session it's in can't be saved. Only once nothing else has failed:
@@ -357,12 +396,12 @@ where
     // After the session has its new ID, so a listener that fails can't keep
     // it from one, as the PHP package's `signOutOthersThen()` has it.
     events::dispatch(events::SessionsRevoked {
-        user: user.0,
+        user: user.clone(),
         count,
     })
     .await?;
 
-    super::status(request, "sessions-revoked", None)
+    Ok(count)
 }
 
 /// End every session of the user's but `except`, give them a new remember
