@@ -55,16 +55,19 @@ const REMEMBER_COOKIE: &str = "remember_web";
 /// Why Keyring wouldn't start an impersonation, as the PHP package's
 /// `ImpersonationRefusal`. `Disabled` and `NoCallback` mean the application
 /// hasn't set it up yet, rather than that this impersonator was turned
-/// down. Every refusal is answered the same, so the answer never says why;
-/// the security log does.
+/// down. Keyring's routes answer every refusal the same, so the answer
+/// never says why; the security log does, and [`refusal()`] and
+/// [`ImpersonationRefused::reason()`] tell the application's own code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ImpersonationRefusal {
+#[non_exhaustive]
+pub enum ImpersonationRefusal {
     /// `features.impersonation` is off.
     Disabled,
     /// The feature is on, but nobody was given a say in who may
     /// ([`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when)).
     NoCallback,
-    /// The impersonator asked to sign in as themselves.
+    /// The impersonator asked to sign in as themselves: the PHP package's
+    /// `Self`, which Rust keeps for itself. Its value is `self`.
     Myself,
     /// The application's answer wasn't yes, or the user may not sign in.
     NotAllowed,
@@ -79,8 +82,10 @@ pub(crate) enum ImpersonationRefusal {
 }
 
 impl ImpersonationRefusal {
-    /// Its value, as the PHP package logs it.
-    pub(crate) fn key(self) -> &'static str {
+    /// Its value, as the PHP package's enum has it and the security log
+    /// writes it: `disabled`, `no_callback`, `self`, `not_allowed`,
+    /// `not_found`, `impersonating` or `unregistered`.
+    pub fn key(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
             Self::NoCallback => "no_callback",
@@ -93,10 +98,20 @@ impl ImpersonationRefusal {
     }
 }
 
-/// A start Keyring refused, as the PHP package's `ImpersonationRefused`.
-/// Answered with a `403`, the same for every reason.
+/// A start Keyring refused, as the PHP package's `ImpersonationRefused`:
+/// the error [`impersonate()`] fails with, a `403`, with the message
+/// every refusal answers with. Find it with
+/// `error.downcast_ref::<ImpersonationRefused>()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ImpersonationRefused(pub ImpersonationRefusal);
+pub struct ImpersonationRefused(pub(crate) ImpersonationRefusal);
+
+impl ImpersonationRefused {
+    /// Why it was refused. An ID nobody has is only logged as `NotFound`:
+    /// it's refused as `NotAllowed`.
+    pub fn reason(&self) -> ImpersonationRefusal {
+        self.0
+    }
+}
 
 impl std::fmt::Display for ImpersonationRefused {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -287,10 +302,24 @@ pub fn banner(session: &Session) -> Option<Banner> {
 }
 
 /// Why `impersonator` may not sign in as `user`, or `None` when they may, as
-/// the PHP package's `impersonationRefusal()`: `Disabled`, `NoCallback`,
-/// `Myself` or `NotAllowed`, in that order. It doesn't ask what starting
-/// asks of the session too. The application's error is returned.
-pub(crate) async fn refusal<U>(
+/// the PHP package's `Keyring::impersonationRefusal()`: `Disabled`,
+/// `NoCallback`, `Myself` or `NotAllowed`, in that order. Like [`allows()`],
+/// it doesn't ask what starting asks of the session too.
+///
+/// # Errors
+///
+/// Returns the application's error, from the closure or
+/// [`AuthorizesImpersonation`](crate::AuthorizesImpersonation) it gave.
+pub async fn refusal<U>(impersonator: &U, user: &U) -> laravel::Result<Option<ImpersonationRefusal>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    refusal_under(&crate::http::config(), impersonator, user).await
+}
+
+/// [`refusal()`] under this config.
+pub(crate) async fn refusal_under<U>(
     config: &KeyringConfig,
     impersonator: &U,
     user: &U,
@@ -339,9 +368,7 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    Ok(refusal(&crate::http::config(), impersonator, user)
-        .await?
-        .is_none())
+    Ok(refusal(impersonator, user).await?.is_none())
 }
 
 /// Sign the browser in as `user`, on behalf of `impersonator`, who is
@@ -372,7 +399,7 @@ where
 
     let refused = match parked(session) {
         Some(_) => Some(ImpersonationRefusal::Impersonating),
-        None => refusal(&config, impersonator, user).await?,
+        None => refusal_under(&config, impersonator, user).await?,
     };
 
     // Logged on whoever is impersonating, when someone is, rather than
@@ -485,6 +512,139 @@ where
         handle,
     })
     .await
+}
+
+/// Sign the browser in as `user`, on behalf of whoever is signed in on it,
+/// for a route of the application's own, as the PHP package's
+/// `Keyring::impersonate()`: Keyring's `POST /impersonate/{user}` does the
+/// same. Nothing the impersonator proved carries over, and the session
+/// can't prove anything as the user.
+///
+/// It checks who may, not how the request arrived: put it on a `POST` in
+/// the `web` group, behind what `impersonation.requires_aal2` and
+/// `fresh_for` would ask (a [`RequireFreshVerification`](crate::http::RequireFreshVerification),
+/// say) and [`RefuseWhileImpersonating`](crate::http::RefuseWhileImpersonating).
+/// Keyring's session lock only covers its own routes, so this takes a
+/// lock of its own on the impersonator's session record, and refuses as
+/// `Impersonating` a start from a record an impersonation that hasn't
+/// ended already parked: two starts sent together, or a copy of the
+/// session from before one, can't both go through. It needs a cache store
+/// that supports locks. Send `Clear-Site-Data: "cache", "storage"`
+/// yourself, and answer an Inertia visit with a full page load, as
+/// Keyring's routes do.
+///
+/// # Errors
+///
+/// [`ImpersonationRefused`], a `403`, when Keyring refuses it, logged on
+/// the impersonator's account as `impersonation_refused`; a `401` for a
+/// guest; and anything that fails on the way.
+pub async fn impersonate<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    user: &U,
+) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let Some(impersonator) = auth.user().await? else {
+        return Err(laravel::abort_with(401, "Unauthenticated."));
+    };
+
+    // With no record of its own, starting refuses it as `Unregistered`.
+    let Some(own) = session.get::<String>(sessions::KEY) else {
+        return start(auth, session, request, &impersonator, user).await;
+    };
+
+    let key = format!(
+        "keyring:impersonation-start:{}",
+        handle(request.encrypter()?, &own)
+    );
+    let lock = laravel::cache::lock(&key, Duration::from_secs(10))?
+        .between_attempts(Duration::from_millis(50));
+
+    let started = lock
+        .block(Duration::from_secs(10))
+        .get(|| async {
+            if parked(session).is_none()
+                && sessions::parked_by_impersonation(&own, unix_now()).await?
+            {
+                let user_id = user.auth_id().to_i64()?.to_string();
+
+                return Err(refuse(
+                    &impersonator,
+                    &user_id,
+                    ImpersonationRefusal::Impersonating,
+                    None,
+                )
+                .await);
+            }
+
+            start(auth, session, request, &impersonator, user).await
+        })
+        .await;
+
+    match started {
+        // laravel-rust answers its own `LockTimeout` with a `423`, which a
+        // Keyring client reads as a step-up the request needs.
+        Err(error) if error.is::<laravel::cache::LockTimeout>() => Err(laravel::Error::msg(
+            "the lock on starting an impersonation wasn't free within 10 seconds",
+        )),
+        started => started,
+    }
+}
+
+/// Stop impersonating, for a route of the application's own, as the PHP
+/// package's `Keyring::stopImpersonating()`: Keyring's `DELETE
+/// /impersonate` does the same. Returns the impersonator, back in their
+/// own session on a new session ID, or `None` when that session had ended
+/// and the browser was signed out instead. Check [`active()`] first: a
+/// second stop, from a stale tab say, finds nobody being impersonated.
+///
+/// # Errors
+///
+/// When nobody is being impersonated, as the PHP package's
+/// `LogicException`, and anything that fails on the way.
+pub async fn stop_impersonating<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+) -> laravel::Result<Option<U>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let Some(parked) = parked(session) else {
+        return Err(laravel::Error::msg(
+            "Nobody is being impersonated in this session.",
+        ));
+    };
+
+    let current = match session.get::<String>(sessions::KEY) {
+        Some(id) => sessions::find(&id).await?,
+        None => None,
+    };
+    let user = auth.user().await?;
+
+    let reason = end(
+        Ending {
+            auth,
+            session,
+            request,
+            parked: Some(parked),
+            current,
+            user,
+        },
+        ImpersonationEndReason::Stopped,
+    )
+    .await?;
+
+    if !returns(reason) {
+        return Ok(None);
+    }
+
+    auth.user().await
 }
 
 /// Refuse starting as an ID nobody has: answered as one that may not be
@@ -1222,7 +1382,7 @@ where
         .await?;
 
     if let Some(impersonator) = &impersonator {
-        let allowed = match refusal(config, impersonator, user).await {
+        let allowed = match refusal_under(config, impersonator, user).await {
             Ok(refused) => refused.is_none(),
             Err(error) => {
                 laravel::report(error);
