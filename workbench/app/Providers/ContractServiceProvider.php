@@ -182,6 +182,9 @@ class ContractServiceProvider extends ServiceProvider
             str_starts_with($user->name, 'Wary') => $attempt->risk?->has('new_device') === true ? Requirement::aal2()->ifEnrolled() : Requirement::aal1(),
             default => Requirement::aal2()->ifEnrolled(),
         });
+        // Who may sign in at all: anyone whose name doesn't start with
+        // "Banished", as the Rust app has it.
+        Keyring::allowSignInWhen(fn (User $user) => ! str_starts_with((string) $user->name, 'Banished'));
         // A step of the app's own: anyone whose name starts with "Blocked"
         // is refused as a wrong password is.
         Keyring::pipeline(fn (Steps $steps) => $steps->after(ResolveDevice::class, RefuseBlocked::class));

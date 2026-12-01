@@ -104,6 +104,9 @@ fn main() -> ExitCode {
                     .allow_impersonation_when(|impersonator: &User, user: &User| {
                         impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
                     })
+                    // As the PHP app: anyone whose name starts with
+                    // "Banished" may never sign in.
+                    .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
                     // As the PHP app: a policy closure and a pipeline step
                     // only users with certain names notice.
                     .policy(policies::policy)

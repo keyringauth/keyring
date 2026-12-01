@@ -8,7 +8,8 @@ import { addTotp, createUser, type User } from '../src/hooks'
 // signs in with the password alone on a device they trust, and "Wary" with
 // the password alone unless the new_device signal found something), a
 // pipeline step of its own that refuses anyone whose name starts with
-// "Blocked", and routes of its own behind the assurance middleware:
+// "Blocked", a rule that never lets anyone whose name starts with
+// "Banished" sign in, and routes of its own behind the assurance middleware:
 // /contract/aal2 behind keyring:aal2, and /contract/aal2-device-bound
 // behind keyring:aal2,device-bound, each answering { "reached": true }.
 
@@ -84,6 +85,24 @@ describe('a pipeline step of the application\'s own', () => {
 
   test('leaves everyone else alone', async () => {
     await signInWithPassword(new Browser(), await createUser({ name: 'Unblocked Una' }))
+  })
+})
+
+describe('who the application lets sign in', () => {
+  test('an account it keeps out is answered as a wrong password is', async () => {
+    const user = await createUser({ name: 'Banished Ben' })
+    const browser = new Browser()
+
+    const answer = await browser.post('/login', { email: user.email, password: user.password })
+    const wrong = await new Browser().post('/login', { email: user.email, password: 'not the password' })
+
+    expect(answer.status).toBe(422)
+    expect(answer.body).toEqual(wrong.body)
+    expect(await signedIn(browser)).toBe(false)
+  })
+
+  test('everyone else signs in', async () => {
+    await signInWithPassword(new Browser(), await createUser({ name: 'Welcome Wanda' }))
   })
 })
 

@@ -108,6 +108,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
 - A policy closure that only users with certain names notice: someone whose name starts with `Trusting` signs in with the password alone on a device they trust, and someone whose name starts with `Wary` with the password alone unless the `new_device` signal found something. Everyone else has the default, `Requirement::aal2()->ifEnrolled()`.
 - A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused.
+- A rule of the app's own about who may sign in at all (`Keyring::allowSignInWhen()`, `allow_sign_in_when()`): anyone whose name starts with `Banished` never may.
 - Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`.
 - Two routes of the app's own in the web group that sign people up with the `contract` provider, as [Signing Up With a Provider](../docs/sso.md#signing-up-with-a-provider) does it. `GET /contract/sign-up` answers `200` `{ "url" }`, sending the browser to the provider with the purpose `sign-up`, the callback below as `redirect_uri`, and whether `?remember` was given (read as Laravel's `boolean()` reads it) kept with the request. `GET /contract/sign-up/callback` takes the identity back. One someone linked already signs in through Keyring's pipeline with that "remember me" (`Keyring::attempt()`, `sign_in::attempt()`), answering as Keyring's own callback would. Anyone else gets a new account with the provider's address, verified, no password and the provider's account linked, signed in with that "remember me" and the link proved now (`SignIn::as()`, `sign_in::as_user()`), and the route answers `200` `{ "status": "signed-up", "user" }`. The PHP app's are `Workbench\App\Http\Controllers\SignUpController`, with a migration in `workbench/database/migrations` that lets a user have no password, the Rust app's `rust/contract-app/src/sign_up.rs`.
 - A partner's callback of the app's own in the web group, `POST /contract/partner/callback`, for guests, taking the session lock: it signs in with the `partner` factor through Keyring's pipeline (`Keyring::attempt($request, 'partner')`, `sign_in::attempt()` with `SignInWith::Factor`), answering as `POST /login/partner` would. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/partner.rs`.
@@ -127,7 +128,7 @@ A new user with a verified address, who can sign in with a password.
 |---|---|
 | `email` | Optional. Lowercased. A random `user-...@example.test` when left out. |
 | `password` | Optional. `correct horse battery staple` when left out. |
-| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy and pipeline step pick out names starting with `Trusting`, `Wary` and `Blocked` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
+| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy, pipeline step and sign-in rule pick out names starting with `Trusting`, `Wary`, `Blocked` and `Banished` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
 
 ```json
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
@@ -529,11 +530,12 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 
 ### What the app decides (`policies.test.ts`)
 
-The contract app's [policy closure, pipeline step and routes](#what-a-contract-app-must-be):
+The contract app's [policy closure, pipeline step, sign-in rule and routes](#what-a-contract-app-must-be):
 
 - A `Trusting` user with an authenticator app, who trusted a browser: the password alone signs in on that browser (`200`), and another browser still gets the `202` challenge. Anyone else is still asked for their second factor on a browser they trusted.
 - A `Wary` user with an authenticator app: the password alone signs in (`200`), and with the `new_device` signal, whose score Keyring's own response lets through, the policy closure reads the risk and asks for the second factor (`202`).
 - A `Blocked` user's right password: `422` with the wrong-password message on `email`, signed out. Anyone else signs in.
+- A `Banished` user's right password: `422`, the same answer a wrong password gets, signed out. Anyone else signs in.
 - `GET /contract/aal2`: a guest `401`; a session that proved a password and a code `200` `{ "reached": true }`; a user with only a password `403` `{ "status": "enroll-first" }`; a `Trusting` user signed in with the password alone on their trusted browser `423` `{ "page": "confirm" }`.
 - `GET /contract/aal2-device-bound`: a session that proved a password and a code, with no key, `403` `enroll-first`.
 
