@@ -107,8 +107,15 @@ where
         };
 
         if config.impersonation.requires_aal2
-            && let Some(response) =
-                crate::step_up::unless_reached::<P>(&request, &session, &config, &user, 2).await?
+            && let Some(response) = crate::step_up::unless_reached::<P>(
+                &request,
+                &session,
+                &config,
+                &user,
+                2,
+                crate::Requirement::aal2(),
+            )
+            .await?
         {
             return Ok(response);
         }

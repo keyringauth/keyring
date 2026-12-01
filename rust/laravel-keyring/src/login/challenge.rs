@@ -60,6 +60,7 @@ pub(crate) enum Answered {
 
 /// What an answer is checked with.
 pub(crate) struct Answer<'a, U> {
+    pub request: &'a laravel::http::Request,
     pub user: &'a U,
     pub factor: &'a Factor,
     /// The authenticator the request names, if it names one.
@@ -74,6 +75,11 @@ pub(crate) struct Answer<'a, U> {
     /// sign-on link confirming a step-up. Its proof comes with the
     /// callback, never in the input.
     pub identity: Option<&'a crate::sso::Identity>,
+    /// Whether a right answer runs through the steps after the proof (see
+    /// [`crate::pipeline`]): every verification does, but not a factor
+    /// checked inside a request that does something else ([`check`]), as
+    /// the PHP package's `FactorCheck` checks it alone.
+    pub steps: bool,
 }
 
 /// Check an answer for the attempt, under the factor's rate limits, and
@@ -90,6 +96,7 @@ where
     U::Id: IntegerId,
 {
     let Answer {
+        request,
         user,
         factor,
         aimed,
@@ -98,9 +105,8 @@ where
         encrypter,
         known,
         identity,
+        steps,
     } = answer;
-
-    attempt.determine_requirement(authenticators, config);
 
     // Out of guesses, nothing can finish it. Failing it here rather than
     // refusing keeps the account's counts counting.
@@ -151,16 +157,22 @@ where
     // than its factor.
     let sso_proof: std::sync::Mutex<Option<Proof>> = std::sync::Mutex::default();
 
-    // A right answer to a sign in whose account is under a risk lock, which
-    // fails without being a wrong answer.
+    // A right answer the steps after it refused (a risk lock placed since
+    // the first factor, or a step of the application's own), which fails
+    // without being a wrong answer.
     let risk_locked = std::sync::atomic::AtomicBool::new(false);
-    let lock = RiskLock {
-        purpose,
-        account: &account,
+    let lock = AfterProof {
+        request,
+        factor,
         before: &before,
+        seen: crate::policy::Attempt::of_stored(attempt, &account, config).await?,
+        stored: attempt.requirement.clone(),
         user,
+        authenticators,
         config,
         refused: &risk_locked,
+        steps,
+        passed: std::sync::Mutex::default(),
     };
 
     let outcome = throttle::run(
@@ -204,9 +216,11 @@ where
 
                 *sso_proof
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof.clone());
 
-                return Ok(Some((authenticator, None)));
+                return lock
+                    .unless_refused(Some((authenticator, None)), Some(proof))
+                    .await;
             }
 
             if factor.is_key() {
@@ -233,7 +247,7 @@ where
                     _ => None,
                 };
 
-                return lock.unless_locked(answered).await;
+                return lock.unless_refused(answered, None).await;
             }
 
             // Inside the limits, as the PHP package validates in the pipeline: an
@@ -299,7 +313,7 @@ where
                 Factor::Passkey | Factor::SecurityKey | Factor::Sso | Factor::Other(_) => false,
             };
 
-            lock.unless_locked(right.then_some((authenticator, None)))
+            lock.unless_refused(right.then_some((authenticator, None)), None)
                 .await
         },
         // A wrong answer, once it's counted: a suspected clone first, as the
@@ -370,6 +384,27 @@ where
         .unwrap_or_else(|| super::keyring::verified(authenticator, asserted, config));
     attempt.record(proof.clone());
 
+    // What the steps after the proof made of it: the policy asked again
+    // with this answer among what's proved, as the PHP package's
+    // `DetermineRequirement` runs after `VerifyFactor`. A confirm keeps the
+    // requirement it was started with.
+    let passed = lock
+        .passed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some((seen, requirement)) = passed {
+        if purpose == super::Purpose::Login {
+            if let Some(requirement) = requirement {
+                attempt.requirement = requirement;
+            }
+            attempt.risk = seen.risk.as_ref().map(|risk| risk.findings.clone());
+            attempt.step_up = seen.step_up;
+        }
+        attempt.device_resolved = seen.device_resolved();
+        attempt.device = seen.device_id().map(str::to_owned);
+    }
+
     events::dispatch(events::FactorVerified {
         user: user.clone(),
         attempt: events::Attempt::of(purpose, &attempt.verifications),
@@ -385,43 +420,87 @@ where
     })
 }
 
-/// What refuses a right answer to a sign in once its account is under a
-/// risk lock, as the PHP package's `EnsureNotRiskLocked` runs after the
-/// proof on every answer: a lock placed since the password refuses it as a
-/// wrong answer would be, without saying it failed.
-struct RiskLock<'a, U> {
-    purpose: super::Purpose,
-    account: &'a Account,
+/// The steps after a right answer, as the PHP package's pipeline runs them
+/// after `VerifyFactor` on every answer (see [`crate::pipeline`]): a risk
+/// lock placed since the first factor, or a step of the application's own,
+/// refuses it as a wrong answer would be, without saying it failed, and the
+/// policy is asked again with the answer among what's proved.
+struct AfterProof<'a, U> {
+    request: &'a laravel::http::Request,
+    factor: &'a Factor,
     before: &'a events::Attempt,
+    /// The attempt as the policy sees it, before this answer.
+    seen: crate::policy::Attempt,
+    /// The requirement the attempt was started with, which a confirm keeps.
+    stored: crate::Requirement,
     user: &'a U,
+    authenticators: &'a [Authenticator],
     config: &'a KeyringConfig,
     refused: &'a std::sync::atomic::AtomicBool,
+    /// Whether the steps run at all: see [`Answer::steps`].
+    steps: bool,
+    /// What the steps left: the attempt, and the requirement they decided.
+    #[allow(clippy::type_complexity)]
+    passed: std::sync::Mutex<Option<(crate::policy::Attempt, Option<crate::Requirement>)>>,
 }
 
-impl<U: Authenticatable> RiskLock<'_, U> {
-    /// The answer, or `None` for one the lock refuses, which still says the
+impl<U> AfterProof<'_, U>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    /// The answer, or `None` for one the steps refuse, which still says the
     /// factor was right (`FactorVerified`), as the PHP package's pipeline
-    /// does before the step that refuses it.
-    async fn unless_locked<'b>(
+    /// does before the step that refuses it. `proved` is what a single
+    /// sign-on link proved, which its callback says rather than the factor.
+    async fn unless_refused<'b>(
         &self,
         answered: Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>,
+        proved: Option<Proof>,
     ) -> laravel::Result<Option<(&'b Authenticator, Option<super::passkeys::Asserted>)>> {
         let Some((authenticator, asserted)) = answered else {
             return Ok(None);
         };
 
-        if self.purpose != super::Purpose::Login || !crate::risk::locked(self.account).await? {
+        if !self.steps {
             return Ok(Some((authenticator, asserted)));
         }
 
-        let proof = super::keyring::verified(authenticator, asserted, self.config).proved_now();
+        let proof = proved
+            .unwrap_or_else(|| super::keyring::verified(authenticator, asserted, self.config))
+            .proved_now();
+        let mut seen = self.seen.clone();
+        seen.verifications.push(events::Verification::from(&proof));
+
+        let context =
+            crate::pipeline::Context::new(self.request, self.factor.key(), false, seen, self.user)?;
+        let ran = crate::pipeline::run(
+            context,
+            self.user,
+            self.authenticators,
+            Some(&self.stored),
+            self.config,
+            None,
+        )
+        .await?;
+
+        if let Some(context) = ran {
+            *self
+                .passed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((context.attempt, context.requirement));
+
+            return Ok(Some((authenticator, asserted)));
+        }
+
         let mut proved = self.before.verifications.clone();
         proved.push(events::Verification::from(&proof));
 
         events::dispatch(events::FactorVerified {
             user: self.user.clone(),
             attempt: events::Attempt {
-                purpose: self.purpose.into(),
+                purpose: self.before.purpose,
                 verifications: proved,
             },
             authenticator: events::Authenticator::from(authenticator),
@@ -605,6 +684,7 @@ where
         candidates,
         Answer {
             user,
+            request,
             factor,
             aimed: candidates.first().map(|candidate| candidate.id.as_str()),
             input,
@@ -612,6 +692,7 @@ where
             encrypter: request.encrypter()?,
             known,
             identity: None,
+            steps: false,
         },
         config,
     )

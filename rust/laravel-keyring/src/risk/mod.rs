@@ -296,14 +296,16 @@ pub struct Assessment<'a> {
     pub user_type: &'a str,
     /// At sign in: what it's for and what it has proved so far.
     pub attempt: Option<&'a events::Attempt>,
-    /// At sign in: the user's device for this browser, by its ID, or `None`
+    /// At sign in: the user's device for this browser, by its ID, once it's
+    /// been looked for (see [`resolve_device`](Self::resolve_device)), or `None`
     /// for one the account hasn't signed in from.
     pub device: Option<&'a str>,
     /// On a signed-in request: the session's record.
     pub session: Option<&'a events::RegisteredSession>,
     user: &'a (dyn Any + Send + Sync),
-    pub(crate) account: &'a Account,
+    pub(crate) account: std::borrow::Cow<'a, Account>,
     pub(crate) config: &'a KeyringConfig,
+    device_resolved: bool,
 }
 
 impl Debug for Assessment<'_> {
@@ -332,14 +334,83 @@ impl<'a> Assessment<'a> {
             checkpoint,
             request,
             user_id: account.id,
-            user_type: &account.kind,
+            user_type: &config.authenticatable_type,
             attempt: None,
             device: None,
             session: None,
             user,
-            account,
+            account: std::borrow::Cow::Borrowed(account),
             config,
+            device_resolved: false,
         }
+    }
+
+    /// What the signals get to look at for `user` at `checkpoint`, as the
+    /// PHP package's `new Assessment($checkpoint, $request, $user)`: for
+    /// running the signals yourself with [`assess`] outside a sign in, on a
+    /// request of your own say, where `session` can be set. Inside a
+    /// [pipeline step](crate::pipeline), use [`of_step`](Self::of_step),
+    /// which brings the attempt and the device.
+    ///
+    /// # Errors
+    ///
+    /// When the user's ID isn't an integer Keyring can store.
+    pub fn for_user<U>(
+        checkpoint: Checkpoint,
+        request: &'a Request,
+        user: &'a U,
+        config: &'a KeyringConfig,
+    ) -> laravel::Result<Self>
+    where
+        U: Authenticatable,
+        U::Id: IntegerId,
+    {
+        let account = Account::of(user, config)?;
+
+        Ok(Self {
+            checkpoint,
+            request,
+            user_id: account.id,
+            user_type: &config.authenticatable_type,
+            attempt: None,
+            device: None,
+            session: None,
+            user,
+            account: std::borrow::Cow::Owned(account),
+            config,
+            device_resolved: false,
+        })
+    }
+
+    /// What the signals get to look at at sign in, from a pipeline step's
+    /// context: the request, the user, the attempt and the browser's device
+    /// as `ResolveDevice` (or the step that replaced it) left them, as the
+    /// PHP package's `AssessRisk` builds its assessment. For a step that
+    /// replaces [`ASSESS_RISK`](crate::pipeline::ASSESS_RISK).
+    pub fn of_step(context: &'a crate::pipeline::Context<'a>, config: &'a KeyringConfig) -> Self {
+        let account = &context.account;
+
+        Self {
+            checkpoint: Checkpoint::Login,
+            request: context.request,
+            user_id: account.id,
+            user_type: &config.authenticatable_type,
+            attempt: Some(&context.seen),
+            device: context.attempt.device_id(),
+            session: None,
+            user: context.any_user(),
+            account: std::borrow::Cow::Borrowed(account),
+            config,
+            device_resolved: context.attempt.device_resolved(),
+        }
+    }
+
+    /// Note the browser's device once it's been looked for, `None` for a
+    /// new one, as the PHP package's `Attempt::resolveDevice()`:
+    /// [`is_new_device`](Self::is_new_device) goes by it.
+    pub fn resolve_device(&mut self, device: Option<&'a str>) {
+        self.device = device;
+        self.device_resolved = true;
     }
 
     /// The user, as the application's own type: `None` for another type.
@@ -348,12 +419,13 @@ impl<'a> Assessment<'a> {
     }
 
     /// Whether the sign in comes from a browser the account hasn't signed
-    /// in from, as the PHP package's `Attempt::isNewDevice()`. Never on a
-    /// signed-in request.
+    /// in from, as the PHP package's `Attempt::isNewDevice()`: only once the
+    /// device was looked for ([`resolve_device`](Self::resolve_device)) and
+    /// none was found, so a pipeline without `ResolveDevice` never calls a
+    /// browser new. Never on a signed-in request.
     pub fn is_new_device(&self) -> bool {
-        self.attempt.is_some() && self.device.is_none()
+        self.attempt.is_some() && self.device_resolved && self.device.is_none()
     }
-
     /// Where the request seems to come from, when `devices.locator` is set.
     pub async fn location(&self) -> Option<Location> {
         crate::location::of(self.request, self.config).await
@@ -410,8 +482,15 @@ pub(crate) fn signals_for(config: &KeyringConfig, checkpoint: Checkpoint) -> Vec
 }
 
 /// Run the checkpoint's signals, one after another, as the PHP package's
-/// `RiskEngine::assess()`. A signal's error is returned.
-pub(crate) async fn assess(assessment: &Assessment<'_>) -> laravel::Result<Risk> {
+/// `RiskEngine::assess()`. A signal's error is returned. Keyring runs them
+/// itself at sign in (the `AssessRisk` [pipeline step](crate::pipeline))
+/// and on every signed-in request; this is for running them elsewhere, as
+/// in a step of your own, with [`enforce`] after.
+///
+/// # Errors
+///
+/// When a signal fails.
+pub async fn assess(assessment: &Assessment<'_>) -> laravel::Result<Risk> {
     let mut findings = Vec::new();
 
     for signal in signals_for(assessment.config, assessment.checkpoint) {
@@ -476,11 +555,86 @@ pub fn default_response(risk: &Risk) -> Action {
 }
 
 /// Decide what to do about the risk and carry out the parts that don't
-/// depend on where it was assessed, as the PHP package's `enforce()`:
-/// announce it ([`RiskAssessed`](events::RiskAssessed)), sign out
-/// everywhere, lock, hold for a new password. The caller handles deny,
-/// step-up and signing the session out.
-pub(crate) async fn enforce<P>(
+/// depend on where it was assessed, as the PHP package's
+/// `RiskEngine::enforce()`: announce it ([`RiskAssessed`](events::RiskAssessed)),
+/// sign out everywhere (never at sign in), lock, and hold the user for a new
+/// password. Denying, stepping up and signing the session out are the
+/// caller's, by the [`Action`] it returns: in a [pipeline step](crate::pipeline),
+/// fail the step for `deny`, and set the attempt's `step_up` for `step_up`.
+///
+/// # Errors
+///
+/// When the database, the cache or a listener fails.
+pub async fn enforce<P>(
+    user: &P::User,
+    risk: &Risk,
+    checkpoint: Checkpoint,
+) -> laravel::Result<Action>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let account = Account::of(user, &config)?;
+
+    enforce_on::<P>(user, &account, risk, checkpoint, None).await
+}
+
+/// What [`enforce_on`] returns, boxed for [`Enforcer`].
+pub(crate) type Enforcing<'a> = Pin<Box<dyn Future<Output = laravel::Result<Action>> + Send + 'a>>;
+
+type EnforceFn<U> =
+    for<'a> fn(&'a U, &'a Account, &'a Risk, Checkpoint, Option<&'a Session>) -> Enforcing<'a>;
+
+/// [`enforce_on`] for the users `U`, as the provider of `P` sets it, so a
+/// step that only knows the user's type can still sign them out
+/// everywhere, which takes their provider.
+pub(crate) struct Enforcer<U>(EnforceFn<U>);
+
+impl<U: Authenticatable> Enforcer<U> {
+    pub(crate) fn of<P>() -> Self
+    where
+        P: UserProvider<User = U>,
+        U::Id: IntegerId,
+    {
+        Self(enforce_boxed::<P>)
+    }
+}
+
+fn enforce_boxed<'a, P>(
+    user: &'a P::User,
+    account: &'a Account,
+    risk: &'a Risk,
+    checkpoint: Checkpoint,
+    session: Option<&'a Session>,
+) -> Enforcing<'a>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    Box::pin(enforce_on::<P>(user, account, risk, checkpoint, session))
+}
+
+/// [`enforce_on`] for a user of the type the provider was given.
+pub(crate) async fn enforce_for<U: Authenticatable>(
+    user: &U,
+    account: &Account,
+    risk: &Risk,
+    checkpoint: Checkpoint,
+    session: Option<&Session>,
+) -> laravel::Result<Action> {
+    let enforce = laravel::config()
+        .get::<Enforcer<U>>()
+        .map(|enforcer| enforcer.0)
+        .ok_or_else(|| {
+            laravel::Error::msg("Keyring: the risk responder for this user type wasn't set up")
+        })?;
+
+    enforce(user, account, risk, checkpoint, session).await
+}
+
+/// [`enforce`], with the session a password hold is noted in.
+pub(crate) async fn enforce_on<P>(
     user: &P::User,
     account: &Account,
     risk: &Risk,

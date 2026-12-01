@@ -52,11 +52,14 @@ pub(crate) struct Credentials {
     /// The username, normalised with [`normalise_username`].
     pub username: String,
     pub password: Password,
+    /// Whether "remember me" was ticked, which the policy is shown.
+    pub remember: bool,
 }
 
 impl Credentials {
     pub fn new(username: &str, password: &str) -> Self {
         Self {
+            remember: false,
             username: normalise_username(username),
             // As the PHP package checks one: in NFC, and never passing on
             // the start of one bcrypt would cut short.
@@ -85,17 +88,32 @@ pub(crate) fn normalise_code(code: &str) -> String {
 pub(crate) enum Outcome<U> {
     /// The user proved enough: sign them in, with what they proved.
     Authenticated { user: U, proved: Vec<Proof> },
-    /// The user proved their password, and the policy asks for more: the
-    /// caller keeps it as an attempt for the challenge step, with the
-    /// requirement it has to meet and what risk made of it.
+    /// The user proved their first factor, and the policy asks for more:
+    /// the caller keeps it as an attempt for the challenge step, with what
+    /// the steps after the proof made of it, the requirement among it.
     Challenge {
         user: U,
         proved: Vec<Proof>,
-        requirement: Requirement,
-        risk: Assessed,
+        passed: Box<Passed>,
     },
     /// Nobody is signed in.
     Refused(Refusal),
+}
+
+impl<U> Outcome<U> {
+    /// Signed in when what was proved meets the requirement, and otherwise
+    /// on to the challenge step.
+    pub(crate) fn of(user: U, proved: Vec<Proof>, passed: Passed) -> Self {
+        if passed.requirement().is_met_by(&proved) {
+            Self::Authenticated { user, proved }
+        } else {
+            Self::Challenge {
+                user,
+                proved,
+                passed: Box::new(passed),
+            }
+        }
+    }
 }
 
 /// Why a sign in was refused.
@@ -168,95 +186,85 @@ impl Refusal {
     }
 }
 
-/// What the risk signals made of a sign in once its first factor was right,
-/// for its attempt to keep. Only [`assess_risk`] makes one, so a sign in
-/// can't wait for its second factor without having been assessed.
+/// What the steps after a first factor that's right made of a sign in, for
+/// its attempt to keep: the attempt as the policy saw it (the browser's
+/// device, what the risk signals found and whether they asked for more)
+/// and what it has to meet. Only [`after_first_factor`] makes one, so a
+/// sign in can't wait for its second factor without having been through
+/// them.
 #[derive(Debug, Clone)]
-pub(crate) struct Assessed {
-    findings: Vec<crate::risk::Finding>,
-    step_up: bool,
+pub(crate) struct Passed {
+    attempt: crate::policy::Attempt,
+    requirement: Requirement,
 }
 
-impl Assessed {
-    /// What the signals found.
-    pub(crate) fn findings(&self) -> &[crate::risk::Finding] {
-        &self.findings
+impl Passed {
+    /// The attempt as the steps left it.
+    pub(crate) fn attempt(&self) -> &crate::policy::Attempt {
+        &self.attempt
     }
 
-    /// Whether risk asked for another factor.
-    pub(crate) fn step_up(&self) -> bool {
-        self.step_up
+    /// What the sign in has to meet.
+    pub(crate) fn requirement(&self) -> &Requirement {
+        &self.requirement
+    }
+
+    /// What the signals found, as a stored attempt keeps it.
+    pub(crate) fn findings(&self) -> Option<Vec<crate::risk::Finding>> {
+        self.attempt.risk.as_ref().map(|risk| risk.findings.clone())
     }
 }
 
-/// The steps between a first factor that's right and the requirement, as
-/// the PHP package's `EnsureNotRiskLocked` and `AssessRisk` take them: an
-/// account under a risk lock is refused, then the signals run once and the
-/// answer is carried out. `None` refuses the sign in as a wrong answer
+/// The steps between a first factor that's right and completing the sign
+/// in, as the PHP package's pipeline runs them after `VerifyFactor`: the
+/// device is noted, an account under a risk lock is refused, the signals
+/// run once and their answer is carried out, and the policy is asked, with
+/// any steps of the application's own among them (see
+/// [`crate::pipeline`]). `None` refuses the sign in as a wrong answer
 /// would, without saying it failed (`FactorFailed`), as the PHP package's
 /// pipeline fails it after the proof.
 ///
-/// Its work is on the heap: inside a sign in's own future, the signals'
+/// Its work is on the heap: inside a sign in's own future, the steps'
 /// would make that too large for a thread's stack.
-pub(crate) async fn assess_risk<P>(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn after_first_factor<P>(
     request: &Request,
     config: &KeyringConfig,
     user: &P::User,
     proof: &Proof,
-    device: Option<&str>,
+    remember: bool,
+    authenticators: &[authenticators::Authenticator],
     session: &Session,
-) -> laravel::Result<Option<Assessed>>
+) -> laravel::Result<Option<Passed>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    Box::pin(assessed::<P>(request, config, user, proof, device, session)).await
-}
+    Box::pin(async move {
+        let mut attempt = crate::policy::Attempt::unknown(events::Purpose::Login);
+        attempt.verifications = vec![events::Verification::from(proof)];
+        attempt.remember = remember;
 
-async fn assessed<P>(
-    request: &Request,
-    config: &KeyringConfig,
-    user: &P::User,
-    proof: &Proof,
-    device: Option<&str>,
-    session: &Session,
-) -> laravel::Result<Option<Assessed>>
-where
-    P: UserProvider,
-    <P::User as Authenticatable>::Id: IntegerId,
-{
-    use crate::risk::{self, Assessment, Checkpoint};
+        let context =
+            crate::pipeline::Context::new(request, proof.factor.key(), true, attempt, user)?;
+        let Some(context) =
+            crate::pipeline::run(context, user, authenticators, None, config, Some(session))
+                .await?
+        else {
+            return Ok(None);
+        };
 
-    let account = Account::of(user, config)?;
+        // Always decided: the step that does it is mandatory.
+        let requirement = context.requirement.clone().unwrap_or_else(|| {
+            crate::policy::sign_in(user, &context.attempt, authenticators, config)
+        });
 
-    if risk::locked(&account).await? {
-        return Ok(None);
-    }
-
-    // Which of the user's devices this browser is, as the PHP package's
-    // `ResolveDevice` notes it: none without devices.
-    let device = if config.features.devices {
-        devices::find(device, &account).await?
-    } else {
-        None
-    };
-    let attempt = events::Attempt::of(Purpose::Login, std::slice::from_ref(proof));
-    let mut assessment = Assessment::new(Checkpoint::Login, request, user, &account, config);
-    assessment.attempt = Some(&attempt);
-    assessment.device = device.as_deref();
-
-    let found = risk::assess(&assessment).await?;
-    let action =
-        risk::enforce::<P>(user, &account, &found, Checkpoint::Login, Some(session)).await?;
-
-    if action.deny {
-        return Ok(None);
-    }
-
-    Ok(Some(Assessed {
-        findings: found.findings,
-        step_up: action.step_up,
-    }))
+        Ok(Some(Passed {
+            attempt: context.attempt,
+            requirement,
+        }))
+    })
+    .await
 }
 
 /// Run a password sign in up to the point of signing in. Nothing here
@@ -369,20 +377,28 @@ where
             })
             .await?;
 
-            let Some(assessed) =
-                assess_risk::<P>(request, config, &user, &proof, device, session).await?
-            else {
-                refused.store(true, std::sync::atomic::Ordering::Relaxed);
-
-                return Ok(None);
-            };
-
             let authenticators = authenticators::load(
                 config,
                 user.auth_id().to_i64()?,
                 user.auth_password().is_some(),
             )
             .await?;
+
+            let Some(passed) = after_first_factor::<P>(
+                request,
+                config,
+                &user,
+                &proof,
+                credentials.remember,
+                &authenticators,
+                session,
+            )
+            .await?
+            else {
+                refused.store(true, std::sync::atomic::Ordering::Relaxed);
+
+                return Ok(None);
+            };
 
             // One Keyring can't check would be skipped, letting the password
             // alone through, so the sign in is refused instead, as the PHP
@@ -394,18 +410,7 @@ where
                 return Err(unavailable(&config.username));
             }
 
-            // A browser whose device the user trusts may be asked less, as
-            // the PHP package's policy sees `$attempt->device()`.
-            let trusted = devices::trusted(device, &Account::of(&user, config)?).await?;
-            let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
-            // Risk asked for more.
-            let requirement = if assessed.step_up() {
-                requirement.stepped_up(&authenticators, config)
-            } else {
-                requirement
-            };
-
-            Ok(Some((user, requirement, proof, assessed)))
+            Ok(Some((user, proof, passed)))
         },
         async || {
             // Refused after a right password: no wrong answer to say.
@@ -435,7 +440,7 @@ where
     )
     .await?;
 
-    let (user, requirement, proof, risk) = match verified {
+    let (user, proof, passed) = match verified {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Outcome::Refused(Refusal::Credentials)),
         Throttled::LockedOut(retry_after) => {
@@ -443,18 +448,7 @@ where
         }
     };
 
-    let proved = vec![proof];
-
-    Ok(if requirement.is_met_by(&proved) {
-        Outcome::Authenticated { user, proved }
-    } else {
-        Outcome::Challenge {
-            user,
-            proved,
-            requirement,
-            risk,
-        }
-    })
+    Ok(Outcome::of(user, vec![proof], passed))
 }
 
 /// Whether the browser is one the account has signed in from since its

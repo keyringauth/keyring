@@ -102,6 +102,9 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
+- A policy closure that only users with certain names notice: someone whose name starts with `Trusting` signs in with the password alone on a device they trust, and someone whose name starts with `Wary` with the password alone unless the `new_device` signal found something. Everyone else has the default, `Requirement::aal2()->ifEnrolled()`.
+- A pipeline step of the app's own, just after `ResolveDevice`, that refuses to sign in anyone whose name starts with `Blocked`, as a wrong password is refused.
+- Two routes of the app's own in the web group, answering `{ "reached": true }`: `GET /contract/aal2` behind `keyring:aal2`, and `GET /contract/aal2-device-bound` behind `keyring:aal2,device-bound`. The PHP app's are in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/policies.rs`.
 
 ## Test Hooks
 
@@ -117,7 +120,7 @@ A new user with a verified address, who can sign in with a password.
 |---|---|
 | `email` | Optional. Lowercased. A random `user-...@example.test` when left out. |
 | `password` | Optional. `correct horse battery staple` when left out. |
-| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't. |
+| `name` | Optional. `Contract User` when left out. Both apps let someone whose name starts with `Admin` impersonate anyone whose name doesn't, and their policy and pipeline step pick out names starting with `Trusting`, `Wary` and `Blocked` (see [What a Contract App Must Be](#what-a-contract-app-must-be)). |
 
 ```json
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
@@ -473,6 +476,16 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 - A page visit whose session ended (another browser signed it out): a `302` to `/login`, and the next JSON sign in's `redirect` is that page. A JSON request whose session ended with no `Referer` and no page visited: the next sign in's `redirect` is the site's root. One with a `Referer` on another site: `home`.
 - The pages emailed links open (a reset link, a verification link, an email change's two links and "this wasn't me") are sent with `Referrer-Policy: no-referrer`, and Keyring's other pages with `same-origin`.
 - An Inertia form on a reset link's page: refused, a `302` back to the link; done, a `409` with `X-Inertia-Location` naming `/login`, so the next page loads in full.
+
+### What the app decides (`policies.test.ts`)
+
+The contract app's [policy closure, pipeline step and routes](#what-a-contract-app-must-be):
+
+- A `Trusting` user with an authenticator app, who trusted a browser: the password alone signs in on that browser (`200`), and another browser still gets the `202` challenge. Anyone else is still asked for their second factor on a browser they trusted.
+- A `Wary` user with an authenticator app: the password alone signs in (`200`), and with the `new_device` signal, whose score Keyring's own response lets through, the policy closure reads the risk and asks for the second factor (`202`).
+- A `Blocked` user's right password: `422` with the wrong-password message on `email`, signed out. Anyone else signs in.
+- `GET /contract/aal2`: a guest `401`; a session that proved a password and a code `200` `{ "reached": true }`; a user with only a password `403` `{ "status": "enroll-first" }`; a `Trusting` user signed in with the password alone on their trusted browser `423` `{ "page": "confirm" }`.
+- `GET /contract/aal2-device-bound`: a session that proved a password and a code, with no key, `403` `enroll-first`.
 
 ### Logout (`logout.test.ts`)
 

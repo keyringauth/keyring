@@ -63,6 +63,8 @@ pub mod location;
 mod login;
 pub mod notifications;
 mod passwords;
+pub mod pipeline;
+pub mod policy;
 pub mod protection;
 mod provider;
 mod remember;

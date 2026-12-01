@@ -16,6 +16,7 @@ mod actions;
 mod clock;
 mod hooks;
 mod mail;
+mod policies;
 mod risk;
 mod texts;
 mod users;
@@ -84,6 +85,15 @@ fn main() -> ExitCode {
                     // may sign in as anyone whose name doesn't.
                     .allow_impersonation_when(|impersonator: &User, user: &User| {
                         impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
+                    })
+                    // As the PHP app: a policy closure and a pipeline step
+                    // only users with certain names notice.
+                    .policy(policies::policy)
+                    .pipeline(|steps| {
+                        steps.after(
+                            laravel_keyring::pipeline::RESOLVE_DEVICE,
+                            policies::RefuseBlocked,
+                        )
                     }),
             );
         })
@@ -172,6 +182,9 @@ fn main() -> ExitCode {
         })
         .with_routing(|routing, _| {
             routing.routes(hooks::routes);
+            // The app's own routes behind the assurance middleware, as the
+            // PHP app has them.
+            routing.web(policies::routes);
         })
         .create();
 

@@ -96,10 +96,13 @@ pub struct KeyringConfig {
     /// as `Request::ip()` gives it. The rate limits always go by the real
     /// address.
     pub record_ips_using: Option<fn(&laravel::http::Request) -> Option<String>>,
-    /// What signing in asks of a user, the PHP package's `Keyring::policy()`:
-    /// AAL2 as far as their authenticators can give it
+    /// What signing in asks of a user, the PHP package's `Keyring::require()`
+    /// given a requirement: AAL2 as far as their authenticators can give it
     /// (`Requirement::aal2().if_enrolled()`) unless it's changed. A
-    /// fresh verification asks at least as much.
+    /// fresh verification asks at least as much. To decide for each user
+    /// and attempt, give the provider a closure instead
+    /// ([`KeyringServiceProvider::policy`](crate::KeyringServiceProvider::policy)),
+    /// which takes its place.
     pub policy: crate::Requirement,
     pub authenticator_changes: AuthenticatorChanges,
     /// How long an enrollment begun at `POST /user/authenticators/{factor}`
@@ -644,14 +647,10 @@ pub struct Devices {
     /// and forgotten. `None` for no limit.
     pub limit: Option<u32>,
     /// How long "don't ask again on this device" trusts a device for,
-    /// counted from when it's given: 30 days. `None` never offers it.
+    /// counted from when it's given: 30 days. `None` never offers it. Trust
+    /// does nothing on its own: a [policy closure](crate::policy) reads it,
+    /// from `attempt.device()`.
     pub trust_for: Option<Duration>,
-    /// What signing in asks of a user on a device they trust, in place of
-    /// `policy`, as a PHP policy closure gives `$attempt->device()?->isTrusted()`
-    /// its own requirement. `None`, the default, leaves trust doing
-    /// nothing, as the PHP package's does until its policy reads it. A
-    /// fresh verification never takes it.
-    pub trusted_policy: Option<crate::Requirement>,
     /// How long a "this wasn't me" link works: 7 days.
     pub report_link_for: Duration,
     /// How long a signed-out device is kept before pruning forgets it: 30
@@ -1115,7 +1114,6 @@ impl KeyringConfig {
                 cookie_lifetime: Duration::from_secs(400 * 24 * 60 * 60),
                 limit: Some(50),
                 trust_for: Some(Duration::from_secs(30 * 24 * 60 * 60)),
-                trusted_policy: None,
                 report_link_for: Duration::from_secs(7 * 24 * 60 * 60),
                 keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
                 keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),

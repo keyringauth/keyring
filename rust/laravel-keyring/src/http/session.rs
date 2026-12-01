@@ -365,7 +365,8 @@ where
 
     let risk = crate::risk::assess(&assessment).await?;
     let action =
-        crate::risk::enforce::<P>(user, account, &risk, Checkpoint::Request, Some(session)).await?;
+        crate::risk::enforce_on::<P>(user, account, &risk, Checkpoint::Request, Some(session))
+            .await?;
 
     if action.reauthenticate || action.deny || action.revoke_sessions {
         return Ok(Some(

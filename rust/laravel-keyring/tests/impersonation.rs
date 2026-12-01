@@ -497,6 +497,21 @@ async fn a_fresh_verification_of_the_apps_own_is_refused_while_impersonating(
     Ok(())
 }
 
+#[laravel::test(app = app)]
+async fn an_assurance_level_of_the_apps_own_is_refused_while_impersonating(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, _) = impersonating(&app).await?;
+
+    browser
+        .get("/aal2")
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "impersonating");
+
+    Ok(())
+}
+
 /// laravel-rust's remember cookie, which a remembered admin's browser holds
 /// throughout.
 const REMEMBER_WEB: &str = "remember_web";

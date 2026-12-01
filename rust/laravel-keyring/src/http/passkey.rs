@@ -77,6 +77,7 @@ where
     attempts::forget(&session);
 
     let input: Map<String, Value> = request.parse()?;
+    let ticked = login::Ticked::from_input(&input);
     let timebox = Timebox::start(config.timebox);
     let factor = Factor::Passkey;
     let limits = throttle::identifying_limits(&config.limits, &factor, request.ip());
@@ -97,7 +98,6 @@ where
         let cloned = AtomicBool::new(false);
         // A right answer a later step refused: no wrong answer to say.
         let refused = AtomicBool::new(false);
-        let device = crate::devices::token(&request, &config);
 
         throttle::run(
             limits,
@@ -164,26 +164,26 @@ where
                 })
                 .await?;
 
-                // A risk lock, or risk denying it, refuses it now, as after
-                // a password.
-                if login::assess_risk::<P>(
+                let authenticators =
+                    authenticators::load(&config, owner, user.auth_password().is_some()).await?;
+
+                // A risk lock, risk denying it, or a step of the
+                // application's own refuses it now, as after a password.
+                let Some(passed) = login::after_first_factor::<P>(
                     &request,
                     &config,
                     &user,
                     &proof,
-                    device.as_deref(),
+                    ticked.remember,
+                    &authenticators,
                     &session,
                 )
                 .await?
-                .is_none()
-                {
+                else {
                     refused.store(true, Ordering::Relaxed);
 
                     return Ok(None);
-                }
-
-                let authenticators =
-                    authenticators::load(&config, owner, user.auth_password().is_some()).await?;
+                };
 
                 // One Keyring can't check would be skipped, so the sign in is
                 // refused instead, as after a password.
@@ -194,7 +194,7 @@ where
                     return Err(login::unavailable(factor.error_key()));
                 }
 
-                Ok(Some((user, proof)))
+                Ok(Some((user, proof, passed)))
             },
             async || {
                 if refused.load(Ordering::Relaxed) {
@@ -236,7 +236,7 @@ where
     }
     .await;
 
-    let (user, proof) = match outcome {
+    let (user, proof, passed) = match outcome {
         Ok(Throttled::Verified(verified)) => verified,
         Ok(Throttled::Failed) => {
             timebox.wait().await;
@@ -258,11 +258,26 @@ where
         }
     };
 
-    let proved = vec![proof];
+    // A passkey that verified the user is two factors, which the default
+    // policy is satisfied with. One that asks for more (a third factor, an
+    // attested key) goes on to the challenge, as the PHP package's
+    // `CompleteAttempt` saves the attempt for it.
+    match login::Outcome::of(user, vec![proof], passed) {
+        login::Outcome::Authenticated { user, proved } => {
+            let alerts =
+                login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
 
-    let ticked = login::Ticked::from_input(&input);
-    let alerts =
-        login::complete(&auth, &session, &request, &config, &user, &proved, ticked).await?;
+            super::authenticated(&request, &config, Some(alerts), false)
+        }
+        login::Outcome::Challenge {
+            user,
+            proved,
+            passed,
+        } => {
+            super::challenge::begin(&session, &config, &user, proved, ticked, &passed)?;
 
-    super::authenticated(&request, &config, Some(alerts), false)
+            super::challenge::challenged(&request, login::Purpose::Login)
+        }
+        login::Outcome::Refused(refusal) => Err(refused(factor.error_key(), &refusal)),
+    }
 }

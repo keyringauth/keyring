@@ -23,7 +23,7 @@ pub(crate) const CONFIRM_PAGE: &str = "/confirm";
 /// What a request that needs a verification from `since` on (in seconds
 /// since the epoch) is answered with, or `None` when the user has given one,
 /// as the PHP package's `StepUp::unlessFresh()`. It asks for the strongest
-/// the account can give ([`Requirement::fresh`]), and goes by when each
+/// the account can give ([`crate::policy::fresh`]), and goes by when each
 /// factor was proved, so give `since` as a fixed moment rather than one that
 /// moves on with every request.
 ///
@@ -48,7 +48,7 @@ where
         user.auth_password().is_some(),
     )
     .await?;
-    let requirement = Requirement::fresh(&authenticators, config);
+    let requirement = crate::policy::fresh(user, request, &authenticators, config).await?;
 
     if requirement.is_met_by(&crate::assurance::proved_since(session, since).await?) {
         return Ok(None);
@@ -75,21 +75,26 @@ where
 /// What a request that needs the session to be at `level` is answered
 /// with, or `None` when it is, as the PHP package's `StepUp::unlessReached()`
 /// behind `keyring:aal2`: each level counts what still counts toward it on
-/// its own clock. Otherwise it begins a confirm for the level and answers as
-/// [`unless_fresh`] does. The confirm asks for the level afresh, where the
-/// PHP package's builds on what still counts toward it.
+/// its own clock, and that has to meet `requirement` too, the level's own
+/// or one that asks more of it (`keyring:aal2,device-bound`). Otherwise it
+/// begins a confirm for the requirement and answers as [`unless_fresh`]
+/// does. The confirm asks for it afresh, where the PHP package's builds on
+/// what still counts toward the level.
 pub(crate) async fn unless_reached<P>(
     request: &Request,
     session: &Session,
     config: &KeyringConfig,
     user: &P::User,
     level: u8,
+    requirement: Requirement,
 ) -> laravel::Result<Option<Response>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    if crate::assurance::level(session, config).await? >= level {
+    if crate::assurance::level(session, config).await? >= level
+        && requirement.is_met_by(&crate::assurance::counting_toward(session, config, level).await?)
+    {
         return Ok(None);
     }
 
@@ -104,7 +109,6 @@ where
         user.auth_password().is_some(),
     )
     .await?;
-    let requirement = Requirement::for_level(level);
 
     if !requirement.can_confirm(&authenticators, config) {
         return enroll_first(request, config).map(Some);
