@@ -150,6 +150,7 @@ where
 
     let authenticators =
         authenticators::load(&config, attempt.user_id, user.auth_password().is_some()).await?;
+    attempt.trusted = trusted_browser(purpose, request, &user, &config).await?;
     attempt.determine_requirement(&authenticators, &config);
     let options = attempt.options(&authenticators, &config);
 
@@ -215,11 +216,53 @@ where
             // What the factor sends the page to answer with.
             "challenge": challenge,
             "alternatives": alternatives,
-            // Trusting a device isn't ported, so it can't be earned here.
-            "canTrustDevice": false,
+            "canTrustDevice": can_trust_device(purpose, &attempt, chosen, &config),
             "expiresAt": iso8601(attempt.expires_at),
         }),
     ))
+}
+
+/// Whether the browser's device is one the user trusts, which a sign in's
+/// policy may ask less of, looked at again with each step: trust taken
+/// away meanwhile counts at once. A confirm never asks less.
+async fn trusted_browser<U>(
+    purpose: Purpose,
+    request: &Request,
+    user: &U,
+    config: &KeyringConfig,
+) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if purpose != Purpose::Login || config.devices.trusted_policy.is_none() {
+        return Ok(false);
+    }
+
+    crate::devices::trusted(
+        crate::devices::token(request, config).as_deref(),
+        &Account::of(user, config)?,
+    )
+    .await
+}
+
+/// Whether "don't ask again on this device" could be earned here, as the
+/// PHP package's `canTrustDevice()`: at sign in, with devices on and
+/// `trust_for` set, where answering this authenticator would prove two
+/// factors, which an emailed code beside a password doesn't.
+fn can_trust_device(
+    purpose: Purpose,
+    attempt: &Attempt,
+    chosen: &Authenticator,
+    config: &KeyringConfig,
+) -> bool {
+    let mut proved = attempt.verifications.clone();
+    proved.push(crate::login::keyring::would_prove(chosen, config));
+
+    purpose == Purpose::Login
+        && config.features.devices
+        && config.devices.trust_for.is_some()
+        && Requirement::aal2().is_met_by(&proved)
 }
 
 /// The user's default among the options, or the first.
@@ -342,10 +385,17 @@ where
     }
 
     let input: Map<String, Value> = request.parse()?;
+    // "Don't ask again on this device" can be ticked at any step, and is
+    // kept for when the sign in completes, as the PHP package's
+    // `ResolveDevice` keeps it.
+    if purpose == Purpose::Login && login::boolean(&input, "trust") {
+        attempt.trust_device = true;
+    }
     let timebox = Timebox::start(config.timebox);
     let account = Account::of(&user, &config)?;
     let device = crate::devices::token(request, &config);
     let known = login::known_browser(device.as_deref(), Some(&account)).await?;
+    attempt.trusted = trusted_browser(purpose, request, &user, &config).await?;
 
     let answered = challenge::answer(
         &mut attempt,
@@ -376,6 +426,10 @@ where
                         &config,
                         &user,
                         &attempt.verifications,
+                        login::Ticked {
+                            remember: attempt.remember,
+                            trust: attempt.trust_device,
+                        },
                     )
                     .await?;
 
@@ -648,12 +702,13 @@ pub(super) fn begin<U>(
     user: &U,
     requirement: Requirement,
     proved: Vec<login::Proof>,
+    ticked: login::Ticked,
 ) -> laravel::Result<()>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    let attempt = Attempt::start(
+    let mut attempt = Attempt::start(
         Purpose::Login,
         user,
         requirement,
@@ -661,6 +716,8 @@ where
         config,
         unix_now(),
     )?;
+    attempt.remember = ticked.remember;
+    attempt.trust_device = ticked.trust;
     attempts::save(session, &attempt)?;
 
     // The password was just proved, so whoever planted or copied the old

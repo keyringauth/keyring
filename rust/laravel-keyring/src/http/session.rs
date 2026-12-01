@@ -10,9 +10,11 @@ use laravel::session::Session;
 use super::{config, signed_out};
 use crate::account::Account;
 use crate::config::KeyringConfig;
-use crate::devices::{self, QueuedCookie};
+use crate::cookies::{self, QueuedCookies};
+use crate::devices;
 use crate::login::{self, unix_now};
-use crate::sessions::{self, EndReason, Record};
+use crate::remember;
+use crate::sessions::{self, EndReason, Idle, Record};
 use crate::user::IntegerId;
 
 /// Checks every request of a signed-in session against its record, so
@@ -27,12 +29,14 @@ use crate::user::IntegerId;
 /// - The application called `Auth::login` itself. Its session is recorded,
 ///   as the PHP package records one, at no assurance level: Keyring saw
 ///   nothing proved.
-/// - laravel-rust's remember cookie signed the browser in. The PHP package
-///   only lets a remember cookie carry on the session its own cookie names,
-///   and signs the browser out when there's none. Keyring's remember me
-///   isn't ported, so there never is one here, and the browser is signed
-///   out: a copy of the cookie kept after a session ended can't start a new
-///   one.
+/// - laravel-rust's remember cookie signed the browser in. As in the PHP
+///   package, it only carries on the session Keyring's own cookie names,
+///   while that session's record is good, moving it to a new record with a
+///   new cookie; without one the browser is signed out, so a copy of the
+///   cookie kept after a session ended can't start a new one. A cookie used
+///   a second time ends the session for both browsers holding it
+///   (`reused`), but for the browser's other requests sent alongside the
+///   one that used it, which join it within `sessions.remember_grace`.
 ///
 /// laravel-rust can't destroy another browser's session by its ID, so this
 /// check is what ends a session someone revoked from elsewhere (one session,
@@ -40,7 +44,8 @@ use crate::user::IntegerId;
 /// whether its session cookie or a remember cookie brought it back.
 ///
 /// It also gives the browser the device cookie a sign in during the request
-/// made for it.
+/// made for it, and keeps the browser's "remember me" cookie naming the
+/// record its session is on.
 ///
 /// [`KeyringServiceProvider`](crate::KeyringServiceProvider) adds it to the
 /// end of the `web` group.
@@ -88,10 +93,39 @@ where
         // browser from, wherever in the request they're written.
         crate::security_log::note_request(&request).await;
 
-        let queued = QueuedCookie::default();
+        let queued = QueuedCookies::default();
         request.extensions_mut().insert(queued.clone());
 
-        let response = self.check(request, next).await?;
+        // What the browser holds, read before the request is handed on, so
+        // the response can keep its "remember me" cookie in step.
+        let config = config();
+        let sent = cookies::Sent::of(&request);
+        let held = remember::held(&request, &config);
+        let session = request.extension::<Session>().cloned();
+
+        let response = match self.check(request, next).await {
+            Ok(response) => response,
+            // A failure after a cookie was queued, such as a listener's after
+            // a sign in gave the browser a new device token, still gives the
+            // browser the cookie: its session is saved all the same, and
+            // without it the browser would hold a value the tables no
+            // longer have. The error is rendered as it would have been.
+            Err(error) => {
+                if let Some(session) = &session {
+                    let _ = remember::sync(session, held.as_deref(), &sent, &queued, &config).await;
+                }
+
+                if queued.is_empty() {
+                    return Err(error);
+                }
+
+                return Ok(queued.attach_to(laravel::http::IntoResponse::into_response(error)));
+            }
+        };
+
+        if let Some(session) = session {
+            remember::sync(&session, held.as_deref(), &sent, &queued, &config).await?;
+        }
 
         Ok(queued.attach_to(response))
     }
@@ -121,6 +155,15 @@ where
         let user = auth.user().await?;
         let recalled = user.is_some() && session.id() != before;
 
+        // Noted at once, before anything can fail: a request that fails
+        // before the session is bound to a record or signed out still has
+        // its session saved, and the next one, on that session, finds a
+        // user and no record. Marked, it's carried on (or signed out) as
+        // the recall it was, never recorded as a new sign in.
+        if recalled {
+            remember::bind(&session, true);
+        }
+
         let Some(user) = user else {
             // A session Keyring recorded whose user the guard let go of:
             // laravel-rust's guard signs out every session made before the
@@ -130,6 +173,7 @@ where
             if let Some(id) = recorded {
                 sessions::end(&id, EndReason::Revoked, unix_now()).await?;
                 session.forget(sessions::KEY);
+                remember::bind(&session, false);
                 crate::assurance::flush(&session);
 
                 return Ok(signed_out(&request));
@@ -150,17 +194,35 @@ where
         };
 
         let account = Account::of(&user, &config)?;
+        let idle = Idle::of(&config);
 
         // Someone Keyring no longer lets sign in, as an address that isn't
         // verified where registration hides who has an account, isn't left
         // signed in, whatever kept them so, as the PHP package's `keepOut()`.
+        // The session "remember me" would carry on ends too, or the same
+        // cookies would sign them in again the moment they're let back.
         if !crate::verification::allows_sign_in(&user, Some(&session)).await? {
+            if let Some(remembered) = remember::remembered(&request, &config)
+                .await?
+                .filter(|remembered| remembered.belongs_to(&account))
+            {
+                sessions::end_latest(&account, &remembered, EndReason::NotAllowed, unix_now())
+                    .await?;
+            }
+
             return sign_out(&auth, &session, &request, &user, EndReason::NotAllowed).await;
         }
 
         let Some(id) = session.get::<String>(sessions::KEY) else {
-            if recalled {
-                return sign_out(&auth, &session, &request, &user, EndReason::Expired).await;
+            // A session with no record yet that "remember me" signed in, on
+            // this request or one that failed before it was bound.
+            if recalled || remember::marked(&session) {
+                return match resume(&auth, &session, &request, &user, &account, &config, true)
+                    .await?
+                {
+                    Some(response) => Ok(response),
+                    None => Ok(next.run(request).await),
+                };
             }
 
             register(&session, &config, &user, &Visit::of(&request)).await?;
@@ -175,10 +237,21 @@ where
         };
 
         let now = unix_now();
-        let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
 
-        if let Some(reason) = ended(&record, &account, now, idle) {
-            return sign_out(&auth, &session, &request, &user, reason).await;
+        match ended(&record, &account, now, idle) {
+            // Still open on a record "remember me" has carried on from, so
+            // this isn't the browser that did.
+            Some(EndReason::Reused) => {
+                let said = reused(&user, &account, &record, idle, request.encrypter()?).await?;
+                let response =
+                    sign_out(&auth, &session, &request, &user, EndReason::Reused).await?;
+
+                say(said).await?;
+
+                return Ok(response);
+            }
+            Some(reason) => return sign_out(&auth, &session, &request, &user, reason).await,
+            None => {}
         }
 
         // Before anything checks the level, so inactivity lapses it first.
@@ -204,9 +277,277 @@ where
     }
 }
 
+/// Let "remember me" carry on the session it was ticked for, and nothing
+/// else, as the PHP package's `AuthenticateSession::resume()`. laravel-rust's
+/// remember cookie works for as long as the browser sends it, so on its own
+/// a copy kept after a timeout would start a new session with a whole new
+/// window. Keyring's cookie names the record it goes with, and the record
+/// has to still be good. Returns the signed-out answer when it isn't, or
+/// `None` to carry on.
+///
+/// The cookie works once: the session moves to a new record with a new
+/// cookie, so a copy of the pair brings nothing back, and gives itself away
+/// when it's tried ([`reused`]).
+async fn resume<U>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    user: &U,
+    account: &Account,
+    config: &KeyringConfig,
+    retry: bool,
+) -> laravel::Result<Option<Response>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let idle = Idle::of(config);
+
+    // No cookie, or no record left for it: both are kept for as long as the
+    // session could last, so it has run out.
+    let Some(mut record) = remember::remembered(request, config).await? else {
+        return signed_out_for(auth, session, request, user, EndReason::Expired).await;
+    };
+
+    let now = unix_now();
+    let visit = Visit::of(request);
+    let mut ended = ended(&record, account, now, idle);
+
+    // A browser's first requests back arrive together, all with the cookie
+    // the first of them uses up. The rest join the session that one carried
+    // on, if it's still good.
+    let grace = i64::try_from(config.sessions.remember_grace.as_secs()).unwrap_or(i64::MAX);
+    let mut joining = false;
+
+    if ended == Some(EndReason::Reused)
+        && let Some(resumed) =
+            sessions::overlapped(&record, visit.user_agent.as_deref(), grace, now).await?
+    {
+        joining = true;
+        ended = self::ended(&resumed, account, now, idle);
+        record = resumed;
+    }
+
+    match ended {
+        Some(EndReason::Reused) => {
+            let said = reused(user, account, &record, idle, request.encrypter()?).await?;
+            let response = signed_out_for(auth, session, request, user, EndReason::Reused).await?;
+
+            say(said).await?;
+
+            return Ok(response);
+        }
+        Some(reason) => {
+            // An idle session ends for good, as when its own request shows
+            // it.
+            if reason == EndReason::Idle {
+                sessions::end(&record.id, EndReason::Idle, now).await?;
+            }
+
+            return signed_out_for(auth, session, request, user, reason).await;
+        }
+        None => {}
+    }
+
+    // The cookie proves nothing, so it can't carry a session on where a
+    // session ends with the level it signed in at.
+    if config.sessions.end_on_lapse {
+        sessions::end(&record.id, EndReason::Expired, now).await?;
+
+        return signed_out_for(auth, session, request, user, EndReason::Expired).await;
+    }
+
+    // Whatever this session held, the cookie proved none of it.
+    crate::assurance::flush(session);
+
+    if joining {
+        session.put(sessions::KEY, &record.id);
+        remember::bind(session, true);
+        crate::assurance::touch(session, config);
+
+        return Ok(None);
+    }
+
+    let Some(current) = sessions::resume(
+        account,
+        &record,
+        visit.ip.clone(),
+        visit.user_agent.clone(),
+        now,
+    )
+    .await?
+    else {
+        // A request sent alongside this one used the cookie first, or the
+        // session was revoked a moment ago. Looking again says which.
+        return if retry {
+            Box::pin(resume(auth, session, request, user, account, config, false)).await
+        } else {
+            signed_out_for(auth, session, request, user, EndReason::Revoked).await
+        };
+    };
+
+    session.put(sessions::KEY, &current);
+    remember::bind(session, true);
+
+    // Not noted for `EndUnsavedSignIns`, as a sign in's record is: the page
+    // the browser came back to may fail for reasons of its own, and the
+    // session it's on is the one it had. A session that isn't saved leaves
+    // the browser with the cookie it came with, which finds this record as
+    // the one its record moved on to.
+
+    // Recorded like a sign in, so a browser the account hasn't used is
+    // announced as a new device. The cookie proved nothing, so it never
+    // makes room for one under the device limit: at the limit, a browser
+    // the account hasn't used gets none, and the owner is told all the same.
+    let device = devices::sign_in(request, config, account, devices::Proved::default()).await?;
+    let unrecorded = device.is_none() && config.features.devices;
+    let device_id = if unrecorded {
+        None
+    } else {
+        device
+            .as_ref()
+            .map(|device| device.id.clone())
+            .or_else(|| record.device_id.clone())
+    };
+
+    if device_id != record.device_id {
+        sessions::move_to_device(&current, device_id.as_deref()).await?;
+    }
+
+    crate::assurance::touch(session, config);
+
+    let Some(resumed) = sessions::find(&current).await? else {
+        return Ok(None);
+    };
+    let registered = registered(&resumed, request.encrypter()?);
+    let handle = registered.handle.clone();
+
+    crate::events::dispatch(crate::events::SessionResumed {
+        user: user.clone(),
+        session: registered,
+        handle: handle.clone(),
+    })
+    .await?;
+
+    match device {
+        Some(device) if device.new => {
+            crate::events::dispatch(crate::events::NewDeviceSignedIn {
+                user: user.clone(),
+                device: crate::events::Device {
+                    id: device.id,
+                    name: device.name,
+                },
+            })
+            .await?;
+        }
+        None if unrecorded => {
+            crate::events::dispatch(crate::events::UnrecordedDeviceSignedIn {
+                user: user.clone(),
+                handle,
+                device: sessions::describe_device(visit.user_agent.as_deref()),
+            })
+            .await?;
+        }
+        _ => {}
+    }
+
+    Ok(None)
+}
+
+/// A record "remember me" already carried on from has turned up again: as
+/// its cookie, too late or from another browser to be a request sent
+/// alongside, or as a session still open on it. Two browsers held the same
+/// cookies, and nothing says which is the owner's, so the session ends for
+/// both, as the PHP package's `Sessions::reused()`: the record the other
+/// one holds now ends for the reuse, and the used one is revoked, so
+/// sending it again is refused as revoked and the reuse is said once.
+///
+/// A session it was carried on to that has since timed out is no reason to
+/// keep quiet: the cookie was still used twice. Nothing is said when it had
+/// already ended some other way.
+///
+/// Returns the [`RememberMeReused`](crate::events::RememberMeReused) to
+/// dispatch, if there's one to say, which the caller says once this
+/// browser is signed out ([`say`]), so a listener that fails can't leave
+/// it signed in.
+///
+/// The remember token is left as it is here; signing this browser out
+/// changes it anyway, as every sign out does (see `login::sign_out`).
+async fn reused<U: Authenticatable>(
+    user: &U,
+    account: &Account,
+    record: &Record,
+    idle: Idle,
+    encrypter: &laravel::crypt::Encrypter,
+) -> laravel::Result<Option<crate::events::RememberMeReused<U>>> {
+    let now = unix_now();
+
+    let said = match sessions::end_latest(account, record, EndReason::Reused, now).await? {
+        Some(current) => Some(current),
+        None => sessions::latest(&record.id)
+            .await?
+            .filter(|latest| latest.timed_out(idle)),
+    };
+
+    let Some(said) = said else {
+        return Ok(None);
+    };
+
+    sessions::end(&record.id, EndReason::Revoked, now).await?;
+
+    let registered = registered(&said, encrypter);
+
+    Ok(Some(crate::events::RememberMeReused {
+        user: user.clone(),
+        handle: registered.handle.clone(),
+        session: registered,
+    }))
+}
+
+/// Say a reuse [`reused`] found, if it found one.
+async fn say<U: Authenticatable>(
+    said: Option<crate::events::RememberMeReused<U>>,
+) -> laravel::Result<()> {
+    match said {
+        Some(said) => crate::events::dispatch(said).await,
+        None => Ok(()),
+    }
+}
+
+/// A record as an event carries it, by its handle.
+fn registered(
+    record: &Record,
+    encrypter: &laravel::crypt::Encrypter,
+) -> crate::events::RegisteredSession {
+    crate::events::RegisteredSession {
+        handle: sessions::handles(encrypter, record.origin())
+            .into_iter()
+            .next()
+            .unwrap_or_default(),
+        device_id: record.device_id.clone(),
+        ip: record.ip.clone(),
+        user_agent: record.user_agent.clone(),
+        authenticated_at: record.authenticated_at,
+        last_activity_at: record.last_activity_at,
+        expires_at: record.expires_at,
+    }
+}
+
+/// [`sign_out`], as a resume that can't carry on answers.
+async fn signed_out_for<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    request: &Request,
+    user: &U,
+    reason: EndReason,
+) -> laravel::Result<Option<Response>> {
+    Ok(Some(sign_out(auth, session, request, user, reason).await?))
+}
+
 /// Why the user can't carry on with this record, if they can't, as the PHP
-/// package's `AuthenticateSession::ended()` decides.
-fn ended(record: &Record, account: &Account, now: i64, idle: i64) -> Option<EndReason> {
+/// package's `AuthenticateSession::ended()` decides. [`EndReason::Reused`]
+/// is one "remember me" has already carried on from.
+fn ended(record: &Record, account: &Account, now: i64, idle: Idle) -> Option<EndReason> {
     match record.revoked_at {
         // Revoked for timing out, as a sweep ends them, says so.
         Some(revoked_at) if record.replaced_by.is_none() && record.expires_at <= revoked_at => {
@@ -218,16 +559,15 @@ fn ended(record: &Record, account: &Account, now: i64, idle: i64) -> Option<EndR
         Some(_) => Some(EndReason::Revoked),
         None if record.expires_at <= now => Some(EndReason::Expired),
         None if !record.belongs_to(account) => Some(EndReason::OtherUser),
-        // One "remember me" carried on from, which the PHP package moves
-        // without ending: the browser still on it isn't the one that carried
-        // on. A record a confirm or signing out everywhere else moved on from
-        // has ended as well, and is caught above.
-        None if record.replaced_by.is_some() => Some(EndReason::Revoked),
+        // One "remember me" carried on from, which moves without ending: the
+        // browser still on it isn't the one that carried on. A record a
+        // confirm or signing out everywhere else moved on from has ended as
+        // well, and is caught above.
+        None if record.replaced_by.is_some() => Some(EndReason::Reused),
         None if record.idled_out(now, idle) => Some(EndReason::Idle),
         None => None,
     }
 }
-
 /// Sign the browser out for `reason`, say so ([`SessionEnded`](crate::events::SessionEnded)),
 /// and answer as a signed-out session.
 async fn sign_out<U: Authenticatable>(
@@ -298,10 +638,12 @@ where
         user_agent: visit.user_agent.clone(),
         now,
         expires_at: now.saturating_add(absolute),
+        remembered: false,
     })
     .await?;
 
     session.put(sessions::KEY, &id);
+    remember::bind(session, false);
 
     Ok(())
 }
@@ -351,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_record_in_use_carries_on() {
-        assert_eq!(ended(&record(), &owner(), 1_500, 7_200), None);
+        assert_eq!(ended(&record(), &owner(), 1_500, Idle::flat(7_200)), None);
     }
 
     #[test]
@@ -366,15 +708,83 @@ mod tests {
         };
 
         assert_eq!(
-            ended(&revoked, &owner(), 1_500, 7_200),
+            ended(&revoked, &owner(), 1_500, Idle::flat(7_200)),
             Some(EndReason::Revoked)
         );
         assert_eq!(
-            ended(&expired, &owner(), 1_500, 7_200),
+            ended(&expired, &owner(), 1_500, Idle::flat(7_200)),
             Some(EndReason::Expired)
         );
         assert_eq!(
-            ended(&record(), &owner(), 8_201, 7_200),
+            ended(&record(), &owner(), 8_201, Idle::flat(7_200)),
+            Some(EndReason::Idle)
+        );
+    }
+
+    #[test]
+    fn a_record_remember_me_carried_on_from_is_a_reuse() {
+        let carried_on = Record {
+            replaced_by: Some(sessions::new_id()),
+            ..record()
+        };
+        let idle = Idle::flat(7_200);
+
+        assert_eq!(
+            ended(&carried_on, &owner(), 1_500, idle),
+            Some(EndReason::Reused)
+        );
+        // Ahead of idling out: whoever holds it is a second browser.
+        assert_eq!(
+            ended(&carried_on, &owner(), 8_201, idle),
+            Some(EndReason::Reused)
+        );
+        // Behind running out, another owner, and ending.
+        assert_eq!(
+            ended(
+                &Record {
+                    expires_at: 1_500,
+                    ..carried_on.clone()
+                },
+                &owner(),
+                1_500,
+                idle
+            ),
+            Some(EndReason::Expired)
+        );
+        assert_eq!(
+            ended(&carried_on, &Account { id: 2, ..owner() }, 1_500, idle),
+            Some(EndReason::OtherUser)
+        );
+        // A record a confirm moved on from is revoked as it moves.
+        assert_eq!(
+            ended(
+                &Record {
+                    revoked_at: Some(1_100),
+                    ..carried_on
+                },
+                &owner(),
+                1_500,
+                idle
+            ),
+            Some(EndReason::Revoked)
+        );
+    }
+
+    #[test]
+    fn a_remembered_record_idles_out_on_its_own_clock() {
+        let remembered = Record {
+            remembered: true,
+            expires_at: 10_000_000,
+            ..record()
+        };
+        let idle = Idle {
+            plain: 7_200,
+            remembered: 14 * 24 * 60 * 60,
+        };
+
+        assert_eq!(ended(&remembered, &owner(), 8_201, idle), None);
+        assert_eq!(
+            ended(&remembered, &owner(), 1_000 + 14 * 24 * 60 * 60 + 1, idle),
             Some(EndReason::Idle)
         );
     }
@@ -386,7 +796,10 @@ mod tests {
             ..record()
         };
 
-        assert_eq!(ended(&swept, &owner(), 9_100, 7_200), Some(EndReason::Idle));
+        assert_eq!(
+            ended(&swept, &owner(), 9_100, Idle::flat(7_200)),
+            Some(EndReason::Idle)
+        );
     }
 
     #[test]
@@ -394,7 +807,7 @@ mod tests {
         let theirs = Account { id: 2, ..owner() };
 
         assert_eq!(
-            ended(&record(), &theirs, 1_500, 7_200),
+            ended(&record(), &theirs, 1_500, Idle::flat(7_200)),
             Some(EndReason::OtherUser)
         );
     }

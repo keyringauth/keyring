@@ -232,7 +232,7 @@ where
         return Err(invalid("password", HELD));
     }
 
-    let idle = i64::try_from(config.sessions.idle.as_secs()).unwrap_or(i64::MAX);
+    let idle = sessions::Idle::of(&config);
 
     let written = sessions::holding(&account, || async {
         let Some(stored) = users.find(&user.auth_id()).await? else {
