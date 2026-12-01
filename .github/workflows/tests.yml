@@ -150,6 +150,15 @@ jobs:
       - run: bun audit
       - run: bun run typecheck
       - run: bun test --randomize --coverage
+      # The Rust starter kit's frontend, against this package as built here.
+      # The Rust job builds its backend with the rest of the workspace.
+      - run: bun run build
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun run types
+        working-directory: rust/starter-kit
+      - run: bun run build
+        working-directory: rust/starter-kit
 
   # The HTTP contract in contract/: the package served over HTTP by the
   # contract app in workbench/, and checked from outside, as a frontend

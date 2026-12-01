@@ -106,7 +106,14 @@ js() {
         step bun install --frozen-lockfile &&
         step bun audit &&
         step bun run typecheck &&
-        step bun test --randomize --coverage
+        step bun test --randomize --coverage &&
+        step bun run build
+    ) &&
+    (
+        cd rust/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun run types &&
+        step bun run build
     )
 }
 
