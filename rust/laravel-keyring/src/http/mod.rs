@@ -15,6 +15,7 @@ mod headers;
 mod hold;
 mod impersonation;
 mod lock;
+mod own_routes;
 mod passkey;
 mod passwords;
 mod primary;
@@ -45,6 +46,7 @@ pub use self::impersonation::RefuseWhileImpersonating;
 pub(crate) use self::impersonation::refuse as refuse_while_impersonating;
 pub(crate) use self::impersonation::step_up_to_start;
 pub use self::lock::{BlockSession, EndUnsavedSignIns};
+pub use self::own_routes::{ThrottleForms, ValidateSignature};
 pub(crate) use self::passkey::sign_in_with_passkey;
 pub(crate) use self::primary::sign_in_with_key;
 pub use self::respond::{

@@ -118,5 +118,6 @@ pub use self::passwords::{
 pub use self::provider::KeyringServiceProvider;
 pub use self::risk::{unlock, unlock_factor};
 pub use self::sessions::describe_user_agent;
+pub use self::signed::sign_link;
 pub use self::user::IntegerId;
 pub use self::verification::{allows_sign_in, signs_in_after_registering};

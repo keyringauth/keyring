@@ -60,6 +60,21 @@ pub(crate) fn sign(path: &str, query: &[(&str, String)], expires: i64) -> larave
     Ok(with_query(path, &parameters))
 }
 
+/// Sign a link to a route of the application's own relative to the site,
+/// as Laravel's `URL::temporarySignedRoute(..., absolute: false)` signs one,
+/// for [`ValidateSignature::relative()`](crate::http::ValidateSignature::relative)
+/// to check: `path` with `query`'s parameters, good until `expires` (seconds
+/// since the epoch), returned as the path and query with `expires` and
+/// `signature` added. A link either side signs opens on the other. Put
+/// [`link_root()`](crate::link_root) in front of it for an email.
+///
+/// # Errors
+///
+/// When there's no `APP_KEY` to sign with.
+pub fn sign_link(path: &str, query: &[(&str, String)], expires: i64) -> laravel::Result<String> {
+    sign(path, query, expires)
+}
+
 /// Check a link relative to the site, as Laravel's `hasValidSignature($request,
 /// absolute: false)`: `query` is the query string exactly as it came, whose
 /// parameters but `signature` are what was signed, in the order they came.
