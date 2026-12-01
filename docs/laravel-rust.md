@@ -247,7 +247,7 @@ KeyringServiceProvider::<Users>::new()
     .code_factor(CodeFactor::new("sms", "Text message", TextMessage).length(6));
 ```
 
-It gets the same routes, rules and limits as email codes under its own key, with `length`, `expire_after` and `max_guesses` of its own. It counts as something the user has, so a password and a code are AAL2 and the first one comes with recovery codes, unless `sent_to_an_address()` makes it a step like an emailed code. `one_per_user()` keeps a user to one. Its key is lowercase letters, digits and dashes, none of Keyring's own, and names it across the whole process.
+It gets the same routes, rules and limits as email codes under its own key, with `length`, `expire_after` and `max_guesses` of its own. It counts as something the user has, so a password and a code are AAL2 and the first one comes with recovery codes, unless `sent_to_an_address()` makes it a step like an emailed code. `one_per_user()` keeps a user to one. Its key is lowercase letters, digits and dashes, none of Keyring's own, and classifies it across the whole process.
 
 ### The Two User Types
 
@@ -368,7 +368,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
 | `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`, as it's set. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
-| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (confirming an authenticator, a proof's options and removing one among them), a minute, per signed-in user and per address, and `keyring-pages` on the verification link's page. |
+| `limits.forms`, `limits.guest_forms`, `limits.pages` | 6, 6, 60 | The `keyring` limiter on the form routes (beginning and confirming an authenticator, a proof's options and removing one among them), a minute, per signed-in user and per address, and `keyring-pages` on the verification link's page. |
 
 ## Routes and JSON
 
@@ -450,6 +450,6 @@ laravel::Application::configure()
 - **User IDs.** They're integers. Each application has one user type.
 - **Security emails.** Each is Keyring's own plain-text and HTML email. `notifications.mail_using` replaces all of them at once, but one notice can't be replaced with a class of your own: turn it off and listen for its event instead. The new-device email has no "this wasn't me" button, as the devices pages aren't ported. An email that can't be built, for an address the mailer won't take, is reported and doesn't fail the request.
 - **The log without the table.** Entries go to `tracing` rather than a log channel, `notice` at `INFO` and `critical` at `ERROR`.
-- **Code factors.** A factor is named by its key wherever it's kept, so your code factor's key is the process's: two applications in one process can't give one key different settings. Yours is something the user has or, with `sent_to_an_address()`, an address, where a PHP `CodeFactor` subclass can return any categories, and it can't set limits of its own. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
+- **Code factors.** A factor is named by its key wherever it's kept, so how your code factor is classified (something the user has or an address, one per user or many) goes with its key across the process: two applications in one process can't classify one key differently. Its settings are your application's own. More than 18 digits, or no wrong guesses allowed, stops the application booting, beyond the PHP package's bounds. Beginning an enrollment (`POST /user/authenticators/{factor}`) is under `limits.forms`, where the PHP package doesn't limit it. Yours is something the user has or, with `sent_to_an_address()`, an address, where a PHP `CodeFactor` subclass can return any categories, and it can't set limits of its own. Codes are kept in the default cache store. The email code's email is replaced with `email_codes.mail_using` rather than a `verification_code` notification class, and a user with no address is sent nothing.
 
 For what laravel-rust would need to match the PHP package exactly, see [What laravel-rust Would Need](../rust/laravel-keyring/README.md#what-laravel-rust-would-need).
