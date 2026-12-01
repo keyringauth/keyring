@@ -212,6 +212,21 @@ pub(crate) async fn find(id: &str, config: &KeyringConfig) -> laravel::Result<Op
     row.as_ref().map(Stored::from_row).transpose()
 }
 
+/// The change with this ID, read once its row is locked for the rest of the
+/// transaction the caller runs, as the PHP package's `RowLock::hold()` on
+/// the change: a write that changes nothing takes the row's lock on every
+/// database (the whole database's, on SQLite), so the read after it sees
+/// whatever another request, on this side or the PHP side, wrote first.
+/// The lock on the user alone isn't enough once its time runs out, nor
+/// against the PHP side, which takes row locks.
+async fn lock_row(id: &str, config: &KeyringConfig) -> laravel::Result<Option<Stored>> {
+    db::query!("UPDATE keyring_pending_changes SET updated_at = updated_at WHERE id = {id}")
+        .update()
+        .await?;
+
+    find(id, config).await
+}
+
 /// The change still waiting for confirmation, if there is one: the latest.
 pub(crate) async fn pending(
     account: &Account,
@@ -732,7 +747,7 @@ where
     // An account that can't be loaded can't have the change applied, so the
     // press isn't recorded either: a link answered as no good has done
     // nothing.
-    let Some(mut change) = find(id, config).await? else {
+    let Some(mut change) = lock_row(id, config).await? else {
         return Ok(Confirmation::Invalid);
     };
     let Some(user) = users.find(&IntegerId::from_i64(change.owner)?).await? else {
@@ -802,10 +817,33 @@ where
 {
     let now = unix_now();
     let (id, at) = (&change.id, stored(now));
-    let current = actions.address(user).unwrap_or_default();
+    let current = normalise_username(&actions.address(user).unwrap_or_default());
     let previous = change.previous_value.as_deref().unwrap_or_default();
+    let until = stored(now.saturating_add(seconds(config.email_changes.revertable_for)));
 
-    if normalise_username(&current) != normalise_username(previous)
+    // The account has the new address already: an earlier press saved it
+    // through an action that wrote outside this transaction, and the claim
+    // that went with it rolled back. The change is finished, so the old
+    // address stays reserved and its undo works, rather than cancelled.
+    if current == normalise_username(&change.value) {
+        let claimed = db::query!(
+            "UPDATE keyring_pending_changes
+            SET applied_at = {at}, revertable_until = {until}, updated_at = {at}
+            WHERE id = {id} AND applied_at IS NULL AND cancelled_at IS NULL AND reverted_at IS NULL"
+        )
+        .update()
+        .await?;
+
+        if claimed != 1 {
+            return Ok(false);
+        }
+
+        crate::devices::distrust(account, None).await?;
+
+        return Ok(true);
+    }
+
+    if current != normalise_username(previous)
         || taken(users, actions, user, &change.value, config).await?
     {
         db::query!(
@@ -818,7 +856,6 @@ where
         return Ok(false);
     }
 
-    let until = stored(now.saturating_add(seconds(config.email_changes.revertable_for)));
     let claimed = db::query!(
         "UPDATE keyring_pending_changes
         SET applied_at = {at}, revertable_until = {until}, updated_at = {at}
@@ -901,11 +938,12 @@ where
 ///
 /// What it changes in the tables (the address, the later changes, the
 /// removed methods and the change marked undone, last) is one transaction
-/// under the lock on the user, so a failure part way leaves the link
-/// working. laravel-rust holds the listeners of what it dispatches
-/// (`AuthenticatorRemoved`) until that commits, so one of those that fails
-/// can't take the undo back: the rest of it (signing out everywhere) still
-/// happens, and the listener's error is returned once it has.
+/// on the change's row lock, under the lock on the user, so a failure part
+/// way leaves the link working. What it removed is announced
+/// ([`AuthenticatorRemoved`](events::AuthenticatorRemoved)) once that has
+/// committed and everyone is signed out, each whatever happened to the one
+/// before, as a removal from the sign-in methods page is: a listener that
+/// fails can't take the undo back, and its error is returned at the end.
 pub(crate) async fn revert<P>(users: &P, change: Stored, token: &str) -> laravel::Result<bool>
 where
     P: UserProvider,
@@ -921,12 +959,27 @@ where
     })
     .await;
     let (undone, mut late) = committed(undone)?;
-    // Only an undo that went through dispatches anything to fail.
-    let reverted = undone.unwrap_or(true);
 
     let fresh = find(&change.id, &config).await?;
+    let link_refused = matches!(undone, Some(None));
 
-    if !reverted {
+    // A listener of the application's own, held for the commit, failed:
+    // whether the undo went through is in the row.
+    let mut removed = match undone {
+        Some(Some(removed)) => removed,
+        Some(None) => Vec::new(),
+        None if fresh
+            .as_ref()
+            .is_some_and(|fresh| fresh.reverted_at.is_some()) =>
+        {
+            Vec::new()
+        }
+        None => {
+            return Err(late.unwrap_or_else(|| laravel::Error::msg("the undo didn't go through")));
+        }
+    };
+
+    if link_refused {
         refused(
             users,
             "email_change_revert",
@@ -936,7 +989,7 @@ where
         )
         .await?;
 
-        return Ok(false);
+        return late.map_or(Ok(false), Err);
     }
 
     let (Some(fresh), Some(user)) = (
@@ -973,19 +1026,43 @@ where
         })
     })
     .await;
-    let (_, also) = committed(again)?;
+    let (more, also) = committed(again)?;
     late = late.or(also);
+    removed.extend(more.unwrap_or_default());
 
-    events::dispatch(events::EmailChangeReverted {
+    // Each announced whatever happened to the one before, the first
+    // failure kept to return.
+    for authenticator in removed {
+        if let Err(error) = events::dispatch(events::AuthenticatorRemoved {
+            user: user.clone(),
+            authenticator,
+        })
+        .await
+        {
+            match late {
+                None => late = Some(error),
+                Some(_) => laravel::report(error),
+            }
+        }
+    }
+
+    if let Err(error) = events::dispatch(events::EmailChangeReverted {
         user,
         change: fresh.event(),
     })
-    .await?;
+    .await
+    {
+        match late {
+            None => late = Some(error),
+            Some(_) => laravel::report(error),
+        }
+    }
 
     late.map_or(Ok(true), Err)
 }
 
-/// The undo's changes to the tables, the change marked undone last.
+/// The undo's changes to the tables, the change marked undone last: what it
+/// removed, or `None` when the link is no good.
 async fn undo<P>(
     users: &P,
     actions: &Actions<P::User>,
@@ -993,26 +1070,26 @@ async fn undo<P>(
     token: &str,
     account: &Account,
     config: &KeyringConfig,
-) -> laravel::Result<bool>
+) -> laravel::Result<Option<Vec<events::Authenticator>>>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
     let now = unix_now();
 
-    let Some(change) = find(id, config).await? else {
-        return Ok(false);
+    let Some(change) = lock_row(id, config).await? else {
+        return Ok(None);
     };
 
     if !change.can_revert(now) || !change.matches(Token::Revert, token) {
-        return Ok(false);
+        return Ok(None);
     }
 
     // With no account the provider finds, there's nothing to undo, and the
     // link isn't spent on saying there was. (The PHP package finds a
     // deactivated account too: the provider here decides.)
     let Some(user) = users.find(&IntegerId::from_i64(change.owner)?).await? else {
-        return Ok(false);
+        return Ok(None);
     };
 
     // Later changes are closed first, so none can move the address once
@@ -1032,11 +1109,14 @@ where
         crate::protection::changing(None, actions.save_email(&user, previous, false)).await?;
     }
 
-    // As the account now is: what's removed is announced to the address
-    // that was just put back, not the one taken off.
     let user = users.find(&user.auth_id()).await?.unwrap_or(user);
-    remove_authenticators_added_since(&user, account, unestablished_since(&change, config), config)
-        .await?;
+    let removed = remove_authenticators_added_since(
+        &user,
+        account,
+        unestablished_since(&change, config),
+        config,
+    )
+    .await?;
 
     let at = stored(now);
     db::query!(
@@ -1045,7 +1125,7 @@ where
     .update()
     .await?;
 
-    Ok(true)
+    Ok(Some(removed))
 }
 
 /// Close the user's changes asked for after this one, which whoever had
@@ -1108,66 +1188,92 @@ fn unestablished_since(change: &Stored, config: &KeyringConfig) -> i64 {
     change.signed_in_at.unwrap_or(asked).min(established_before)
 }
 
-/// Remove the user's authenticators added since `since`, one by one so
-/// each is logged and announced ([`AuthenticatorRemoved`](events::AuthenticatorRemoved)),
-/// with the failures in a row counted against each. Recovery codes go too
-/// when what went was the last factor they recover, as they do when the
-/// user removes it. Neither the freeze holds these back, nor do they start
-/// one.
+/// Remove the user's authenticators added since `since`, confirmed or not,
+/// as the PHP package's query finds them, one by one with the failures in
+/// a row counted against each. Recovery codes go too when what went was
+/// the last factor they recover, as they do when the user removes it.
+/// Neither the freeze holds these back, nor do they start one. Returns what
+/// went, for the caller to announce once its transaction has committed.
 async fn remove_authenticators_added_since<U>(
     user: &U,
     account: &Account,
     since: i64,
     config: &KeyringConfig,
-) -> laravel::Result<()>
+) -> laravel::Result<Vec<events::Authenticator>>
 where
     U: Authenticatable,
     U::Id: IntegerId,
 {
     let all = crate::changes::load(user, config).await?;
-    let mut removed = false;
+    let mut removed = Vec::new();
 
     // One with no date is passed over, as the PHP package's query passes it
     // over. The password has no row to remove.
     for authenticator in all.iter().filter(|authenticator| {
         !authenticator.is_virtual() && authenticator.created_at.is_some_and(|added| added >= since)
     }) {
-        remove(user, account, authenticator).await?;
-        removed = true;
+        crate::changes::delete(account, &[authenticator]).await?;
+        removed.push(events::Authenticator::from(authenticator));
+    }
+
+    // Rows nobody confirmed, which the loader leaves out.
+    let (kind, owner) = (&account.kind, account.id);
+    let unconfirmed = db::query!(
+        "SELECT id, factor, name, created_at FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {owner}
+            AND confirmed_at IS NULL"
+    )
+    .select()
+    .await?;
+
+    for row in &unconfirmed {
+        let added = row
+            .try_get::<Option<Timestamp>>("created_at")?
+            .map(Timestamp::as_second);
+
+        if !added.is_some_and(|added| added >= since) {
+            continue;
+        }
+
+        let id: String = row.try_get("id")?;
+
+        db::query!("DELETE FROM keyring_authenticators WHERE id = {id}")
+            .delete()
+            .await?;
+        db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {owner}
+                AND authenticator = {id}"
+        )
+        .delete()
+        .await?;
+
+        removed.push(events::Authenticator {
+            id: Some(id),
+            factor: row.try_get("factor")?,
+            name: row.try_get("name").unwrap_or_default(),
+        });
+    }
+
+    if removed.is_empty() {
+        return Ok(removed);
     }
 
     let left = crate::changes::load(user, config).await?;
 
-    if !removed || crate::login::keyring::has_factor_to_recover(&left) {
-        return Ok(());
+    if crate::login::keyring::has_factor_to_recover(&left) {
+        return Ok(removed);
     }
 
     for codes in left
         .iter()
         .filter(|authenticator| authenticator.factor == Factor::Recovery)
     {
-        remove(user, account, codes).await?;
+        crate::changes::delete(account, &[codes]).await?;
+        removed.push(events::Authenticator::from(codes));
     }
 
-    Ok(())
-}
-
-async fn remove<U: Authenticatable>(
-    user: &U,
-    account: &Account,
-    authenticator: &crate::login::authenticators::Authenticator,
-) -> laravel::Result<()> {
-    crate::changes::delete(account, &[authenticator]).await?;
-
-    events::dispatch(events::AuthenticatorRemoved {
-        user: user.clone(),
-        authenticator: events::Authenticator {
-            id: Some(authenticator.id.clone()),
-            factor: authenticator.factor.key().to_owned(),
-            name: authenticator.name.clone(),
-        },
-    })
-    .await
+    Ok(removed)
 }
 
 /// When the user's address last changed or was changed back, as the PHP
@@ -1217,6 +1323,11 @@ where
 /// PHP package's `EmailChanges::cancel()`. Their "this wasn't me" links
 /// keep working until the changes would have expired. A password reset, a
 /// password change and signing out everywhere else cancel them already.
+///
+/// It takes the lock on the user, so a confirmation can't apply a change
+/// it has just cancelled. So it can't be called from code Keyring runs
+/// under that lock: [`ChangesEmails::update`](crate::ChangesEmails::update)
+/// or the password actions.
 pub async fn cancel_email_changes<U>(user: &U) -> laravel::Result<()>
 where
     U: Authenticatable,

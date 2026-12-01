@@ -739,7 +739,10 @@ pub(crate) async fn delete(
 
 /// The session that asked has to still be signed in, as the PHP package's
 /// `Sessions::whileSignedIn()` checks: one ended while the request ran adds
-/// nothing.
+/// nothing. As there, a record that's still on (not ended, replaced or past
+/// its expiry) counts: idling out is `AuthenticateSession`'s to decide,
+/// before the request gets here, and a request that got this far was
+/// active just now.
 pub(crate) async fn ensure_signed_in(session: &Session, account: &Account) -> laravel::Result<()> {
     let Some(id) = session.get::<String>(sessions::KEY) else {
         return Ok(());

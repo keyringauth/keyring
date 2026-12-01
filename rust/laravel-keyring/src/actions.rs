@@ -131,6 +131,13 @@ pub trait ChangesEmails<U>: Send + Sync + 'static {
     /// [`protection::changing`](crate::protection), so a
     /// [`protection::guard`](crate::protection::guard) in your save lets it
     /// through.
+    ///
+    /// It runs inside Keyring's database transaction, which a write joins
+    /// when it goes through the default connection from the same task, as
+    /// `db::query!` does: write the address that way, so a confirmation that
+    /// fails after it takes the address back with it. Don't call
+    /// [`cancel_email_changes`](crate::cancel_email_changes) from here: it
+    /// takes the lock on the user this runs under, and would wait for it.
     fn update(
         &self,
         user: &U,

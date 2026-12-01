@@ -677,19 +677,20 @@ fn failing_listener() -> Application {
 }
 
 #[laravel::test(app = failing_listener)]
-async fn a_listener_that_fails_during_an_undo_leaves_it_whole(
+async fn a_listener_that_fails_during_an_undo_leaves_it_whole_and_every_removal_announced(
     app: Application,
 ) -> laravel::Result<()> {
     let id = user(NEW).await?;
     let added = support::totp(id, MORPH_CLASS).await?;
     date(&added, 30).await?;
+    support::recovery_codes(id).await?;
     let change = change_to(id, NEW, Some(30)).await?;
     let mut signed_in = Browser::new(&app, "Browser 2");
     signed_in.sign_in(NEW, PASSWORD).await;
 
-    // laravel-rust runs the listener once the undo has committed, so its
-    // failure is answered, and the undo is done in full: nothing is left
-    // half way, the sign-out everywhere included.
+    // The app and its recovery codes go, and the first announcement's
+    // listener fails: its error answers, after the undo is done in full,
+    // and the other removal is still announced.
     assert_eq!(
         press(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
         500
@@ -698,6 +699,12 @@ async fn a_listener_that_fails_during_an_undo_leaves_it_whole(
     assert_eq!(email_of(id).await?, OLD);
     assert!(authenticators(id).await?.is_empty());
     assert!(!signed_in.signed_in().await);
+    let announced = db::query!(
+        "SELECT COUNT(*) FROM keyring_events WHERE authenticatable_id = {id} AND type = 'authenticator_removed'"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(announced, Some(2));
     assert_eq!(
         press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
         Some("email-change-invalid".to_owned())
@@ -707,22 +714,31 @@ async fn a_listener_that_fails_during_an_undo_leaves_it_whole(
 }
 
 #[laravel::test(app = changes)]
-async fn a_failure_during_an_undo_leaves_the_link_working(app: Application) -> laravel::Result<()> {
+async fn a_failure_after_a_removal_during_an_undo_leaves_the_link_working(
+    app: Application,
+) -> laravel::Result<()> {
     let id = user(NEW).await?;
     let added = support::totp(id, MORPH_CLASS).await?;
     date(&added, 30).await?;
-    // Putting this address back fails once it's written.
-    let change = PhpChange {
-        owner: id,
-        from: "taylor@fails-after-save.test",
-        to: NEW,
-        n: 1,
-        needs_current: false,
-        applied_ago: Some(30),
-        created_ago: 60,
-        signed_in_ago: Some(600),
-    }
-    .store()
+    let failures = laravel::str::ulid().to_string().to_lowercase();
+    let at = stored(0);
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures, created_at, updated_at)
+        VALUES ({failures}, {MORPH_CLASS}, {id}, 'totp', {added}, 3, {at}, {at})"
+    )
+    .insert()
+    .await?;
+    let change = change_to(id, NEW, Some(30)).await?;
+
+    // Marking the change undone, the last thing the undo writes, fails:
+    // after the address is back and the app is gone.
+    support::refuse(
+        "keyring_pending_changes",
+        "refuse_undo",
+        "UPDATE",
+        "NEW.reverted_at IS NOT NULL",
+    )
     .await?;
 
     assert_eq!(
@@ -730,15 +746,107 @@ async fn a_failure_during_an_undo_leaves_the_link_working(app: Application) -> l
         500
     );
 
-    // Nothing the undo did stayed, and the link can be tried again.
+    // Nothing the undo did stayed.
     assert_eq!(email_of(id).await?, NEW);
     assert_eq!(authenticators(id).await?, [added]);
-    let reverted = db::query!(
-        "SELECT COUNT(*) FROM keyring_pending_changes WHERE id = {change} AND reverted_at IS NULL"
+
+    // And the link still works, clearing what was counted against the app.
+    support::accept("keyring_pending_changes", "refuse_undo").await?;
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-reverted".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+    assert!(authenticators(id).await?.is_empty());
+    let counted =
+        db::query!("SELECT COUNT(*) FROM keyring_failure_counts WHERE authenticatable_id = {id}")
+            .scalar::<i64>()
+            .await?;
+    assert_eq!(counted, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn an_unconfirmed_method_added_since_goes_too(app: Application) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let added = support::totp(id, MORPH_CLASS).await?;
+    date(&added, 30).await?;
+    db::query!("UPDATE keyring_authenticators SET confirmed_at = NULL WHERE id = {added}")
+        .update()
+        .await?;
+    let change = change_to(id, NEW, Some(30)).await?;
+
+    press(&app, format!("/email-changes/{change}/revert"), "revert-1").await;
+
+    assert!(authenticators(id).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_confirm_finishes_a_change_whose_address_already_moved(
+    app: Application,
+) -> laravel::Result<()> {
+    // An earlier press saved the address through an action on another
+    // connection, and its claim rolled back.
+    let id = user(NEW).await?;
+    let change = change_to(id, NEW, None).await?;
+
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-changed".to_owned())
+    );
+
+    // Finished, not cancelled: the old address is held, and the undo works.
+    assert!(laravel_keyring::address_reserved::<User>(OLD, None).await?);
+    assert_eq!(
+        press_for_status(&app, format!("/email-changes/{change}/revert"), "revert-1").await,
+        Some("email-change-reverted".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    Ok(())
+}
+
+fn keeping_others() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+        keyring.email_changes.sign_out_others = false;
+    })
+    .create()
+}
+
+#[laravel::test(app = keeping_others)]
+async fn a_confirm_whose_session_moved_first_is_contested(app: Application) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, "taylor@contested.test", None).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(OLD, PASSWORD).await.assert_ok();
+
+    // The browser confirms while another request moves its record.
+    browser
+        .post(
+            &format!("/email-changes/{change}/confirm"),
+            json!({ "token": "confirm-1" }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "email-changed");
+
+    // Neither carries on, and it's said to have been contested.
+    assert!(!browser.signed_in().await);
+    let contested = db::query!(
+        "SELECT COUNT(*) FROM keyring_events WHERE authenticatable_id = {id} AND type = 'session_contested'"
     )
     .scalar::<i64>()
     .await?;
-    assert_eq!(reverted, Some(1));
+    assert_eq!(contested, Some(1));
 
     Ok(())
 }
