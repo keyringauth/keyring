@@ -206,7 +206,7 @@ class TestHooksController
         $records = DB::table(config('keyring.sessions.table', 'keyring_sessions'))
             ->where('user_id', (string) $user->getKey())
             ->whereNull('replaced_by')
-            ->orderBy('authenticated_at')
+            ->oldest('authenticated_at')
             ->orderBy('id')
             ->get()
             ->map(fn (object $row) => [
