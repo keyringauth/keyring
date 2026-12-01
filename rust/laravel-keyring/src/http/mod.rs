@@ -48,12 +48,14 @@ pub use self::lock::{BlockSession, EndUnsavedSignIns};
 pub(crate) use self::passkey::sign_in_with_passkey;
 pub(crate) use self::primary::sign_in_with_key;
 pub use self::respond::{
-    KeyringResponse, MissingPage, pull_intended, result, status_message, wants_json,
+    KeyringResponse, MissingPage, pull_intended, render, result, status_message, wants_json,
 };
 pub(crate) use self::respond::{previous_url, respond};
 pub use self::session::AuthenticateSession;
 pub(crate) use self::session::{reused, say};
-pub(crate) use self::sessions::{contested, sign_out_everywhere};
+pub(crate) use self::sessions::{
+    contested, list as list_sessions, sign_out_everywhere, sign_out_others_here,
+};
 pub(crate) use self::sso::sign_in_with_identity;
 use crate::config::KeyringConfig;
 use crate::login::{self, Credentials, Outcome, Refusal, attempts};

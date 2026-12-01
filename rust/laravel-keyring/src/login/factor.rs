@@ -343,7 +343,8 @@ impl Proof {
 /// 800-63B-4, Sec. 2.2.1), and a biometric only counts with the
 /// authenticator it unlocks: report `Inherence` only beside `Possession`,
 /// for a check a device the user holds made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Category {
     Knowledge,
     Possession,

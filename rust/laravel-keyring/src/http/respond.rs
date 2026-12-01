@@ -400,7 +400,17 @@ pub fn result(session: &Session, key: Option<&str>) -> Option<Value> {
 /// name and props for a JSON request, then the Inertia component when the
 /// request ran Inertia's middleware, and the view otherwise. With
 /// `pages.enabled` off, those last two are a `404`.
-pub(crate) fn render(request: &Request, name: &str, props: Value) -> laravel::Result<Response> {
+///
+/// It's what Keyring's own routes answer with, and a route of the
+/// application's own can answer with one of Keyring's pages too, with props
+/// of its own. A `GET` page it renders is noted as the page a failed form
+/// goes back to, as Keyring's own are.
+///
+/// # Errors
+///
+/// A `404` with `pages.enabled` off, and [`MissingPage`] when the page's
+/// view doesn't exist.
+pub fn render(request: &Request, name: &str, props: Value) -> laravel::Result<Response> {
     let config = super::config();
     let json = wants_json(request);
     let page = config.pages.get(name);

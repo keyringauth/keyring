@@ -264,6 +264,47 @@ pub fn ask<U: Authenticatable>(user: &U, attempt: &Attempt) -> Requirement {
     }
 }
 
+/// What this user must prove to complete the attempt, as the PHP package's
+/// `Keyring::requirementFor()`: what the policy says ([`ask`]), with
+/// `if_enrolled()` and `no_downgrade()` applied to the user's
+/// authenticators as they are now. `no_downgrade()` only asks for a key
+/// once the account has had one long enough to be established. With
+/// `reachable`, a policy the user can't fully meet is limited to what they
+/// can, as if it said `if_enrolled()`: for a check such as proving who they
+/// are before adding the very key a policy asks for.
+///
+/// What risk asked for at sign in isn't added: a sign in raises the
+/// requirement to a second factor on top of this.
+///
+/// # Errors
+///
+/// When the user's ID isn't an integer Keyring can store, or the database
+/// fails.
+pub async fn requirement_for<U>(
+    user: &U,
+    attempt: &Attempt,
+    reachable: bool,
+) -> laravel::Result<Requirement>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let authenticators = crate::login::authenticators::load(
+        &config,
+        user.auth_id().to_i64()?,
+        user.auth_password().is_some(),
+    )
+    .await?;
+
+    Ok(Requirement::requirement_for(
+        &ask(user, attempt),
+        &authenticators,
+        &config,
+        reachable,
+    ))
+}
+
 /// What signing in asks of a user once a factor was just proved, with what
 /// the steps after it found, as the PHP package's `DetermineRequirement`:
 /// the policy asked, with the account's authenticators as they are now.
@@ -299,5 +340,29 @@ where
         authenticators,
         config,
         &[ask(user, &here), ask(user, &unknown)],
+    ))
+}
+
+/// [`fresh`], and with a level, that level's requirement as well, as the
+/// PHP package's `StepUp::freshRequirement($request, $level)`.
+pub(crate) async fn fresh_at_level<U>(
+    user: &U,
+    request: &Request,
+    authenticators: &[Authenticator],
+    config: &KeyringConfig,
+    level: Option<u8>,
+) -> laravel::Result<Requirement>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let here = Attempt::here(request, &Account::of(user, config)?, config).await?;
+    let unknown = Attempt::unknown(events::Purpose::Login);
+
+    Ok(Requirement::fresh_at_level(
+        authenticators,
+        config,
+        &[ask(user, &here), ask(user, &unknown)],
+        level,
     ))
 }

@@ -416,12 +416,23 @@ pub(crate) async fn level(
     session: &(impl Store + Sync),
     config: &KeyringConfig,
 ) -> laravel::Result<u8> {
+    level_since(session, config, 0).await
+}
+
+/// The highest level the session holds from what was proved at or after
+/// `since` alone, as the PHP package's `SessionAssurance::level($since)`:
+/// each level still on its own clock.
+pub(crate) async fn level_since(
+    session: &(impl Store + Sync),
+    config: &KeyringConfig,
+    since: i64,
+) -> laravel::Result<u8> {
     let all = all(session).await?;
 
     Ok([3, 2, 1]
         .into_iter()
         .find(|level| {
-            let from = counts_from(session, config, *level);
+            let from = counts_from(session, config, *level).max(since);
             let counting: Vec<Proof> = all
                 .iter()
                 .filter(|proof| proof.at >= from)
