@@ -210,6 +210,7 @@ Changing the email address starts off, as the PHP package's config starts `Featu
 
 ```rust
 use laravel::db;
+use laravel::validation::InvalidInput;
 use laravel_keyring::{ChangesEmails, Input, KeyringConfig, KeyringServiceProvider};
 
 struct ChangeEmail;
@@ -219,8 +220,18 @@ impl ChangesEmails<User> for ChangeEmail {
         // Check the address and return it, lowercased. Don't check whether
         // it's taken: Keyring does, without telling anyone.
         let email = input.get("email").and_then(|email| email.as_str()).unwrap_or_default();
+        let email = email.trim().to_lowercase();
+        let looks_right = email.split_once('@').is_some_and(|(name, domain)| {
+            !name.is_empty() && domain.contains('.') && !email.contains(char::is_whitespace)
+        });
 
-        Ok(email.trim().to_lowercase())
+        if !looks_right || email.chars().count() > 255 {
+            return Err(InvalidInput::new()
+                .with("email", "The email field must be a valid email address.")
+                .into());
+        }
+
+        Ok(email)
     }
 
     fn email(&self, user: &User) -> String {
@@ -254,7 +265,7 @@ laravel::Application::configure()
     });
 ```
 
-`update()` is called with `verified` true when a new address has just confirmed, so mark it verified, and false when an undo puts the old address back. `taken()` answers whether another account has an address, for one your provider's `find_for_login()` doesn't find, such as a soft-deleted account's. The flow, its emails, its links and the reserved address are the PHP package's, as [Changing the Email Address](protected-changes.md#changing-the-email-address) describes, and changes are kept in the same `keyring_pending_changes` rows, so a change either side asked for confirms and undoes on the other. `pending_email_change()`, `cancel_email_changes()`, `email_last_changed_at()` and `address_reserved()` are the PHP package's `EmailChanges` and `ReservedAddresses` methods. Check `address_reserved()` in your own code that creates users or changes addresses, as the PHP package's `UnreservedAddress` rule does.
+`update()` is called with `verified` true when a new address has just confirmed, so mark it verified, and false when an undo puts the old address back. `taken()` answers whether another account has an address. By default Keyring asks your provider's `find_for_login()`, which finds users by what they sign in with: if that's a username rather than the address, answer `taken()` yourself, or every address looks free. Answer it too for an account `find_for_login()` doesn't find, such as a soft-deleted one. The flow, its emails, its links and the reserved address are the PHP package's, as [Changing the Email Address](protected-changes.md#changing-the-email-address) describes, and changes are kept in the same `keyring_pending_changes` rows, so a change either side asked for confirms and undoes on the other. `pending_email_change()`, `cancel_email_changes()`, `email_last_changed_at()` and `address_reserved()` are the PHP package's `EmailChanges` and `ReservedAddresses` methods. Check `address_reserved()` in your own code that creates users or changes addresses, as the PHP package's `UnreservedAddress` rule does. A reservation the PHP side made for an address in a script other than Latin, Greek or Cyrillic, such as Chinese or Japanese, isn't found here, nor this side's there, as [the caveats](#caveats) say. An undo finds the account with your provider's `find()`, so a deactivated account that `find()` doesn't load can't be put back, where the PHP package finds it anyway.
 
 With `update_passwords` or `email_changes` on, the password or the address is [protected](protected-changes.md#protected-attributes), with whatever you list in `protected`. laravel-rust has no model events, so call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users: it fails outside Keyring's flows for a protected one. Keyring runs your password and email actions inside its flows, which let them through. For admin tooling, `protection::without_protection(Some(&admin), Some("Support ticket 42"), async { ... })` lets a change through, logged as `protection_bypassed` against the admin first.
 
@@ -498,7 +509,8 @@ laravel::Application::configure()
 - **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session, so a change or a reset signs out every session made before it, whatever `sign_out_others` says, and their records end as `password_changed`. The browser that changed it carries on.
 - **Taken addresses.** Registration counts an address as taken when your `CreatesNewUsers::taken()` says so, or by default when your provider's `find_for_login()` finds an account with it, when it's held for its previous owner during an email change, and when the insert breaks a unique index. The PHP package also counts a soft-deleted account: answer that in `taken()`, and in `ChangesEmails::taken()` for email changes.
 - **Protected attributes.** laravel-rust has no model events, so nothing checks every save of a user as the PHP package's `HasKeyring` does: call `protection::guard()` where you save users. A reserved address is checked where you call `address_reserved()`, by registration and by email changes, rather than on every save.
-- **Reserved lookalikes.** A reserved address is found in any spelling a database collation would take for it, as the PHP package folds it, for Latin, Greek and Cyrillic letters, punctuation and characters that don't show. A character of another script is kept as it is, where the PHP package transliterates it, so such an address only matches itself.
+- **Reserved lookalikes.** A reserved address is found in any spelling a database collation would take for it, as the PHP package folds it, for Latin, Greek and Cyrillic letters, punctuation and characters that don't show. A character of another script is kept as it is, where the PHP package transliterates it, so such an address only matches itself. That includes Chinese, Japanese (kana and kanji) and Korean: when the two sides share a database, a reservation one side made for such an address isn't found by the other, so someone could register it there while the owner can still undo their change. If your users have such addresses and both sides take registrations, check reservations on one side only.
+- **Undoing for an account that's gone.** An undo loads the account with your provider's `find()`. A deactivated account it doesn't load gets no address back, and the link answers `email-change-invalid`, where the PHP package puts the address back ready for when the account is restored.
 - **Email change emails.** The confirmation, the notice to the current address and the "address in use" email are Keyring's own plain-text and HTML emails, with the PHP package's wording, queued to the address. They can't be replaced one by one, as `Keyring::notifications()` does.
 - **Remember me.** A browser signed in by laravel-rust's remember cookie has no Keyring record, so it's signed out.
 - **Signing out one browser.** `Auth::logout` is used, which gives the user a new remember token, so their other remembered browsers are signed out too.
