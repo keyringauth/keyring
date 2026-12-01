@@ -113,8 +113,8 @@ fn main() -> ExitCode {
             // Where a held user changes their password, as in the PHP app.
             keyring.password_change_url = Some("/settings/password".to_owned());
             // A page that also serves guests, as the PHP app lists its
-            // `contract.welcome` route.
-            keyring.sessions.continue_as_guest = vec!["/welcome".to_owned()];
+            // `contract.welcome` and `contract.docs.*` routes.
+            keyring.sessions.continue_as_guest = vec!["/welcome".to_owned(), "/docs/*".to_owned()];
             // Emailed codes as a step at sign in, as the PHP app registers
             // `EmailCode::asExtraStep()`.
             keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());

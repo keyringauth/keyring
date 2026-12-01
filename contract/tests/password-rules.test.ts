@@ -61,6 +61,20 @@ describe('a new password', () => {
     expect(answer.body.errors.password).toEqual([CONTEXT])
   })
 
+  test('one bcrypt can\'t take is refused on a change with every rule it breaks', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    const answer = await browser.put('/user/password', change(user, 'x'.repeat(130)))
+
+    expect(answer.status).toBe(422)
+    expect(answer.body.errors.password).toEqual([
+      'The password field must not be greater than 128 characters.',
+      'The password is too long. It can take up 72 bytes: that\'s 72 plain letters, digits and symbols, and fewer with accented letters, other alphabets or emoji.',
+    ])
+  })
+
   test('a user with a second factor may choose a shorter one, and one without may not', async () => {
     const alone = await createUser()
     const browser = new Browser()

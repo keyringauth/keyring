@@ -92,6 +92,33 @@ describe('a page that also serves guests', () => {
     expect(ended.body).toEqual({ status: 'signed-out', message: expect.any(String), page: 'login', redirect: expect.any(String) })
   })
 
+  test('a page listed by a pattern carries on as a guest too', async () => {
+    const browser = await endedSession()
+
+    const ended = await browser.visit('GET', '/docs/install')
+
+    expect(ended.status).toBe(302)
+    expect(ended.headers.get('location')).toBe(url('/docs/install'))
+    expect((await browser.visit('GET', '/docs/install')).body).toEqual({ user: null, status: 'signed-out' })
+  })
+
+  test('a session signed out by a new password chosen elsewhere carries on as a guest', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    const elsewhere = new Browser(undefined, 'KeyringContract/1.0 (Elsewhere)')
+    await signInWithPassword(elsewhere, user)
+    const password = 'saffron kettle orbit meadow'
+    expect((await elsewhere.put('/user/password', { current_password: user.password, password, password_confirmation: password })).status).toBe(200)
+
+    const ended = await browser.visit('GET', '/welcome')
+
+    expect(ended.status).toBe(302)
+    expect(ended.headers.get('location')).toBe(url('/welcome'))
+    expect((await browser.visit('GET', '/welcome')).body).toEqual({ user: null, status: 'signed-out' })
+  })
+
   test('a page not listed is sent to log in', async () => {
     const browser = await endedSession()
 

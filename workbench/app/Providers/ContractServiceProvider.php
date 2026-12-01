@@ -98,8 +98,8 @@ class ContractServiceProvider extends ServiceProvider
             // Where a held user changes their password: a frontend's own
             // page, which the 403 names as it's set.
             'keyring.password_change_url' => '/settings/password',
-            // A page that also serves guests (the welcome page below).
-            'keyring.sessions.continue_as_guest' => ['contract.welcome'],
+            // Pages that also serve guests (the welcome and docs pages below).
+            'keyring.sessions.continue_as_guest' => ['contract.welcome', 'contract.docs.*'],
             // Locations from Cloudflare's headers, which only the risk tests
             // send.
             'keyring.devices.locator' => HeaderLocator::class,
@@ -169,12 +169,15 @@ class ContractServiceProvider extends ServiceProvider
         // Inertia, so an Inertia visit gets Keyring's pages as page objects.
         $this->app->make(Router::class)->pushMiddlewareToGroup('web', HandleInertiaRequests::class);
 
-        // A page that also serves guests: who is signed in, if anyone, and
-        // the status flashed to the page.
-        Route::middleware('web')->get('/welcome', fn () => response()->json([
+        // Pages that also serve guests: who is signed in, if anyone, and the
+        // status flashed to the page. The docs pages are listed by a pattern.
+        $page = fn () => response()->json([
             'user' => Auth::guard(config('keyring.guard'))->id(),
             'status' => session('status'),
-        ]))->name('contract.welcome');
+        ]);
+
+        Route::middleware('web')->get('/welcome', $page)->name('contract.welcome');
+        Route::middleware('web')->get('/docs/{page}', $page)->name('contract.docs.page');
 
         // Outside the web group: no session, cookies or CSRF token, so a hook
         // changes nothing about the browser a test is simulating.
