@@ -24,6 +24,22 @@ pub struct KeyringConfig {
     /// yourself with [`http::routes()`](crate::http::routes), the PHP
     /// package's `Keyring::routes()`.
     pub routes: bool,
+    /// The path Keyring's routes are under, as the PHP package's `prefix`,
+    /// such as `/account` for `/account/login`: empty, as it starts, for
+    /// none. Every URL Keyring makes for one of its own pages follows it:
+    /// redirects, the URLs in its JSON answers and the links it emails.
+    pub prefix: String,
+    /// The host Keyring's routes answer on, as the PHP package's `domain`,
+    /// such as `auth.example.com`: `None`, as it starts, for every host the
+    /// application answers on. Redirects and the URLs in Keyring's JSON
+    /// answers to its own pages go to this host, with the request's scheme
+    /// and port; emailed links still start from `APP_URL` (with the
+    /// prefix), as the PHP package's do. A page on this host counts as one
+    /// of the application's own, to come back to after signing in or
+    /// confirming, beside the request's and `APP_URL`'s. It must be a plain
+    /// host, without `{parameters}` or a port (a scheme is dropped):
+    /// anything else stops the application starting.
+    pub domain: Option<String>,
     /// The input field the login form sends the username in, and the field
     /// a refused sign in puts its error on.
     pub username: String,
@@ -1273,6 +1289,7 @@ pub struct Sessions {
     /// for again as a guest, rather than sent to log in. Paths, where the PHP
     /// package's option names routes: a trailing `*` matches any path that
     /// starts with what comes before it, as `password_change_except` does.
+    /// One of Keyring's own pages is listed by its path under `prefix`.
     /// An empty entry leaves the whole list out, as the PHP package ignores
     /// a list with anything but non-empty names in it. Empty, as it starts,
     /// for none.
@@ -1371,6 +1388,8 @@ impl KeyringConfig {
                 .get("KEYRING_HOME")
                 .unwrap_or_else(|| "/dashboard".to_owned()),
             routes: true,
+            prefix: String::new(),
+            domain: None,
             username: "email".to_owned(),
             guard: "web".to_owned(),
             authenticatable_type: "App\\Models\\User".to_owned(),

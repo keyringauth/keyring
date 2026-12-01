@@ -228,7 +228,7 @@ impl KeyringResponse {
             Self::SignedOut { .. } => {
                 note_intended(request, session);
 
-                let login = laravel::url::to("/login");
+                let login = crate::urls::url("/login");
 
                 let response = if json {
                     Response::new(Json(json!({
@@ -247,7 +247,7 @@ impl KeyringResponse {
                 clear_site_data(response)
             }
             Self::SignInToVerify => {
-                let login = laravel::url::to("/login");
+                let login = crate::urls::url("/login");
 
                 if json {
                     return Ok(Response::new(Json(json!({
@@ -619,7 +619,7 @@ pub(crate) fn page_of(url: &str) -> Option<&'static str> {
         (crate::step_up::CONFIRM_PAGE, "confirm"),
     ]
     .into_iter()
-    .find(|(path, _)| laravel::url::to(path) == url)
+    .find(|(path, _)| crate::urls::url(path) == url)
     .map(|(_, page)| page)
 }
 
@@ -693,23 +693,31 @@ pub(crate) fn intended_url(request: &Request, session: &Session, home: &str) -> 
 }
 
 /// Whether a URL is on one of the application's own origins, as the PHP
-/// package's `Url::isOwnOrigin()`: the request's, or `APP_URL`'s. The PHP
-/// package's `keyring.domain` has no counterpart, as the crate's routes
-/// have no domain of their own.
+/// package's `Url::isOwnOrigin()`: the request's, `APP_URL`'s, or the host
+/// Keyring's routes are on ([`KeyringConfig::domain`](crate::KeyringConfig::domain)),
+/// with the request's scheme and port. With Keyring's routes on a host of
+/// their own, a page of the application's was left on another of these
+/// than the request that comes back to it.
 pub(crate) fn is_own_origin(request: &Request, url: &str) -> bool {
     let Ok(url) = url::Url::parse(url) else {
         return false;
     };
     let origin = url.origin();
 
-    [request.full_url(), laravel::config().app.url.clone()]
-        .iter()
-        .filter_map(|own| url::Url::parse(own).ok())
-        .any(|own| own.origin() == origin)
+    [
+        Some(request.full_url()),
+        Some(laravel::config().app.url.clone()),
+        crate::urls::origin(),
+    ]
+    .iter()
+    .flatten()
+    .filter_map(|own| url::Url::parse(own).ok())
+    .any(|own| own.origin() == origin)
 }
 
 /// The page `url.intended` says to come back to, used up, when it's on
-/// this site, as the PHP package's `Url::pullIntended()`: for an answer of
+/// this site (the request's origin, `APP_URL`'s, or the host Keyring's
+/// routes are on), as the PHP package's `Url::pullIntended()`: for an answer of
 /// the application's own that goes where Keyring's would.
 pub fn pull_intended(session: &Session) -> Option<String> {
     let url = session.pull::<String>("url.intended")?;
@@ -725,8 +733,9 @@ pub fn pull_intended(session: &Session) -> Option<String> {
     let root = laravel::config().app.url.trim_end_matches('/').to_owned();
     let here = laravel::url::to("/");
     let here = here.trim_end_matches('/');
+    let routes = crate::urls::origin().unwrap_or_default();
 
-    [root.as_str(), here]
+    [root.as_str(), here, routes.as_str()]
         .iter()
         .any(|root| {
             !root.is_empty()

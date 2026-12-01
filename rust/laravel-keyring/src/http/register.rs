@@ -73,7 +73,7 @@ where
         return status(
             &request,
             "registration-received",
-            Some(laravel::url::to("/login")),
+            Some(crate::urls::url("/login")),
         );
     }
 
@@ -211,11 +211,14 @@ where
     let reset = config
         .features
         .reset_passwords
-        .then(|| crate::emails::link("/forgot-password"));
+        .then(|| crate::emails::link(&crate::urls::path("/forgot-password")));
 
     crate::emails::send(
         email,
-        crate::emails::already_registered(&crate::emails::link("/login"), reset.as_deref()),
+        crate::emails::already_registered(
+            &crate::emails::link(&crate::urls::path("/login")),
+            reset.as_deref(),
+        ),
     )
     .await
 }

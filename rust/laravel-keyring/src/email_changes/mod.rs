@@ -526,7 +526,10 @@ struct Mail {
 impl Mail {
     async fn send(self, config: &KeyringConfig) -> laravel::Result<()> {
         let link = |action: &str, token: &str| {
-            crate::emails::link(&format!("/email-changes/{}/{action}/{token}", self.id))
+            crate::emails::link(&crate::urls::path(&format!(
+                "/email-changes/{}/{action}/{token}",
+                self.id
+            )))
         };
 
         // The typed address is anyone's until it confirms, so it's only

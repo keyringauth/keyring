@@ -122,19 +122,17 @@ where
     <P::User as Authenticatable>::Id: IntegerId,
 {
     // Only single sign-on's own callback, for a provider that's configured:
-    // an application's route of the same shape isn't let through.
-    let path = request.path();
+    // an application's route of the same shape isn't let through, wherever
+    // `prefix` and `domain` put Keyring's.
     let callback = crate::sso::enabled(config)
-        && path
-            .strip_prefix("/auth/")
-            .and_then(|rest| rest.strip_suffix("/callback"))
-            .is_some_and(|name| {
-                config
-                    .sso
-                    .providers
-                    .iter()
-                    .any(|provider| provider.name == name)
-            });
+        && super::keyrings_route(request) == Some("sso::callback")
+        && request.route("provider").is_some_and(|name| {
+            config
+                .sso
+                .providers
+                .iter()
+                .any(|provider| provider.name == name)
+        });
     let state = request.uri().query().and_then(|query| {
         url::form_urlencoded::parse(query.as_bytes())
             .filter(|(key, _)| key == "state")

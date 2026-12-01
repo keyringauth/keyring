@@ -577,7 +577,7 @@ pub(crate) fn buttons(config: &KeyringConfig) -> Vec<Value> {
                 Ok(provider) => Some(serde_json::json!({
                     "name": provider.name(),
                     "label": provider.label(),
-                    "url": crate::emails::link(&format!("/auth/{}/redirect", provider.name())),
+                    "url": crate::urls::url(&format!("/auth/{}/redirect", provider.name())),
                 })),
                 Err(error) => {
                     laravel::report(error);

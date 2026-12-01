@@ -199,7 +199,7 @@ where
 
     // One the user doesn't have, back to the default.
     let Some(chosen) = chosen else {
-        return Ok(Redirect::to(laravel::url::to(page_url(purpose))).into_response());
+        return Ok(Redirect::to(crate::urls::url(page_url(purpose))).into_response());
     };
 
     attempt.present(&chosen.factor, &chosen.id);
@@ -296,7 +296,7 @@ async fn challenge_for(
             "label": label,
             "url": format!(
                 "{}?authenticator={}",
-                crate::emails::link(super::sso::CONFIRM_REDIRECT),
+                crate::urls::url(super::sso::CONFIRM_REDIRECT),
                 chosen.id
             ),
         }));
@@ -434,7 +434,7 @@ where
 {
     let purpose = attempt.purpose;
     let field = factor.field(&config.username);
-    let back = laravel::url::to(page_url(purpose));
+    let back = crate::urls::url(page_url(purpose));
     let refused_with = |error: laravel::Error| -> laravel::Result<Response> {
         match error.downcast_ref::<InvalidInput>() {
             Some(errors) if redirects => Ok(Redirect::to(back.clone())
@@ -718,7 +718,7 @@ pub(super) fn challenged(request: &Request, purpose: Purpose) -> laravel::Result
         request,
         &KeyringResponse::Challenge {
             page: name.to_owned(),
-            redirect: laravel::url::to(page_url(purpose)),
+            redirect: crate::urls::url(page_url(purpose)),
         },
     )
 }
@@ -774,7 +774,7 @@ fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) 
     };
 
     if !wants_json(request) {
-        return Redirect::to(laravel::url::to(url))
+        return Redirect::to(crate::urls::url(url))
             .with_errors(InvalidInput::new().with(field, message))
             .into_response();
     }
@@ -783,7 +783,7 @@ fn start_again(request: &Request, purpose: Purpose, field: &str, message: &str) 
         "message": message,
         "errors": { field: [message] },
         "page": name,
-        "redirect": laravel::url::to(url),
+        "redirect": crate::urls::url(url),
     })))
     .with_status(StatusCode::UNPROCESSABLE_ENTITY)
 }

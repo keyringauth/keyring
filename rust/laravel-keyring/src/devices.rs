@@ -765,7 +765,7 @@ pub(crate) fn revoke_url(
     let expires = crate::login::unix_now().saturating_add(lasts);
 
     Ok(crate::emails::link(&crate::signed::sign(
-        &format!("/devices/{id}/report"),
+        &crate::urls::path(&format!("/devices/{id}/report")),
         &[],
         expires,
     )?))

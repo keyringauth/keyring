@@ -1,11 +1,12 @@
-//! Where Keyring's routes are, as the PHP package's `routes`, `prefix`,
-//! `domain` and `sessions.middleware` settings place them, and
+//! Where Keyring's routes are, as the PHP package's `routes`, `prefix`
+//! and `domain` settings place them, and
 //! `Keyring::routes()` for an application that places them itself.
 
 mod support;
 
 use laravel::Application;
 use laravel::http::{Middleware, Next, Request, Response};
+use laravel::testing::prelude::*;
 use laravel_keyring::KeyringConfig;
 use serde_json::json;
 
@@ -77,4 +78,300 @@ async fn the_application_places_the_routes_itself(app: Application) -> laravel::
         .assert_header("x-marked", "yes");
 
     Ok(())
+}
+
+// Under a prefix.
+
+/// Keyring's routes under `/account`.
+fn prefixed() -> Application {
+    support::configure(|config| config.prefix = "/account".to_owned()).create()
+}
+
+#[laravel::test(app = prefixed)]
+async fn the_routes_answer_under_the_prefix(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.get("/login").await.assert_not_found();
+    browser.get("/account/login").await.assert_ok();
+    browser
+        .post(
+            "/account/login",
+            json!({ "email": TAYLOR, "password": PASSWORD }),
+        )
+        .await
+        .assert_ok();
+    browser.get("/account/user/sessions").await.assert_ok();
+    browser.get("/user/sessions").await.assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = prefixed)]
+async fn redirects_and_json_urls_carry_the_prefix(app: Application) -> laravel::Result<()> {
+    let id = user(TAYLOR).await?;
+    support::totp(id, support::MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // To the challenge, and back to the login page from a challenge with
+    // no sign in to finish.
+    browser
+        .post(
+            "/account/login",
+            json!({ "email": TAYLOR, "password": PASSWORD }),
+        )
+        .await
+        .assert_status(202)
+        .assert_json_path("redirect", laravel::url::to("/account/login/challenge"));
+    let mut stranger = Browser::new(&app, "Browser 2");
+    stranger
+        .post("/account/login/challenge/totp", json!({ "code": "000000" }))
+        .await
+        .assert_status(422)
+        .assert_json_path("redirect", laravel::url::to("/account/login"));
+
+    // To the confirm page, from a route of the application's own.
+    user("dayle@example.test").await?;
+    let mut own = Browser::new(&app, "Browser 3");
+    own.post("/own-login", json!({ "email": "dayle@example.test" }))
+        .await
+        .assert_no_content();
+    own.get("/danger")
+        .await
+        .assert_status(423)
+        .assert_json_path("redirect", laravel::url::to("/account/confirm"));
+    own.send_for_page(app.get("/danger"))
+        .await
+        .assert_redirect_to("/account/confirm");
+
+    Ok(())
+}
+
+#[laravel::test(app = prefixed)]
+async fn emailed_links_carry_the_prefix_and_open_under_it(app: Application) -> laravel::Result<()> {
+    let notifications = laravel::notification::fake();
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/account/login",
+            json!({ "email": TAYLOR, "password": PASSWORD }),
+        )
+        .await
+        .assert_ok();
+
+    let link = report_link(&notifications);
+    assert!(link.starts_with("/account/devices/"), "{link}");
+
+    // Its signature covers the path under the prefix, and its page is
+    // sent with no Referer, as every emailed link's is.
+    let mut scanner = Browser::new(&app, "Mail scanner");
+    let page = scanner.get(&link).await;
+    page.assert_ok()
+        .assert_header("referrer-policy", "no-referrer")
+        .assert_json_path("page", "device-report");
+    assert_eq!(page.json()["props"]["url"], link.split_once('?').unwrap().0);
+
+    Ok(())
+}
+
+#[laravel::test(app = prefixed)]
+async fn a_sign_in_under_the_prefix_still_takes_the_session_lock(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::time::{Duration, Instant};
+
+    user(TAYLOR).await?;
+    let first = app.get("/account/login").await;
+    let id = first
+        .cookie(&laravel::config().session.cookie)
+        .expect("the first answer starts a session");
+    let lock = laravel::cache::lock(&format!("session:{id}"), Duration::from_secs(10))?;
+    assert!(lock.acquire().await?);
+    let started = Instant::now();
+
+    let sign_in = async {
+        let answer = app
+            .post("/account/login")
+            .with_cookies_from(&first)
+            .json(json!({ "email": TAYLOR, "password": PASSWORD }))
+            .await;
+
+        (answer, started.elapsed())
+    };
+    let other_request = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lock.release().await
+    };
+
+    let ((answer, answered_after), released) = tokio::join!(sign_in, other_request);
+
+    assert!(released?);
+    answer.assert_ok();
+    assert!(answered_after >= Duration::from_millis(300));
+
+    Ok(())
+}
+
+/// The path and query of the "this wasn't me" link the new device email
+/// carried, which starts from `APP_URL`.
+fn report_link(notifications: &laravel::notification::NotificationFake) -> String {
+    let url = notifications
+        .sent::<laravel_keyring::notifications::SecurityNotice>()
+        .iter()
+        .find_map(|sent| sent.notification().url.clone())
+        .expect("the new device email's link");
+    let root = laravel::config().app.url.trim_end_matches('/').to_owned();
+
+    url.strip_prefix(&root)
+        .unwrap_or_else(|| panic!("{url} doesn't start from APP_URL"))
+        .to_owned()
+}
+
+// On a host of their own.
+
+const AUTH_HOST: &str = "auth.example.test";
+
+/// Keyring's routes on `auth.example.test`, with a route of the
+/// application's own on every host that answers with where `url.intended`
+/// comes back to, after putting a URL there.
+fn on_a_domain() -> Application {
+    support::configure(|config| config.domain = Some(AUTH_HOST.to_owned()))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/_test/intended", intended);
+            });
+        })
+        .create()
+}
+
+#[laravel::input]
+struct Intended {
+    url: String,
+}
+
+async fn intended(
+    session: laravel::session::Session,
+    request: Request,
+) -> laravel::Result<laravel::http::Json<serde_json::Value>> {
+    let input: Intended = request.parse()?;
+    session.put("url.intended", input.url);
+
+    Ok(laravel::http::Json(json!({
+        "intended": laravel_keyring::http::pull_intended(&session),
+    })))
+}
+
+/// The same request, sent to the host Keyring's routes are on.
+fn on_auth_host(request: laravel::testing::TestRequest) -> laravel::testing::TestRequest {
+    request.header("host", AUTH_HOST)
+}
+
+#[laravel::test(app = on_a_domain)]
+async fn the_routes_answer_on_their_host_alone(app: Application) -> laravel::Result<()> {
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser.get("/login").await.assert_not_found();
+    browser
+        .send(on_auth_host(app.get("/login")))
+        .await
+        .assert_ok();
+    browser
+        .send(on_auth_host(
+            app.post("/login")
+                .json(json!({ "email": TAYLOR, "password": PASSWORD })),
+        ))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = on_a_domain)]
+async fn redirects_and_json_urls_go_to_the_routes_host(app: Application) -> laravel::Result<()> {
+    let id = user(TAYLOR).await?;
+    support::totp(id, support::MORPH_CLASS).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .send(on_auth_host(
+            app.post("/login")
+                .json(json!({ "email": TAYLOR, "password": PASSWORD })),
+        ))
+        .await
+        .assert_status(202)
+        .assert_json_path("redirect", "http://auth.example.test/login/challenge");
+
+    // From a route of the application's own on another host, to the
+    // confirm page on Keyring's.
+    user("dayle@example.test").await?;
+    let mut own = Browser::new(&app, "Browser 2");
+    own.post("/own-login", json!({ "email": "dayle@example.test" }))
+        .await
+        .assert_no_content();
+    own.get("/danger")
+        .await
+        .assert_status(423)
+        .assert_json_path("redirect", "http://auth.example.test/confirm");
+    own.send_for_page(app.get("/danger"))
+        .await
+        .assert_redirect_to("http://auth.example.test/confirm");
+
+    Ok(())
+}
+
+#[laravel::test(app = on_a_domain)]
+async fn emailed_links_still_start_from_app_url(app: Application) -> laravel::Result<()> {
+    let notifications = laravel::notification::fake();
+    user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .send(on_auth_host(
+            app.post("/login")
+                .json(json!({ "email": TAYLOR, "password": PASSWORD })),
+        ))
+        .await
+        .assert_ok();
+
+    let link = report_link(&notifications);
+    assert!(link.starts_with("/devices/"), "{link}");
+
+    Ok(())
+}
+
+#[laravel::test(app = on_a_domain)]
+async fn a_page_on_the_routes_host_is_one_of_the_applications_own(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post(
+            "/_test/intended",
+            json!({ "url": "http://auth.example.test/settings" }),
+        )
+        .await
+        .assert_json_path("intended", "http://auth.example.test/settings");
+    browser
+        .post(
+            "/_test/intended",
+            json!({ "url": "http://elsewhere.example.test/settings" }),
+        )
+        .await
+        .assert_json_path("intended", serde_json::Value::Null);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_domain_that_names_no_single_host_stops_the_application_booting() {
+    let app = support::configure(|config| {
+        config.domain = Some("{account}.example.test".to_owned());
+    })
+    .create();
+
+    let error = app.boot().await.expect_err("it can't boot");
+
+    assert!(error.to_string().contains("isn't a plain host"), "{error}");
 }

@@ -40,10 +40,10 @@ fn path<U: Authenticatable>(user: &U, emails: &Emails<U>) -> laravel::Result<Str
     let id = serde_json::to_value(user.auth_id())?;
     let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
 
-    Ok(format!(
+    Ok(crate::urls::path(&format!(
         "/email/verify/{id}/{}",
         hash(&emails.address(user))
-    ))
+    )))
 }
 
 /// The user's verification link, signed relative to the site for

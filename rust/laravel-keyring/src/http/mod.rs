@@ -213,6 +213,12 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
 /// ```
 ///
 /// Each answer carries [`SecurityHeaders`] whatever group it's in.
+///
+/// They're registered under [`KeyringConfig::prefix`] and on
+/// [`KeyringConfig::domain`] here, where the PHP package's
+/// `Keyring::routes()` leaves those to the group around it: Keyring makes
+/// the URLs of its own pages from those two settings, so set them rather
+/// than putting the routes in a group with a prefix or domain of its own.
 pub fn routes<P>(route: &mut Router, config: &KeyringConfig)
 where
     P: UserProvider,
@@ -221,8 +227,15 @@ where
 {
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
+    // Under `prefix` and on `domain`, which every URL Keyring makes for
+    // one of these follows.
+    let group = route.prefix(&crate::urls::path_in(&config.prefix, "/"));
+    let group = match crate::urls::host(config) {
+        Some(host) => group.domain(&host),
+        None => group,
+    };
 
-    route.middleware(SecurityHeaders).group(|route| {
+    group.middleware(SecurityHeaders).group(|route| {
         if features.registration {
             route.get("/register", register::create::<P::User>);
             route.post("/register", register::store::<P>);

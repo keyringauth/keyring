@@ -857,7 +857,7 @@ where
         url: config()
             .features
             .reset_passwords
-            .then(|| crate::emails::link("/forgot-password")),
+            .then(|| crate::emails::link(&crate::urls::path("/forgot-password"))),
         ..With::default()
     };
 

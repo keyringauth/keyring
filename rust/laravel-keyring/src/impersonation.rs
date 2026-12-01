@@ -321,7 +321,7 @@ pub fn banner(session: &Session) -> Option<Banner> {
         stop_url: config
             .features
             .impersonation
-            .then(|| laravel::url::to("/impersonate")),
+            .then(|| crate::urls::url("/impersonate")),
     })
 }
 

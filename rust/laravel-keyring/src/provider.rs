@@ -286,6 +286,7 @@ where
             return Err(laravel::Error::msg(format!("Keyring: {refused}")));
         }
 
+        crate::urls::check(&config)?;
         crate::login::check_window(config.totp_window)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;

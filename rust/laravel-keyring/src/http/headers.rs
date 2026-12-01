@@ -65,10 +65,11 @@ impl Middleware for SecurityHeaders {
         let route = request
             .current_route()
             .map(|route| (request.method().clone(), route.uri().to_owned()));
+        // Keyring's routes, as they're registered under `prefix`.
         let is = |(method, uri): &Route| {
             route
                 .as_ref()
-                .is_some_and(|(at, path)| at == method && path == uri)
+                .is_some_and(|(at, path)| at == method && *path == crate::urls::path(uri))
         };
         let emailed_link = EMAILED_LINKS.iter().any(|(page, _)| is(page));
         let leaving =

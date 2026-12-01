@@ -81,7 +81,7 @@ where
     if current.as_deref() == Some(device.id.as_str()) {
         login::sign_out(&auth, &session, EndReason::DeviceRevoked).await?;
 
-        return status(&request, "device-revoked", Some(laravel::url::to("/login")));
+        return status(&request, "device-revoked", Some(crate::urls::url("/login")));
     }
 
     status(&request, "device-revoked", None)
@@ -211,7 +211,7 @@ where
     status(
         &request,
         "device-reported",
-        Some(laravel::url::to("/login")),
+        Some(crate::urls::url("/login")),
     )
 }
 
