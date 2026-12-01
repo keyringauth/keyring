@@ -581,7 +581,33 @@ pub struct SecurityLog {
 /// `null`. A suspected clone is the one that starts off.
 ///
 /// Every one is sent by a ported feature.
-#[derive(Debug, Clone)]
+///
+/// One kind's email can be the application's own, as the PHP package's
+/// `Keyring::notifications()` takes a class of its own for a type:
+///
+/// ```no_run
+/// use laravel::mail::Message;
+/// use laravel_keyring::notifications::NoticeKind;
+///
+/// # fn configure() -> laravel::foundation::ApplicationBuilder {
+/// laravel::Application::configure().with_config(|config, _| {
+///     config
+///         .section_mut::<laravel_keyring::KeyringConfig>()
+///         .notifications
+///         // Yours instead of Keyring's.
+///         .mail(NoticeKind::NewDevice, |notice| {
+///             Message::new()
+///                 .subject("Was this you?")
+///                 .text(format!("A new sign in, {}.", notice.when))
+///         })
+///         // Not sent.
+///         .turn_off(NoticeKind::RecoveryCodeUsed)
+///         // The one notice that starts off.
+///         .turn_on(NoticeKind::CloneSuspected);
+/// })
+/// # }
+/// ```
+#[derive(Clone)]
 pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
@@ -598,9 +624,19 @@ pub struct Notifications {
     /// The application's own email for every notice, in place of Keyring's,
     /// as the PHP package's `SecurityNotice::toMailUsing()`: given the
     /// notice, it returns the message. The recipient's address is added to
-    /// it.
+    /// it. A kind given its own email with [`mail`](Self::mail) goes by
+    /// that instead.
     pub mail_using: Option<fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message>,
+    /// The application's own email for each kind it gave one, with
+    /// [`mail`](Self::mail).
+    pub(crate) mail_for: Vec<(crate::notifications::NoticeKind, MailNotice)>,
 }
+
+/// The application's own email for one kind of notice, for
+/// [`Notifications::mail`].
+pub type MailNotice = std::sync::Arc<
+    dyn Fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message + Send + Sync,
+>;
 
 impl Notifications {
     /// Whether the email of this type is on.
@@ -621,6 +657,108 @@ impl Notifications {
             NoticeKind::EmailChanged => self.email_changed,
             NoticeKind::EmailChangeReverted => self.email_change_reverted,
         }
+    }
+
+    fn switch(&mut self, kind: crate::notifications::NoticeKind) -> &mut bool {
+        use crate::notifications::NoticeKind;
+
+        match kind {
+            NoticeKind::NewDevice => &mut self.new_device,
+            NoticeKind::PasswordChanged => &mut self.password_changed,
+            NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
+            NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
+            NoticeKind::SecondFactorFailed => &mut self.second_factor_failed,
+            NoticeKind::RecoveryCodeUsed => &mut self.recovery_code_used,
+            NoticeKind::RecoveryCodesGenerated => &mut self.recovery_codes_generated,
+            NoticeKind::SuspiciousActivity => &mut self.suspicious_activity,
+            NoticeKind::CloneSuspected => &mut self.clone_suspected,
+            NoticeKind::AccountLocked => &mut self.account_locked,
+            NoticeKind::EmailChanged => &mut self.email_changed,
+            NoticeKind::EmailChangeReverted => &mut self.email_change_reverted,
+        }
+    }
+
+    /// Send this kind of notice, as listing it in the PHP package's
+    /// `Keyring::notifications()` does: the way to turn on
+    /// `clone_suspected`, the one that starts off.
+    pub fn turn_on(&mut self, kind: crate::notifications::NoticeKind) -> &mut Self {
+        *self.switch(kind) = true;
+        self
+    }
+
+    /// Send none of this kind, as `null` for its type in the PHP package's
+    /// `Keyring::notifications()`. The security log still has every event.
+    pub fn turn_off(&mut self, kind: crate::notifications::NoticeKind) -> &mut Self {
+        *self.switch(kind) = false;
+        self
+    }
+
+    /// The application's own email for one kind of notice, in place of
+    /// Keyring's, as the PHP package's `Keyring::notifications()` takes a
+    /// class of the application's own for a type: given the notice, with
+    /// everything Keyring's own email says, it returns the message, and the
+    /// recipient's address is added to it. Giving one turns the kind on, as
+    /// a class does, and a later one for the same kind replaces it. The
+    /// others keep Keyring's email, or `mail_using`'s.
+    ///
+    /// The notice holds what users and browsers sent (a key's name, a user
+    /// agent), so escape it in HTML, as [`SecurityNotice`](crate::notifications::SecurityNotice)
+    /// says.
+    pub fn mail(
+        &mut self,
+        kind: crate::notifications::NoticeKind,
+        mail: impl Fn(&crate::notifications::SecurityNotice) -> laravel::mail::Message
+        + Send
+        + Sync
+        + 'static,
+    ) -> &mut Self {
+        self.mail_for.retain(|(replaced, _)| *replaced != kind);
+        self.mail_for.push((kind, std::sync::Arc::new(mail)));
+        self.turn_on(kind)
+    }
+
+    /// The email for a notice: the application's own for its kind, else
+    /// `mail_using`'s, else Keyring's.
+    pub(crate) fn message(
+        &self,
+        notice: &crate::notifications::SecurityNotice,
+    ) -> laravel::mail::Message {
+        if let Some((_, mail)) = self.mail_for.iter().find(|(kind, _)| *kind == notice.kind) {
+            return mail(notice);
+        }
+
+        match self.mail_using {
+            Some(build) => build(notice),
+            None => notice.message(),
+        }
+    }
+}
+
+impl std::fmt::Debug for Notifications {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Notifications")
+            .field("new_device", &self.new_device)
+            .field("password_changed", &self.password_changed)
+            .field("authenticator_added", &self.authenticator_added)
+            .field("authenticator_removed", &self.authenticator_removed)
+            .field("second_factor_failed", &self.second_factor_failed)
+            .field("recovery_code_used", &self.recovery_code_used)
+            .field("recovery_codes_generated", &self.recovery_codes_generated)
+            .field("suspicious_activity", &self.suspicious_activity)
+            .field("clone_suspected", &self.clone_suspected)
+            .field("account_locked", &self.account_locked)
+            .field("email_changed", &self.email_changed)
+            .field("email_change_reverted", &self.email_change_reverted)
+            .field("mail_using", &self.mail_using.is_some())
+            .field(
+                "mail_for",
+                &self
+                    .mail_for
+                    .iter()
+                    .map(|(kind, _)| kind.key())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
     }
 }
 
@@ -1229,6 +1367,7 @@ impl KeyringConfig {
                 email_changed: true,
                 email_change_reverted: true,
                 mail_using: None,
+                mail_for: Vec::new(),
             },
             support_contact: None,
             authenticators_url: None,

@@ -606,6 +606,74 @@ async fn a_new_device_is_emailed_with_what_it_was(app: Application) -> laravel::
     Ok(())
 }
 
+/// The new device email of the application's own, as a class of its own
+/// for `new_device` in the PHP package's `Keyring::notifications()`.
+fn own_new_device_email() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.notifications.turn_off(NoticeKind::NewDevice).mail(
+            NoticeKind::NewDevice,
+            |notice| {
+                laravel::mail::Message::new()
+                    .subject("Was this you?")
+                    .text(format!(
+                        "Signed in on {}.",
+                        notice.device.as_deref().unwrap_or("a browser")
+                    ))
+            },
+        );
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = own_new_device_email)]
+async fn one_kind_of_email_can_be_the_applications_own(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let notifications = notification::fake();
+    let mut browser = Browser::new(&app, "Mozilla/5.0 (Macintosh) Safari/605.1");
+
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    // Giving it an email of its own turned it back on, as a class does.
+    notifications.assert_sent_times::<SecurityNotice>(1);
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().kind == NoticeKind::NewDevice
+            && sent.mail().is_some_and(|email| {
+                email.subject() == "Was this you?"
+                    && email.text() == Some("Signed in on Safari on macOS.")
+            })
+    });
+
+    Ok(())
+}
+
+/// The new device email turned off, as `null` for `new_device`.
+fn no_new_device_email() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.notifications.turn_off(NoticeKind::NewDevice);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = no_new_device_email)]
+async fn one_kind_of_email_can_be_turned_off(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let notifications = notification::fake();
+
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+
+    notifications.assert_sent_times::<SecurityNotice>(0);
+    assert!(kinds().await?.contains(&"new_device".to_owned()));
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn the_same_email_goes_out_a_few_times_an_hour_at_most(
     app: Application,
