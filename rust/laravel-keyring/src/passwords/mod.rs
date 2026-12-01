@@ -555,6 +555,7 @@ where
     }
 
     sign_out_after_reset(users, &saved, &account, &mut failures).await;
+    failures.note(crate::risk::lift(&account).await);
     failures.note(crate::login::clear_account(&saved).await);
 
     failures.into_result()?;

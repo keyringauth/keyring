@@ -87,11 +87,12 @@ pub(crate) enum Outcome<U> {
     Authenticated { user: U, proved: Vec<Proof> },
     /// The user proved their password, and the policy asks for more: the
     /// caller keeps it as an attempt for the challenge step, with the
-    /// requirement it has to meet.
+    /// requirement it has to meet and what risk made of it.
     Challenge {
         user: U,
         proved: Vec<Proof>,
         requirement: Requirement,
+        risk: Assessed,
     },
     /// Nobody is signed in.
     Refused(Refusal),
@@ -167,6 +168,66 @@ impl Refusal {
     }
 }
 
+/// What the risk signals made of a sign in once its first factor was right,
+/// for its attempt to keep.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Assessed {
+    pub findings: Vec<crate::risk::Finding>,
+    pub step_up: bool,
+}
+
+/// The steps between a first factor that's right and the requirement, as
+/// the PHP package's `EnsureNotRiskLocked` and `AssessRisk` take them: an
+/// account under a risk lock is refused, then the signals run once and the
+/// answer is carried out. `None` refuses the sign in as a wrong answer
+/// would, without saying it failed (`FactorFailed`), as the PHP package's
+/// pipeline fails it after the proof.
+pub(crate) async fn assess_risk<P>(
+    request: &Request,
+    config: &KeyringConfig,
+    user: &P::User,
+    proof: &Proof,
+    device: Option<&str>,
+    session: &Session,
+) -> laravel::Result<Option<Assessed>>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    use crate::risk::{self, Assessment, Checkpoint};
+
+    let account = Account::of(user, config)?;
+
+    if risk::locked(&account).await? {
+        return Ok(None);
+    }
+
+    // Which of the user's devices this browser is, as the PHP package's
+    // `ResolveDevice` notes it: none without devices.
+    let device = if config.features.devices {
+        devices::find(device, &account).await?
+    } else {
+        None
+    };
+    let attempt = events::Attempt::of(Purpose::Login, std::slice::from_ref(proof));
+    let mut assessment = Assessment::new(Checkpoint::Login, request, user, &account, config);
+    assessment.attempt = Some(&attempt);
+    assessment.device = device.as_deref();
+
+    let found = risk::assess(&assessment).await?;
+    let action =
+        risk::enforce::<P>(user, &account, &found, Checkpoint::Login, Some(session)).await?;
+
+    if action.deny {
+        return Ok(None);
+    }
+
+    Ok(Some(Assessed {
+        findings: found.findings,
+        step_up: action.step_up,
+    }))
+}
+
 /// Run a password sign in up to the point of signing in. Nothing here
 /// changes the session: the caller signs the user in with [`complete`] for
 /// an [`Outcome::Authenticated`], and answers the others.
@@ -175,11 +236,13 @@ impl Refusal {
 /// the name typed before the password is checked, as the PHP package does.
 /// `device` is the browser's device token, if it sent one: a browser the
 /// account has signed in from counts apart.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn attempt<P>(
     auth: &Auth<P::User>,
     users: &P,
     config: &KeyringConfig,
     credentials: &Credentials,
+    request: &Request,
     ip: IpAddr,
     device: Option<&str>,
     session: &Session,
@@ -238,6 +301,10 @@ where
         name: "Password".to_owned(),
     };
 
+    // A right password a later step refused (a risk lock, or risk denying
+    // it), which fails without being a wrong answer.
+    let refused = std::sync::atomic::AtomicBool::new(false);
+
     // The authenticators are looked up within the attempt, so a lookup that
     // fails gives back the failure in a row it counted, as one that throws
     // does in the PHP package's pipeline.
@@ -271,6 +338,14 @@ where
             })
             .await?;
 
+            let Some(assessed) =
+                assess_risk::<P>(request, config, &user, &proof, device, session).await?
+            else {
+                refused.store(true, std::sync::atomic::Ordering::Relaxed);
+
+                return Ok(None);
+            };
+
             let authenticators = authenticators::load(
                 config,
                 user.auth_id().to_i64()?,
@@ -292,10 +367,21 @@ where
             // the PHP package's policy sees `$attempt->device()`.
             let trusted = devices::trusted(device, &Account::of(&user, config)?).await?;
             let requirement = Requirement::sign_in_on(&authenticators, config, trusted);
+            // Risk asked for more.
+            let requirement = if assessed.step_up {
+                requirement.stepped_up(&authenticators, config)
+            } else {
+                requirement
+            };
 
-            Ok(Some((user, requirement, proof)))
+            Ok(Some((user, requirement, proof, assessed)))
         },
         async || {
+            // Refused after a right password: no wrong answer to say.
+            if refused.load(std::sync::atomic::Ordering::Relaxed) {
+                return Ok(());
+            }
+
             events::dispatch(events::FactorFailed {
                 attempt: attempt.clone(),
                 user: identified.clone(),
@@ -318,7 +404,7 @@ where
     )
     .await?;
 
-    let (user, requirement, proof) = match verified {
+    let (user, requirement, proof, risk) = match verified {
         Throttled::Verified(verified) => verified,
         Throttled::Failed => return Ok(Outcome::Refused(Refusal::Credentials)),
         Throttled::LockedOut(retry_after) => {
@@ -335,6 +421,7 @@ where
             user,
             proved,
             requirement,
+            risk,
         }
     })
 }

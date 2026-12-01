@@ -411,6 +411,7 @@ where
         &*users,
         &config,
         &credentials,
+        &request,
         request.ip(),
         device.as_deref(),
         &session,
@@ -436,8 +437,9 @@ where
             user,
             proved,
             requirement,
+            risk,
         } => {
-            challenge::begin(&session, &config, &user, requirement, proved, ticked)?;
+            challenge::begin(&session, &config, &user, requirement, proved, ticked, risk)?;
 
             Ok(challenge::challenged(login::Purpose::Login))
         }

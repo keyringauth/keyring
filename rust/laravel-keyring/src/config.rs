@@ -120,6 +120,9 @@ pub struct KeyringConfig {
     /// PHP package's `password_change_except` (which names routes). A
     /// trailing `*` matches any path that starts with what comes before it.
     pub password_change_except: Vec<String>,
+    /// Risk signals and what to do about them, as the PHP package's `risk`
+    /// section and `Keyring::risk()`.
+    pub risk: RiskSettings,
 }
 
 /// The flows the application turns on, as the PHP package's `Features`.
@@ -351,6 +354,50 @@ pub struct Devices {
     /// How long a device nobody has signed in from is kept before pruning
     /// forgets it: 365 days.
     pub keep_unseen_for: Duration,
+    /// What works out where a request comes from, as the PHP package's
+    /// `devices.locator`: a device keeps the location it was last seen at,
+    /// and the location risk signals go by it. `None`, the default, leaves
+    /// every location unknown, as the PHP package's `NullLocator`.
+    /// [`HeaderLocator`](crate::location::HeaderLocator) reads a proxy's
+    /// headers.
+    pub locator: Option<std::sync::Arc<dyn crate::location::LocatesIps>>,
+}
+
+/// Risk signals, as the PHP package's `risk` section and
+/// `Keyring::risk()`.
+#[derive(Debug, Clone)]
+pub struct RiskSettings {
+    /// The scores at which risk reaches each level.
+    pub levels: RiskLevels,
+    /// How recently an email address changed for
+    /// [`RecentlyChangedRecovery`](crate::risk::signals::RecentlyChangedRecovery)
+    /// to say so: 7 days.
+    pub recent_change: Duration,
+    /// The signals that run, as `Keyring::risk()->signals([...])` picks
+    /// them: none until the application picks some.
+    pub signals: Vec<std::sync::Arc<dyn crate::risk::Signal>>,
+    /// What to do at each level, as `Keyring::risk()->respond()`. `None`
+    /// answers with [`default_response`](crate::risk::default_response).
+    pub respond: Option<fn(&crate::risk::Risk, crate::risk::Checkpoint) -> crate::risk::Action>,
+}
+
+/// The scores at which risk reaches each [`Level`](crate::risk::Level), as
+/// the PHP package's `risk.levels`: 30, 60 and 90.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RiskLevels {
+    pub medium: u32,
+    pub high: u32,
+    pub critical: u32,
+}
+
+impl Default for RiskLevels {
+    fn default() -> Self {
+        Self {
+            medium: 30,
+            high: 60,
+            critical: 90,
+        }
+    }
 }
 
 /// How passkeys are checked, as the PHP package's `webauthn` section and
@@ -746,6 +793,13 @@ impl KeyringConfig {
                 report_link_for: Duration::from_secs(7 * 24 * 60 * 60),
                 keep_revoked_for: Duration::from_secs(30 * 24 * 60 * 60),
                 keep_unseen_for: Duration::from_secs(365 * 24 * 60 * 60),
+                locator: None,
+            },
+            risk: RiskSettings {
+                levels: RiskLevels::default(),
+                recent_change: Duration::from_secs(7 * 24 * 60 * 60),
+                signals: Vec::new(),
+                respond: None,
             },
             changes_fresh_for: Some(Duration::from_secs(15 * 60)),
             security_log: SecurityLog {

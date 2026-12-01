@@ -282,6 +282,9 @@ pub(crate) enum EndReason {
     /// The application, or a hidden registration's unverified address, no
     /// longer lets the user sign in.
     NotAllowed,
+    /// A risk action signed it out, or a risk lock refused its "remember me"
+    /// cookie.
+    Risk,
 }
 
 impl EndReason {
@@ -302,6 +305,7 @@ impl EndReason {
             Self::PasswordChanged => "password_changed",
             Self::PasswordReset => "password_reset",
             Self::NotAllowed => "not_allowed",
+            Self::Risk => "risk",
         }
     }
 }
@@ -570,6 +574,135 @@ enum Moved {
     /// now: that record, when this ended it, or `None` when it had ended
     /// some other way already.
     Contested(Option<Box<Record>>),
+}
+
+/// Note the address and browser a session's record has now seen, as the PHP
+/// package's middleware does after a risk action that doesn't step up, so
+/// the same change isn't acted on twice.
+pub(crate) async fn note_seen(
+    id: &str,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
+) -> laravel::Result<()> {
+    db::query!("UPDATE keyring_sessions SET ip = {ip}, user_agent = {user_agent} WHERE id = {id}")
+        .update()
+        .await?;
+
+    Ok(())
+}
+
+/// How long a note that a risk step-up made a record lasts, as the PHP
+/// package's `ReplacedSessions::REMEMBER_FOR`.
+const STEPPED_UP_FOR: Duration = Duration::from_secs(300);
+
+/// Move the session to a new record with the address and browser it has
+/// now, for the risk step-up the session middleware makes on its own, as
+/// the PHP package's `reregisterQuietly()`: only this request's copy of the
+/// session forgets what it proved, so an older cookie, or a request that
+/// overlapped this one and saves after it, holds the old record and is
+/// signed out.
+///
+/// A browser's requests that arrive together after such a change all step
+/// up, and only one of them moves the record. Each of the others joins the
+/// record it moved to, when a risk step-up made that one, for the same
+/// address and browser this request has, which differ from the record it
+/// moved on from. Otherwise it carries on without a new record, and its
+/// browser's next request finds the record it's on ended. Nothing here is
+/// a contest: no record ends for it.
+pub(crate) async fn reregister_quietly(
+    account: &Account,
+    session: &Session,
+    record: &Record,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
+    now: i64,
+) -> laravel::Result<()> {
+    let new = new_id();
+
+    // Noted before the record is stored, so a request stepping up alongside
+    // never finds it unmarked. A store that's down notes nothing.
+    let _ = cache::put(&stepped_up_key(&new), true, STEPPED_UP_FOR).await;
+
+    let id = &record.id;
+    let moved = holding(account, || async {
+        db::transaction(async |_| {
+            let replaced = db::query!(
+                "UPDATE keyring_sessions SET replaced_by = {new}, replaced_at = {now}, revoked_at = {now}
+                WHERE id = {id} AND revoked_at IS NULL AND replaced_by IS NULL"
+            )
+            .update()
+            .await?;
+
+            if replaced == 1 {
+                db::query!(
+                    "INSERT INTO keyring_sessions
+                        (id, origin, user_id, user_type, guard, device_id, assurance, ip, user_agent,
+                            authenticated_at, last_activity_at, expires_at, remembered,
+                            impersonator_id, impersonator_type, impersonator_session)
+                    SELECT {new}, COALESCE(origin, id), user_id, user_type, guard, device_id, assurance,
+                        {ip}, {user_agent}, authenticated_at, last_activity_at, expires_at, remembered,
+                        impersonator_id, impersonator_type, impersonator_session
+                    FROM keyring_sessions WHERE id = {id}"
+                )
+                .insert()
+                .await?;
+            }
+
+            Ok(replaced == 1)
+        })
+        .await
+    })
+    .await?;
+
+    if moved {
+        session.put(KEY, &new);
+    } else if let Some(joined) = stepped_up_alongside(record, ip, user_agent, now).await? {
+        session.put(KEY, &joined.id);
+    }
+
+    Ok(())
+}
+
+/// The record another request moved the session to as it stepped up
+/// alongside this one, if it's still good, a risk step-up made it, and it
+/// has the address and browser this request would have given it, which
+/// differ from the record it moved on from. A record a rotation moved to,
+/// or one "remember me" carried on to, is never joined.
+async fn stepped_up_alongside(
+    record: &Record,
+    ip: Option<&str>,
+    user_agent: Option<&str>,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    let Some(moved) = find(&record.id).await? else {
+        return Ok(None);
+    };
+    let (Some(_), Some(next)) = (moved.revoked_at, moved.replaced_by.as_deref()) else {
+        return Ok(None);
+    };
+    let Some(joined) = find(next).await? else {
+        return Ok(None);
+    };
+
+    let active =
+        joined.revoked_at.is_none() && joined.replaced_by.is_none() && joined.expires_at > now;
+    let wanted = joined.ip.as_deref() == ip && joined.user_agent.as_deref() == user_agent;
+    let changed = joined.ip != moved.ip || joined.user_agent != moved.user_agent;
+    let stepped_up = matches!(
+        cache::get::<bool>(&stepped_up_key(&joined.id)).await,
+        Ok(Some(true))
+    );
+
+    Ok((active && wanted && changed && stepped_up).then_some(joined))
+}
+
+/// Hashed, so the cache holds no record IDs, as the PHP package's
+/// `steppedUpKey()`.
+fn stepped_up_key(id: &str) -> String {
+    format!(
+        "keyring:stepped-up-session:{}",
+        hex::encode(Sha256::digest(id.as_bytes()))
+    )
 }
 
 impl Moved {

@@ -187,7 +187,9 @@ pub(crate) struct Proved {
 /// new device, nor trust, nor a proved factor may rest on a token the
 /// browser could have been handed. The cookie for a new token is queued on
 /// the request, for the response. One found by the cookie from before the
-/// app was served over HTTPS gets its token back under today's name.
+/// app was served over HTTPS gets its token back under today's name. The
+/// device keeps where `devices.locator` places the request, or where it was
+/// last placed when the locator doesn't know.
 ///
 /// A new device past `devices.limit` takes the place of the one seen longest
 /// ago, which is signed out everywhere and forgotten. A sign in that proved
@@ -221,6 +223,10 @@ pub(crate) async fn sign_in(
         .header(header::USER_AGENT)
         .map(|agent| agent.chars().take(500).collect::<String>());
     let ip = config.recorded_ip(request);
+    // Where it is now, or where it was last seen when that's unknown.
+    let location = crate::location::of(request, config)
+        .await
+        .map(Value::Object);
 
     // When the account first used the browser, which the "was this you?"
     // alerts go by.
@@ -272,8 +278,8 @@ pub(crate) async fn sign_in(
             db::query!(
                 "INSERT INTO keyring_devices
                     (id, authenticatable_type, authenticatable_id, token_hash, name, user_agent, ip,
-                        first_seen_at, last_seen_at, trusted_until, created_at, updated_at)
-                VALUES ({id}, {kind}, {user}, {fresh}, {name}, {user_agent}, {ip},
+                        location, first_seen_at, last_seen_at, trusted_until, created_at, updated_at)
+                VALUES ({id}, {kind}, {user}, {fresh}, {name}, {user_agent}, {ip}, {location},
                     {now}, {now}, {trusted_until}, {now}, {now})"
             )
             .insert()
@@ -294,6 +300,13 @@ pub(crate) async fn sign_in(
         )
         .update()
         .await?;
+
+        // Where it was last placed stays when the locator doesn't know.
+        if let Some(location) = &location {
+            db::query!("UPDATE keyring_devices SET location = {location} WHERE id = {id}")
+                .update()
+                .await?;
+        }
 
         if let Some(trusted_until) = trusted_until {
             db::query!(
@@ -481,7 +494,7 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
+    pub(crate) fn from_row(row: &db::AnyRow) -> laravel::Result<Self> {
         Ok(Self {
             id: row.try_get("id")?,
             authenticatable_type: row.try_get("authenticatable_type")?,
@@ -510,8 +523,7 @@ impl Device {
 
     /// "Firefox on Windows near Manchester", as the PHP package's
     /// `Device::description()`: its name, or "Unknown device", and the
-    /// place its location names, when it has one. Locations aren't looked
-    /// up here, so only a device the PHP side recorded has one.
+    /// place its location names, when it has one (see `devices.locator`).
     pub fn description(&self) -> String {
         let name = self
             .name

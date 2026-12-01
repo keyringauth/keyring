@@ -1,0 +1,686 @@
+//! Risk signals, as the PHP package's `Keyring\Risk`: things that make a
+//! sign in or a session look suspicious, such as a new device, a new
+//! country, or a session cookie turning up in another browser. Each signal
+//! that fires adds a score, the scores add up to at most 100, and the total
+//! is a [`Level`]. Keyring answers each level (see [`default_response`]),
+//! or the application does with `risk.respond`.
+//!
+//! An application picks its signals in `risk.signals`, which starts empty,
+//! as the PHP package's `RiskEngine` does until `Keyring::risk()->signals()`:
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use laravel_keyring::risk::signals::{InactiveAccount, NewDevice, RepeatedFactorFailures, SessionFingerprintChanged, SuccessAfterFailures};
+//!
+//! laravel::Application::configure().with_config(|config, _| {
+//!     config.section_mut::<laravel_keyring::KeyringConfig>().risk.signals = vec![
+//!         Arc::new(SessionFingerprintChanged::default()),
+//!         Arc::new(RepeatedFactorFailures::default()),
+//!         Arc::new(SuccessAfterFailures::default()),
+//!         Arc::new(NewDevice::default()),
+//!         Arc::new(InactiveAccount::default()),
+//!     ];
+//! });
+//! ```
+//!
+//! A signal of the application's own implements [`Signal`].
+
+mod locks;
+pub mod signals;
+
+use std::any::Any;
+use std::fmt::Debug;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use laravel::auth::{Authenticatable, UserProvider};
+use laravel::http::Request;
+use laravel::session::Session;
+use serde::{Deserialize, Serialize};
+
+pub(crate) use self::locks::{lift, lock, locked};
+use crate::account::Account;
+use crate::config::{KeyringConfig, RiskLevels};
+use crate::events;
+use crate::location::Location;
+use crate::sessions::EndReason;
+use crate::user::IntegerId;
+
+/// Where risk is assessed, as the PHP package's `Checkpoint`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Checkpoint {
+    /// While signing in, once the first factor is right: every signal that
+    /// lists it can run.
+    Login,
+    /// On every signed-in request: only cheap signals.
+    Request,
+}
+
+impl Checkpoint {
+    /// Its name, as the PHP package's values and the security log have it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::Request => "request",
+        }
+    }
+}
+
+/// How much the findings add up to, as the PHP package's `Level`, by the
+/// thresholds in `risk.levels`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Level {
+    /// The level a score reaches.
+    pub fn for_score(score: u32, levels: &RiskLevels) -> Self {
+        if score >= levels.critical {
+            Self::Critical
+        } else if score >= levels.high {
+            Self::High
+        } else if score >= levels.medium {
+            Self::Medium
+        } else {
+            Self::Low
+        }
+    }
+}
+
+/// What one signal noticed, and how much it matters (0 to 100), as the PHP
+/// package's `Finding`. `signal` is what [`Risk::has`] looks for, and
+/// `reason` goes in the `suspicious_activity` email and the security log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub signal: String,
+    pub score: u32,
+    pub reason: String,
+}
+
+impl Finding {
+    pub fn new(signal: impl Into<String>, score: u32, reason: impl Into<String>) -> Self {
+        Self {
+            signal: signal.into(),
+            score,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// The findings of one assessment, as the PHP package's `Risk`: their
+/// scores add up, to at most 100, to a level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Risk {
+    pub score: u32,
+    pub level: Level,
+    pub findings: Vec<Finding>,
+}
+
+impl Risk {
+    /// The risk of these findings, at these thresholds.
+    pub fn new(findings: Vec<Finding>, levels: &RiskLevels) -> Self {
+        let score = findings
+            .iter()
+            .fold(0_u32, |total, finding| total.saturating_add(finding.score))
+            .min(100);
+
+        Self {
+            score,
+            level: Level::for_score(score, levels),
+            findings,
+        }
+    }
+
+    /// Whether a signal found something, by its finding's name.
+    pub fn has(&self, signal: &str) -> bool {
+        self.findings.iter().any(|finding| finding.signal == signal)
+    }
+
+    /// Each finding's reason.
+    pub fn reasons(&self) -> Vec<String> {
+        self.findings
+            .iter()
+            .map(|finding| finding.reason.clone())
+            .collect()
+    }
+
+    /// Whether it's above [`Level::Low`].
+    pub fn is_elevated(&self) -> bool {
+        self.level != Level::Low
+    }
+}
+
+/// What to do about a risk, as the PHP package's `Action`. Build one from a
+/// constructor and chain extras:
+///
+/// ```
+/// use std::time::Duration;
+/// use laravel_keyring::risk::Action;
+///
+/// Action::step_up().notify();
+/// Action::deny().revoke_all_sessions().lock_for(Duration::from_secs(60 * 60)).notify();
+/// Action::step_up().require_password_change();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Action {
+    pub step_up: bool,
+    pub reauthenticate: bool,
+    pub deny: bool,
+    pub revoke_sessions: bool,
+    pub lock_seconds: Option<u64>,
+    pub notify: bool,
+    pub change_password: bool,
+}
+
+impl Action {
+    pub fn allow() -> Self {
+        Self::default()
+    }
+
+    /// At sign in, ask for another factor when the user has one. On a
+    /// signed-in request, ask for a fresh verification before anything
+    /// sensitive.
+    pub fn step_up() -> Self {
+        Self {
+            step_up: true,
+            ..Self::default()
+        }
+    }
+
+    /// On a signed-in request, sign the session out.
+    pub fn reauthenticate() -> Self {
+        Self {
+            reauthenticate: true,
+            ..Self::default()
+        }
+    }
+
+    /// Refuse the sign in (with the usual generic error) or end the session.
+    pub fn deny() -> Self {
+        Self {
+            deny: true,
+            reauthenticate: true,
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn revoke_all_sessions(self) -> Self {
+        Self {
+            revoke_sessions: true,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn without_revoking_sessions(self) -> Self {
+        Self {
+            revoke_sessions: false,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn lock_for(self, duration: Duration) -> Self {
+        Self {
+            lock_seconds: Some(duration.as_secs()),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn notify(self) -> Self {
+        Self {
+            notify: true,
+            ..self
+        }
+    }
+
+    /// Hold the user until they choose a new password: for a signal that
+    /// says theirs is known to someone else, like
+    /// [`BreachedPassword`](signals::BreachedPassword). They can still sign
+    /// in, and are kept to `password_change_url` until it's done.
+    #[must_use]
+    pub fn require_password_change(self) -> Self {
+        Self {
+            change_password: true,
+            ..self
+        }
+    }
+
+    pub fn does_something(&self) -> bool {
+        self.step_up
+            || self.reauthenticate
+            || self.deny
+            || self.revoke_sessions
+            || self.lock_seconds.is_some()
+            || self.notify
+            || self.change_password
+    }
+
+    /// A short name for logs: the strongest part of the action.
+    pub fn name(&self) -> &'static str {
+        if self.deny {
+            "denied"
+        } else if self.reauthenticate {
+            "reauthenticate"
+        } else if self.lock_seconds.is_some() {
+            "locked"
+        } else if self.change_password {
+            "password_change"
+        } else if self.step_up {
+            "step_up"
+        } else if self.revoke_sessions {
+            "revoked_sessions"
+        } else if self.notify {
+            "notified"
+        } else {
+            "allowed"
+        }
+    }
+}
+
+/// What signals get to look at, as the PHP package's `Assessment`.
+pub struct Assessment<'a> {
+    pub checkpoint: Checkpoint,
+    pub request: &'a Request,
+    /// The user's ID, and their type as `authenticatable_type` names it.
+    pub user_id: i64,
+    pub user_type: &'a str,
+    /// At sign in: what it's for and what it has proved so far.
+    pub attempt: Option<&'a events::Attempt>,
+    /// At sign in: the user's device for this browser, by its ID, or `None`
+    /// for one the account hasn't signed in from.
+    pub device: Option<&'a str>,
+    /// On a signed-in request: the session's record.
+    pub session: Option<&'a events::RegisteredSession>,
+    user: &'a (dyn Any + Send + Sync),
+    pub(crate) account: &'a Account,
+    pub(crate) config: &'a KeyringConfig,
+}
+
+impl Debug for Assessment<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Assessment")
+            .field("checkpoint", &self.checkpoint)
+            .field("user_id", &self.user_id)
+            .field("user_type", &self.user_type)
+            .field("attempt", &self.attempt)
+            .field("device", &self.device)
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> Assessment<'a> {
+    pub(crate) fn new<U: Authenticatable>(
+        checkpoint: Checkpoint,
+        request: &'a Request,
+        user: &'a U,
+        account: &'a Account,
+        config: &'a KeyringConfig,
+    ) -> Self {
+        Self {
+            checkpoint,
+            request,
+            user_id: account.id,
+            user_type: &account.kind,
+            attempt: None,
+            device: None,
+            session: None,
+            user,
+            account,
+            config,
+        }
+    }
+
+    /// The user, as the application's own type: `None` for another type.
+    pub fn user<U: 'static>(&self) -> Option<&U> {
+        self.user.downcast_ref()
+    }
+
+    /// Whether the sign in comes from a browser the account hasn't signed
+    /// in from, as the PHP package's `Attempt::isNewDevice()`. Never on a
+    /// signed-in request.
+    pub fn is_new_device(&self) -> bool {
+        self.attempt.is_some() && self.device.is_none()
+    }
+
+    /// Where the request seems to come from, when `devices.locator` is set.
+    pub async fn location(&self) -> Option<Location> {
+        crate::location::of(self.request, self.config).await
+    }
+}
+
+/// What [`Signal::assess`] returns.
+pub type Assessing<'a> =
+    Pin<Box<dyn Future<Output = laravel::Result<Option<Finding>>> + Send + 'a>>;
+
+/// One thing that might make a sign in or a session suspicious, as the PHP
+/// package's `Signal`. Small and focused; findings add up into a level.
+///
+/// ```
+/// use laravel_keyring::risk::{Assessing, Assessment, Finding, Signal};
+///
+/// /// Signing in from a network the application doesn't trust.
+/// #[derive(Debug)]
+/// struct UntrustedNetwork;
+///
+/// impl Signal for UntrustedNetwork {
+///     fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a> {
+///         Box::pin(async move {
+///             let untrusted = assessment.request.header("x-network") == Some("guest");
+///
+///             Ok(untrusted.then(|| Finding::new("untrusted_network", 30, "Signing in from the guest network.")))
+///         })
+///     }
+/// }
+/// ```
+pub trait Signal: Debug + Send + Sync + 'static {
+    /// What it finds, or `None` when nothing's wrong. An error fails the
+    /// sign in, or the request, with it.
+    fn assess<'a>(&'a self, assessment: &'a Assessment<'a>) -> Assessing<'a>;
+
+    /// Where it runs: at sign in unless it says otherwise. Signals that run
+    /// at [`Checkpoint::Request`] run on every signed-in request, so they
+    /// must be cheap.
+    fn checkpoints(&self) -> &'static [Checkpoint] {
+        &[Checkpoint::Login]
+    }
+}
+
+/// The signals that run at a checkpoint, as the PHP package's
+/// `signalsFor()`.
+pub(crate) fn signals_for(config: &KeyringConfig, checkpoint: Checkpoint) -> Vec<Arc<dyn Signal>> {
+    config
+        .risk
+        .signals
+        .iter()
+        .filter(|signal| signal.checkpoints().contains(&checkpoint))
+        .cloned()
+        .collect()
+}
+
+/// Run the checkpoint's signals, one after another, as the PHP package's
+/// `RiskEngine::assess()`. A signal's error is returned.
+pub(crate) async fn assess(assessment: &Assessment<'_>) -> laravel::Result<Risk> {
+    let mut findings = Vec::new();
+
+    for signal in signals_for(assessment.config, assessment.checkpoint) {
+        if let Some(finding) = signal.assess(assessment).await? {
+            findings.push(finding);
+        }
+    }
+
+    Ok(Risk::new(findings, &assessment.config.risk.levels))
+}
+
+/// What to do about a risk: the application's `risk.respond`, or Keyring's
+/// own [`default_response`]. A sign in hasn't proved who's behind it, so
+/// it never revokes anything: otherwise someone with only the password
+/// could sign the owner out as often as they liked.
+pub fn decide(config: &KeyringConfig, risk: &Risk, checkpoint: Checkpoint) -> Action {
+    let action = match config.risk.respond {
+        Some(respond) => respond(risk, checkpoint),
+        None => default_response(risk),
+    };
+
+    if checkpoint == Checkpoint::Login {
+        action.without_revoking_sessions()
+    } else {
+        action
+    }
+}
+
+/// Keyring's own answer, as the PHP package's `defaultResponse()`: by
+/// level, with some findings answered whatever they scored.
+///
+/// A sign in that follows several failures, or a long quiet period, is told
+/// to the owner: OWASP ASVS 5.0.0 (6.3.5) names both, and on its own each
+/// only reaches the level that asks for a second factor. So is one from an
+/// address where many other accounts have failed.
+///
+/// A password found in a breach is held for a new one, as NIST SP
+/// 800-63B-4 (Sec. 3.1.1.2) has a password changed when there's evidence
+/// it's compromised.
+pub fn default_response(risk: &Risk) -> Action {
+    let action = match risk.level {
+        Level::Low => Action::allow(),
+        Level::Medium => Action::step_up(),
+        Level::High => Action::step_up().notify(),
+        Level::Critical => Action::deny().revoke_all_sessions().notify(),
+    };
+
+    let action = if risk.has(signals::SuccessAfterFailures::FINDING)
+        || risk.has(signals::InactiveAccount::FINDING)
+        || risk.has(signals::CredentialStuffing::FINDING)
+    {
+        action.notify()
+    } else {
+        action
+    };
+
+    if risk.has(signals::BreachedPassword::FINDING) {
+        action.require_password_change()
+    } else {
+        action
+    }
+}
+
+/// Decide what to do about the risk and carry out the parts that don't
+/// depend on where it was assessed, as the PHP package's `enforce()`:
+/// announce it ([`RiskAssessed`](events::RiskAssessed)), sign out
+/// everywhere, lock, hold for a new password. The caller handles deny,
+/// step-up and signing the session out.
+pub(crate) async fn enforce<P>(
+    user: &P::User,
+    account: &Account,
+    risk: &Risk,
+    checkpoint: Checkpoint,
+    session: Option<&Session>,
+) -> laravel::Result<Action>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+    let action = decide(&config, risk, checkpoint);
+
+    if action.does_something() {
+        events::dispatch(events::RiskAssessed {
+            user: user.clone(),
+            risk: risk.clone(),
+            action,
+            checkpoint,
+        })
+        .await?;
+    }
+
+    if action.revoke_sessions {
+        sign_out_everywhere::<P>(user, account).await?;
+    }
+
+    if let Some(seconds) = action.lock_seconds {
+        // Like revoking sessions, a sign in may not cost the owner their
+        // trusted devices: the lock already refuses every sign in.
+        if checkpoint != Checkpoint::Login {
+            crate::devices::distrust(account, None).await?;
+        }
+
+        lock(account, seconds).await?;
+    }
+
+    // Evidence about the password holds whoever has it, the owner included,
+    // so this is safe to act on from a sign in too.
+    if action.change_password {
+        let reason = risk
+            .findings
+            .iter()
+            .map(|finding| finding.signal.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reason = (!reason.is_empty()).then_some(reason);
+
+        crate::passwords::holds::place(user, account, reason.as_deref(), session).await?;
+    }
+
+    Ok(action)
+}
+
+/// Let a user who's been locked out try again without resetting their
+/// password, from a support tool say, as the PHP package's
+/// `Keyring::unlock($user)`: lifts their risk lock, and clears the limits
+/// on the factors that can start a sign in, as a completed password reset
+/// does ([`clear_account`](crate::clear_account)). Check who's asking
+/// first: nothing here does.
+///
+/// # Errors
+///
+/// When the cache or the database fails.
+pub async fn unlock<U>(user: &U) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let config = laravel::config().section::<KeyringConfig>().clone();
+
+    lift(&Account::of(user, &config)?).await?;
+    crate::login::clear_account(user).await
+}
+
+/// Sign the user out of every session for `risk`, as the PHP package's
+/// `signOutEverywhere()`: every record ends, the user gets a new remember
+/// token, and their devices stop being trusted, even when ending the
+/// records fails part way, whose failure is the one returned. Pending
+/// email changes aren't ported, so there are none to cancel.
+async fn sign_out_everywhere<P>(user: &P::User, account: &Account) -> laravel::Result<()>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let ended =
+        crate::sessions::revoke_others(account, None, EndReason::Risk, crate::login::unix_now())
+            .await;
+
+    let users = laravel::container::resolve::<P>().await?;
+    let cycled = crate::devices::cycle_remember_token(&*users, user).await;
+    let distrusted = crate::devices::distrust(account, None).await;
+
+    ended?;
+    cycled?;
+    distrusted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn levels() -> RiskLevels {
+        RiskLevels::default()
+    }
+
+    fn finding(signal: &str, score: u32) -> Finding {
+        Finding::new(signal, score, format!("{signal} found"))
+    }
+
+    #[test]
+    fn scores_add_up_to_a_level_and_stop_at_100() {
+        assert_eq!(Risk::new(vec![], &levels()).level, Level::Low);
+        assert_eq!(
+            Risk::new(vec![finding("a", 29)], &levels()).level,
+            Level::Low
+        );
+        assert_eq!(
+            Risk::new(vec![finding("a", 15), finding("b", 15)], &levels()).level,
+            Level::Medium
+        );
+        assert_eq!(
+            Risk::new(vec![finding("a", 60)], &levels()).level,
+            Level::High
+        );
+
+        let risk = Risk::new(vec![finding("a", 60), finding("b", 60)], &levels());
+
+        assert_eq!((risk.score, risk.level), (100, Level::Critical));
+        assert!(risk.has("b") && !risk.has("c"));
+        assert_eq!(risk.reasons(), ["a found", "b found"]);
+    }
+
+    #[test]
+    fn keyrings_own_response_goes_by_level() {
+        let respond = |score| default_response(&Risk::new(vec![finding("x", score)], &levels()));
+
+        assert_eq!(respond(0), Action::allow());
+        assert_eq!(respond(30), Action::step_up());
+        assert_eq!(respond(60), Action::step_up().notify());
+        assert_eq!(respond(90), Action::deny().revoke_all_sessions().notify());
+    }
+
+    #[test]
+    fn some_findings_are_told_or_held_at_any_level() {
+        for told in [
+            "success_after_failures",
+            "inactive_account",
+            "credential_stuffing",
+        ] {
+            let action = default_response(&Risk::new(vec![finding(told, 1)], &levels()));
+
+            assert_eq!(action, Action::allow().notify(), "{told}");
+        }
+
+        let breached = default_response(&Risk::new(
+            vec![finding("breached_password", 40)],
+            &levels(),
+        ));
+
+        assert_eq!(breached, Action::step_up().require_password_change());
+    }
+
+    #[test]
+    fn a_sign_in_never_revokes_sessions() {
+        let config = KeyringConfig {
+            risk: crate::config::RiskSettings {
+                respond: Some(|_, _| Action::step_up().revoke_all_sessions()),
+                ..KeyringConfig::default().risk
+            },
+            ..KeyringConfig::default()
+        };
+        let risk = Risk::new(vec![], &levels());
+
+        assert!(!decide(&config, &risk, Checkpoint::Login).revoke_sessions);
+        assert!(decide(&config, &risk, Checkpoint::Request).revoke_sessions);
+    }
+
+    #[test]
+    fn an_action_is_named_by_its_strongest_part() {
+        assert_eq!(Action::deny().notify().name(), "denied");
+        assert_eq!(Action::reauthenticate().name(), "reauthenticate");
+        assert_eq!(
+            Action::step_up()
+                .lock_for(Duration::from_secs(60))
+                .require_password_change()
+                .name(),
+            "locked"
+        );
+        assert_eq!(
+            Action::step_up().require_password_change().name(),
+            "password_change"
+        );
+        assert_eq!(Action::step_up().notify().name(), "step_up");
+        assert_eq!(
+            Action::allow().revoke_all_sessions().name(),
+            "revoked_sessions"
+        );
+        assert_eq!(Action::allow().notify().name(), "notified");
+        assert_eq!(Action::allow().name(), "allowed");
+        assert!(!Action::allow().does_something());
+    }
+}
