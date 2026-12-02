@@ -25,7 +25,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::account::Account;
-use crate::registry::{self, ErasedRegistry, PartialRevocation, Registry, SessionChanges};
+use crate::registry::{
+    self, DatabaseSessionRegistry, ErasedRegistry, PartialRevocation, Registry, SessionChanges,
+};
 
 /// The session key that holds the ID of the browser's record. The PHP
 /// package's `Sessions::KEY`.
@@ -314,7 +316,7 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
     let account = started.account;
     let registry = registry::current()?;
 
-    ensure_one_user_type(&registry, account, started.now).await?;
+    ensure_one_user_type(&registry, account, started.now, started.idle).await?;
 
     holding(account, || async {
         let (max, idle, now) = (started.max, started.idle, started.now);
@@ -335,40 +337,62 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
 }
 
 /// Fails closed, as reading the user's authenticators does for
-/// `authenticatable_type`: an open record for this user ID under another
-/// `connection:table` with the same table means `session_user_type` doesn't
-/// match what the PHP side writes for this user (`pgsql:users` against
-/// `postgres:users`, say). Signing in anyway would split their sessions in
-/// two, and signing out everywhere, a password change or deleting the
-/// account on either side would leave the other side's open. Only the
+/// `authenticatable_type`: a session still in use for this user ID under
+/// another `connection:table` with the same table means `session_user_type`
+/// doesn't match what the PHP side writes for this user (`pgsql:users`
+/// against `postgres:users`, say). Signing in anyway would split their
+/// sessions in two, and the sessions list on each side would hide the
+/// other's. Records that have expired or idled out don't count, so the ones
+/// left under an old setting stop blocking once they lapse. Only the
 /// database registry is looked at: it's the one the PHP side shares.
 async fn ensure_one_user_type(
     registry: &Registry,
     account: &Account,
     now: i64,
+    idle: Idle,
 ) -> laravel::Result<()> {
     let Registry::Database(database) = registry else {
         return Ok(());
     };
     let kind = &account.session_kind;
-    let others = database
-        .other_types(&account.session_user_id(), kind, now)
-        .await?;
-
-    match others
+    let stored = strays(database, &account.session_owner())
+        .await?
         .into_iter()
-        .find(|other| table_of(other) == table_of(kind))
-    {
-        Some(stored) => Err(laravel::Error::msg(format!(
-            "Keyring refused to sign in user {}: keyring_sessions has open sessions for them \
-             under the type `{stored}`, but KeyringConfig::session_user_type is `{kind}`. Set it \
-             (or KEYRING_SESSION_USER_TYPE) to the `connection:table` the PHP package writes for \
-             this user, or signing out everywhere on one side would leave the other side's \
-             sessions open.",
-            account.id
-        ))),
+        .find(|record| record.expires_at > now && !record.idled_out(now, idle));
+
+    match stored {
+        Some(record) => {
+            let (stored, table) = (&record.user_type, database.name());
+
+            Err(laravel::Error::msg(format!(
+                "Keyring refused to sign in user {}: {table} has open sessions for them under \
+                 the type `{stored}`, but KeyringConfig::session_user_type is `{kind}`. Set it \
+                 (or KEYRING_SESSION_USER_TYPE) to the `connection:table` the PHP package writes \
+                 for this user. If `{kind}` is that, and `{stored}` was this application's old \
+                 setting, move its sessions over: UPDATE {table} SET user_type = '{kind}' WHERE \
+                 user_type = '{stored}'",
+                account.id
+            )))
+        }
         None => Ok(()),
     }
+}
+
+/// The owner's open records under another `connection:table` with the same
+/// table: the same user, written under a `session_user_type` that doesn't
+/// match. A type for another table is another user who has the same ID.
+async fn strays(
+    database: &DatabaseSessionRegistry,
+    owner: &crate::registry::SessionOwner,
+) -> laravel::Result<Vec<Record>> {
+    let table = table_of(&owner.user_type);
+
+    Ok(database
+        .elsewhere(owner)
+        .await?
+        .into_iter()
+        .filter(|record| table_of(&record.user_type) == table)
+        .collect())
 }
 
 /// The table a `connection:table` user type names.
@@ -995,7 +1019,10 @@ pub(crate) async fn revoke(
 }
 
 /// End every one of the owner's sessions but `except`, for `reason`:
-/// signing out everywhere else, or a new password. Returns how many ended.
+/// signing out everywhere else, or a new password. On the database, the
+/// ones written for the user under another `session_user_type` end too
+/// ([`strays`]), so a new password doesn't leave the PHP side's open.
+/// Returns how many ended.
 pub(crate) async fn revoke_others(
     account: &Account,
     except: Option<&str>,
@@ -1010,7 +1037,24 @@ pub(crate) async fn revoke_others(
             Registry::Database(database) => {
                 let except = except.unwrap_or("");
 
-                end_while_found(&registry, || database.open_ids(&owner, except), reason, now).await
+                end_while_found(
+                    &registry,
+                    || async {
+                        let mut ids = database.open_ids(&owner, except).await?;
+                        ids.extend(
+                            strays(database, &owner)
+                                .await?
+                                .into_iter()
+                                .map(|record| record.id)
+                                .filter(|id| id != except),
+                        );
+
+                        Ok(ids)
+                    },
+                    reason,
+                    now,
+                )
+                .await
             }
             Registry::Other(other) => {
                 revoke_while_open(
@@ -1029,7 +1073,8 @@ pub(crate) async fn revoke_others(
 }
 
 /// End the owner's sessions on these devices, for `reason`: a device past
-/// `devices.limit` is signed out everywhere.
+/// `devices.limit` is signed out everywhere. On the database, the ones
+/// written for the user under another `session_user_type` end too.
 pub(crate) async fn end_on_devices(
     account: &Account,
     devices: &[&str],
@@ -1048,7 +1093,23 @@ pub(crate) async fn end_on_devices(
             Registry::Database(database) => {
                 end_while_found(
                     &registry,
-                    || database.open_ids_on(&owner, devices),
+                    || async {
+                        let mut ids = database.open_ids_on(&owner, devices).await?;
+                        ids.extend(
+                            strays(database, &owner)
+                                .await?
+                                .into_iter()
+                                .filter(|record| {
+                                    record
+                                        .device_id
+                                        .as_deref()
+                                        .is_some_and(|device| devices.contains(&device))
+                                })
+                                .map(|record| record.id),
+                        );
+
+                        Ok(ids)
+                    },
                     reason,
                     now,
                 )

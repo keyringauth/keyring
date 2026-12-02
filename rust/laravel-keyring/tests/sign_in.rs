@@ -102,19 +102,42 @@ const PHP_USER_TYPE: &str = "pgsql:users";
 
 /// An open session the PHP side registered for the user.
 async fn php_session(id: i64) -> laravel::Result<String> {
-    let (record, user_id) = ("php-session".to_owned(), id.to_string());
+    stored_session(id, "php-session", PHP_USER_TYPE, None, 0, 3_600).await
+}
+
+/// A session registered for the user under `user_type`, on `device`, last
+/// used `unused` seconds ago and ending in `expires_in`.
+async fn stored_session(
+    id: i64,
+    record: &str,
+    user_type: &str,
+    device: Option<&str>,
+    unused: i64,
+    expires_in: i64,
+) -> laravel::Result<String> {
+    let user_id = id.to_string();
     let now = laravel::time::Timestamp::now().as_second();
-    let expires_at = now + 3_600;
+    let (last_activity_at, expires_at) = (now - unused, now + expires_in);
 
     db::query!(
-        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, assurance,
+        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, device_id, assurance,
             authenticated_at, last_activity_at, expires_at, remembered)
-        VALUES ({record}, {user_id}, {PHP_USER_TYPE}, 'web', 1, {now}, {now}, {expires_at}, false)"
+        VALUES ({record}, {user_id}, {user_type}, 'web', {device}, 1, {last_activity_at},
+            {last_activity_at}, {expires_at}, false)"
     )
     .insert()
     .await?;
 
-    Ok(record)
+    Ok(record.to_owned())
+}
+
+/// Why the record ended, or `None` while it's open.
+async fn ended(record: &str) -> laravel::Result<Option<String>> {
+    db::query!(
+        "SELECT end_reason FROM keyring_sessions WHERE id = {record} AND revoked_at IS NOT NULL"
+    )
+    .scalar::<String>()
+    .await
 }
 
 /// laravel-rust names its default connection `postgres`, where Laravel
@@ -145,8 +168,126 @@ async fn sessions_stored_under_another_connection_refuse_the_sign_in(
             && error.contains("under the type `pgsql:users`"),
         "the error names both types: {error}"
     );
+    assert!(
+        error.contains(
+            "UPDATE keyring_sessions SET user_type = 'postgres:users' WHERE user_type = 'pgsql:users'"
+        ),
+        "the error says how to move sessions left under an old setting: {error}"
+    );
     assert!(!browser.signed_in().await);
     assert_eq!(sessions().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = on_another_connection_name)]
+async fn sessions_under_another_connection_that_have_lapsed_dont_refuse_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    stored_session(id, "idled-out", PHP_USER_TYPE, None, 30 * 86_400, 3_600).await?;
+    stored_session(id, "expired", PHP_USER_TYPE, None, 0, -1).await?;
+    // Another table's user, who has the same ID.
+    stored_session(id, "admin", "pgsql:admins", None, 0, 3_600).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = on_another_connection_name)]
+async fn signing_out_everywhere_ends_the_sessions_under_another_connection_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    // The PHP side signed them in afterwards, under its own connection's
+    // name, and another table's user has the same ID.
+    let php = php_session(id).await?;
+    let admin = stored_session(id, "admin", "pgsql:admins", None, 0, 3_600).await?;
+
+    browser.delete("/user/sessions").await.assert_ok();
+
+    assert_eq!(ended(&php).await?.as_deref(), Some("signed_out_everywhere"));
+    assert_eq!(ended(&admin).await?, None);
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+fn changes_passwords() -> Application {
+    support::configure(|keyring| {
+        keyring.session_user_type = "postgres:users".to_owned();
+        keyring.features.update_passwords = true;
+    })
+    .create()
+}
+
+#[laravel::test(app = changes_passwords)]
+async fn a_new_password_ends_the_sessions_under_another_connection_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    let php = php_session(id).await?;
+    let new = "a new and much longer password";
+
+    browser
+        .put(
+            "/user/password",
+            json!({ "current_password": PASSWORD, "password": new, "password_confirmation": new }),
+        )
+        .await
+        .assert_ok();
+
+    assert_eq!(ended(&php).await?.as_deref(), Some("password_changed"));
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = on_another_connection_name)]
+async fn signing_out_a_device_ends_its_sessions_under_another_connection_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let mut mine = Browser::new(&app, "Browser 1");
+    mine.sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    let mut theirs = Browser::new(&app, "Browser 2");
+    theirs
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    let device = db::query!("SELECT id FROM keyring_devices ORDER BY created_at DESC, id DESC")
+        .scalar::<String>()
+        .await?
+        .expect("a device");
+    let php = stored_session(id, "php-session", PHP_USER_TYPE, Some(&device), 0, 3_600).await?;
+    let elsewhere = stored_session(id, "php-elsewhere", PHP_USER_TYPE, None, 0, 3_600).await?;
+
+    mine.delete(&format!("/user/devices/{device}"))
+        .await
+        .assert_ok();
+
+    assert_eq!(ended(&php).await?.as_deref(), Some("device_revoked"));
+    assert_eq!(ended(&elsewhere).await?, None);
+    assert!(mine.signed_in().await);
 
     Ok(())
 }

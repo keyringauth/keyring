@@ -70,6 +70,11 @@ impl DatabaseSessionRegistry {
         }
     }
 
+    /// The table's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.table
+    }
+
     /// A query on the table. Built inside [`on`](Self::on), so it runs on the
     /// registry's connection.
     pub(crate) fn table(&self) -> Builder {
@@ -374,21 +379,26 @@ impl DatabaseSessionRegistry {
         Ok(count > 0)
     }
 
-    /// The user types of the open records for this user ID that are under
-    /// any type but `user_type`.
-    pub(crate) async fn other_types(
+    /// The open records for the owner's user ID under any other type, from
+    /// the database that was written to. Two ranges rather than `<>`, each
+    /// with the user ID, so SQLite, MySQL and PostgreSQL before 18 all read
+    /// them from the `user_type, user_id` index.
+    pub(crate) async fn elsewhere(
         &self,
-        user_id: &str,
-        user_type: &str,
-        now: i64,
-    ) -> laravel::Result<Vec<String>> {
+        owner: &SessionOwner,
+    ) -> laravel::Result<Vec<SessionRecord>> {
+        let (user_id, user_type) = (&owner.user_id, &owner.user_type);
+
         self.on(async {
             self.table()
+                .select(COLUMNS)
                 .filter(db::raw!(
-                    "user_id = {user_id} AND user_type <> {user_type}
-                    AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}"
+                    "((user_type < {user_type} AND user_id = {user_id})
+                    OR (user_type > {user_type} AND user_id = {user_id}))
+                    AND revoked_at IS NULL AND replaced_by IS NULL"
                 ))
-                .pluck::<String>("user_type")
+                .use_write_connection()
+                .get::<SessionRecord>()
                 .await
         })
         .await

@@ -213,7 +213,15 @@ The PHP package writes a user's type in two places, and the crate has a setting 
 When the two share a database, set both to what the PHP side writes. Laravel names a PostgreSQL connection `pgsql` where laravel-rust's default is `postgres`, so the default `session_user_type` is often not what the PHP side writes: `keyring:install` prints the value in use. Each setting fails closed in its own way:
 
 - A sign in with authenticators stored under any other `authenticatable_type` fails with a server error that names both types, rather than signing in on the password alone. So an application supports one user type.
-- A sign in for a user with open sessions under another `session_user_type` for the same table (`pgsql:users` against `postgres:users`, say) fails with a server error that names both, rather than splitting their sessions in two, where signing out everywhere, a password change or deleting the account on one side would leave the other side's sessions open. A mismatch is only found once both sides have an open session for the same user, so check the setting before going live.
+- A sign in for a user with sessions still in use under another `session_user_type` for the same table (`pgsql:users` against `postgres:users`, say) fails with a server error that names both, rather than splitting their sessions in two, where each side's sessions list would hide the other's. Sessions that have expired or gone unused past `sessions.idle` don't count. A mismatch is only found once both sides have a session for the same user, so check the setting before going live.
+
+Signing out everywhere, a password change or reset, deleting the account and signing out a device end the user's sessions under any other `connection:table` for the same table too, so the PHP side's are never left open. A type for another table, such as `pgsql:admins`, is another user who happens to share the ID, and is left alone. So two different sets of users in tables with the same name on different connections (`pgsql:users` and `mysql:users`) aren't supported: they'd be taken for one user.
+
+When `session_user_type` was wrong and you've set it to what the PHP side writes, the sessions this application wrote under the old value block their users' sign ins until they lapse. Move them over instead, with the two values from the error:
+
+```sql
+UPDATE keyring_sessions SET user_type = 'pgsql:users' WHERE user_type = 'postgres:users';
+```
 
 ## Frontend
 
