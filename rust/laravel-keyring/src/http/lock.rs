@@ -64,11 +64,17 @@ impl Middleware for BlockSession {
             .section::<crate::config::KeyringConfig>()
             .sessions
             .block;
-        // Keyring's own are registered under `prefix`.
+        // Keyring's own are registered under `prefix`, or in a group of the
+        // application's own with a prefix of its own.
         let prefix = &config.section::<crate::config::KeyringConfig>().prefix;
         let blocks = request.current_route().is_some_and(|route| {
             BLOCKING.iter().any(|(blocking, uri)| {
-                method == blocking && route.uri() == crate::urls::path_in(prefix, uri)
+                method == blocking
+                    && crate::urls::is_route(
+                        route.uri(),
+                        route.handler(),
+                        &crate::urls::path_in(prefix, uri),
+                    )
             }) || own
                 .iter()
                 .any(|(blocking, uri)| method == blocking && route.uri() == uri)
