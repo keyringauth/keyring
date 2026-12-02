@@ -5,6 +5,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -106,6 +107,28 @@ func TestAnApplicationCanPlaceTheRoutesItself(t *testing.T) {
 
 	client.GetJSON("/auth/login").AssertOK().AssertHeader("X-Frame-Options", "DENY")
 	client.GetJSON("/login").AssertNotFound()
+}
+
+func TestTheLoginAndChallengeURLsAreWhereTheApplicationPlacedTheRoutes(t *testing.T) {
+	k := quick(func(cfg *keyring.Config) {
+		cfg.Routes = false
+	})
+	client := newApp(t, k, webRoutes(func(route *routing.Router) {
+		route.Prefix("/auth").Group(k.Routes)
+	}))
+	id := createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	b.PostJSON("/auth/login", map[string]any{"email": "taylor@example.test", "password": password}).AssertOK()
+
+	if _, err := db.Table("keyring_sessions").Update(client.Context(), db.Values{"revoked_at": client.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	b.GetJSON("/auth/user/sessions").AssertUnauthorized().AssertJSONPath("redirect", site("/auth/login"))
+
+	addTotp(t, client, id, 30)
+	browser(client, "Browser 2").PostJSON("/auth/login", map[string]any{"email": "taylor@example.test", "password": password}).
+		AssertStatus(202).
+		AssertJSONPath("redirect", site("/auth/login/challenge"))
 }
 
 func TestFromReturnsTheInstalledKeyring(t *testing.T) {

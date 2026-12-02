@@ -602,7 +602,7 @@ func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
 // package's ChallengeResponse: a 202 naming the challenge page for JSON,
 // or a redirect to it.
 func (k *Keyring[U]) challenged(r *web.Request) *web.Response {
-	url := urls.To(r, k.config.Prefix+"/login/challenge")
+	url := k.challengeURL(r)
 
 	if wantsJSON(r) {
 		return web.JSON(struct {

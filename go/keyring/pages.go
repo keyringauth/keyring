@@ -2,8 +2,10 @@ package keyring
 
 import (
 	"net/http"
+	"strings"
 
 	"go.laravel.com/inertia"
+	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
 
@@ -33,4 +35,28 @@ func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *
 // visit is.
 func wantsJSON(r *web.Request) bool {
 	return r.ExpectsJSON() && len(r.Header.Values("X-Inertia")) == 0
+}
+
+// loginURL is the login page's URL, by its route's name, as the PHP
+// package's route('login'): wherever the application placed Keyring's
+// routes, under a prefix of its own too. Without a route of that name,
+// the path Keyring's own would have under [Config.Prefix].
+func (k *Keyring[U]) loginURL(r *web.Request) string {
+	if url, err := urls.Route(r, "login"); err == nil {
+		return url
+	}
+
+	return urls.To(r, k.config.Prefix+"/login")
+}
+
+// challengeURL is the challenge page's URL, by its route's name, as the
+// PHP package's route('keyring.login.challenge'). The page comes with step
+// 5 of the port; until it has its route, the URL is the one it will have,
+// next to the login page.
+func (k *Keyring[U]) challengeURL(r *web.Request) string {
+	if url, err := urls.Route(r, "keyring.login.challenge"); err == nil {
+		return url
+	}
+
+	return strings.TrimSuffix(k.loginURL(r), "/") + "/challenge"
 }

@@ -254,7 +254,7 @@ func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response
 
 // signedOutAnswer is the answer to a browser that was just signed out.
 func (k *Keyring[U]) signedOutAnswer(r *web.Request) *web.Response {
-	login := urls.To(r, k.config.Prefix+"/login")
+	login := k.loginURL(r)
 	if wantsJSON(r) {
 		return clearSiteData(web.JSON(struct {
 			Status   string `json:"status"`
