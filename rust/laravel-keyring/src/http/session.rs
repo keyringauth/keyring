@@ -365,6 +365,9 @@ where
             sessions::touch(&record.id, now).await?;
         }
 
+        let mut request = request;
+        request.extensions_mut().insert(sessions::Checked(record));
+
         hand_on(&auth, &session, request, next).await
     }
 }
@@ -632,9 +635,12 @@ where
     }
 
     // `ending` found both, or it would have ended it.
+    let mut request = request;
+
     if let (Some(parked), Some(record)) = (parked, current) {
         crate::assurance::touch(session, config);
         impersonation::touch(config, session, &record, parked).await?;
+        request.extensions_mut().insert(sessions::Checked(record));
     }
 
     hand_on(auth, session, request, next).await

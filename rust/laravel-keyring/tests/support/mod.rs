@@ -11,7 +11,7 @@ pub mod idp;
 pub mod passkey;
 
 use laravel::Application;
-use laravel::auth::{Auth, Authenticatable, UserProvider};
+use laravel::auth::{Auth, Authenticatable, Authenticate, RequestGuard, UserProvider};
 use laravel::container::Inject;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
@@ -354,6 +354,7 @@ fn unrefreshed(
         })
         .with_services(|app| {
             app.singleton(|_| async { Ok(Users) });
+            app.singleton(|_| async { Ok(HeaderKeys) });
         })
         .with_auth(|auth, _| {
             auth.session::<Users>();
@@ -406,6 +407,22 @@ fn unrefreshed(
                         route.get("/aal2-phishing-resistant", danger);
                     });
             });
+            // Routes of the application's own whose user a request guard
+            // gives (`Authenticate::via()`), behind Keyring's gates.
+            routing.web(|route| {
+                route
+                    .middleware(Authenticate::via::<HeaderKeys>())
+                    .middleware(RequireFreshVerification::<Users>::new())
+                    .group(|route| {
+                        route.get("/via/fresh", acting);
+                    });
+                route
+                    .middleware(Authenticate::via::<HeaderKeys>())
+                    .middleware(RequireAssurance::<Users>::aal2())
+                    .group(|route| {
+                        route.get("/via/aal2", acting);
+                    });
+            });
             // The same outside the `web` group, where there's no session.
             routing.api(|route| {
                 route
@@ -420,6 +437,32 @@ fn unrefreshed(
                     });
             });
         })
+}
+
+/// A request guard that takes the user whose ID is in the `x-test-key`
+/// header, as an API key would name its owner.
+pub struct HeaderKeys;
+
+impl RequestGuard for HeaderKeys {
+    type User = User;
+
+    async fn user(&self, request: &Request) -> laravel::Result<Option<User>> {
+        let Some(id) = request
+            .header("x-test-key")
+            .and_then(|key| key.parse::<i64>().ok())
+        else {
+            return Ok(None);
+        };
+
+        Users.find(&id).await
+    }
+}
+
+/// Who the request is acting as.
+async fn acting(auth: Auth<User>) -> laravel::Result<String> {
+    let user = auth.user().await?.ok_or_else(|| laravel::abort(401))?;
+
+    Ok(user.id.to_string())
 }
 
 async fn broken() -> laravel::Result<StatusCode> {

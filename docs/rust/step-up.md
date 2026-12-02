@@ -44,6 +44,8 @@ fn billing(route: &mut Router) {
 
 Put them on routes in the `web` group, after the session has started. Without a session they're a server error, not a way past them. A guest gets laravel-rust's `401`, and a browser is sent to the login page.
 
+What the session proved counts only for the user its record belongs to. On a route whose user comes from a request guard (`Authenticate::via()`), put the gate after the guard: a browser session someone else signed in to then proves nothing for the guard's user. See [Second Factors and Step-Up](security.md#second-factors-and-step-up).
+
 ## Raising Assurance
 
 `RequireAssurance::<Users>::aal2()` lets the request through at AAL2 or higher, as `keyring:aal2`. `aal1()` and `aal3()` work the same way.

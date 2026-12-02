@@ -11,6 +11,7 @@ use laravel::http::{Request, Response};
 use laravel::session::Session;
 
 use crate::account::Account;
+use crate::assurance::Counted;
 use crate::config::KeyringConfig;
 use crate::login::attempts::{self, Attempt};
 use crate::login::{Purpose, Requirement, SignInRecord, authenticators, unix_now};
@@ -49,8 +50,9 @@ where
     )
     .await?;
     let requirement = crate::policy::fresh(user, request, &authenticators, config).await?;
+    let proved = proved(request, session, config, user).await?;
 
-    if requirement.is_met_by(&crate::assurance::proved_since(session, since).await?) {
+    if requirement.is_met_by(&proved.since(since)) {
         return Ok(None);
     }
 
@@ -92,9 +94,12 @@ where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    if crate::assurance::level(session, config).await? >= level
-        && requirement.is_met_by(&crate::assurance::counting_toward(session, config, level).await?)
-    {
+    if reached(
+        &proved(request, session, config, user).await?,
+        config,
+        level,
+        &requirement,
+    ) {
         return Ok(None);
     }
 
@@ -151,8 +156,9 @@ where
     .await?;
     let requirement =
         crate::policy::fresh_at_level(user, request, &authenticators, config, Some(level)).await?;
+    let proved = proved(request, session, config, user).await?;
 
-    if verified_since(session, config, since, &requirement, Some(level)).await? {
+    if verified_since(&proved, config, since, &requirement, Some(level)) {
         return Ok(None);
     }
 
@@ -200,10 +206,17 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
+    let proved = proved(request, session, config, user).await?;
+
     let Some(since) = since else {
         let level = level.unwrap_or(1);
 
-        return reached(session, config, level, &Requirement::for_level(level)).await;
+        return Ok(reached(
+            &proved,
+            config,
+            level,
+            &Requirement::for_level(level),
+        ));
     };
 
     let authenticators = authenticators::load(
@@ -215,7 +228,7 @@ where
     let requirement =
         crate::policy::fresh_at_level(user, request, &authenticators, config, level).await?;
 
-    if verified_since(session, config, since, &requirement, level).await? {
+    if verified_since(&proved, config, since, &requirement, level) {
         return Ok(true);
     }
 
@@ -225,46 +238,85 @@ where
 
     // In turn, as a confirm would ask them.
     Ok(!requirement.can_confirm(&authenticators, config)
-        && reached(session, config, level, &Requirement::for_level(level)).await?
+        && reached(&proved, config, level, &Requirement::for_level(level))
         && verified_since(
-            session,
+            &proved,
             config,
             since,
             &crate::policy::fresh(user, request, &authenticators, config).await?,
             None,
-        )
-        .await?)
+        ))
+}
+
+/// What the session proved, counted for `user` alone, as the PHP package
+/// reads it through its session guard: the session's record has to belong
+/// to them. A route whose user came from elsewhere, such as laravel-rust's
+/// `Authenticate::via()` with a request guard, can be on a browser session
+/// someone else signed in to, and what they proved isn't the user's. Such a
+/// session counts as having proved nothing, so the user is asked to
+/// confirm (or enroll) rather than let through. Only the user's own
+/// authenticators count.
+///
+/// `AuthenticateSession` has checked the record on most requests, and it's
+/// read from there rather than looked up again.
+async fn proved<'a, U>(
+    request: &Request,
+    session: &'a Session,
+    config: &KeyringConfig,
+    user: &U,
+) -> laravel::Result<Counted<'a, Session>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let account = Account::of(user, config)?;
+    let Some(id) = session.get::<String>(sessions::KEY) else {
+        return Ok(Counted::nothing(session));
+    };
+
+    let owned = match request.extension::<sessions::Checked>() {
+        Some(checked) if checked.0.id == id => checked.0.belongs_to(&account),
+        _ => sessions::find(&id)
+            .await?
+            .is_some_and(|record| record.belongs_to(&account)),
+    };
+
+    if owned {
+        Counted::of_owner(session, &account).await
+    } else {
+        Ok(Counted::nothing(session))
+    }
 }
 
 /// Whether the session has reached `level`, and what still counts toward it
 /// meets `requirement`, as the PHP package's `StepUp::reached()`.
-async fn reached(
-    session: &Session,
+fn reached(
+    proved: &Counted<'_, Session>,
     config: &KeyringConfig,
     level: u8,
     requirement: &Requirement,
-) -> laravel::Result<bool> {
-    Ok(crate::assurance::level(session, config).await? >= level
-        && requirement.is_met_by(&crate::assurance::counting_toward(session, config, level).await?))
+) -> bool {
+    proved.level(config, 0) >= level
+        && requirement.is_met_by(&proved.counting_toward(config, level))
 }
 
 /// Whether the user proved what `requirement` asks at or after `since`, by
 /// when they really proved it, and the session has reached `level` when
 /// one is given, as the PHP package's `StepUp::verifiedSince()`.
-async fn verified_since(
-    session: &Session,
+fn verified_since(
+    proved: &Counted<'_, Session>,
     config: &KeyringConfig,
     since: i64,
     requirement: &Requirement,
     level: Option<u8>,
-) -> laravel::Result<bool> {
+) -> bool {
     if let Some(level) = level
-        && !reached(session, config, level, &Requirement::for_level(level)).await?
+        && !reached(proved, config, level, &Requirement::for_level(level))
     {
-        return Ok(false);
+        return false;
     }
 
-    Ok(requirement.is_met_by(&crate::assurance::proved_since(session, since).await?))
+    requirement.is_met_by(&proved.since(since))
 }
 
 /// Begin a confirm for `requirement`, or carry on with the one in progress

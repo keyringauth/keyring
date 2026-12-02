@@ -93,6 +93,11 @@ pub(crate) struct Started<'a> {
 /// registry's [`SessionRecord`].
 pub(crate) use crate::registry::SessionRecord as Record;
 
+/// The record `AuthenticateSession` found the request's session on, kept
+/// on the request so a step-up asking whose it is doesn't look it up again.
+#[derive(Debug, Clone)]
+pub(crate) struct Checked(pub(crate) Record);
+
 impl Record {
     pub(crate) fn belongs_to(&self, account: &Account) -> bool {
         self.user_id == account.session_user_id() && self.user_type == account.session_kind

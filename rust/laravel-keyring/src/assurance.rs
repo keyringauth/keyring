@@ -17,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::{Categories, Category, Factor, Proof, Requirement, assurance, unix_now};
 
@@ -395,6 +396,15 @@ fn recorded(session: &impl Store) -> Vec<Proof> {
 /// stolen key the owner removed, stops counting in every session it was
 /// used in.
 pub(crate) async fn all(session: &(impl Store + Sync)) -> laravel::Result<Vec<Proof>> {
+    kept(session, None).await
+}
+
+/// What still counts, as [`all`], of `owner`'s own authenticators alone
+/// when one is given.
+async fn kept(
+    session: &(impl Store + Sync),
+    owner: Option<&Account>,
+) -> laravel::Result<Vec<Proof>> {
     let proved = recorded(session);
     let ids: Vec<&str> = proved
         .iter()
@@ -405,13 +415,27 @@ pub(crate) async fn all(session: &(impl Store + Sync)) -> laravel::Result<Vec<Pr
         return Ok(proved);
     }
 
-    let kept: Vec<String> =
-        db::query!("SELECT id FROM keyring_authenticators WHERE id IN ({...ids})")
+    let rows = match owner {
+        Some(owner) => {
+            let (kind, id) = (&owner.kind, owner.id);
+
+            db::query!(
+                "SELECT id FROM keyring_authenticators
+                WHERE id IN ({...ids}) AND authenticatable_type = {kind} AND authenticatable_id = {id}"
+            )
             .select()
             .await?
-            .iter()
-            .map(|row| row.try_get::<String>("id"))
-            .collect::<Result<_, _>>()?;
+        }
+        None => {
+            db::query!("SELECT id FROM keyring_authenticators WHERE id IN ({...ids})")
+                .select()
+                .await?
+        }
+    };
+    let kept: Vec<String> = rows
+        .iter()
+        .map(|row| row.try_get::<String>("id"))
+        .collect::<Result<_, _>>()?;
 
     Ok(proved
         .into_iter()
@@ -422,6 +446,83 @@ pub(crate) async fn all(session: &(impl Store + Sync)) -> laravel::Result<Vec<Pr
                 .is_none_or(|id| kept.contains(id))
         })
         .collect())
+}
+
+/// What a session proved that still counts, read once, for the questions a
+/// step-up asks of it: the level it holds, what counts toward one, and
+/// what was proved since a moment.
+pub(crate) struct Counted<'a, S> {
+    session: &'a S,
+    all: Vec<Proof>,
+}
+
+impl<'a, S: Store + Sync> Counted<'a, S> {
+    /// What the session proved that still counts ([`all`]).
+    pub(crate) async fn of(session: &'a S) -> laravel::Result<Self> {
+        Ok(Self {
+            session,
+            all: all(session).await?,
+        })
+    }
+
+    /// What the session proved with `owner`'s own authenticators, and the
+    /// factors with none, such as the password.
+    pub(crate) async fn of_owner(session: &'a S, owner: &Account) -> laravel::Result<Self> {
+        Ok(Self {
+            session,
+            all: kept(session, Some(owner)).await?,
+        })
+    }
+
+    /// A session that counts as having proved nothing.
+    pub(crate) fn nothing(session: &'a S) -> Self {
+        Self {
+            session,
+            all: Vec::new(),
+        }
+    }
+
+    /// The highest level held from what was proved at or after `since`,
+    /// as [`level_since`].
+    pub(crate) fn level(&self, config: &KeyringConfig, since: i64) -> u8 {
+        [3, 2, 1]
+            .into_iter()
+            .find(|level| {
+                let from = counts_from(self.session, config, *level).max(since);
+                let counting: Vec<Proof> = self
+                    .all
+                    .iter()
+                    .filter(|proof| proof.at >= from)
+                    .cloned()
+                    .collect();
+
+                Requirement::for_level(*level).is_met_by(&counting)
+            })
+            .unwrap_or(0)
+    }
+
+    /// What still counts toward `level`, as [`counting_toward`].
+    pub(crate) fn counting_toward(&self, config: &KeyringConfig, level: u8) -> Vec<Proof> {
+        let from = counts_from(self.session, config, level);
+
+        self.all
+            .iter()
+            .filter(|proof| proof.at >= from)
+            .cloned()
+            .collect()
+    }
+
+    /// What was proved at or after `since`, in seconds: what a fresh
+    /// verification asks. It goes by when each one was really proved
+    /// ([`Proof::proved_at_if_known`]), so a sign in at a provider nobody
+    /// typed anything for doesn't count as recent.
+    pub(crate) fn since(&self, since: i64) -> Vec<Proof> {
+        self.all
+            .iter()
+            .filter(|proof| proof.proved_at_if_known().is_some_and(|at| at >= since))
+            .cloned()
+            .collect()
+    }
 }
 
 /// The highest level the session holds now, as the PHP package's
@@ -442,21 +543,7 @@ pub(crate) async fn level_since(
     config: &KeyringConfig,
     since: i64,
 ) -> laravel::Result<u8> {
-    let all = all(session).await?;
-
-    Ok([3, 2, 1]
-        .into_iter()
-        .find(|level| {
-            let from = counts_from(session, config, *level).max(since);
-            let counting: Vec<Proof> = all
-                .iter()
-                .filter(|proof| proof.at >= from)
-                .cloned()
-                .collect();
-
-            Requirement::for_level(*level).is_met_by(&counting)
-        })
-        .unwrap_or(0))
+    Ok(Counted::of(session).await?.level(config, since))
 }
 
 /// What the session proved that still counts toward `level`, on that
@@ -467,25 +554,7 @@ pub(crate) async fn counting_toward(
     config: &KeyringConfig,
     level: u8,
 ) -> laravel::Result<Vec<Proof>> {
-    let from = counts_from(session, config, level);
-
-    Ok(all(session)
-        .await?
-        .into_iter()
-        .filter(|proof| proof.at >= from)
-        .collect())
-}
-
-/// What the user proved at or after `since`, in seconds: what a fresh
-/// verification asks. It goes by when they really proved each one
-/// ([`Proof::proved_at`]), so a sign in at a provider nobody typed anything
-/// for doesn't count as recent.
-pub(crate) async fn proved_since(session: &Session, since: i64) -> laravel::Result<Vec<Proof>> {
-    Ok(all(session)
-        .await?
-        .into_iter()
-        .filter(|proof| proof.proved_at_if_known().is_some_and(|at| at >= since))
-        .collect())
+    Ok(Counted::of(session).await?.counting_toward(config, level))
 }
 
 #[cfg(test)]
