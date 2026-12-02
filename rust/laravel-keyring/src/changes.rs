@@ -129,13 +129,19 @@ pub(crate) const LAST_FACTOR: &str =
 /// package's `RowLock::hold($user)`: the lock on the user that changes to
 /// their sessions and their password take too, so two can't each find the
 /// account unfrozen, or each count on the other's authenticator still being
-/// there, and a password set meanwhile can't come between.
+/// there, and a password set meanwhile can't come between. The change also
+/// holds the PHP package's row lock on the user
+/// ([`sessions::holding_user_row`]), so one made on the PHP side can't come
+/// between either.
 async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
 {
-    sessions::holding(account, change).await
+    sessions::holding(account, || {
+        sessions::holding_user_row(account, async move { change().await })
+    })
+    .await
 }
 
 /// Note when the account's password was set, as the PHP package's

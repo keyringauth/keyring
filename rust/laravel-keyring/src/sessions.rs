@@ -9,7 +9,9 @@
 //! Every change to which sessions an owner has (starting one, ending one or
 //! all the others, moving one to a new record) runs under a lock on the
 //! owner, as the PHP package's `Sessions::holding()` runs them under a row
-//! lock on the user. See [`holding`].
+//! lock on the user. See [`holding`]. A move to a new record takes that row
+//! lock as well, so it and the PHP side wait for each other: see
+//! [`holding_user_row`].
 
 use std::time::Duration;
 
@@ -17,7 +19,6 @@ use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::cache::{self, LockTimeout};
 use laravel::crypt::Encrypter;
-#[cfg(test)]
 use laravel::db;
 use laravel::session::Session;
 use sha2::{Digest, Sha256};
@@ -241,6 +242,60 @@ where
         ))),
         changed => changed,
     }
+}
+
+/// Run `work` in a transaction on the default connection that first locks
+/// the user's row for update, as the PHP package's `RowLock::hold($user)`
+/// does under `Sessions::holding()` and around changes to sign-in methods.
+/// [`holding`]'s cache lock keeps the changes on this side apart; only the
+/// row lock keeps them apart from the PHP side's, when the two serve the
+/// same users on one database. Without it, a session moving to a new record
+/// here while the PHP side signs out everywhere could end up open on
+/// PostgreSQL: the PHP side's locking read waits on the old record, skips
+/// it once it has moved, and never sees the new one.
+///
+/// The row is the one `session_user_type` names, as `connection:table`: the
+/// user's ID in the `id` column of that table, on the default connection.
+/// SQLite has no row locks (its writers take turns on the whole database),
+/// and a table that isn't there is one the PHP side can't lock either, so
+/// on either `work` runs as it is.
+///
+/// Boxed, so the futures of everything that moves a session stay small.
+pub(crate) async fn holding_user_row<T, F>(account: &Account, work: F) -> laravel::Result<T>
+where
+    F: Future<Output = laravel::Result<T>>,
+{
+    let work = Box::pin(work);
+    let Some(table) = Box::pin(user_table(account)).await? else {
+        return work.await;
+    };
+    let id = account.id;
+
+    Box::pin(db::transaction(async |_| {
+        db::table(table)
+            .select(["id"])
+            .filter(db::raw!("id = {id}"))
+            .lock_for_update()
+            .pluck::<i64>("id")
+            .await?;
+
+        work.await
+    }))
+    .await
+}
+
+/// The table [`holding_user_row`] locks the user's row in, if it locks one.
+async fn user_table(account: &Account) -> laravel::Result<Option<&str>> {
+    let Some((_, table)) = account.session_kind.rsplit_once(':') else {
+        return Ok(None);
+    };
+    let connection = db::default_connection()?;
+
+    if table.is_empty() || connection.driver() == db::Driver::Sqlite {
+        return Ok(None);
+    }
+
+    Ok(connection.schema().has_table(table).await?.then_some(table))
 }
 
 /// Record a session that just signed in, and return the record's ID,
@@ -1130,9 +1185,11 @@ pub(crate) async fn reregister_quietly(
     let moved = holding(account, || async {
         match &registry {
             Registry::Database(database) => {
-                database
-                    .move_to(id, &new, now, Some((ip, user_agent)))
-                    .await
+                holding_user_row(
+                    account,
+                    database.move_to(id, &new, now, Some((ip, user_agent))),
+                )
+                .await
             }
             Registry::Other(other) => {
                 replace_with(other.as_ref(), id, now, true, |successor| Record {
@@ -1226,15 +1283,17 @@ pub(crate) async fn move_for_check(
 
 /// Move the record to a new one.
 async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
-    holding(account, || move_record(id, now)).await
+    holding(account, || move_record(account, id, now)).await
 }
 
 /// [`swap`] without the owner's lock, which its caller holds.
-async fn move_record(id: &str, now: i64) -> laravel::Result<Moved> {
+async fn move_record(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
     let new = new_id();
 
     let moved = match registry::current()? {
-        Registry::Database(database) => database.move_to(id, &new, now, None).await?,
+        Registry::Database(database) => {
+            holding_user_row(account, database.move_to(id, &new, now, None)).await?
+        }
         Registry::Other(other) => {
             replace_with(other.as_ref(), id, now, true, |successor| Record {
                 id: new.clone(),
@@ -1291,9 +1350,11 @@ pub(crate) async fn resume(
 
         let moved = match &registry {
             Registry::Database(database) => {
-                database
-                    .resume(&id, &new, ip.as_deref(), user_agent.as_deref(), now)
-                    .await?
+                holding_user_row(
+                    account,
+                    database.resume(&id, &new, ip.as_deref(), user_agent.as_deref(), now),
+                )
+                .await?
             }
             Registry::Other(other) => {
                 replace_with(other.as_ref(), &id, now, false, |successor| Record {
@@ -1641,7 +1702,7 @@ mod tests {
         // only following it catches it.
         let moving = async {
             pause.reached.notified().await;
-            let moved = move_record(&id, now).await;
+            let moved = move_record(&owner, &id, now).await;
             pause.resume.notify_one();
             moved
         };
@@ -1753,7 +1814,7 @@ mod tests {
         // committed before signing out goes on.
         let moving = async {
             pause.reached.notified().await;
-            let moved = move_record(&other, now).await;
+            let moved = move_record(&owner, &other, now).await;
             pause.resume.notify_one();
             moved
         };
@@ -1797,7 +1858,7 @@ mod tests {
         // Moved past the owner's lock, between the find and the ends.
         let moving = async {
             pause.reached.notified().await;
-            let moved = move_record(&second, now).await;
+            let moved = move_record(&owner, &second, now).await;
             pause.resume.notify_one();
             moved
         };
@@ -1980,6 +2041,96 @@ mod tests {
             );
         }
         assert_eq!(left, [kept]);
+
+        Ok(())
+    }
+
+    // The PHP package signs out everywhere under a row lock on the user
+    // (`RowLock::hold()`), with one locking read that can't see a record
+    // inserted after it began. A move here waits for that lock, so it finds
+    // the record already ended rather than moving it on past the sign out.
+    #[laravel::test(app = shared)]
+    async fn a_move_waits_for_the_php_packages_row_lock_on_the_user(
+        app: Application,
+    ) -> laravel::Result<()> {
+        use test_support::database::{self, Driver};
+
+        let _shared = Shared::start(&app).await;
+
+        // SQLite has no row locks: its writers take turns anyway.
+        if database::driver() == Driver::Sqlite {
+            return Ok(());
+        }
+
+        let now = crate::login::unix_now();
+        let owner = Account {
+            session_kind: format!("{}:keyring_test_users", database::driver().connection()),
+            ..fresh_owner()
+        };
+        let (user_id, kind, user) = (
+            owner.id,
+            owner.session_kind.clone(),
+            owner.session_user_id(),
+        );
+        db::query!("CREATE TABLE IF NOT EXISTS keyring_test_users (id BIGINT PRIMARY KEY)")
+            .statement()
+            .await?;
+        db::query!("INSERT INTO keyring_test_users (id) VALUES ({user_id})")
+            .insert()
+            .await?;
+        let id = started_for(&owner, now).await?;
+        let (held, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let moving_done = AtomicBool::new(false);
+
+        // As the PHP side's `Sessions::signOutEverywhere()`: the row lock on
+        // the user, then every open record ended, then the commit.
+        let php = db::transaction(async |tx| {
+            db::query!(
+                tx,
+                "SELECT id FROM keyring_test_users WHERE id = {user_id} FOR UPDATE"
+            )
+            .select()
+            .await?;
+            held.notify_one();
+            release.notified().await;
+
+            db::query!(
+                tx,
+                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out_everywhere'
+                WHERE user_type = {kind} AND user_id = {user}
+                    AND revoked_at IS NULL AND replaced_by IS NULL"
+            )
+            .update()
+            .await
+        });
+        let racing = async {
+            held.notified().await;
+            let moving = async {
+                let moved = swap(&owner, &id, now).await;
+                moving_done.store(true, Ordering::SeqCst);
+                moved
+            };
+            let releasing = async {
+                Hold::default().waiting(1).await;
+                let waited = !moving_done.load(Ordering::SeqCst);
+                release.notify_one();
+                waited
+            };
+
+            tokio::join!(moving, releasing)
+        };
+
+        let (ended, (moved, waited)) = tokio::join!(php, racing);
+        let moved = moved?.new_record();
+        let left = active(&owner, now, Idle::flat(7_200)).await?;
+        db::query!("DELETE FROM keyring_test_users WHERE id = {user_id}")
+            .delete()
+            .await?;
+
+        assert!(waited, "the move waited for the row lock on the user");
+        assert_eq!(ended?, 1);
+        assert_eq!(moved, None);
+        assert!(left.is_empty());
 
         Ok(())
     }

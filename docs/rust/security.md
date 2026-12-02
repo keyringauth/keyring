@@ -166,7 +166,7 @@ The default cache store has to support locks and be shared by every server, as i
 
 The `memory` store is one process's alone, so with it each server keeps counts, locks and spent challenges of its own. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the crate keeps them all in the default store, apart from `sso.store`.
 
-Every change to a user's sessions, password and sign-in methods runs under one cache lock keyed on the user, where the PHP package uses a row lock on the user's model, since the user's table is your application's.
+Every change to a user's sessions, password and sign-in methods runs under one cache lock keyed on the user, where the PHP package uses a row lock on the user's model. When the two share a database, moving a session to a new record and changing sign-in methods also lock the user's row as the PHP package does (the `id` in the table `session_user_type` names), so a PHP sign out everywhere can't miss a session moving on this side at the same moment.
 
 ## Cryptography
 

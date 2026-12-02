@@ -293,7 +293,7 @@ The events are the PHP package's, in `laravel_keyring::events`: `NewDeviceSigned
 
 As in the PHP package: every signed-in session gets a record with a 40-character ID kept in the session and never sent anywhere, holding the user, device, level, address, user agent, whether "remember me" was ticked, and timestamps. A session moves to a new record on every rotation, and the old record names its successor. Keyring checks the registry on every request, so a revoked session is signed out on its next request.
 
-Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares.
+Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares. A move to a new record also takes the PHP package's row lock on the user (`SELECT ... FOR UPDATE` on their `id` in the table `session_user_type` names), so it waits for a sign out everywhere the PHP side is running, and that one waits for it.
 
 ### Requests That Overlap a Sign In
 
