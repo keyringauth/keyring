@@ -272,14 +272,15 @@ impl AuthenticatorFactory {
             .map(laravel::crypt::encrypt_string)
             .transpose()?;
         let (factor, name, is_default) = (&self.factor, &self.name, self.is_default);
-        let (credential_id, public_key, aaguid, attestation) = (
-            &self.credential_id,
-            &self.public_key,
-            &self.aaguid,
-            &self.attestation,
-        );
-        let transports = self.transports.as_ref().map(Value::to_string);
-        let meta = self.meta.as_ref().map(Value::to_string);
+        let (credential_id, public_key, attestation) =
+            (&self.credential_id, &self.public_key, &self.attestation);
+        // A UUID column on PostgreSQL, text elsewhere: bound as a UUID, as
+        // Keyring's own inserts bind it, and the JSON columns as JSON.
+        let aaguid: Option<laravel::str::Uuid> = self
+            .aaguid
+            .as_deref()
+            .and_then(|aaguid| laravel::str::Uuid::parse_str(aaguid).ok());
+        let (transports, meta) = (&self.transports, &self.meta);
 
         db::query!(
             "INSERT INTO keyring_authenticators

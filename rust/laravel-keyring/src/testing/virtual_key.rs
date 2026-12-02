@@ -457,9 +457,8 @@ impl VirtualAuthenticator {
             "user_verified": self.user_verification,
             "backup_eligible": synced,
             "backed_up": backed_up,
-        })
-        .to_string();
-        let transports = json!(["usb"]).to_string();
+        });
+        let transports = json!(["usb"]);
         let counter = i64::from(self.counter);
         let now = laravel::now();
 
