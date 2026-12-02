@@ -281,14 +281,16 @@ async fn the_session_checks_go_through_the_cache_registry(app: Application) -> l
     Ok(())
 }
 
-/// For users in a table that isn't there, so nothing takes the row lock on
-/// the user: on MySQL, the `CREATE TABLE` that makes the sessions table
+/// On MySQL, for users in a table that isn't there, so nothing takes the
+/// row lock on the user: the `CREATE TABLE` that makes the sessions table
 /// commits the test's transaction, and the row lock's can't open inside
 /// what's left.
 fn on_a_table_of_its_own() -> Application {
     everything_and(|keyring| {
         keyring.sessions.table = "app_sessions".to_owned();
-        keyring.session_user_type = "app:app_users".to_owned();
+        if support::database::driver() == support::database::Driver::MySql {
+            keyring.session_user_type = "app:app_users".to_owned();
+        }
     })
 }
 
