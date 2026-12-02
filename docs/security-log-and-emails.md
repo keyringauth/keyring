@@ -376,6 +376,8 @@ Five emails are part of a flow, not notices, and the flow can't work without the
 | `email_address_in_use` | An address someone tried to change to, when it already has an account. | |
 | `already_registered` | An address someone tried to [register](sign-in-flow.md#without-revealing-who-has-an-account) with, when it already has an account. | `loginUrl`, and `resetUrl` when password resets are on |
 
+Keyring's `verification_code` puts the code in its body as one run of digits beside the word "code", and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same (see [Email Codes](factors.md#email-codes)).
+
 The email change emails and `already_registered` are sent after the response, so timing doesn't reveal whether an address has an account. An email change is refused before saving if one of its three emails is off, and registration is refused without `already_registered`, unless `registration.reveal_taken` is on.
 
 The email change emails, `already_registered`, and any copy sent to an address the account no longer has go to a bare address. Their `$notifiable` is an `AnonymousNotifiable`, so keep `via` and `toMail` in your own classes from reading user attributes.

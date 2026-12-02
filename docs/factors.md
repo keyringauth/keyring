@@ -116,6 +116,8 @@ Each code is sent only when the user asks (see [Sending Codes](sign-in-flow.md#s
 
 Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Once the guess limit is reached during enrollment, no code is sent until 15 minutes ([`enrollments.keep_for`](configuration.md#account-changes-and-enrollment)) after the first wrong guess. Guesses are counted per user, not per browser. The code is sent in Keyring's `verification_code` [notification](security-log-and-emails.md#emails-a-flow-needs), which `Keyring::notifications()` can replace.
 
+Some mail apps offer to copy a code from an email, or to fill it in on the page that asked for it. There's no standard or markup for this, and none of them publish what they look for, so it's their guess. Keyring's email gives them what they seem to need: `Your verification code is 48291374`, the code as one run of digits beside the word "code", and a plain-text part saying the same. No code is ever in an image. It isn't in the subject either: some apps look there too, but mail providers and apps keep subjects in their logs, which outlive the code. If you replace the notification, put the code in its body the same way, and give the code field on your challenge page `autocomplete="one-time-code"` and `inputmode="numeric"`, as the [factor component](frontend.md#factor-components) does.
+
 #### What Turning Email Codes On Means
 
 An emailed code is a step at sign in, not a second factor. Its category is `Category::Address`, which counts toward no [assurance level](policies.md#assurance-levels). So for an account whose only methods are a password and an email code:

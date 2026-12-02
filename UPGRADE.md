@@ -4,6 +4,12 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### The Email Code Email
+
+The `verification_code` email's first line changed, so a mail app can find the code: it's `Your verification code is :code`, with the code as one run of digits, where it was `Your verification code is:` followed by the code in groups of four. If you translated `Your verification code is:` in a `lang/*.json` file, translate `Your verification code is :code` instead, keeping `:code` as it is. The subject is unchanged. A notification of your own is left alone.
+
 ## From 0.3 to 0.4
 
 ### Published Config

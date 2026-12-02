@@ -412,6 +412,25 @@ it('warns that someone may be signed in when a code to add the address was not a
         ->not->toContain('If you didn\'t try to sign in');
 });
 
+// Mail apps that offer to copy or fill in a code guess where it is. What they
+// go by isn't published, so the email does what they all seem to look for:
+// one run of digits beside the word "code", and a plain-text part that says
+// the same. The subject leaves it out, as mail logs keep subjects.
+it('puts the code where mail apps look for one, and not in the subject', function () {
+    config(['app.name' => 'Acme']); // "Laravel" gets the framework's logo
+    emailAuthenticator($this->user);
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->post(route('keyring.login.send', 'email-code'));
+
+    $code = sentCode($this->user);
+    $message = Notification::sent($this->user, VerificationCode::class)->sole()->toMail($this->user);
+    $mail = renderedMail($message);
+
+    expect($message->subject)->toBe('Your verification code')
+        ->and($mail['text'])->toContain("Your verification code is {$code}")
+        ->and($mail['html'])->toContain("Your verification code is {$code}")->not->toContain('<img');
+});
+
 it('burns the enrollment code after too many wrong guesses', function () {
     $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
     $this->postJson(route('keyring.authenticators.store', 'email-code'))->assertOk();

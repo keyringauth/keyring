@@ -12,6 +12,12 @@ use Keyring\Support\MailText;
  * The code for signing in with an email code, or for adding one as a sign-in
  * method ($enrolling). Not queued, so it arrives while the user waits.
  * $contact is "support_contact" from config/keyring.php: a URL or an address.
+ *
+ * The code is in a line of its own text, as one run of digits beside the
+ * word "code", in the HTML and the plain-text part alike. That's what mail
+ * apps look for when they offer to copy a code or fill it in. Nothing
+ * promises they will: it's their guess, not a standard. It isn't in the
+ * subject, which mail providers and apps keep in their logs.
  */
 class VerificationCode extends Notification
 {
@@ -34,8 +40,7 @@ class VerificationCode extends Notification
     {
         $message = new MailMessage()
             ->subject(__('Your verification code'))
-            ->line(__('Your verification code is:'))
-            ->line('**'.trim(chunk_split($this->code, 4, ' ')).'**')
+            ->line(__('Your verification code is :code', ['code' => $this->code]))
             ->line(__('It expires in :minutes minutes.', ['minutes' => $this->minutes]))
             ->line($this->enrolling
                 ? __('If you didn\'t ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password.')

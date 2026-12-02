@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Email Codes
+
+- The `verification_code` email's first line is `Your verification code is 48291374`: the code as one run of digits beside the word "code", in place of a code on a line of its own split into groups of four. Mail apps that offer to copy a code, or fill it in, look for this, though none promises to. The code stays out of the subject, which mail providers and apps keep in their logs. See [Email Codes](docs/factors.md#email-codes).
+
 ## v0.4.0 - 2026-11-29
 
 ### Single Sign-On
