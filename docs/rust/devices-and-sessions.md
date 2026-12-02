@@ -179,7 +179,7 @@ With `sessions.end_on_lapse` on, a session ends (`idle` or `expired`) once the l
 
 ## How Many Sessions
 
-`sessions.max` (100): a sign in beyond it ends whichever of the account's sessions has gone unused longest (`session_limit`), sessions someone is impersonating neither counting nor ending. `None` for no limit. When ending one fails, the sign in fails. On the `database` driver, where the sign in holds the user's row, it all rolls back, the new record and the sessions it ended, as the PHP package's does. Otherwise its new record is deleted, and the sessions ended before the failure stay ended.
+`sessions.max` (100): a sign in beyond it ends whichever of the account's sessions has gone unused longest (`session_limit`), sessions someone is impersonating neither counting nor ending. `None` for no limit. When ending one fails, the sign in fails. On the `database` driver on the default connection, where the sign in holds the user's row, it all rolls back, the new record and the sessions it ended, as the PHP package's does. Otherwise (a `sessions.connection` of its own included) its new record is deleted, and the sessions ended before the failure stay ended.
 
 ## Pages That Also Serve Guests
 
@@ -293,7 +293,7 @@ The events are the PHP package's, in `laravel_keyring::events`: `NewDeviceSigned
 
 As in the PHP package: every signed-in session gets a record with a 40-character ID kept in the session and never sent anywhere, holding the user, device, level, address, user agent, whether "remember me" was ticked, and timestamps. A session moves to a new record on every rotation, and the old record names its successor. Keyring checks the registry on every request, so a revoked session is signed out on its next request.
 
-Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares. On the `database` driver, a move to a new record, and a sign in when `sessions.max` is set, also take the PHP package's row lock on the user (`SELECT ... FOR UPDATE` on their `id` in the table `session_user_type` names, on the default connection), so they wait for a sign out everywhere or a sign in the PHP side is running, and those wait for them. The row is waited for 5 seconds at most, and past that the change fails. SQLite has no row locks, and a table that isn't there is skipped, with a warning logged once. See [Security](security.md).
+Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares. On the `database` driver, a move to a new record, and a sign in when `sessions.max` is set, also take the PHP package's row lock on the user (`SELECT ... FOR UPDATE` on their `id` in the table `session_user_type` names, on the default connection), so they wait for a sign out everywhere or a sign in the PHP side is running, and those wait for them. The row is waited for 5 seconds at most, and past that the change fails. SQLite has no row locks, and a table that isn't there is skipped, with a warning logged once. It's looked for again each time, so one made later is locked without a restart. See [Security](security.md).
 
 ### Requests That Overlap a Sign In
 
