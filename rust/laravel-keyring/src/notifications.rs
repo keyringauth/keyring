@@ -590,7 +590,9 @@ async fn send_to_address(
 }
 
 /// The application's page for sign-in methods, `authenticators_url`, when
-/// it has one, as a full URL.
+/// it has one, as a full URL: a path goes after the
+/// [link root](crate::link_root), never the request's `Host` header, as the
+/// PHP package's `Url::page()`.
 fn authenticators_page(config: &KeyringConfig) -> Option<String> {
     let url = config
         .authenticators_url
@@ -601,7 +603,7 @@ fn authenticators_page(config: &KeyringConfig) -> Option<String> {
         if url.starts_with("https://") || url.starts_with("http://") {
             url.to_owned()
         } else {
-            laravel::url::to(url)
+            crate::emails::link(&format!("/{}", url.trim_start_matches('/')))
         },
     )
 }

@@ -191,7 +191,7 @@ See [Single Sign-On](sso.md).
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
 | `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
 | `enrollment_except` | Empty | Paths of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. The PHP package's option names routes. |
-| `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. |
+| `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. A path goes after `APP_URL` (or the root from `link_root_using()`), never the request's host, and a full URL is used as it is. |
 
 The PHP package's `changes_middleware` lists middleware. laravel-rust has no middleware names for a setting to list, so the crate's setting is the window alone. See [Managing Authenticators](authenticators.md).
 

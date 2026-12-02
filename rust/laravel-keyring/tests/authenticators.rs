@@ -2234,3 +2234,60 @@ async fn a_settings_page_gets_the_sign_in_methods_what_can_be_added_and_the_free
 
     Ok(())
 }
+
+/// With a page for sign-in methods given as a path, as the starter kit's.
+fn with_an_authenticators_page() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.authenticators_url = Some("/settings/security".to_owned());
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = with_an_authenticators_page)]
+async fn the_emailed_sign_in_methods_link_starts_from_the_link_root_not_the_host(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let notifications = notification::fake();
+    let mut browser = signed_in(&app).await;
+
+    let begun = browser
+        .send(
+            app.post("/user/authenticators/totp")
+                .header("host", "evil.example.test")
+                .json(json!({ "password": PASSWORD })),
+        )
+        .await;
+    begun.assert_ok();
+    let secret = begun.json()["enrollment"]["secret"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    browser
+        .send(
+            app.post("/user/authenticators/totp/confirm")
+                .header("host", "evil.example.test")
+                .json(json!({ "code": code_of(&secret, 0) })),
+        )
+        .await
+        .assert_ok();
+
+    // A forged Host header can't point the owner anywhere else.
+    let expected = format!("{}/settings/security", laravel_keyring::link_root());
+    for kind in [
+        NoticeKind::AuthenticatorAdded,
+        NoticeKind::RecoveryCodesGenerated,
+    ] {
+        let url = notifications
+            .sent::<SecurityNotice>()
+            .iter()
+            .find(|sent| sent.notification().kind == kind)
+            .and_then(|sent| sent.notification().url.clone())
+            .unwrap_or_else(|| panic!("no {kind:?} notice with a link"));
+        assert_eq!(url, expected);
+    }
+
+    Ok(())
+}
