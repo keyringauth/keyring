@@ -31,7 +31,10 @@ type NewUser struct {
 func (f *NewUser) Rules() validation.Rules {
 	return validation.For(f,
 		rule.Field(&f.Email, rule.Email, rule.Max(255)),
-		rule.Field(&f.Password, rule.Max(255)),
+		// Bcrypt hashes the first 72 bytes at most, and Laravel Go refuses a
+		// longer password rather than hash a prefix. The PHP hook takes any
+		// length, so a test that sends more than 72 bytes is a 422 here.
+		rule.Field(&f.Password, rule.Max(255), hash.Password),
 		rule.Field(&f.Name, rule.Max(255)),
 	)
 }
