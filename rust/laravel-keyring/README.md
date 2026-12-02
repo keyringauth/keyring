@@ -2,7 +2,19 @@
 
 Keyring for [Laravel for Rust](https://crates.io/crates/laravel-rust): signing in with a password and other factors, and a registry of where each user is signed in. It's the Rust implementation of the PHP package in this repository. The two share no code, and share a database: the crate's migrations are the PHP package's tables, and the HTTP contract suite in [`contract/`](../../contract/README.md) holds both to the same behaviour.
 
-**Early.** It covers password sign in, passkeys (to sign in alone, or as a second factor) and security keys, the challenge step with an authenticator app, a recovery code or an emailed code (and code factors of the application's own, such as text messages, with categories and limits of their own), adding, renaming and removing authenticators (with the freeze that keeps a stolen session from swapping them), sign out, devices (the devices pages, trusted devices, the "this wasn't me" link, locations and names of the application's own), remember me, policies (a requirement, or a closure of the user and the attempt), the verification pipeline with steps of the application's own, risk signals, ending sessions (each announced, with the sweep that announces one again), the console commands and their schedule, step-up (with established, device-bound and attested keys, and each level lapsing on its own clock), the assurance middleware for the application's own routes, registration, password resets, changing the password and the password rules, password holds, requiring a second factor (and carrying users on to where they were going once they have one), email verification, changing the email address (with the address it replaced reserved while the change can be undone), protected attributes, single sign-on (with drivers of the application's own, and its own routes starting and finishing a sign in at a provider), signing in from the application's own routes (through the pipeline, or as a new account), impersonation (from the application's own routes too), pages and redirects for browsers that don't ask for JSON, and the events, security log and security emails of all of those so far (with one kind of email replaced or turned off). It also has factors of the application's own (first factors that start a sign in, second factors, and enrolling either), the choice of Keyring's own factors and their options, who may sign in, the session limit and the session registry's drivers (the database, the cache or one of the application's own), deleting users, routes under a prefix or on a domain, Keyring's services for the application's own code (sessions, step-up, what a session proved, requirements, a user's sign-in methods, signed links), the pipeline's `dangerously` changes, and test helpers, and passes the whole contract suite. It isn't published, and its API will change.
+**Early.** It covers nearly all of the PHP package and passes the whole contract suite: passwords, passkeys and security keys, authenticator apps, recovery and emailed codes, single sign-on, step-up, sessions and devices, impersonation, and the events, security log and emails around them. What's left is in [Not Ported Yet](#not-ported-yet). It isn't on crates.io yet, and its API will change before 1.0.
+
+## Getting Started
+
+The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, depend on this repository, pinned to a commit:
+
+```toml
+[dependencies]
+laravel-rust = { version = "=0.1.2", features = ["database-postgres"] }
+laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>", features = ["inertia"] }
+```
+
+Then follow [Setting It Up](#setting-it-up) below, and [docs/laravel-rust.md](../../docs/laravel-rust.md) for the rest.
 
 ## What's Ported
 

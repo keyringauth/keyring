@@ -36,7 +36,7 @@ This page covers what the crate does and how to set it up. Everything else in th
 
 ## Status
 
-The crate is version 0.1.0 and early. It tracks `laravel-rust` `=0.1.2` exactly, since laravel-rust makes no promises between 0.x releases. It isn't published yet, so an application depends on it from a checkout of this repository, and its API will change before 1.0.
+The crate is version 0.1.0 and early. It tracks `laravel-rust` `=0.1.2` exactly, since laravel-rust makes no promises between 0.x releases. It isn't on crates.io yet, so an application depends on this repository, pinned to a commit, and its API will change before 1.0.
 
 ## What's Supported
 
@@ -99,12 +99,12 @@ Keyring's pages answer a JSON client with their name and props, and render for a
 
 ## Installing It
 
-The crate isn't on crates.io, so depend on it by path from a checkout of this repository, along with laravel-rust and a database driver:
+The crate isn't on crates.io yet, so depend on this repository, pinned to a commit, along with laravel-rust and a database driver:
 
 ```toml
 [dependencies]
 laravel-rust = { version = "=0.1.2", features = ["database-postgres"] }
-laravel-keyring = { path = "path/to/keyring/rust/laravel-keyring" }
+laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>" }
 ```
 
 The crate needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver, so the application picks one: `database-postgres`, `database-mysql` or `database-sqlite`.

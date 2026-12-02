@@ -19,7 +19,7 @@ Keyring is a frontend agnostic authentication backend for PHP Laravel. It regist
 
 Every way a user can prove who they are is a **factor**. Users may hold as many **authenticators** as they like, and your **policy** decides what they need to prove. You're free to write factors of your own, too.
 
-There's also an early Rust crate for [Laravel for Rust](docs/laravel-rust.md), in `rust/`. It shares the PHP package's tables and HTTP contract, and it isn't published yet.
+Keyring also runs on [Laravel for Rust](docs/laravel-rust.md): the early `laravel-keyring` crate in `rust/` shares the PHP package's tables and HTTP contract, and there's a [starter kit](rust/starter-kit/README.md) with Inertia and React to start from.
 
 > [!NOTE]
 > Keyring is new and hasn't been production-tested yet. Until 1.0, a minor release may change the public API. See [What's Stable](#whats-stable) for details.
