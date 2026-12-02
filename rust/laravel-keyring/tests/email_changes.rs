@@ -1144,3 +1144,130 @@ async fn one_kinds_own_email_goes_to_the_user_and_the_address_it_replaced(
 
     Ok(())
 }
+
+#[laravel::test(app = changes)]
+async fn a_change_that_needs_both_addresses_waits_for_the_second(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = PhpChange {
+        owner: id,
+        from: OLD,
+        to: NEW,
+        n: 1,
+        needs_current: true,
+        applied_ago: None,
+        created_ago: 60,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await?;
+    let uri = format!("/email-changes/{change}/confirm");
+
+    // The new address alone doesn't move the account.
+    assert_eq!(
+        press_for_status(&app, uri.clone(), "confirm-1").await,
+        Some("email-change-confirmed".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    // Nor does pressing it again.
+    assert_eq!(
+        press_for_status(&app, uri.clone(), "confirm-1").await,
+        Some("email-change-confirmed".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    // The current address's link finishes it.
+    assert_eq!(
+        press_for_status(&app, uri, "current-1").await,
+        Some("email-changed".to_owned())
+    );
+    assert_eq!(email_of(id).await?, NEW);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_change_to_an_address_taken_meanwhile_is_cancelled(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+    let other = user(NEW).await?;
+
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-change-invalid".to_owned())
+    );
+
+    // Neither account has the other's address, and the change is over.
+    assert_eq!(email_of(id).await?, OLD);
+    assert_eq!(email_of(other).await?, NEW);
+    assert!(
+        laravel_keyring::pending_email_change(&the_user(id).await?)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-change-invalid".to_owned())
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn a_link_to_a_change_nobody_made_is_a_404(app: Application) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let nobody = laravel::str::ulid().to_string().to_lowercase();
+
+    assert_eq!(
+        press(
+            &app,
+            format!("/email-changes/{nobody}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        404
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn cancelling_a_users_changes_stops_their_links(app: Application) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+
+    laravel_keyring::cancel_email_changes(&the_user(id).await?).await?;
+
+    assert!(
+        laravel_keyring::pending_email_change(&the_user(id).await?)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        press_for_status(
+            &app,
+            format!("/email-changes/{change}/confirm"),
+            "confirm-1"
+        )
+        .await,
+        Some("email-change-invalid".to_owned())
+    );
+    assert_eq!(email_of(id).await?, OLD);
+
+    Ok(())
+}
