@@ -69,8 +69,9 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // request it finds one on with a 500 saying so. laraveltest's ActingAs is
 // fine. An auth.Session after it, around some routes of the application's
 // own, works: its auth.Logout ends the record as the guard's does, and its
-// auth.Login is recorded on the browser's next request rather than at the
-// end of this one.
+// auth.Login is recorded at the end of the request that signed in, as the
+// guard's is. One Keyring can't record, as when its users don't find the
+// user, is signed out again, and the request fails.
 type AuthenticateSession[U any] struct{}
 
 // errGuardOutside is the error for an auth.Session, or another guard, that
@@ -153,11 +154,18 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 
 		res := next(r)
 		// The application's own auth.Login, which Keyring's sign ins never
-		// leave without a record. A session the request signed out again,
-		// as Keyring does when it can't record a sign in, isn't recorded
-		// even if the guard couldn't let go of the user.
-		if signedIn := auth.User[U](r); signedIn != nil && recordOf(r) == "" && r.Session().Has(session.UserIDKey) {
-			if err := k.register(r, signedIn); err != nil {
+		// leave without a record: recorded now, so no session signed in
+		// without one leaves this request, where the cookie session driver
+		// would let a copy of it be sent back after the user signed out. A
+		// session the request signed out again, as Keyring does when it
+		// can't record a sign in, isn't recorded even if the guard couldn't
+		// let go of the user.
+		if recordOf(r) == "" && r.Session().Has(session.UserIDKey) {
+			if err := k.registerSignedIn(r); err != nil {
+				if signedOut := k.signOut(r, reasonLoggedOut); signedOut != nil {
+					err = errors.Join(err, signedOut)
+				}
+
 				return web.Fail(err)
 			}
 		}
@@ -259,6 +267,28 @@ func (k *Keyring[U]) ended(record sessionRecord, owner account, now int64) endRe
 	}
 
 	return ""
+}
+
+// registerSignedIn records the session a guest's request signed in with
+// the application's own auth.Login. That may be the guard's own, or that of
+// an auth.Session of the application's own, inside this one, which this
+// guard doesn't see: the user is then the one whose ID the session holds,
+// as Keyring's users find them.
+func (k *Keyring[U]) registerSignedIn(r *web.Request) error {
+	user := auth.User[U](r)
+	if user == nil {
+		id, _ := r.Session().Value[string](session.UserIDKey)
+		found, err := k.users.Find(r, id)
+		if err != nil {
+			return err
+		}
+		if found == nil {
+			return fmt.Errorf("keyring: the request signed in user %q, whom Keyring's users don't find (see Keyring.FindUsersWith)", id)
+		}
+		user = found
+	}
+
+	return k.register(r, user)
 }
 
 // register records a session that signed in some other way, as the PHP

@@ -198,3 +198,66 @@ func TestASignInEndedWhoseGuardCantSignOutIsntRecordedAfresh(t *testing.T) {
 		t.Error("the browser signed in")
 	}
 }
+
+// innerSignIn is a route signing taylor@example.test in with auth.Login,
+// behind an auth.Session of the application's own.
+func innerSignIn(route *routing.Router) {
+	route.Middleware(auth.Session[user]{}).Post("/inner-sign-in", func(r *web.Request) *web.Response {
+		found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.Login(r, found, false); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+}
+
+func TestASignInByAnAuthSessionOfTheApplicationsOwnInsideKeyringsIsRecordedAtOnce(t *testing.T) {
+	// With the cookie driver the session is the cookie, so a copy of the
+	// sign in's own, kept from before the browser signed out, comes back
+	// signed in: it has to carry the record that signing out ended.
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	first := b.PostJSON("/inner-sign-in", map[string]any{}).AssertNoContent().Cookie(sessionCookie(client))
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Fatalf("the sign in left %d records, want one", len(rows))
+	}
+	b.GetJSON("/user/sessions").AssertOK().AssertJSONCount("sessions", 1)
+	b.PostJSON("/logout", map[string]any{}).AssertNoContent()
+
+	assertSignedOut(t, copyOf(t, client, first, "Browser 1").GetJSON("/user/sessions"))
+	rows := sessionRows(t, client)
+	if len(rows) != 1 || rows[0].EndReason == nil || *rows[0].EndReason != "logged_out" {
+		t.Errorf("the copy left %v, want the one record, ended as logged_out", rows)
+	}
+}
+
+// unfindableUsers finds no one, as an application's auth.Users leaving
+// some users out of Keyring would.
+type unfindableUsers struct {
+	auth.ModelUsers[user]
+}
+
+func (unfindableUsers) Find(context.Context, string) (*user, error) {
+	return nil, nil
+}
+
+func TestASignInByAnAuthSessionOfTheApplicationsOwnThatCantBeRecordedIsSignedOut(t *testing.T) {
+	k := quick()
+	k.FindUsersWith(unfindableUsers{})
+	client := newApp(t, k, laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}), webRoutes(innerSignIn))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	res := b.PostJSON("/inner-sign-in", map[string]any{}).AssertStatus(500)
+
+	copyOf(t, client, res.Cookie(sessionCookie(client)), "Browser 1").GetJSON("/user/sessions").AssertUnauthorized()
+	if rows := sessionRows(t, client); len(rows) != 0 {
+		t.Errorf("there are %d records, want none", len(rows))
+	}
+}
