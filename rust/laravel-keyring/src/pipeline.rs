@@ -664,10 +664,10 @@ pub fn names() -> Vec<String> {
 
 /// The steps the application took out with [`Steps::dangerously_replace`]
 /// or [`Steps::dangerously_remove`], as the PHP package's
-/// `Keyring::dangerouslyChangedSteps()`. The PHP package's conformance
-/// suite fails until each is acknowledged in
-/// `keyringAcknowledgedDangerousSteps()`; here a test of the application's
-/// own asserts this lists only the ones it gave up on purpose.
+/// `Keyring::dangerouslyChangedSteps()`.
+/// [`KeyringConformance`](crate::testing::KeyringConformance) fails until
+/// each is acknowledged with `acknowledge_dangerous_steps()`, as the PHP
+/// package's does until it's listed in `keyringAcknowledgedDangerousSteps()`.
 pub fn dangerously_changed_steps() -> Vec<String> {
     steps()
         .dangerously_changed()

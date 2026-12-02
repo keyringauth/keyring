@@ -17,6 +17,7 @@ use crate::api::Assurance;
 use crate::config::KeyringConfig;
 use crate::events::RegisteredSessionEnded;
 use crate::login::Factor;
+use crate::registry::{self, Registry};
 use crate::user::IntegerId;
 
 /// One of the checks [`KeyringConformance`] runs.
@@ -25,6 +26,11 @@ use crate::user::IntegerId;
 pub enum Check {
     /// A correct password signs the user in or leads to the challenge page.
     SignsInWithAPasswordOrAsksForMore,
+    /// No mandatory pipeline step was dangerously removed or replaced
+    /// ([`dangerously_changed_steps`](crate::pipeline::dangerously_changed_steps))
+    /// that the application hasn't acknowledged with
+    /// [`acknowledge_dangerous_steps`](KeyringConformance::acknowledge_dangerous_steps).
+    KeepsItsMandatoryPipelineSteps,
     /// A wrong password and an unknown account get the same error.
     GivesTheSameErrorForWrongPasswordsAndUnknownAccounts,
     /// Registering with a taken address is answered the same as a free one,
@@ -46,11 +52,12 @@ pub enum Check {
     /// Signing out announces the ended session once, with a
     /// [`RegisteredSessionEnded`].
     AnnouncesEachSessionThatEnds,
-    /// `keyring_sessions` has the columns that record which ended sessions
-    /// were announced, so `keyring:sweep` can run.
+    /// The database registry's table has the columns that record which
+    /// ended sessions were announced, so `keyring:sweep` can run. Skipped
+    /// for any other registry driver, which keeps no such note.
     CanNoteWhichEndedSessionsWereAnnounced,
-    /// `keyring_sessions` keeps the `origin` a session started on when the
-    /// session moves, so its handle holds.
+    /// The session registry keeps the `origin` a session started on when the
+    /// session moves to a new record, so its handle holds and finds it.
     KeepsASessionsHandleWhenItMoves,
     /// Every route that starts a session runs Keyring's session middleware,
     /// [`AuthenticateSession`](crate::http::AuthenticateSession).
@@ -68,8 +75,9 @@ pub enum Check {
 
 impl Check {
     /// Every check, in the order they run.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::SignsInWithAPasswordOrAsksForMore,
+        Self::KeepsItsMandatoryPipelineSteps,
         Self::GivesTheSameErrorForWrongPasswordsAndUnknownAccounts,
         Self::RegistersATakenAddressLikeAFreeOne,
         Self::ProtectsEmailAndPassword,
@@ -90,6 +98,7 @@ impl Check {
     pub fn name(self) -> &'static str {
         match self {
             Self::SignsInWithAPasswordOrAsksForMore => "signs_in_with_a_password_or_asks_for_more",
+            Self::KeepsItsMandatoryPipelineSteps => "keeps_its_mandatory_pipeline_steps",
             Self::GivesTheSameErrorForWrongPasswordsAndUnknownAccounts => {
                 "gives_the_same_error_for_wrong_passwords_and_unknown_accounts"
             }
@@ -237,6 +246,10 @@ type Username<U> = Box<dyn Fn(&U) -> String>;
 /// in with. Fake notifications in the test, so enrolling the email code
 /// factor sends no real mail.
 ///
+/// Requests go to Keyring's routes where `prefix` and `domain` put them,
+/// and the session checks work through the configured registry, whichever
+/// driver, table and connection it's on.
+///
 /// The checks share the test's database. To run each on a database of its
 /// own, run them one by one with [`check`](Self::check) from tests of their
 /// own.
@@ -247,12 +260,15 @@ type Username<U> = Box<dyn Fn(&U) -> String>;
 /// [`production_hash_rounds`](Self::production_hash_rounds) says what
 /// production uses.
 ///
-/// Not ported from the PHP package's: the mandatory pipeline steps check
-/// (here a change to one stops the application booting), the session
-/// registry's (the registry is Keyring's own table, with no drivers of the
-/// application's), and the bcrypt half of the password length check
-/// (laravel-rust only hashes with bcrypt, which reads 72 bytes, so Keyring
-/// refuses longer passwords and there's nothing to switch to).
+/// A mandatory pipeline step the application dangerously removed or
+/// replaced fails [`Check::KeepsItsMandatoryPipelineSteps`] until it's
+/// listed with [`acknowledge_dangerous_steps`](Self::acknowledge_dangerous_steps),
+/// as the PHP package's `keyringAcknowledgedDangerousSteps()`.
+///
+/// Not ported from the PHP package's: the check that a registry returns
+/// the sessions it revokes, and the bcrypt half of the password length
+/// check (laravel-rust only hashes with bcrypt, which reads 72 bytes, so
+/// Keyring refuses longer passwords and there's nothing to switch to).
 pub struct KeyringConformance<P: UserProvider> {
     user: Users<P::User>,
     username: Username<P::User>,
@@ -260,6 +276,7 @@ pub struct KeyringConformance<P: UserProvider> {
     registration: Box<dyn Fn(&str) -> Value>,
     production_rounds: Option<u32>,
     unchecked_routes: Vec<String>,
+    dangerous_steps: Vec<String>,
 }
 
 impl<P> KeyringConformance<P>
@@ -287,6 +304,7 @@ where
             }),
             production_rounds: None,
             unchecked_routes: Vec::new(),
+            dangerous_steps: Vec::new(),
         }
     }
 
@@ -322,6 +340,17 @@ where
         self
     }
 
+    /// The mandatory pipeline steps the application dangerously removes or
+    /// replaces on purpose, by name as
+    /// [`dangerously_changed_steps`](crate::pipeline::dangerously_changed_steps)
+    /// lists them ([`ENSURE_NOT_RISK_LOCKED`](crate::pipeline::ENSURE_NOT_RISK_LOCKED),
+    /// say), as the PHP package's `keyringAcknowledgedDangerousSteps()`.
+    #[must_use]
+    pub fn acknowledge_dangerous_steps(mut self, steps: &[&str]) -> Self {
+        self.dangerous_steps = steps.iter().map(|step| (*step).to_owned()).collect();
+        self
+    }
+
     /// Run every check, in order.
     pub async fn run(&self, app: &Application) -> ConformanceReport {
         let mut report = ConformanceReport::default();
@@ -338,6 +367,7 @@ where
     pub async fn check(&self, app: &Application, check: Check) -> Outcome {
         let ran = match check {
             Check::SignsInWithAPasswordOrAsksForMore => self.signs_in(app).await,
+            Check::KeepsItsMandatoryPipelineSteps => Ok(self.mandatory_steps()),
             Check::GivesTheSameErrorForWrongPasswordsAndUnknownAccounts => {
                 self.same_error(app).await
             }
@@ -347,8 +377,8 @@ where
             Check::LetsEveryEnrollableFactorBeginEnrolling => self.begins_enrolling(app).await,
             Check::RevokesTheSessionOnSignOut => self.revokes_on_sign_out(app).await,
             Check::AnnouncesEachSessionThatEnds => self.announces(app).await,
-            Check::CanNoteWhichEndedSessionsWereAnnounced => Ok(announcement_columns().await),
-            Check::KeepsASessionsHandleWhenItMoves => Ok(origin_column().await),
+            Check::CanNoteWhichEndedSessionsWereAnnounced => announcement_columns().await,
+            Check::KeepsASessionsHandleWhenItMoves => self.keeps_handle(app).await,
             Check::ChecksTheSessionOnEverySignedInRoute => Ok(self.routes_checked(app).await),
             Check::TakesPasswordsOf64Characters => Ok(long_passwords()),
             Check::LimitsHowOftenAnAccountIsSentAResetLink => Ok(reset_throttle()),
@@ -361,7 +391,7 @@ where
     async fn signs_in(&self, app: &Application) -> laravel::Result<Outcome> {
         let user = (self.user)().await?;
         let username = (self.username)(&user);
-        let answer = json(app.post("/login"))
+        let answer = json(keyring(app.post(path("/login"))))
             .json(json!({ (config().username): username, "password": self.password }))
             .await;
         let status = answer.status().as_u16();
@@ -371,7 +401,8 @@ where
         } else {
             Outcome::Failed(format!(
                 "A correct password should either sign in or lead to the challenge page, but \
-                 POST /login answered {status}: {}",
+                 POST {} answered {status}: {}",
+                path("/login"),
                 answer.text()
             ))
         })
@@ -381,7 +412,7 @@ where
         let user = (self.user)().await?;
         let field = config().username;
         let refused = async |username: String| {
-            let answer = json(app.post("/login"))
+            let answer = json(keyring(app.post(path("/login"))))
                 .json(json!({ (&field): username, "password": "definitely-wrong" }))
                 .await;
 
@@ -429,7 +460,7 @@ where
         let mut answers = Vec::new();
 
         for address in [&taken, &free] {
-            let answer = json(app.post("/register"))
+            let answer = json(keyring(app.post(path("/register"))))
                 .json((self.registration)(address))
                 .await;
             answers.push((
@@ -530,7 +561,8 @@ where
         let a_day_ago =
             laravel::time::Timestamp::from_second(crate::login::unix_now() - 24 * 60 * 60)
                 .map_err(|error| laravel::Error::msg(error.to_string()))?;
-        let answer = json(app.post(format!("/user/authenticators/{factor}")))
+        let enroll = path(&format!("/user/authenticators/{factor}"));
+        let answer = json(keyring(app.post(&enroll)))
             .acting_as(&user)
             .with_proofs(Proofs::level(Assurance::Aal1).fresh_at(a_day_ago))
             .json(json!({}))
@@ -542,7 +574,7 @@ where
         } else {
             Outcome::Failed(format!(
                 "Adding a sign-in method without a recent verification should ask for one \
-                 (423), but POST /user/authenticators/{factor} answered {status}."
+                 (423), but POST {enroll} answered {status}."
             ))
         })
     }
@@ -559,11 +591,13 @@ where
 
         // Its first second factor takes the password, typed again.
         for factor in factors {
-            let answer = json(app.post(format!("/user/authenticators/{factor}")))
-                .acting_as(&user)
-                .with_assurance(Assurance::Aal1)
-                .json(json!({ "password": self.password }))
-                .await;
+            let answer = json(keyring(
+                app.post(path(&format!("/user/authenticators/{factor}"))),
+            ))
+            .acting_as(&user)
+            .with_assurance(Assurance::Aal1)
+            .json(json!({ "password": self.password }))
+            .await;
             let status = answer.status().as_u16();
 
             // Linking an identity provider begins by asking it where to
@@ -596,11 +630,32 @@ where
         &self,
         app: &Application,
     ) -> laravel::Result<Result<(crate::sessions::Record, TestResponse), Outcome>> {
+        let (user, first, id) = match self.sign_in(app).await? {
+            Ok(signed_in) => signed_in,
+            Err(outcome) => return Ok(Err(outcome)),
+        };
+
+        let signed_out = json(keyring(app.post(path("/logout"))))
+            .acting_as(&user)
+            .with_cookies_from(&first)
+            .await;
+        let record = crate::sessions::find(&id)
+            .await?
+            .ok_or_else(|| laravel::Error::msg("the session's record is gone"))?;
+
+        Ok(Ok((record, signed_out)))
+    }
+
+    /// Sign a new user in with a registered session: the user, the
+    /// response, and the ID of the session's record.
+    async fn sign_in(
+        &self,
+        app: &Application,
+    ) -> laravel::Result<Result<(P::User, TestResponse, String), Outcome>> {
         let user = (self.user)().await?;
         // Any request registers the session; a signed-in user is sent home
         // from the login page.
-        let first = app
-            .get("/login")
+        let first = keyring(app.get(path("/login")))
             .acting_as(&user)
             .with_assurance(Assurance::Aal1)
             .await;
@@ -616,15 +671,89 @@ where
             )));
         };
 
-        let signed_out = json(app.post("/logout"))
-            .acting_as(&user)
-            .with_cookies_from(&first)
-            .await;
-        let record = crate::sessions::find(&id)
-            .await?
-            .ok_or_else(|| laravel::Error::msg("the session's record is gone"))?;
+        Ok(Ok((user, first, id)))
+    }
 
-        Ok(Ok((record, signed_out)))
+    fn mandatory_steps(&self) -> Outcome {
+        let mut unacknowledged = crate::pipeline::dangerously_changed_steps();
+        unacknowledged.retain(|step| !self.dangerous_steps.contains(step));
+        unacknowledged.dedup();
+
+        if unacknowledged.is_empty() {
+            Outcome::Passed
+        } else {
+            Outcome::Failed(format!(
+                "Mandatory pipeline steps were removed or replaced: {}. If you meant to, list \
+                 them with `acknowledge_dangerous_steps()`.",
+                unacknowledged.join(", ")
+            ))
+        }
+    }
+
+    /// Move a signed-in session to a new record, as "remember me" and a
+    /// step-up do, through the configured registry, and look it up by the
+    /// handle it had, as the sessions list does.
+    async fn keeps_handle(&self, app: &Application) -> laravel::Result<Outcome> {
+        const HINT: &str = "The session registry should keep the record a session started on \
+             (origin), so the session keeps its handle when it moves. On the database driver, \
+             run Keyring's migrations. A driver of your own should store origin and return it.";
+
+        let (user, _, id) = match self.sign_in(app).await? {
+            Ok(signed_in) => signed_in,
+            Err(outcome) => return Ok(outcome),
+        };
+        let config = config();
+        let account = crate::account::Account::of(&user, &config)?;
+        let now = crate::login::unix_now();
+        let Some(first) = crate::sessions::find(&id).await? else {
+            return Ok(Outcome::Failed(
+                "Signed-in sessions should be registered: the session's record is gone.".to_owned(),
+            ));
+        };
+        let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+        let handle = crate::sessions::handles(&encrypter, first.origin())
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+
+        let moved = match crate::sessions::move_for_check(&account, &id, now).await {
+            Ok(Some(moved)) => moved,
+            Ok(None) => {
+                return Ok(Outcome::Failed(format!(
+                    "{HINT} Moving a session found it ended already."
+                )));
+            }
+            Err(error) => {
+                return Ok(Outcome::Failed(format!(
+                    "{HINT} Moving a session failed: {error}"
+                )));
+            }
+        };
+
+        let origin = crate::sessions::find(&moved)
+            .await?
+            .map(|record| record.origin().to_owned());
+        if origin.as_deref() != Some(first.origin()) {
+            return Ok(Outcome::Failed(HINT.to_owned()));
+        }
+
+        let found = crate::sessions::find_by_handle(
+            &account,
+            &handle,
+            &encrypter,
+            now,
+            crate::sessions::Idle::of(&config),
+        )
+        .await?;
+
+        Ok(if found.is_some_and(|record| record.id == moved) {
+            Outcome::Passed
+        } else {
+            Outcome::Failed(format!(
+                "{HINT} Looking the session up among the user's own (for_user()) should find \
+                 it too."
+            ))
+        })
     }
 
     async fn revokes_on_sign_out(&self, app: &Application) -> laravel::Result<Outcome> {
@@ -709,8 +838,22 @@ where
         for _ in 0..3 {
             let password = laravel::str::random(32);
             let started = Instant::now();
-            let _ = tokio::task::spawn_blocking(move || bcrypt::hash(password, rounds)).await;
-            took = took.min(started.elapsed());
+            let hashed = tokio::task::spawn_blocking(move || bcrypt::hash(password, rounds)).await;
+            let elapsed = started.elapsed();
+
+            match hashed {
+                Ok(Ok(_)) => took = took.min(elapsed),
+                Ok(Err(error)) => {
+                    return Outcome::Failed(format!(
+                        "A password couldn't be hashed at {rounds} rounds, so how long one takes \
+                         is unknown: {error}. Give the rounds production hashes with to \
+                         `production_hash_rounds()`."
+                    ));
+                }
+                Err(error) => {
+                    return Outcome::Failed(format!("Hashing a password failed: {error}"));
+                }
+            }
         }
 
         if took < timebox {
@@ -728,6 +871,20 @@ where
     }
 }
 
+/// The path of one of Keyring's routes, under `prefix`.
+fn path(path: &str) -> String {
+    crate::urls::path(path)
+}
+
+/// The request, sent to the host Keyring's routes answer on when `domain`
+/// puts them on one.
+fn keyring(request: TestRequest) -> TestRequest {
+    match crate::urls::host(&config()) {
+        Some(host) => request.header("host", host),
+        None => request,
+    }
+}
+
 /// The request, asking for JSON.
 fn json(request: TestRequest) -> TestRequest {
     request.header("accept", "application/json")
@@ -740,7 +897,7 @@ fn config() -> KeyringConfig {
 /// Whether the browser that got this answer is signed in, asked as a
 /// frontend would.
 async fn signed_in(app: &Application, answer: &TestResponse) -> bool {
-    json(app.get("/user/sessions"))
+    json(keyring(app.get(path("/user/sessions"))))
         .with_cookies_from(answer)
         .await
         .status()
@@ -780,38 +937,44 @@ fn no_enrollable() -> Outcome {
     )
 }
 
-async fn announcement_columns() -> Outcome {
-    let found = db::query!(
-        "SELECT announced_at, end_reason, announce_attempts, announce_after
-        FROM keyring_sessions WHERE 1 = 0"
-    )
-    .select()
-    .await;
+/// Whether the database registry's table has the columns the sweep notes
+/// announcements in, on its own connection and table. Skipped for any
+/// other driver, as the PHP package's `sweeper()` is only the database
+/// driver's.
+async fn announcement_columns() -> laravel::Result<Outcome> {
+    let Registry::Database(database) = registry::current()? else {
+        return Ok(Outcome::Skipped(
+            "The session registry driver keeps no note of announcements: only the database \
+             driver does."
+                .to_owned(),
+        ));
+    };
 
-    match found {
+    let found = database
+        .on(async {
+            database
+                .table()
+                .select([
+                    "announced_at",
+                    "end_reason",
+                    "announce_attempts",
+                    "announce_after",
+                ])
+                .filter(db::raw!("1 = 0"))
+                .pluck::<Option<i64>>("announce_attempts")
+                .await
+        })
+        .await;
+
+    Ok(match found {
         Ok(_) => Outcome::Passed,
         Err(_) => Outcome::Failed(
-            "keyring_sessions is missing the columns that note which ended sessions were \
+            "The sessions table is missing the columns that note which ended sessions were \
              announced (announced_at, end_reason, announce_attempts, announce_after). Run \
              Keyring's migrations."
                 .to_owned(),
         ),
-    }
-}
-
-async fn origin_column() -> Outcome {
-    let found = db::query!("SELECT origin FROM keyring_sessions WHERE 1 = 0")
-        .select()
-        .await;
-
-    match found {
-        Ok(_) => Outcome::Passed,
-        Err(_) => Outcome::Failed(
-            "keyring_sessions has no origin column, so a session that moves to a new record \
-             loses its handle. Run Keyring's migrations."
-                .to_owned(),
-        ),
-    }
+    })
 }
 
 fn long_passwords() -> Outcome {
