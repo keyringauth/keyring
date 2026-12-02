@@ -63,12 +63,17 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // It runs auth.Session[U] itself, inside it, so it reads which record the
 // session is on before the guard can empty the session or a remember
 // cookie can sign it in. Keyring puts it in the web group unless
-// [Sessions.Middleware] is off. Either way, don't put auth.Session (or any
-// other guard) before it: that guard would sign the session in or out
+// [Sessions.Middleware] is off. Either way, every route that runs
+// auth.Session (or any other guard) has to run it inside
+// AuthenticateSession. One before it would sign the session in or out
 // before Keyring checks its record, so AuthenticateSession refuses every
-// request it finds one on with a 500 saying so. laraveltest's ActingAs is
-// fine. An auth.Session after it, around some routes of the application's
-// own, works: its auth.Logout ends the record as the guard's does, and its
+// request it finds one on with a 500 saying so. One on routes
+// AuthenticateSession doesn't run on at all, a group beside the one it's
+// in, can't be refused: its remember cookie signs the browser in on a
+// session with no record, which the next route of Keyring's records as a
+// sign in of its own, so a session that ended comes back. laraveltest's
+// ActingAs is fine. An auth.Session inside it, around some routes of the
+// application's own, works: its auth.Logout ends the record as the guard's does, and its
 // auth.Login is recorded at the end of the request that signed in, as the
 // guard's is. One Keyring can't record, as when its users don't find the
 // user, is signed out again, and the request fails.
@@ -185,6 +190,11 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 			return k.signedOutBy(r, reasonRevoked)
 		}
 
+		// Otherwise it signed in with no record, as sessions from before
+		// Keyring did. One an auth.Session on routes this doesn't run on
+		// signed in with a remember cookie looks the same, and is recorded
+		// as well: Keyring can't tell, which is why every auth.Session has
+		// to run inside this.
 		if err := k.register(r, user); err != nil {
 			return web.Fail(err)
 		}

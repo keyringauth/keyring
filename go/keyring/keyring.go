@@ -12,8 +12,9 @@
 //
 // Keyring signs users in through auth.Session for that type, which its own
 // [AuthenticateSession] runs inside it, and Keyring appends that to the web
-// group itself: don't add auth.Session to the group yourself (see
-// [Sessions.Middleware]).
+// group itself: don't add auth.Session to the group yourself, and run any
+// auth.Session of the application's own inside AuthenticateSession, never
+// on routes it doesn't cover (see [Sessions.Middleware]).
 package keyring
 
 import (

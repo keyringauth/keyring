@@ -138,9 +138,12 @@ type Sessions struct {
 	Absolute time.Duration
 	// Middleware is whether Keyring appends its [AuthenticateSession],
 	// which runs auth.Session for the user type itself, to the web group.
-	// Turn it off to place it yourself, in place of auth.Session: with
-	// auth.Session (or another guard) before it, it answers every request
-	// with a 500.
+	// Turn it off to place it yourself, in place of auth.Session, around
+	// every route that signs anyone in: an auth.Session (or another guard)
+	// has to run inside it wherever it runs. With one before it, it answers
+	// every request with a 500. One on routes it doesn't run on, in a group
+	// beside its own, it can't tell: that one's remember cookie signs in a
+	// session Keyring then records afresh.
 	Middleware bool
 }
 
