@@ -995,3 +995,32 @@ async fn a_stranger_guessing_codes_cant_lock_the_owners_browser_out(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_sign_in_whose_second_factor_went_meanwhile_has_to_start_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, totp) = user_with_totp(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    // The app is removed from elsewhere while the sign in waits for it.
+    db::query!("DELETE FROM keyring_authenticators WHERE id = {totp}")
+        .delete()
+        .await?;
+
+    let answer = browser.get("/login/challenge").await;
+    answer.assert_unprocessable().assert_json_path(
+        "errors.email.0",
+        "Your account needs a sign-in method that isn't set up. Please contact support.",
+    );
+
+    // Nothing is left of it: a code now finishes nothing.
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
