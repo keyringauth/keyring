@@ -32,7 +32,7 @@ step() {
 tests() {
     step composer audit --abandoned=report &&
     step vendor/bin/rector --dry-run &&
-    step vendor/bin/pint --test &&
+    step vendor/bin/pint --test --parallel &&
     step vendor/bin/phpstan analyse --no-progress &&
     step vendor/bin/phpstan analyse -c phpstan.stubs.neon --no-progress &&
     step vendor/bin/pest --compact --parallel --passthru-php="-d zend.assertions=1" --coverage --min=100

@@ -83,7 +83,7 @@
         ],
         "check": [
             "rector --dry-run",
-            "pint --test",
+            "pint --test --parallel",
             "phpstan analyse",
             "phpstan analyse -c phpstan.stubs.neon",
             "pest --parallel"
