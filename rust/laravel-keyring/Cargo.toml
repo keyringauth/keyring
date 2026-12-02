@@ -68,3 +68,5 @@ p256 = "0.14"
 # To read the attributes of the cookies Keyring makes, as laravel-rust
 # builds them.
 cookie = "0.18"
+# Worker threads, for the tests whose calls race.
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }

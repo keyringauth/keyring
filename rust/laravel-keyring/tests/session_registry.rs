@@ -37,9 +37,19 @@ struct MemorySessions(Arc<Mutex<Memory>>);
 struct Memory {
     records: HashMap<String, SessionRecord>,
     everyone: Option<i64>,
+    /// Hand back what it ends without saying when, as a driver might that
+    /// keeps no end time.
+    forgets_when: bool,
 }
 
 impl MemorySessions {
+    /// One that hands back what it ends without `revoked_at`.
+    fn forgetful() -> Self {
+        let sessions = Self::default();
+        sessions.with(|memory| memory.forgets_when = true);
+        sessions
+    }
+
     fn with<T>(&self, work: impl FnOnce(&mut Memory) -> T) -> T {
         work(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -68,7 +78,13 @@ impl Memory {
         let record = self.records.get_mut(id)?;
         record.revoked_at = Some(now);
 
-        Some(record.clone())
+        let mut handed = record.clone();
+
+        if self.forgets_when {
+            handed.revoked_at = None;
+        }
+
+        Some(handed)
     }
 
     fn revoke_where(
@@ -228,7 +244,16 @@ impl SessionRegistry for MemorySessions {
 /// The application with these sessions settings, a route that signs
 /// everyone out, and the clock held still.
 fn configured(sessions: impl FnOnce(&mut KeyringConfig) + 'static) -> Application {
+    configured_with(sessions, Vec::new())
+}
+
+/// [`configured`], with these environment variables set too.
+fn configured_with(
+    sessions: impl FnOnce(&mut KeyringConfig) + 'static,
+    envs: Vec<(&'static str, &'static str)>,
+) -> Application {
     let app = support::configure(sessions)
+        .with_envs(envs)
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/everyone/sign-out", everyone);
@@ -249,6 +274,17 @@ fn cache() -> Application {
     configured(|keyring| keyring.sessions.driver = "cache".to_owned())
 }
 
+/// The session kept in its cookie, so regenerating it destroys nothing a
+/// copy holds: only the registry can tell the copy has moved on.
+const COOKIE_SESSIONS: (&str, &str) = ("SESSION_DRIVER", "cookie");
+
+fn cache_on_cookies() -> Application {
+    configured_with(
+        |keyring| keyring.sessions.driver = "cache".to_owned(),
+        vec![COOKIE_SESSIONS],
+    )
+}
+
 fn cache_with_a_limit() -> Application {
     configured(|keyring| {
         keyring.sessions.driver = "cache".to_owned();
@@ -263,6 +299,16 @@ fn own() -> Application {
         keyring.sessions.extend("memory", MemorySessions::default());
         keyring.sessions.driver = "memory".to_owned();
     })
+}
+
+fn own_on_cookies() -> Application {
+    configured_with(
+        |keyring| {
+            keyring.sessions.extend("memory", MemorySessions::default());
+            keyring.sessions.driver = "memory".to_owned();
+        },
+        vec![COOKIE_SESSIONS],
+    )
 }
 
 fn own_with_a_limit() -> Application {
@@ -438,7 +484,8 @@ async fn remember_me_carries_the_session_on(app: &Application) -> laravel::Resul
 }
 
 /// Past `sessions.max`, the session unused longest ends, for
-/// `session_limit`.
+/// `session_limit`: the first to sign in was used since the second did, so
+/// the second goes.
 async fn the_session_limit_ends_the_one_unused_longest(app: &Application) -> laravel::Result<()> {
     let events = event::fake().only::<RegisteredSessionEnded>();
     user(EMAIL).await?;
@@ -446,11 +493,13 @@ async fn the_session_limit_ends_the_one_unused_longest(app: &Application) -> lar
     app.travel(Duration::from_secs(60));
     let mut second = signed_in(app, "Browser 2").await;
     app.travel(Duration::from_secs(60));
+    assert!(first.signed_in().await);
+    app.travel(Duration::from_secs(60));
     let mut third = signed_in(app, "Browser 3").await;
 
     assert_eq!(reasons(&events), ["session_limit"]);
-    assert!(!first.signed_in().await);
-    assert!(second.signed_in().await);
+    assert!(first.signed_in().await);
+    assert!(!second.signed_in().await);
     assert!(third.signed_in().await);
 
     Ok(())
@@ -523,7 +572,7 @@ async fn the_cache_driver_lists_and_ends_sessions(app: Application) -> laravel::
     Ok(())
 }
 
-#[laravel::test(app = cache)]
+#[laravel::test(app = cache_on_cookies)]
 async fn the_cache_driver_signs_out_a_copy_from_before_a_move(
     app: Application,
 ) -> laravel::Result<()> {
@@ -564,31 +613,95 @@ async fn the_cache_driver_has_nothing_to_sweep_or_prune(app: Application) -> lar
     Ok(())
 }
 
-#[laravel::test(app = cache)]
-async fn the_cache_driver_keeps_the_php_packages_keys(app: Application) -> laravel::Result<()> {
-    let id = user(EMAIL).await?;
-    let _browser = signed_in(&app, "Browser 1").await;
-    let owner = SessionOwner {
-        user_type: support::session_user_type(),
-        user_id: id.to_string(),
-    };
-
-    let index = laravel::cache::get::<HashMap<String, i64>>(&format!(
+/// The owner's list of records, by the PHP package's key.
+async fn cached_index(owner: &SessionOwner) -> laravel::Result<HashMap<String, i64>> {
+    Ok(laravel::cache::get::<HashMap<String, i64>>(&format!(
         "keyring:sessions:user:{}",
         sha1_hex(&format!("{}|{}", owner.user_type, owner.user_id))
     ))
     .await?
-    .expect("the owner's list of records");
+    .expect("the owner's list of records"))
+}
+
+/// When a record was revoked, by the PHP package's key.
+async fn revoked(id: &str) -> laravel::Result<Option<i64>> {
+    laravel::cache::get::<i64>(&format!("keyring:sessions:{id}:revoked")).await
+}
+
+#[laravel::test(app = cache)]
+async fn the_cache_driver_keeps_the_php_packages_keys(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut first = signed_in(&app, "Browser 1").await;
+    let owner = SessionOwner {
+        user_type: support::session_user_type(),
+        user_id: id.to_string(),
+    };
+    let now = laravel::now().timestamp().as_second();
+
+    let index = cached_index(&owner).await?;
     assert_eq!(index.len(), 1);
 
-    let record_id = index.keys().next().unwrap();
-    let stored = laravel::cache::get::<Value>(&format!("keyring:sessions:{record_id}"))
+    let firsts = index.keys().next().unwrap().clone();
+    let stored = laravel::cache::get::<Value>(&format!("keyring:sessions:{firsts}"))
         .await?
         .expect("the record");
     assert_eq!(stored["user_id"], id.to_string());
     assert_eq!(stored["user_type"], owner.user_type.as_str());
     assert_eq!(stored["guard"], "web");
     assert_eq!(stored["revoked_at"], Value::Null);
+
+    let _second = signed_in(&app, "Browser 2").await;
+    let seconds = cached_index(&owner)
+        .await?
+        .into_keys()
+        .find(|record| record != &firsts)
+        .expect("the second browser's record");
+
+    // Signing out everywhere else revokes the second browser's record, and
+    // moves the first browser to a new one, each in keys of their own.
+    first.delete("/user/sessions").await.assert_ok();
+
+    assert_eq!(revoked(&seconds).await?, Some(now));
+    assert_eq!(revoked(&firsts).await?, Some(now));
+
+    let replaced = laravel::cache::get::<Value>(&format!("keyring:sessions:{firsts}:replaced"))
+        .await?
+        .expect("what replaced the first browser's record");
+    assert_eq!(replaced["at"], now);
+    let thirds = replaced["by"].as_str().expect("the new record").to_owned();
+    let index = cached_index(&owner).await?;
+    assert!(index.contains_key(&thirds));
+    assert!(!index.contains_key(&firsts));
+    assert_eq!(revoked(&thirds).await?, None);
+    assert!(
+        laravel::cache::get::<Value>(&format!("keyring:sessions:{thirds}"))
+            .await?
+            .is_some()
+    );
+
+    // Changing the owner's list of records takes their lock, so while
+    // something else holds it a sign in waits for it, then gives up.
+    let lock = laravel::cache::lock(
+        &format!(
+            "keyring:sessions:lock:{}",
+            sha1_hex(&format!("{}|{}", owner.user_type, owner.user_id))
+        ),
+        Duration::from_secs(60),
+    )?;
+    assert!(lock.acquire().await?);
+    let mut third = Browser::new(&app, "Browser 3");
+    assert!(!third.sign_in(EMAIL, PASSWORD).await.status().is_success());
+    lock.release().await?;
+    third.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    first
+        .post("/everyone/sign-out", json!({}))
+        .await
+        .assert_no_content();
+    assert_eq!(
+        laravel::cache::get::<i64>("keyring:sessions:everyone:revoked").await?,
+        Some(now)
+    );
 
     Ok(())
 }
@@ -610,7 +723,7 @@ async fn an_apps_own_driver_lists_and_ends_sessions(app: Application) -> laravel
     Ok(())
 }
 
-#[laravel::test(app = own)]
+#[laravel::test(app = own_on_cookies)]
 async fn an_apps_own_driver_signs_out_a_copy_from_before_a_move(
     app: Application,
 ) -> laravel::Result<()> {
@@ -635,6 +748,44 @@ async fn an_apps_own_driver_signs_everyone_out(app: Application) -> laravel::Res
 #[laravel::test(app = own)]
 async fn an_apps_own_driver_serves_the_public_api(app: Application) -> laravel::Result<()> {
     the_public_api_reads_the_driver(&app).await
+}
+
+fn own_that_forgets_when() -> Application {
+    configured(|keyring| {
+        keyring
+            .sessions
+            .extend("memory", MemorySessions::forgetful());
+        keyring.sessions.driver = "memory".to_owned();
+    })
+}
+
+/// A record the driver hands back as ended is announced even when it
+/// doesn't say when it ended: as ending now, as the PHP package's
+/// `revokedAt ?? now()`.
+#[laravel::test(app = own_that_forgets_when)]
+async fn an_apps_own_driver_that_keeps_no_end_time_is_still_announced(
+    app: Application,
+) -> laravel::Result<()> {
+    let events = event::fake().only::<RegisteredSessionEnded>();
+    user(EMAIL).await?;
+    let mut first = signed_in(&app, "Browser 1").await;
+    let mut second = signed_in(&app, "Browser 2").await;
+    let theirs = own_handle(&mut second).await;
+
+    app.travel(Duration::from_secs(30));
+    first
+        .delete(&format!("/user/sessions/{theirs}"))
+        .await
+        .assert_ok();
+    assert!(!second.signed_in().await);
+
+    let ended = events.dispatched::<RegisteredSessionEnded>();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].handle, theirs);
+    assert_eq!(ended[0].reason, "revoked");
+    assert_eq!(ended[0].ended_at, laravel::now().timestamp().as_second());
+
+    Ok(())
 }
 
 fn own_named_database() -> Application {

@@ -102,13 +102,16 @@ async fn a_sign_in_past_the_limit_ends_the_session_unused_longest(
 ) -> laravel::Result<()> {
     let events = laravel::event::fake().only::<RegisteredSessionEnded>();
     let now = crate::login::unix_now();
-    let oldest = sign_in(now - 300, Some(2), false).await?;
-    let older = sign_in(now - 200, Some(2), false).await?;
+    // The first to sign in was used since the second did, so the second has
+    // gone unused longest.
+    let used = sign_in(now - 300, Some(2), false).await?;
+    let unused = sign_in(now - 200, Some(2), false).await?;
+    touch(&used, now - 100).await?;
     let newest = sign_in(now, Some(2), false).await?;
 
-    assert_eq!(open(now).await?, sorted(vec![older, newest]));
-    assert_eq!(end_reason(&oldest).await?.as_deref(), Some("session_limit"));
-    let revoked_at = db::query!("SELECT revoked_at FROM keyring_sessions WHERE id = {oldest}")
+    assert_eq!(open(now).await?, sorted(vec![used, newest]));
+    assert_eq!(end_reason(&unused).await?.as_deref(), Some("session_limit"));
+    let revoked_at = db::query!("SELECT revoked_at FROM keyring_sessions WHERE id = {unused}")
         .scalar::<Option<i64>>()
         .await?
         .flatten();
