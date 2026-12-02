@@ -1,0 +1,87 @@
+// Package bootstrap configures the contract app.
+package bootstrap
+
+import (
+	"os"
+	"strings"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/lottery"
+
+	"github.com/keyringphp/keyring/go/keyring"
+
+	"app/clock"
+	"app/database/migrations"
+	"app/models"
+	"app/routes"
+)
+
+// Options returns the contract app's configuration.
+func Options() laravel.Options {
+	moveClock := &clock.MoveClock{}
+
+	return laravel.Options{
+		Env:      Env(),
+		Drivers:  []db.Driver{sqlite.Driver},
+		Packages: []laravel.Package{keyring.New[models.User]()},
+		Configure: func(cfg *config.Config, _ *config.Env) {
+			// A request on a moved clock mustn't sweep anybody else's
+			// session, as the PHP app turns the lottery off.
+			cfg.Session.Lottery = lottery.Odds(0, 100)
+		},
+		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			// Outside everything else, so the moved clock is what loading
+			// the session sees too.
+			m.Global.Prepend(moveClock)
+			m.Web.Append(auth.Session[models.User]{})
+		},
+		Routes: laravel.Routes{
+			Bare: routes.Hooks,
+		},
+		Migrations: migrations.All,
+		// The clock is the application's, which only the application
+		// reaches, so the middleware gets it here.
+		Services: func(_ *config.Env, app *laravel.App) any {
+			moveClock.Use(app)
+
+			return moveClock
+		},
+	}
+}
+
+// Env returns the environment the contract app runs in: the process's,
+// with what contract/README.md asks for over it. There's no .env file.
+func Env() *config.Env {
+	vars := map[string]string{}
+	for _, pair := range os.Environ() {
+		if name, value, ok := strings.Cut(pair, "="); ok {
+			vars[name] = value
+		}
+	}
+
+	set := map[string]string{
+		// Bound to this machine alone, whatever the environment says.
+		"SERVER_HOST": "127.0.0.1",
+		"APP_ENV":     "local",
+		// Database sessions and a database cache, as the PHP app has, so
+		// sessions and rate limits outlive a request in the one SQLite
+		// file. Sessions stay for Laravel's 120 idle minutes: the suite
+		// moves a browser's clock 16 minutes on to make a verification
+		// stale, and its session mustn't expire from that.
+		"SESSION_DRIVER":   "database",
+		"SESSION_LIFETIME": "120",
+		"CACHE_STORE":      "database",
+	}
+	if database := vars["KEYRING_CONTRACT_DATABASE"]; database != "" {
+		set["DATABASE_URL"] = "sqlite:" + database
+	}
+	if url := vars["KEYRING_CONTRACT_URL"]; url != "" {
+		set["APP_URL"] = url
+	}
+
+	return config.NewEnv(vars).With(set)
+}
