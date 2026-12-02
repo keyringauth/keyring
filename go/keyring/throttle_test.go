@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"testing"
 	"time"
 
@@ -73,6 +74,27 @@ func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T)
 	if signedIn(t, b) {
 		t.Error("the browser signed in past the limit")
 	}
+}
+
+func TestABrowserPostingTheFormIsSentBackToItWhenLockedOut(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	for range 5 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	// A page visit gets the 422 that goes back to the form, with the
+	// lockout's message on the field, where a 429 would be an error page.
+	form := client.NewBrowser().WithHeader("User-Agent", "Browser 1").From("/login").WithoutRedirects()
+	form.Post("/login", url.Values{"email": {"taylor@example.test"}, "password": {password}}).
+		AssertRedirectBackWithErrors("email").
+		AssertSessionWhere("errors.default", func(errors []struct {
+			Field    string
+			Messages []string
+		}) bool { return len(errors) == 1 && errors[0].Field == "email" &&
+			len(errors[0].Messages) == 1 && errors[0].Messages[0] == "Too many login attempts. Please try again in 60 seconds." })
 }
 
 func TestEachLockoutLastsTwiceAsLongAsTheLast(t *testing.T) {

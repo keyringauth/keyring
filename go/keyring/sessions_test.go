@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -182,6 +183,27 @@ func TestAnotherUsersRecordIsSignedOut(t *testing.T) {
 	assertSignedOut(t, b.GetJSON("/user/sessions"))
 	if reason := endReasonOf(t, client, record); reason != "other_user" {
 		t.Errorf("the record ended as %q, want other_user", reason)
+	}
+}
+
+func TestARecordThatMovedOnIsSignedOutAsRevoked(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	record := sessionRows(t, client)[0].ID
+
+	// "Remember me" carried it on to another record: until step 6 tells
+	// the browser that did from a copy, neither carries on.
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"replaced_by": "another-record", "replaced_at": client.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertSignedOut(t, b.GetJSON("/user/sessions"))
+	if reason := endReasonOf(t, client, record); reason != "revoked" {
+		t.Errorf("the record ended as %q, want revoked", reason)
+	}
+	if signedIn(t, b) {
+		t.Error("the browser on a record that moved on is still signed in")
 	}
 }
 
@@ -500,5 +522,42 @@ func TestARememberCookiesSignInIsSignedOutEvenWhenTheGuardFails(t *testing.T) {
 	session.GetJSON("/user/sessions").AssertUnauthorized()
 	if rows := sessionRows(t, client); len(rows) != 1 {
 		t.Errorf("there are %d records, want the remembered sign in's alone", len(rows))
+	}
+}
+
+func TestSignInsAtOnceKeepTheAccountToTheSessionLimit(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Max = 2
+		cfg.Limits.PerAccount, cfg.Limits.PerIP = 100, 0
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	// Without the owner's lock, two sign ins each count the sessions
+	// without the other's and end too many or too few. The race isn't
+	// lost every run, but most runs of a dozen at once lose it.
+	const browsers = 12
+	var wg sync.WaitGroup
+	statuses := make([]int, browsers)
+	for i := range browsers {
+		b := browser(client, "Browser "+itoa(int64(i)))
+		wg.Go(func() {
+			statuses[i] = signIn(b, "taylor@example.test", password).Status
+		})
+	}
+	wg.Wait()
+
+	open := 0
+	for _, row := range sessionRows(t, client) {
+		if row.RevokedAt == nil {
+			open++
+		}
+	}
+	for i, status := range statuses {
+		if status != 200 {
+			t.Errorf("sign in %d answered %d", i, status)
+		}
+	}
+	if open != 2 {
+		t.Errorf("%d sessions are open after %d sign ins at once, want the limit of 2", open, browsers)
 	}
 }
