@@ -1051,7 +1051,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-`import` can't read Fortify's config, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret. Passkeys are imported as the PHP package imports them, and one this crate can't check, an Ed25519 key say, is still imported and listed as refused at sign in. The `passkeys` table is left as it is. `sign-out` warns when the default cache store is `memory`: its locks don't keep the web server's requests out, so use a store every process shares. With `sweep_every` set, every session that ends is announced at least once; without it, one whose listener failed stays unannounced. `install` publishes nothing: the migrations come with the provider, and the config, the provider and the actions are your own code.
+`import` can't read Fortify's config, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret. Passkeys are imported as the PHP package imports them, and one this crate can't check, an Ed25519 key say, is still imported and listed as refused at sign in, with the PHP package's warnings naming `KeyringConfig` where they say `config/keyring.php`. The `passkeys` table is left as it is. `sign-out` warns when the default cache store is `memory`: its locks don't keep the web server's requests out, so use a store every process shares. With `sweep_every` set, every session that ends is announced at least once; without it, one whose listener failed stays unannounced. `install` publishes nothing: the migrations come with the provider, and the config, the provider and the actions are your own code.
 
 ## Settings
 
@@ -1086,7 +1086,7 @@ Keyring's settings are a `KeyringConfig` section, set in `with_config` as above.
 | `pending_logins` | 10 minutes | How long a password can wait for its second factor. |
 | `factors` | Every one on | Keyring's own factors, as `Keyring::factors()`: `password`, `totp` (`window` 1, `0` or `1` only; `issuer`, the app's name when `None`; `algorithm`, SHA-1), `recovery_codes` (`count` 8) and `passkeys`. `None` or `false` leaves one out. |
 | `webauthn.keys` | Empty | More WebAuthn second factors under keys of their own, each a `KeyFactor::new(key, KeyProfile)`, as `WebAuthn::securityKeys()->as()`. |
-| `routes`, `prefix`, `domain` | `true`, empty, `None` | Whether the provider registers Keyring's routes (off, call `http::routes()` yourself), and the path and host they're under. Every URL Keyring makes to them follows. A `domain` is a plain host. |
+| `routes`, `prefix`, `domain` | `true`, empty, `None` | Whether the provider registers Keyring's routes (off, call `http::routes()` yourself), and the path and host they're under. Every URL Keyring makes to them follows. A `domain` is a plain host, and a `prefix` a plain path, without `{parameters}`. |
 | `sessions.max` | 100 | How many sessions an account has at once. A sign in beyond it ends the one unused longest. `None` for no limit. |
 | `sessions.driver` (`KEYRING_SESSION_DRIVER`), `connection`, `table`, `store` | `database`, the default, `keyring_sessions`, the default | Where the session registry keeps sessions: `database` or `cache`, or a driver of your own given to `sessions.extend()`. |
 | `sessions.middleware` | `true` | Whether the provider adds `AuthenticateSession` and `RequirePasswordChange` to the `web` group. Off, add them yourself. |
