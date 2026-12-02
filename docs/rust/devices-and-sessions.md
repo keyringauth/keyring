@@ -193,7 +193,7 @@ cargo run -- keyring:sign-out taylor@example.com
 cargo run -- keyring:sign-out --all
 ```
 
-The command is the PHP package's, with its names, options and exit codes: one user by ID or username (`--id` for an ID alone, and a name that could be two people signs out neither), as signing out everywhere else does, with `SessionsRevoked`; or `--all`, asking first unless `--force`. It names a user by their `mail_address()` and ID, and only takes an ID made of digits. It warns when the default cache store is `memory`, whose locks don't keep the web server's requests out.
+The command is the PHP package's, with its names, options and exit codes: one user by ID or username (`--id` for an ID alone, and a name that could be two people signs out neither), as signing out everywhere else does, with `SessionsRevoked`; or `--all`, asking first unless `--force`. It names a user by their `mail_address()` and ID, and only takes an ID made of digits. It warns when the default cache store is `memory`, whose locks don't keep the web server's requests out. Keyring still looks for the user's sessions again until none is left open, on every session driver.
 
 From your own code, such as an admin screen:
 
@@ -265,7 +265,7 @@ laravel::Application::configure().with_config(|config, _| {
 });
 ```
 
-Keep what the trait's docs promise, above all that a revocation sticks (a stale copy saved over a revoked record mustn't bring it back) and that of two calls revoking or replacing one record at the same moment, only one wins. A driver only stores and revokes: Keyring announces what it ends. Unlike the PHP package's, a driver is an instance rather than a closure for the manager, and is given the reason and the time with each call.
+Keep what the trait's docs promise, above all that a revocation sticks (a stale copy saved over a revoked record mustn't bring it back) and that of two calls revoking or replacing one record at the same moment, only one wins. A driver only stores and revokes: Keyring announces what it ends. Signing a user out everywhere, or off a device, calls `revoke_all` or `revoke_device`, then looks at `for_user` again and calls it again until nothing it meant to end is open, as it finds again on the database: a record another process moved to a new one while the driver revoked is ended too. Sessions still open after 64 rounds are an error, never a quiet success. Unlike the PHP package's, a driver is an instance rather than a closure for the manager, and is given the reason and the time with each call.
 
 The cache driver keeps the PHP package's keys and fields, but laravel-rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry. The database driver's rows are shared. Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create.
 

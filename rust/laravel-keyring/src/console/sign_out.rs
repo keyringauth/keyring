@@ -55,7 +55,7 @@ where
 
         if super::cache_is_process_local() {
             console.warn(
-                "The default cache store is this process's alone, so its locks don't keep the web server's requests out while this runs. Keyring looks for each user's sessions again until none are left open, but use a store every process shares, such as database or redis, wherever the app runs.",
+                "The default cache store is this process's alone, so its locks don't keep the web server's requests out while this runs. Keyring looks for the user's sessions again until none are left open, on every session driver, but use a store every process shares, such as database or redis, wherever the app runs.",
             );
         }
 

@@ -596,10 +596,19 @@ pub(crate) async fn end(id: &str, reason: EndReason, now: i64) -> laravel::Resul
     Ok(ended)
 }
 
-/// How many times [`end_while_found`] finds again at most. Each time ends
-/// what it found or follows where it went, so this is only a guard against
-/// a table someone else keeps writing a loop into.
+/// How many times [`end_while_found`] and [`revoke_while_open`] find again
+/// at most. Each time ends what it found or follows where it went, so this
+/// is only a guard against a table someone else keeps writing a loop into.
+/// Anything still open after the last is an error, never a quiet success.
 const ROUNDS: usize = 64;
+
+/// What [`end_while_found`] and [`revoke_while_open`] fail with when the
+/// owner still has sessions open after [`ROUNDS`] rounds.
+fn still_open() -> laravel::Error {
+    laravel::Error::msg(format!(
+        "The user still had sessions open after ending them {ROUNDS} times over."
+    ))
+}
 
 /// End, for `reason`, every open record `find` turns up, and find again
 /// until it turns up none, so what's announced is exactly what this call
@@ -656,7 +665,7 @@ where
     F: Fn() -> Fut,
     Fut: Future<Output = laravel::Result<Vec<String>>>,
 {
-    for _ in 0..ROUNDS {
+    for round in 0..=ROUNDS {
         let ids = find().await?;
 
         #[cfg(test)]
@@ -664,6 +673,10 @@ where
 
         if ids.is_empty() {
             return Ok(());
+        }
+
+        if round == ROUNDS {
+            return Err(still_open());
         }
 
         for id in ids {
@@ -685,30 +698,63 @@ where
         }
     }
 
-    Ok(())
+    Err(still_open())
 }
 
-/// Announce what a bulk revocation through the registry revoked, as the PHP
-/// package's `revokeMany()`, including when it failed part way. Then the
-/// failure itself is returned.
-async fn announce_revocation(
-    revocation: Result<Vec<Record>, PartialRevocation>,
+/// Revoke, for `reason`, through a registry other than the database, with
+/// `revoke` (its `revoke_all` or `revoke_device`), and look at the owner's
+/// active sessions again until none that `open` picks is left, as
+/// [`end_while_found`] does for the database. A driver revokes what one
+/// listing found, so a record another process moved to a new one between
+/// the listing and the revoke, when the owner's lock is a store that
+/// process doesn't share, would leave the new one open. What every round
+/// revoked is announced, even when a later one fails, then the failure is
+/// returned. Returns how many ended.
+async fn revoke_while_open<R, Fut>(
+    other: &dyn ErasedRegistry,
+    owner: &crate::registry::SessionOwner,
+    open: impl Fn(&Record) -> bool,
+    revoke: R,
     reason: EndReason,
     now: i64,
-) -> laravel::Result<u64> {
-    let (revoked, result) = match revocation {
-        Ok(revoked) => (revoked, Ok(())),
-        Err(PartialRevocation { revoked, error }) => (revoked, Err(error)),
-    };
+) -> laravel::Result<u64>
+where
+    R: Fn() -> Fut,
+    Fut: Future<Output = Result<Vec<Record>, PartialRevocation>>,
+{
+    let mut ended = Vec::new();
+    let mut result = Err(still_open());
 
-    announce_ended(
-        revoked
-            .into_iter()
-            .map(|record| crate::announce::Revoked::of(record, reason, now))
-            .collect(),
-        result,
-    )
-    .await
+    for _ in 0..ROUNDS {
+        let (revoked, failed) = match revoke().await {
+            Ok(revoked) => (revoked, None),
+            Err(PartialRevocation { revoked, error }) => (revoked, Some(error)),
+        };
+        ended.extend(
+            revoked
+                .into_iter()
+                .map(|record| crate::announce::Revoked::of(record, reason, now)),
+        );
+
+        if let Some(error) = failed {
+            result = Err(error);
+            break;
+        }
+
+        match other.for_user(owner, now).await {
+            Ok(left) if !left.iter().any(&open) => {
+                result = Ok(());
+                break;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                result = Err(error);
+                break;
+            }
+        }
+    }
+
+    announce_ended(ended, result).await
 }
 
 /// Note that the session was used at `now`.
@@ -866,8 +912,11 @@ pub(crate) async fn revoke_others(
                 end_while_found(&registry, || database.open_ids(&owner, except), reason, now).await
             }
             Registry::Other(other) => {
-                announce_revocation(
-                    other.revoke_all(&owner, except, reason, now).await,
+                revoke_while_open(
+                    &**other,
+                    &owner,
+                    |record| Some(record.id.as_str()) != except,
+                    || other.revoke_all(&owner, except, reason, now),
                     reason,
                     now,
                 )
@@ -905,18 +954,38 @@ pub(crate) async fn end_on_devices(
                 .await
             }
             Registry::Other(other) => {
-                let mut ended = 0;
+                revoke_while_open(
+                    &**other,
+                    &owner,
+                    |record| {
+                        record
+                            .device_id
+                            .as_deref()
+                            .is_some_and(|device| devices.contains(&device))
+                    },
+                    || async {
+                        let mut revoked = Vec::new();
 
-                for device in devices {
-                    ended += announce_revocation(
-                        other.revoke_device(&owner, device, reason, now).await,
-                        reason,
-                        now,
-                    )
-                    .await?;
-                }
+                        for device in devices {
+                            match other.revoke_device(&owner, device, reason, now).await {
+                                Ok(records) => revoked.extend(records),
+                                Err(PartialRevocation {
+                                    revoked: records,
+                                    error,
+                                }) => {
+                                    revoked.extend(records);
 
-                Ok(ended)
+                                    return Err(PartialRevocation { revoked, error });
+                                }
+                            }
+                        }
+
+                        Ok(revoked)
+                    },
+                    reason,
+                    now,
+                )
+                .await
             }
         }
     })
