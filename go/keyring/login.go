@@ -527,7 +527,15 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 		_, ended = endSession(r, id, reason, unixNow(r))
 	}
 
-	return errors.Join(ended, auth.Logout(r))
+	// auth.Logout returns before it empties the session when the user's new
+	// remember token can't be saved, which would leave the session signed
+	// in with its record ended, for the next request to register afresh.
+	loggedOut := auth.Logout(r)
+	if loggedOut != nil {
+		r.Session().Invalidate()
+	}
+
+	return errors.Join(ended, loggedOut)
 }
 
 // logout answers POST /logout: it ends the session's record as logged_out

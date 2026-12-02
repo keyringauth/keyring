@@ -10,9 +10,9 @@
 //
 //	Packages: []laravel.Package{keyring.New[models.User]()},
 //
-// Keyring signs users in through auth.Session for that type, which it adds
-// to the web group itself, followed by its own [AuthenticateSession]: don't
-// add auth.Session to the group yourself (see [Sessions.Middleware]).
+// Keyring signs users in through auth.Session for that type, which its own
+// [AuthenticateSession] runs, and which it adds to the web group itself:
+// don't add auth.Session to the group yourself (see [Sessions.Middleware]).
 package keyring
 
 import (
@@ -69,7 +69,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 
 	if cfg.Sessions.Middleware {
 		app.Middleware(func(m *laravel.Middleware) {
-			m.Web.Append(auth.Session[U]{Username: cfg.Username}, AuthenticateSession[U]{})
+			m.Web.Append(AuthenticateSession[U]{})
 		})
 	}
 

@@ -46,10 +46,14 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // A session that signed in some other way, the application's own
 // auth.Login, is given a record of its own when the request that signed it
 // in is done. One the application signed out itself, with auth.Logout, has
-// its record ended as logged_out.
+// its record ended as logged_out, and so does one auth.Session lets go of
+// because the user is gone or their password changed since it signed in,
+// as the PHP package's listener on Laravel's Logout event ends it.
 //
-// It runs after auth.Session[U] in the web group, where Keyring adds both
-// unless [Sessions.Middleware] is off.
+// It runs auth.Session[U] itself, inside it, so it reads which record the
+// session is on before the guard can empty the session. Keyring adds it to
+// the web group unless [Sessions.Middleware] is off: don't add auth.Session
+// for U as well.
 type AuthenticateSession[U any] struct{}
 
 // Handle checks the request's session against its record.
@@ -59,15 +63,43 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 	}
 
 	return withCookieJar(r, func(r *web.Request) *web.Response {
-		return m.handle(r, next)
+		// Read first: a guard that lets the user go empties the session,
+		// and a remember cookie's sign in moves it to a new ID.
+		recorded, before := recordOf(r), r.Session().ID()
+
+		return auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
+			return m.handle(r, next, recorded, before)
+		})
 	})
 }
 
-func (AuthenticateSession[U]) handle(r *web.Request, next web.Next) *web.Response {
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded, before string) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
+	recalled := user != nil && r.Session().ID() != before
+
+	// Noted at once, before anything can fail: a request that fails before
+	// the session is signed out still has its session saved, and the next
+	// one finds a user and no record. Marked, it's signed out as the recall
+	// it was, never recorded as a new sign in.
+	if recalled {
+		r.Session().Put(rememberedKey, true)
+	}
 
 	if user == nil {
+		// A session Keyring recorded whose user the guard let go of: the
+		// user is gone, or their password changed since it signed in, and
+		// auth.Session emptied it without Keyring. The record ends, and the
+		// browser is told it was signed out.
+		if recorded != "" {
+			if _, err := endSession(r, recorded, reasonLoggedOut, unixNow(r)); err != nil {
+				return web.Fail(err)
+			}
+			r.Session().Forget(sessionKey)
+
+			return k.signedOutAnswer(r)
+		}
+
 		res := next(r)
 		// The application's own auth.Login, which Keyring's sign ins never
 		// leave without a record.
@@ -82,12 +114,13 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next) *web.Respons
 
 	id := recordOf(r)
 	if id == "" {
-		// A "remember me" cookie brought the browser back: auth.Session
+		// A "remember me" cookie brought the browser back, on this request
+		// or on one that failed before it was signed out: auth.Session
 		// signed it in, which moved it to a new session ID. Carrying such a
 		// session on to the record it was issued with comes with step 6 of
 		// the port. Until then it's signed out rather than given a whole new
 		// window, so a session that ended can't come back that way.
-		if len(r.Session().Destroyed()) > 0 {
+		if recalled || r.Session().Has(rememberedKey) {
 			return k.signedOutBy(r, reasonRevoked)
 		}
 
@@ -216,6 +249,11 @@ func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response
 		return web.Fail(err)
 	}
 
+	return k.signedOutAnswer(r)
+}
+
+// signedOutAnswer is the answer to a browser that was just signed out.
+func (k *Keyring[U]) signedOutAnswer(r *web.Request) *web.Response {
 	login := urls.To(r, k.config.Prefix+"/login")
 	if wantsJSON(r) {
 		return clearSiteData(web.JSON(struct {

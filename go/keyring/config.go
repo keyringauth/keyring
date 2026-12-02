@@ -119,9 +119,9 @@ type Sessions struct {
 	// Absolute is how long a session lasts from its sign in, however much
 	// it's used.
 	Absolute time.Duration
-	// Middleware is whether Keyring adds auth.Session for the user type and
-	// its own [AuthenticateSession] after it to the web group. Turn it off
-	// to place them yourself: auth.Session first.
+	// Middleware is whether Keyring adds its [AuthenticateSession], which
+	// runs auth.Session for the user type itself, to the web group. Turn it
+	// off to place it yourself, without auth.Session for the same type.
 	Middleware bool
 }
 

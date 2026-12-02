@@ -88,7 +88,7 @@ func queueCookie(r *web.Request, name, value string, lifetime time.Duration) err
 	return nil
 }
 
-var errNoCookieJar = web.Errorf(http.StatusInternalServerError, "keyring: Keyring's cookies can't be given to the browser: AuthenticateSession isn't running on this route, so add it to the web group after auth.Session")
+var errNoCookieJar = web.Errorf(http.StatusInternalServerError, "keyring: Keyring's cookies can't be given to the browser: AuthenticateSession isn't running on this route, so add it to the web group")
 
 // cookieName is a cookie's name: the application's own, exactly as it set
 // it, or else Keyring's with the prefix the application's setup allows, as

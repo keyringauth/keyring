@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -343,5 +344,161 @@ func TestSigningOutEndsTheRecordAndMovesTheBrowserToANewSession(t *testing.T) {
 	}
 	if !found {
 		t.Error("the announcement names the session by another handle than the list's")
+	}
+}
+
+// announcements collects the RegisteredSessionEnded events the application
+// dispatches.
+func announcements(announced *[]keyring.RegisteredSessionEnded) laraveltest.Option {
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.RegisteredSessionEnded) error {
+			*announced = append(*announced, e)
+
+			return nil
+		}))
+	})
+}
+
+func TestARecordTheGuardLetsGoOfEndsAndIsAnnounced(t *testing.T) {
+	for name, change := range map[string]func(ctx context.Context, id int64) error{
+		"a changed password": func(ctx context.Context, id int64) error {
+			_, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"password": "$2y$04$someoneelsesnewpasswordhashxxxxxxxxxxxxxxxxxxxxxxxxxx"})
+
+			return err
+		},
+		"a deleted user": func(ctx context.Context, id int64) error {
+			_, err := db.Table("users").Where("id", "=", id).Delete(ctx)
+
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var announced []keyring.RegisteredSessionEnded
+			client := newApp(t, quick(), announcements(&announced))
+			client.FreezeSecond()
+			id := createUser(t, client, "taylor@example.test")
+			b := signedInBrowser(t, client, "Browser 1")
+			record := sessionRows(t, client)[0].ID
+
+			if err := change(client.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+
+			assertSignedOut(t, b.GetJSON("/user/sessions"))
+			row := sessionRows(t, client)[0]
+			if row.ID != record || row.RevokedAt == nil || row.EndReason == nil || *row.EndReason != "logged_out" || row.AnnouncedAt == nil {
+				t.Errorf("the record is %v, want it ended as logged_out and announced", row)
+			}
+			if len(announced) != 1 || announced[0].Reason != "logged_out" {
+				t.Errorf("the guard letting go announced %v", announced)
+			}
+		})
+	}
+}
+
+// rememberedBrowser is a browser signed in by the application's own
+// auth.Login with "remember me", then holding only its remember cookie, as
+// one whose session has gone would.
+func rememberedBrowser(t testing.TB, client *laraveltest.Client) *laraveltest.Client {
+	t.Helper()
+
+	res := browser(client, "Browser 1").PostJSON("/own-remembered-sign-in", map[string]any{}).AssertNoContent()
+	remembered := res.Cookie("remember_web")
+	if remembered == nil {
+		t.Fatal("the application's own sign in set no remember cookie")
+	}
+
+	return copyOf(t, client, remembered, "Browser 1")
+}
+
+// ownRememberedSignIn is a route signing taylor@example.test in with
+// auth.Login and "remember me".
+func ownRememberedSignIn(route *routing.Router) {
+	route.Post("/own-remembered-sign-in", func(r *web.Request) *web.Response {
+		found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := auth.Login(r, found, true); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+}
+
+func TestARememberCookiesSignInIsSignedOutRatherThanRecordedAfresh(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(ownRememberedSignIn))
+	createUser(t, client, "taylor@example.test")
+	b := rememberedBrowser(t, client)
+
+	assertSignedOut(t, b.GetJSON("/user/sessions"))
+	if signedIn(t, b) {
+		t.Error("the remember cookie signed the browser in")
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Errorf("there are %d records, want the remembered sign in's alone", len(rows))
+	}
+}
+
+// brokenRememberTokens finds users as auth.ModelUsers does, but can't save
+// a remember token.
+type brokenRememberTokens struct {
+	auth.ModelUsers[user]
+}
+
+func (brokenRememberTokens) UpdateRememberToken(context.Context, *user, string) error {
+	return errors.New("the users table can't be written")
+}
+
+func withBrokenRememberTokens() laraveltest.Option {
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Users = append(options.Users, laravel.Users[user](brokenRememberTokens{}))
+	})
+}
+
+// rememberUser gives the user a remember token, so signing in with
+// "remember me" doesn't have to save one.
+func rememberUser(t testing.TB, client *laraveltest.Client, id int64) {
+	t.Helper()
+
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"remember_token": "a-remember-token"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSigningOutEndsTheRecordAndTheSessionEvenWhenTheGuardFails(t *testing.T) {
+	client := newApp(t, quick(), withBrokenRememberTokens())
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+
+	b.PostJSON("/logout", map[string]any{}).AssertStatus(500)
+
+	rows := sessionRows(t, client)
+	if len(rows) != 1 || rows[0].EndReason == nil || *rows[0].EndReason != "logged_out" {
+		t.Fatalf("signing out left %v, want the record ended as logged_out", rows)
+	}
+	b.GetJSON("/user/sessions").AssertUnauthorized()
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Errorf("there are %d records, want the one that ended", len(rows))
+	}
+}
+
+func TestARememberCookiesSignInIsSignedOutEvenWhenTheGuardFails(t *testing.T) {
+	client := newApp(t, quick(), withBrokenRememberTokens(), webRoutes(ownRememberedSignIn))
+	id := createUser(t, client, "taylor@example.test")
+	rememberUser(t, client, id)
+	b := rememberedBrowser(t, client)
+
+	// The guard can't save the new remember token as it signs the browser
+	// out.
+	res := b.GetJSON("/user/sessions").AssertStatus(500)
+
+	// The session it was signed in on is saved signed out all the same,
+	// not taken up by the next request as a sign in of its own.
+	session := copyOf(t, client, res.Cookie(sessionCookie(client)), "Browser 1")
+	session.GetJSON("/user/sessions").AssertUnauthorized()
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Errorf("there are %d records, want the remembered sign in's alone", len(rows))
 	}
 }
