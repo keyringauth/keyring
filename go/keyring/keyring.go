@@ -1,7 +1,10 @@
 // Package keyring adds sign in, second factors, passkeys and the session
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
-// works with either.
+// works with either. The tables are checked on SQLite and PostgreSQL. On
+// MySQL and MariaDB they aren't yet: Laravel Go's Timestamp is a datetime
+// there, where PHP's is a timestamp, and MariaDB's uuid type differs, so
+// don't share a MySQL database between the two until that's checked.
 //
 // Install it in bootstrap/app.go, with the application's user type:
 //
@@ -53,8 +56,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	return nil
 }
 
-// Routes adds Keyring's routes to route, under the prefix and with the
-// security headers each of them is sent with. Keyring calls it in the web
+// Routes adds Keyring's routes to route, under [Config.Prefix] (PHP's
+// Keyring::routes() has no prefix; the Rust crate registers under its own)
+// and with the security headers each of them is sent with. Keyring calls it in the web
 // group itself unless [Config.Routes] is off, for an application that
 // places them in a group of its own.
 func (k *Keyring[U]) Routes(route *routing.Router) {

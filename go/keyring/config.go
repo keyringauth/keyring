@@ -11,8 +11,10 @@ import "go.laravel.com/config"
 //	})
 type Config struct {
 	// Routes is whether Keyring adds its routes to the web group. Turn it
-	// off to place them yourself with [Keyring.Routes], as the PHP
-	// package's Keyring::routes() does.
+	// off to place them yourself with [Keyring.Routes], which adds them
+	// under [Config.Prefix] as Register does. The PHP package's
+	// Keyring::routes() adds them where it's called, with no prefix of its
+	// own.
 	Routes bool
 	// Prefix is the path Keyring's routes are under, such as /account for
 	// /account/login. It starts empty, for none.
