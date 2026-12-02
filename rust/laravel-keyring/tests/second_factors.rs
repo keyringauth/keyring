@@ -392,19 +392,31 @@ async fn a_first_factor_of_the_applications_own_is_added_as_a_second_is(
         .assert_json_path("authenticator.name", "Partner token");
     assert_eq!(factors(id).await?, ["partner", "recovery"]);
 
-    // It signs in by the serial it was added with.
+    // It starts a sign in by the serial it was added with. Something the
+    // user has alone is short of AAL2, which the policy asks of a user with
+    // a second factor, so it goes on to the challenge.
     TOKENS
         .lock()
         .unwrap()
         .insert(serial.clone(), "555555".to_owned());
     let mut next = Browser::new(&app, "Browser 2");
-    let signed = next
+    next.post(
+        "/login/partner",
+        json!({ "serial": serial, "code": "555555" }),
+    )
+    .await
+    .assert_status(202)
+    .assert_json_path("status", "challenge");
+    assert!(!next.signed_in().await);
+
+    // A serial nobody added finds nobody.
+    Browser::new(&app, "Browser 4")
         .post(
             "/login/partner",
-            json!({ "serial": serial, "code": "555555" }),
+            json!({ "serial": token("999999"), "code": "999999" }),
         )
-        .await;
-    assert!(signed.status().is_success(), "{}", signed.json());
+        .await
+        .assert_unprocessable();
 
     // One per user: adding another replaces it.
     let other = token("666666");
@@ -419,6 +431,35 @@ async fn a_first_factor_of_the_applications_own_is_added_as_a_second_is(
         .post(
             "/user/authenticators/partner/confirm",
             json!({ "code": "666666" }),
+        )
+        .await
+        .assert_ok();
+    let serials =
+        db::query!("SELECT credential_id FROM keyring_authenticators WHERE factor = 'partner'")
+            .select()
+            .await?
+            .iter()
+            .map(|row| row.try_get::<String>("credential_id"))
+            .collect::<laravel::Result<Vec<_>>>()?;
+    assert_eq!(serials, std::slice::from_ref(&other));
+
+    // The same token added again replaces itself, as the PHP package
+    // removes the one it replaces before saving the new one.
+    TOKENS
+        .lock()
+        .unwrap()
+        .insert(other.clone(), "888888".to_owned());
+    browser
+        .post(
+            "/user/authenticators/partner",
+            json!({ "password": PASSWORD, "serial": other }),
+        )
+        .await
+        .assert_ok();
+    browser
+        .post(
+            "/user/authenticators/partner/confirm",
+            json!({ "code": "888888" }),
         )
         .await
         .assert_ok();
