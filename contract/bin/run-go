@@ -22,7 +22,7 @@ cd "$(dirname "$0")/../.."
 # passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
 # runs it. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=()
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts)
 named=
 for argument in "$@"; do
     [[ $argument != -* ]] && named=1
