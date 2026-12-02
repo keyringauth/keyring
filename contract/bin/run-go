@@ -17,7 +17,25 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-root=$(pwd)
+# Unless the arguments name files (anything but an option), the files the
+# Go module is expected to pass run. A file goes on this list once the module
+# passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
+# runs it. Give an option its value as --option=value,
+# or the value counts as a file.
+passing=()
+named=
+for argument in "$@"; do
+    [[ $argument != -* ]] && named=1
+done
+if [ -z "$named" ]; then
+    if [ ${#passing[@]} -eq 0 ]; then
+        echo "The Go module passes no contract file yet: name the files to run." >&2
+        exit 1
+    fi
+
+    set -- "$@" "${passing[@]}"
+fi
+
 tmp=$(mktemp -d)
 log=$tmp/server.log
 server=
@@ -79,25 +97,6 @@ if [ -z "$ready" ]; then
     echo "The contract app never answered:" >&2
     cat "$log" >&2
     exit 1
-fi
-
-# Unless the arguments name files (anything but an option), the files the
-# Go module is expected to pass run. A file goes on this list once the module
-# passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
-# runs it. Give an option its value as --option=value,
-# or the value counts as a file.
-passing=()
-named=
-for argument in "$@"; do
-    [[ $argument != -* ]] && named=1
-done
-if [ -z "$named" ]; then
-    if [ ${#passing[@]} -eq 0 ]; then
-        echo "The Go module passes no contract file yet: name the files to run." >&2
-        exit 1
-    fi
-
-    set -- "$@" "${passing[@]}"
 fi
 
 (cd contract && bun test --timeout=30000 "$@")
