@@ -2223,6 +2223,9 @@ it('never queries the devices table when devices are off, but to end trust', fun
 // sessions ending (an event for each, say) misses none.
 describe('the records the registry says it revoked', function () {
     beforeEach(function () {
+        // Revoking stamps the current second, which the tests compare against.
+        $this->freezeSecond();
+
         $this->session = function (string $id, array $with = [], ?Model $user = null): RegisteredSession {
             $user ??= $this->user;
             $now = now()->getTimestamp();
@@ -2270,7 +2273,6 @@ describe('the records the registry says it revoked', function () {
     })->with('registries');
 
     it('returns the records revokeAll() ended, and only those', function (string $driver) {
-        $this->freezeSecond();
         config(['keyring.sessions.driver' => $driver]);
         $registry = app(SessionRegistry::class);
         foreach (['here', 'phone', 'tablet', 'revoked'] as $id) {
@@ -2295,7 +2297,6 @@ describe('the records the registry says it revoked', function () {
     })->with('registries');
 
     it('returns the records revokeDevice() ended, and only those', function (string $driver) {
-        $this->freezeSecond();
         config(['keyring.sessions.driver' => $driver]);
         $registry = app(SessionRegistry::class);
         ($this->session)('phone');
@@ -2315,8 +2316,6 @@ describe('the records the registry says it revoked', function () {
     // As it always has: the database driver matches a record by whether it
     // was revoked, not whether it has expired.
     it('revokes and returns an expired record that was never revoked, on the database driver', function (Closure $revoke) {
-        $this->freezeSecond();
-
         $registry = app(SessionRegistry::class);
         ($this->session)('expired', ['expiresAt' => now()->subMinute()->getTimestamp()]);
 
