@@ -1,0 +1,76 @@
+// Package keyring adds sign in, second factors, passkeys and the session
+// registry to a Laravel application, as the PHP package Keyring does, with
+// the same tables, stored data and JSON, so one database or one frontend
+// works with either.
+//
+// Install it in bootstrap/app.go, with the application's user type:
+//
+//	Packages: []laravel.Package{keyring.New[models.User]()},
+package keyring
+
+import (
+	"context"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+
+	"github.com/keyringphp/keyring/go/keyring/migrations"
+)
+
+// Keyring is the package, for users of type U, which is the application's
+// user model, as auth.Session[U] names it. Install it with
+// laravel.Options.Packages.
+type Keyring[U any] struct {
+	configure []func(cfg *Config)
+	config    Config
+}
+
+// New returns the package. Each configure function changes the settings
+// that Keyring read from the environment.
+func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
+	return &Keyring[U]{configure: configure}
+}
+
+// Register installs Keyring in an application: its settings, its tables,
+// and its routes in the web group.
+func (k *Keyring[U]) Register(app *laravel.Registrar) error {
+	cfg := configFromEnv(app.Env())
+	for _, change := range k.configure {
+		change(&cfg)
+	}
+	k.config = cfg
+
+	app.Services(k)
+	app.Migrations(migrations.All...)
+
+	if cfg.Routes {
+		app.Web(func(route *routing.Router, _ *config.Config) {
+			k.Routes(route)
+		})
+	}
+
+	return nil
+}
+
+// Routes adds Keyring's routes to route, under the prefix and with the
+// security headers each of them is sent with. Keyring calls it in the web
+// group itself unless [Config.Routes] is off, for an application that
+// places them in a group of its own.
+func (k *Keyring[U]) Routes(route *routing.Router) {
+	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}).Group(func(route *routing.Router) {
+		route.Get("/login", k.showLogin).Name("login")
+	})
+}
+
+// Config returns Keyring's settings, as Register left them.
+func (k *Keyring[U]) Config() Config {
+	return k.config
+}
+
+// From returns the Keyring that ctx's application installed for users of
+// type U. It panics if the application didn't list Keyring in its
+// packages, or listed it for another user type.
+func From[U any](ctx context.Context) *Keyring[U] {
+	return laravel.ServicesOf[*Keyring[U]](ctx)
+}
