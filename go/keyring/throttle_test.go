@@ -263,6 +263,25 @@ func TestAStrangerGuessingCantLockTheOwnersBrowserOut(t *testing.T) {
 	signIn(stranger, "taylor@example.test", password).AssertStatus(429)
 }
 
+func TestWithDevicesOffTheWholeCapIsShared(t *testing.T) {
+	client := newApp(t, quick(knownBrowsers, func(cfg *keyring.Config) {
+		cfg.Features.Devices = false
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	// No browser is known, so none is kept part of the cap for: every
+	// failure up to it is everyone's.
+	for range 4 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	if failures, _ := failureCounts(t, client); failures != 4 {
+		t.Errorf("the account has %d failures in a row, want 4", failures)
+	}
+	signIn(b, "taylor@example.test", password).AssertStatus(429)
+}
+
 func TestAKnownBrowsersFailuresCountApartAndItsSuccessClearsThem(t *testing.T) {
 	client := newApp(t, quick(knownBrowsers))
 	client.FreezeSecond()

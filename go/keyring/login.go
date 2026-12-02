@@ -156,7 +156,9 @@ type signInRefusal struct {
 // so the user is found by the name typed before the password is checked,
 // as the PHP package does.
 func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, remember bool) (signInResult[U], error) {
-	if err := event.Dispatch(r, Attempting{Factor: "password", Purpose: "login"}); err != nil {
+	const factor = "password"
+
+	if err := event.Dispatch(r, Attempting{Factor: factor, Purpose: "login"}); err != nil {
 		return signInResult[U]{}, err
 	}
 
@@ -185,7 +187,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 	if err != nil {
 		return signInResult[U]{}, err
 	}
-	limits := passwordLimits(k.config.Limits, username, r.IP(), owner, known, cleared)
+	limits := factorLimits(k.config.Limits, k.config.Features.Devices, factor, username, r.IP(), owner, known, cleared)
 
 	// Who the attempt is for: an account the name found that has a
 	// password, as the PHP package's Password::identify() finds nobody for
@@ -212,7 +214,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 		}
 
 		proof := passwordProof(r)
-		if err := event.Dispatch(r, FactorVerified[U]{User: identified, Factor: "password"}); err != nil {
+		if err := event.Dispatch(r, FactorVerified[U]{User: identified, Factor: factor}); err != nil {
 			return false, err
 		}
 
@@ -245,10 +247,10 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 		// A quiet refusal is announced where the password would have been
 		// checked, as a lockout.
 		if refused {
-			return event.Dispatch(r, Lockout{Factor: "password", RetryAfter: retryAfter})
+			return event.Dispatch(r, Lockout{Factor: factor, RetryAfter: retryAfter})
 		}
 
-		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: "password", Username: username})
+		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: factor, Username: username})
 	}
 
 	throttledResult, err := throttle(r, limits, k.config.Limits, check, onFailed)
@@ -257,7 +259,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 	}
 
 	if throttledResult.accountLocked && identified != nil {
-		if err := event.Dispatch(r, AccountLocked[U]{User: identified, Factor: "password"}); err != nil {
+		if err := event.Dispatch(r, AccountLocked[U]{User: identified, Factor: factor}); err != nil {
 			return signInResult[U]{}, err
 		}
 	}
@@ -267,7 +269,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 		return signInResult[U]{refused: &signInRefusal{}}, nil
 	case lockedOut:
 		if !throttledResult.announced {
-			if err := event.Dispatch(r, Lockout{Factor: "password", RetryAfter: throttledResult.retryAfter}); err != nil {
+			if err := event.Dispatch(r, Lockout{Factor: factor, RetryAfter: throttledResult.retryAfter}); err != nil {
 				return signInResult[U]{}, err
 			}
 		}

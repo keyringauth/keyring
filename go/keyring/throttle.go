@@ -122,15 +122,17 @@ type outcome struct {
 	accountLocked bool
 }
 
-// passwordLimits are the limits a password sign in runs under, in the
-// order the PHP package checks them: the address first, so an attempt it
-// refuses is never counted against the account. known says whether the
-// browser is one the account has signed in from. cleared is the mark the
+// factorLimits are the limits a sign in with a factor that names its user
+// by the username runs under, as the PHP package's Throttle::limitsFor()
+// gives a primary factor (the Rust crate's limits_for_factor): the
+// password, or later a first factor of the application's own, each counting
+// under its own key. They're in the order the PHP package checks them: the
+// address first, so an attempt it refuses is never counted against the
+// account. known says whether the browser is one the account has signed in
+// from, and devices whether Features.Devices is on. cleared is the mark the
 // account's limits were last cleared under, which the account's minute
 // counts under, so clearing it starts that over.
-func passwordLimits(settings Limits, typed, ip string, owner *account, known bool, cleared string) []limit {
-	const factor = "password"
-
+func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner *account, known bool, cleared string) []limit {
 	known = known && owner != nil
 	name := "name:" + typed
 	if owner != nil {
@@ -140,7 +142,7 @@ func passwordLimits(settings Limits, typed, ip string, owner *account, known boo
 	if known {
 		suffix = "|known"
 	}
-	counts := consecutiveFor(settings, factor, owner, known)
+	counts := consecutiveFor(settings, devices, factor, owner, known)
 
 	var limits []limit
 	if settings.PerIP > 0 {
@@ -192,7 +194,11 @@ func passwordLimits(settings Limits, typed, ip string, owner *account, known boo
 
 // consecutiveFor returns the failures in a row the factor allows, or nil
 // when nothing counts them: no cap, and no LockAfter to hold one either.
-func consecutiveFor(settings Limits, factor string, owner *account, known bool) *failureCount {
+// A browser the account hasn't signed in from may make
+// ConsecutiveElsewhere of them, but only with devices on, as the PHP
+// package's Throttle::consecutive(): without them no browser is known, so
+// nothing is kept back for the owner's and the whole cap is shared.
+func consecutiveFor(settings Limits, devices bool, factor string, owner *account, known bool) *failureCount {
 	if settings.Consecutive <= 0 && settings.LockAfter <= 0 {
 		return nil
 	}
@@ -205,7 +211,7 @@ func consecutiveFor(settings Limits, factor string, owner *account, known bool) 
 	if settings.Consecutive > 0 {
 		counts.cap = int64(settings.Consecutive)
 		counts.share = counts.cap
-		if !known && settings.ConsecutiveElsewhere > 0 {
+		if devices && !known && settings.ConsecutiveElsewhere > 0 {
 			counts.share = min(int64(settings.ConsecutiveElsewhere), counts.cap)
 		}
 	}

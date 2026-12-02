@@ -88,7 +88,8 @@ type Limits struct {
 	Consecutive int
 	// ConsecutiveElsewhere is how many of those a browser the account
 	// hasn't signed in from may make, so whoever is guessing can't use the
-	// whole cap up for the owner.
+	// whole cap up for the owner. It needs Features.Devices: without
+	// devices no browser is known, so the whole cap is shared.
 	ConsecutiveElsewhere int
 	// RememberNamesFor is how long the failures in a row under a name as it
 	// was typed are kept.

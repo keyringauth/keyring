@@ -28,7 +28,7 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 	owner := account{id: 7, kind: `App\Models\User`}
 
 	var keys []string
-	for _, l := range passwordLimits(settings, "taylor@example.test", "203.0.113.7", &owner, false, "mark") {
+	for _, l := range factorLimits(settings, true, "password", "taylor@example.test", "203.0.113.7", &owner, false, "mark") {
 		keys = append(keys, l.key+map[bool]string{true: " (quiet)"}[l.quiet])
 	}
 	want := []string{
@@ -48,7 +48,7 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 	}
 
 	// A known browser counts for the account alone at the address.
-	known := passwordLimits(settings, "taylor@example.test", "203.0.113.7", &owner, true, "")
+	known := factorLimits(settings, true, "password", "taylor@example.test", "203.0.113.7", &owner, true, "")
 	if known[0].key != `password|ip|203.0.113.7|account|user:App\Models\User:7` || known[1].key != "password|account|typed:taylor@example.test|known" {
 		t.Errorf("a known browser's limits are %q and %q", known[0].key, known[1].key)
 	}
