@@ -1095,6 +1095,22 @@ impl Moved {
     }
 }
 
+/// Move the record to a new one, as a step-up or "remember me" moves a
+/// session, through whichever registry is configured: the new record's ID,
+/// or `None` when it had ended or moved on already. For the conformance
+/// check that a session keeps its handle when it moves.
+#[cfg(feature = "testing")]
+pub(crate) async fn move_for_check(
+    account: &Account,
+    id: &str,
+    now: i64,
+) -> laravel::Result<Option<String>> {
+    Ok(match swap(account, id, now).await? {
+        Moved::To(new) => Some(new),
+        Moved::Contested(_) => None,
+    })
+}
+
 /// Move the record to a new one.
 async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
     holding(account, || move_record(id, now)).await
