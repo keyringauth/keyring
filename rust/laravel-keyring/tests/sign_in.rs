@@ -180,13 +180,66 @@ async fn sessions_stored_under_another_connection_refuse_the_sign_in(
     Ok(())
 }
 
+// The type that sorts after the one in use, which the other half of the
+// lookup finds.
+#[laravel::test(app = on_the_php_connection_name)]
+async fn sessions_stored_under_a_type_that_sorts_after_refuse_the_sign_in_too(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    stored_session(id, "rust-session", "postgres:users", None, 0, 3_600).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = browser.sign_in("taylor@example.test", PASSWORD).await;
+
+    answer.assert_server_error();
+    let error = answer.error().map(ToString::to_string).unwrap_or_default();
+    assert!(
+        error.contains("session_user_type is `pgsql:users`")
+            && error.contains("under the type `postgres:users`"),
+        "the error names both types: {error}"
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+// Idle is judged by this side's `sessions.idle`, which may not be the PHP
+// side's, so a session unused for long still shows the mismatch.
 #[laravel::test(app = on_another_connection_name)]
-async fn sessions_under_another_connection_that_have_lapsed_dont_refuse_the_sign_in(
+async fn sessions_under_another_connection_refuse_the_sign_in_however_long_unused(
     app: Application,
 ) -> laravel::Result<()> {
     let id = user("taylor@example.test").await?;
     stored_session(id, "idled-out", PHP_USER_TYPE, None, 30 * 86_400, 3_600).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_server_error();
+
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = on_another_connection_name)]
+async fn sessions_under_another_connection_that_have_ended_dont_refuse_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
     stored_session(id, "expired", PHP_USER_TYPE, None, 0, -1).await?;
+    let revoked = stored_session(id, "revoked", PHP_USER_TYPE, None, 0, 3_600).await?;
+    let replaced = stored_session(id, "replaced", PHP_USER_TYPE, None, 0, 3_600).await?;
+    db::query!(
+        "UPDATE keyring_sessions SET revoked_at = 1, end_reason = 'signed_out' WHERE id = {revoked}"
+    )
+    .update()
+    .await?;
+    db::query!("UPDATE keyring_sessions SET replaced_by = 'elsewhere', replaced_at = 1 WHERE id = {replaced}")
+        .update()
+        .await?;
     // Another table's user, who has the same ID.
     stored_session(id, "admin", "pgsql:admins", None, 0, 3_600).await?;
     let mut browser = Browser::new(&app, "Browser 1");

@@ -406,6 +406,7 @@ where
         crate::login::key_factors::check_settings(&config)?;
         crate::login::registration::check_settings(&config)?;
         crate::passwords::rules::check_settings(&config)?;
+        crate::sessions::check_settings(&config)?;
 
         // A path is matched as a request's path, which always starts with a
         // slash: one written as a route name, or without its slash, never
