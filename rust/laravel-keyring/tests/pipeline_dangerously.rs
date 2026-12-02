@@ -16,7 +16,7 @@ use laravel_keyring::{KeyringConfig, KeyringServiceProvider, risk};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
-use self::support::{Browser, MORPH_CLASS, PASSWORD, User, Users, user};
+use self::support::{Browser, MORPH_CLASS, PASSWORD, User, Users, code, user};
 
 const EMAIL: &str = "taylor@example.test";
 
@@ -224,15 +224,55 @@ fn without_the_requirement_step() -> Application {
 async fn a_sign_in_without_the_requirement_step_is_asked_of_the_policy(
     app: Application,
 ) -> laravel::Result<()> {
-    user(EMAIL).await?;
+    let id = user(EMAIL).await?;
+    support::totp(id, MORPH_CLASS).await?;
     let mut browser = Browser::new(&app, "Browser 1");
 
-    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    // The policy asks a user with an authenticator app for it, so the
+    // password alone isn't enough: nothing required would sign them in.
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    assert!(!browser.signed_in().await);
+
+    // The challenge keeps what the policy asked.
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
     assert!(browser.signed_in().await);
     assert_eq!(
         pipeline::dangerously_changed_steps(),
         [pipeline::DETERMINE_REQUIREMENT]
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = forgetting_the_risk_lock)]
+async fn the_final_gate_waits_for_the_answer_that_completes_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    support::totp(id, MORPH_CLASS).await?;
+    let events = event::fake().only::<VerificationRefused<User>>();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // As the PHP package's `CompleteAttempt`: a password that leaves the
+    // sign in short of its requirement is kept for the challenge page.
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    events.assert_not_dispatched::<VerificationRefused<User>>();
+
+    // The answer that would complete it is refused, as a wrong one is.
+    browser
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_unprocessable();
+    assert!(!browser.signed_in().await);
+    events.assert_dispatched_where::<VerificationRefused<User>>(|event| {
+        event.user.id == id
+            && event.factor == "totp"
+            && event.skipped == [pipeline::ENSURE_NOT_RISK_LOCKED]
+            && event.attempt.factors() == ["password", "totp"]
+    });
 
     Ok(())
 }
