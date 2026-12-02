@@ -90,11 +90,16 @@ func TestABrowserPostingTheFormIsSentBackToItWhenLockedOut(t *testing.T) {
 	form := client.NewBrowser().WithHeader("User-Agent", "Browser 1").From("/login").WithoutRedirects()
 	form.Post("/login", url.Values{"email": {"taylor@example.test"}, "password": {password}}).
 		AssertRedirectBackWithErrors("email").
-		AssertSessionWhere("errors.default", func(errors []struct {
-			Field    string
-			Messages []string
-		}) bool { return len(errors) == 1 && errors[0].Field == "email" &&
-			len(errors[0].Messages) == 1 && errors[0].Messages[0] == "Too many login attempts. Please try again in 60 seconds." })
+		AssertSessionWhere("errors.default", func(errors []flashedError) bool {
+			return len(errors) == 1 && errors[0].Field == "email" &&
+				len(errors[0].Messages) == 1 && errors[0].Messages[0] == "Too many login attempts. Please try again in 60 seconds."
+		})
+}
+
+// flashedError is a field's errors as the session keeps them for the form.
+type flashedError struct {
+	Field    string
+	Messages []string
 }
 
 func TestEachLockoutLastsTwiceAsLongAsTheLast(t *testing.T) {
