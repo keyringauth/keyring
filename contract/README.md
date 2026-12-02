@@ -34,6 +34,15 @@ contract/bin/run-rust
 
 `contract/bin/run-rust` builds the contract app in `rust/contract-app` with cargo, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-php` does, with the same arguments. It needs cargo, `python3` (to find a free port) and `curl` (to wait for the app). Unless the arguments name files, it runs the files the crate is expected to pass, listed in the script: every file in `tests/` so far. A new file goes on the list once the crate passes it, and until then `contract/bin/run-rust tests/that-file.test.ts` runs it. `contract/bin/run-rust --randomize` shuffles them. `bun run test:rust` runs it too. Its contract app has every [hook](#test-hooks).
 
+Against the Go module in `go/`, which is being ported, the same way:
+
+```bash
+(cd contract && bun install)
+contract/bin/run-go tests/requests.test.ts
+```
+
+`contract/bin/run-go` builds the contract app in `go/contract-app` with Go, at the lowest priority on four cores, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-rust` does, with the same arguments. It needs Go, `python3` and `curl`. Unless the arguments name files, it runs the files the module passes, listed in the script: none yet, so name the files to run. `bun run test:go` runs it too. Its contract app has the users hook so far.
+
 Against any other server, start it yourself and point the suite at it:
 
 ```bash
@@ -56,7 +65,7 @@ The suite reads:
 | `KEYRING_CONTRACT_URL` | Required. The server's base URL, such as `http://localhost:8765`, with Keyring's routes at its root (no prefix). |
 | `KEYRING_CONTRACT_ORIGIN` | The origin WebAuthn answers claim to come from. Defaults to the origin of `KEYRING_CONTRACT_URL`. |
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
-| `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php` and `bin/run-rust` pick one. Without it, the single sign-on tests fail and the rest run. |
+| `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php`, `bin/run-rust` and `bin/run-go` pick one. Without it, the single sign-on tests fail and the rest run. |
 
 The PHP contract app reads three, which `bin/run-php` sets:
 
@@ -67,6 +76,8 @@ The PHP contract app reads three, which `bin/run-php` sets:
 | `KEYRING_CONTRACT_IDP` | The fake identity provider's issuer, which it configures as the provider named `contract`. |
 
 The Rust contract app reads the same three, which `bin/run-rust` sets with laravel-rust's own `APP_KEY`, `SERVER_PORT` and `APP_BASE_PATH`. `keyring-contract-app migrate --force` creates its tables. It always binds to `127.0.0.1`, whatever `SERVER_HOST` says.
+
+The Go contract app reads `KEYRING_CONTRACT_DATABASE` and `KEYRING_CONTRACT_URL` so far, which `bin/run-go` sets with Laravel Go's own `APP_KEY`, `SERVER_PORT` and `APP_BASE_PATH`, and no `.env` file. `keyring-contract-app migrate --force` creates its tables. It always binds to `127.0.0.1` too.
 
 ## How the Suite Talks to the Server
 

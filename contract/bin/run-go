@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+#
+# Run the contract suite against the Go module in go/:
+#
+#   contract/bin/run-go                     the files the Go module passes
+#   contract/bin/run-go --randomize         those, in a random order
+#   contract/bin/run-go tests/logout        bun test's own arguments, from contract/
+#
+# Builds the contract app in go/contract-app, migrates a SQLite file of its
+# own in a temporary directory, starts it on a free port of 127.0.0.1, waits
+# for it, runs `bun test` against it, and stops it. Needs go, python3 (to
+# find a free port), curl (to wait for the server), and `bun install` in
+# contract/ first. The server's log is printed when a test fails. The build
+# runs at the lowest priority on four cores, so a run leaves the machine to
+# whatever else is on it; GOMAXPROCS overrides the cores.
+
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+
+root=$(pwd)
+tmp=$(mktemp -d)
+log=$tmp/server.log
+server=
+
+cleanup() {
+    [ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server" 2>/dev/null
+    rm -rf "$tmp"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+app=$tmp/keyring-contract-app
+(cd go/contract-app && GOMAXPROCS=${GOMAXPROCS:-4} nice -n 19 go build -p "${GOMAXPROCS:-4}" -o "$app" .) || exit 1
+
+# Whichever port the system hands out now. Something else could take it
+# before the server starts, in which case the server fails to and the run
+# stops below.
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+
+export KEYRING_CONTRACT_DATABASE=$tmp/contract.sqlite
+export KEYRING_CONTRACT_URL=http://localhost:$port
+# The lowest bcrypt cost, as phpunit.xml sets for Pest: nothing here checks
+# a hash's cost, and the default 12 makes the password tests slow enough on
+# CI's runners to time out.
+export BCRYPT_ROUNDS=4
+# The fake identity provider the suite serves (contract/src/idp.ts), which
+# the app is configured to sign in with.
+idp_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+export KEYRING_CONTRACT_IDP=http://127.0.0.1:$idp_port
+export SERVER_HOST=127.0.0.1
+export SERVER_PORT=$port
+export APP_KEY=base64:$(head -c 32 /dev/urandom | base64)
+# The app's working directory, so nothing it writes lands in the checkout.
+export APP_BASE_PATH=$tmp
+
+"$app" migrate --force >"$log" 2>&1 || { cat "$log"; exit 1; }
+
+"$app" >>"$log" 2>&1 &
+server=$!
+
+ready=
+for _ in $(seq 100); do
+    if curl -s -f --max-time 2 -o /dev/null -H "Accept: application/json" "$KEYRING_CONTRACT_URL/login"; then
+        ready=1
+        break
+    fi
+
+    if ! kill -0 "$server" 2>/dev/null; then
+        echo "The contract app didn't start:" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+
+    sleep 0.1
+done
+
+if [ -z "$ready" ]; then
+    echo "The contract app never answered:" >&2
+    cat "$log" >&2
+    exit 1
+fi
+
+# Unless the arguments name files (anything but an option), the files the
+# Go module is expected to pass run. A file goes on this list once the module
+# passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
+# runs it. Give an option its value as --option=value,
+# or the value counts as a file.
+passing=()
+named=
+for argument in "$@"; do
+    [[ $argument != -* ]] && named=1
+done
+if [ -z "$named" ]; then
+    if [ ${#passing[@]} -eq 0 ]; then
+        echo "The Go module passes no contract file yet: name the files to run." >&2
+        exit 1
+    fi
+
+    set -- "$@" "${passing[@]}"
+fi
+
+(cd contract && bun test --timeout=30000 "$@")
+status=$?
+
+if [ $status -ne 0 ]; then
+    echo
+    echo "The contract app's log:"
+    tail -n 200 "$log"
+fi
+
+exit $status
