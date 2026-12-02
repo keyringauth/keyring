@@ -197,6 +197,47 @@ async fn a_change_lifts_a_hold_and_keeps_the_password_it_was_placed_over(
 }
 
 #[laravel::test(app = resets)]
+async fn a_hold_cancelled_lets_the_user_carry_on_with_the_password_they_have(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::event;
+    use laravel_keyring::events::PasswordChangeRequired;
+
+    user(EMAIL).await?;
+    assert!(laravel_keyring::require_password_change(&the_user().await?, None).await?);
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser.get("/user/sessions").await.assert_forbidden();
+
+    // The evidence was wrong.
+    laravel_keyring::cancel_password_change(&the_user().await?).await?;
+
+    assert!(!laravel_keyring::requires_password_change(&the_user().await?).await?);
+    browser.get("/user/sessions").await.assert_ok();
+
+    // Holding them again puts it back in force, and says so again.
+    let events = event::fake().only::<PasswordChangeRequired<User>>();
+    assert!(
+        laravel_keyring::require_password_change(&the_user().await?, Some("Seen again")).await?
+    );
+    events.assert_dispatched::<PasswordChangeRequired<User>>();
+    assert_eq!(
+        laravel_keyring::password_change_reason(&the_user().await?)
+            .await?
+            .as_deref(),
+        Some("Seen again")
+    );
+
+    // A session that found no hold trusts that for a minute, and no more.
+    app.travel(std::time::Duration::from_secs(59));
+    browser.get("/user/sessions").await.assert_ok();
+    app.travel(std::time::Duration::from_secs(2));
+    browser.get("/user/sessions").await.assert_forbidden();
+
+    Ok(())
+}
+
+#[laravel::test(app = resets)]
 async fn a_user_without_a_password_is_never_held(_app: Application) -> laravel::Result<()> {
     support::user_without_password(EMAIL).await?;
 
