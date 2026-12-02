@@ -14,6 +14,10 @@ use laravel_keyring::registry::{
     SessionRegistry,
 };
 
+use self::support::{Browser, PASSWORD};
+
+const EMAIL: &str = "taylor@example.test";
+
 fn app() -> Application {
     let app = support::configure(|keyring| keyring.sessions.driver = "cache".to_owned()).create();
     app.freeze_second();
@@ -402,6 +406,72 @@ async fn a_record_from_before_records_named_their_table_is_no_session(
     .await?;
 
     assert!(registry.find(&id).await?.is_none());
+
+    Ok(())
+}
+
+/// The cache registry, with two devices to an account.
+fn two_devices() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.sessions.driver = "cache".to_owned();
+        keyring.devices.limit = Some(2);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+async fn device_ids() -> laravel::Result<Vec<String>> {
+    laravel::db::query!("SELECT id FROM keyring_devices ORDER BY created_at, id")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("id"))
+        .collect()
+}
+
+#[laravel::test(app = app)]
+async fn signing_out_another_device_ends_its_sessions_in_the_cache(
+    app: Application,
+) -> laravel::Result<()> {
+    support::user(EMAIL).await?;
+    let mut mine = Browser::new(&app, "Browser 1");
+    mine.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let mut theirs = Browser::new(&app, "Browser 2");
+    theirs.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let other = device_ids().await?.pop().expect("the other device");
+
+    mine.delete(&format!("/user/devices/{other}"))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "device-revoked");
+
+    // Its session is over, a copy of its cookie included, and mine isn't.
+    assert!(!theirs.signed_in().await);
+    assert!(mine.signed_in().await);
+    let listed = mine.get("/user/sessions").await.json();
+    assert_eq!(listed["sessions"].as_array().map(Vec::len), Some(1));
+
+    Ok(())
+}
+
+#[laravel::test(app = two_devices)]
+async fn a_new_device_past_the_limit_signs_the_oldest_out_of_the_cache(
+    app: Application,
+) -> laravel::Result<()> {
+    support::user(EMAIL).await?;
+    let mut oldest = Browser::new(&app, "Browser 1");
+    oldest.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    app.travel(Duration::from_secs(60));
+    let mut middle = Browser::new(&app, "Browser 2");
+    middle.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    app.travel(Duration::from_secs(60));
+    let mut newest = Browser::new(&app, "Browser 3");
+    newest.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    assert!(!oldest.signed_in().await);
+    assert!(middle.signed_in().await);
+    assert!(newest.signed_in().await);
 
     Ok(())
 }
