@@ -458,7 +458,6 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 		return nil, false, err
 	}
 	r.Session().Put(sessionKey, id)
-	r.Session().Forget(rememberedKey)
 
 	// A browser that signs in while it's on a record leaves it, so nothing
 	// is left listed with nobody on it.
@@ -517,10 +516,6 @@ func keepsItsAuthenticators(r *web.Request, owner account, proved []verification
 
 	return count == len(slices.Compact(slices.Sorted(slices.Values(ids)))), err
 }
-
-// rememberedKey is set on a session "remember me" may bring back, the PHP
-// package's Sessions::REMEMBERED.
-const rememberedKey = "keyring.remembered"
 
 // signOut signs the browser out: it ends its record for reason, then
 // auth.Logout, which gives the user a new remember token and moves the

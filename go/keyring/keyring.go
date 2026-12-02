@@ -11,8 +11,9 @@
 //	Packages: []laravel.Package{keyring.New[models.User]()},
 //
 // Keyring signs users in through auth.Session for that type, which its own
-// [AuthenticateSession] runs, and which it adds to the web group itself:
-// don't add auth.Session to the group yourself (see [Sessions.Middleware]).
+// [AuthenticateSession] runs inside it, and Keyring appends that to the web
+// group itself: don't add auth.Session to the group yourself (see
+// [Sessions.Middleware]).
 package keyring
 
 import (

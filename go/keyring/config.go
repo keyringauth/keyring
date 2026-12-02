@@ -128,9 +128,11 @@ type Sessions struct {
 	// it's used, in whole seconds. It can't be turned off: Register
 	// refuses less than a second.
 	Absolute time.Duration
-	// Middleware is whether Keyring adds its [AuthenticateSession], which
-	// runs auth.Session for the user type itself, to the web group. Turn it
-	// off to place it yourself, without auth.Session for the same type.
+	// Middleware is whether Keyring appends its [AuthenticateSession],
+	// which runs auth.Session for the user type itself, to the web group.
+	// Turn it off to place it yourself, in place of auth.Session: with
+	// auth.Session (or another guard) before it, it answers every request
+	// with a 500.
 	Middleware bool
 }
 

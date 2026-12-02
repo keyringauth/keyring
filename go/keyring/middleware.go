@@ -1,9 +1,13 @@
 package keyring
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
+	"reflect"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/session"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
@@ -46,45 +50,92 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // A session that signed in some other way, the application's own
 // auth.Login, is given a record of its own when the request that signed it
 // in is done. One the application signed out itself, with auth.Logout, has
-// its record ended as logged_out, and so does one auth.Session lets go of
-// because the user is gone or their password changed since it signed in,
-// as the PHP package's listener on Laravel's Logout event ends it.
+// its record ended as logged_out, as the PHP package's listener on
+// Laravel's Logout event ends it.
+//
+// One auth.Session lets go of because the user is gone or their password
+// changed since it signed in has its record ended as logged_out too. In
+// the PHP package that's the Logout listener's doing for a changed password
+// alone, when Laravel's auth.session middleware signs the browser out; a
+// session whose user was deleted carries on there as a guest's, with its
+// record left open until it expires or is swept.
 //
 // It runs auth.Session[U] itself, inside it, so it reads which record the
-// session is on before the guard can empty the session. Keyring adds it to
-// the web group unless [Sessions.Middleware] is off: don't add auth.Session
-// for U as well.
+// session is on before the guard can empty the session or a remember
+// cookie can sign it in. Keyring puts it in the web group unless
+// [Sessions.Middleware] is off. Either way, don't put auth.Session (or any
+// other guard) before it: that guard would sign the session in or out
+// before Keyring checks its record, so AuthenticateSession refuses every
+// request it finds one on with a 500 saying so. laraveltest's ActingAs is
+// fine. An auth.Session after it, around some routes of the application's
+// own, works: its auth.Logout ends the record as the guard's does, and its
+// auth.Login is recorded on the browser's next request rather than at the
+// end of this one.
 type AuthenticateSession[U any] struct{}
+
+// errGuardOutside is the error for an auth.Session, or another guard, that
+// runs before AuthenticateSession.
+var errGuardOutside = errors.New("keyring: a guard runs before keyring.AuthenticateSession")
 
 // Handle checks the request's session against its record.
 func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if !r.HasSession() {
 		return next(r)
 	}
+	if guardOutside[U](r) {
+		return web.Fail(fmt.Errorf("%w, so it can sign the session in or out before Keyring checks its record: take auth.Session[%s] out of the web group, as AuthenticateSession runs it itself", errGuardOutside, reflect.TypeFor[U]()))
+	}
 
 	return withCookieJar(r, func(r *web.Request) *web.Response {
-		// Read first: a guard that lets the user go empties the session,
-		// and a remember cookie's sign in moves it to a new ID.
-		recorded, before := recordOf(r), r.Session().ID()
+		// Read first: a guard that lets the user go empties the session.
+		recorded := recordOf(r)
 
 		return auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
-			return m.handle(r, next, recorded, before)
+			return m.handle(r, next, recorded)
 		})
 	})
 }
 
-func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded, before string) *web.Response {
+// guardOutside reports whether a guard already runs on the request:
+// auth.Session, for U or another type, or auth.Via. One auth.WithUser put
+// there, as laraveltest's ActingAs does, doesn't count, as auth.Session
+// takes its user as it is. Laravel Go has no way to ask which kind a guard
+// is, so auth.Via is asked to authenticate the request: it asks its
+// function for a user unless the guard is ActingAs's, and the function
+// answers none, so nothing changes.
+func guardOutside[U any](r *web.Request) bool {
+	if !hasGuard(r) {
+		return false
+	}
+
+	asked := false
+	auth.Via(func(*web.Request) (*U, error) {
+		asked = true
+
+		return nil, nil
+	}).Handle(r, func(*web.Request) *web.Response {
+		return web.NoContent()
+	})
+
+	return asked
+}
+
+// hasGuard reports whether any guard runs on the request, which auth.Check
+// panics without.
+func hasGuard(r *web.Request) (has bool) {
+	defer func() {
+		if recover() != nil {
+			has = false
+		}
+	}()
+	auth.Check(r)
+
+	return true
+}
+
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
-	recalled := user != nil && r.Session().ID() != before
-
-	// Noted at once, before anything can fail: a request that fails before
-	// the session is signed out still has its session saved, and the next
-	// one finds a user and no record. Marked, it's signed out as the recall
-	// it was, never recorded as a new sign in.
-	if recalled {
-		r.Session().Put(rememberedKey, true)
-	}
 
 	if user == nil {
 		// A session Keyring recorded whose user the guard let go of: the
@@ -102,8 +153,10 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded, be
 
 		res := next(r)
 		// The application's own auth.Login, which Keyring's sign ins never
-		// leave without a record.
-		if signedIn := auth.User[U](r); signedIn != nil && recordOf(r) == "" {
+		// leave without a record. A session the request signed out again,
+		// as Keyring does when it can't record a sign in, isn't recorded
+		// even if the guard couldn't let go of the user.
+		if signedIn := auth.User[U](r); signedIn != nil && recordOf(r) == "" && r.Session().Has(session.UserIDKey) {
 			if err := k.register(r, signedIn); err != nil {
 				return web.Fail(err)
 			}
@@ -114,13 +167,13 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded, be
 
 	id := recordOf(r)
 	if id == "" {
-		// A "remember me" cookie brought the browser back, on this request
-		// or on one that failed before it was signed out: auth.Session
-		// signed it in, which moved it to a new session ID. Carrying such a
+		// A signed-in session with no record that was moved to a new ID
+		// before Keyring could look at it: a "remember me" cookie brought
+		// the browser back and auth.Session signed it in. Carrying such a
 		// session on to the record it was issued with comes with step 6 of
-		// the port. Until then it's signed out rather than given a whole new
-		// window, so a session that ended can't come back that way.
-		if recalled || r.Session().Has(rememberedKey) {
+		// the port. Until then it's signed out rather than given a whole
+		// new window, so a session that ended can't come back that way.
+		if len(r.Session().Destroyed()) > 0 {
 			return k.signedOutBy(r, reasonRevoked)
 		}
 
@@ -164,7 +217,10 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 	id := recordOf(r)
 	res := next(r)
 
-	if id != "" && !auth.Check(r) {
+	// The guard signed out, or the session it was on emptied: an
+	// auth.Session of the application's own, after this one, signs out
+	// without this guard knowing.
+	if id != "" && (!auth.Check(r) || recordOf(r) != id) {
 		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
 			return web.Fail(err)
 		}

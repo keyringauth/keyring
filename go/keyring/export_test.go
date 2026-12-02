@@ -27,3 +27,7 @@ var ErrAuthenticatableTypeForTest = errAuthenticatableType
 // ErrDescribePanickedForTest is errDescribePanicked, for the tests to find
 // among the errors reported.
 var ErrDescribePanickedForTest = errDescribePanicked
+
+// ErrGuardOutsideForTest is errGuardOutside, for the tests to find among
+// the errors reported.
+var ErrGuardOutsideForTest = errGuardOutside

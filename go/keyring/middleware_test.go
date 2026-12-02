@@ -1,0 +1,172 @@
+package keyring_test
+
+import (
+	"testing"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+
+	"github.com/keyringphp/keyring/go/keyring"
+)
+
+// placedByTheApplication is Keyring with [keyring.Sessions.Middleware]
+// off.
+func placedByTheApplication() *keyring.Keyring[user] {
+	return quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Middleware = false
+	})
+}
+
+// webGroup appends middleware to the application's web group.
+func webGroup(middleware ...web.Middleware) laraveltest.Option {
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+			m.Web.Append(middleware...)
+		}
+	})
+}
+
+// ownLogout is a route signing the browser out with auth.Logout, behind
+// middleware of the application's own.
+func ownLogout(middleware ...web.Middleware) func(route *routing.Router) {
+	return func(route *routing.Router) {
+		ownRememberedSignIn(route)
+		route.Middleware(middleware...).Post("/own-logout", func(r *web.Request) *web.Response {
+			if err := auth.Logout(r); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		})
+	}
+}
+
+func TestAuthenticateSessionPlacedByTheApplicationChecksEverySession(t *testing.T) {
+	client := newApp(t, placedByTheApplication(), webGroup(keyring.AuthenticateSession[user]{}), webRoutes(ownLogout()))
+	id := createUser(t, client, "taylor@example.test")
+
+	b := signedInBrowser(t, client, "Browser 1")
+	record := sessionRows(t, client)[0].ID
+	b.PostJSON("/own-logout", map[string]any{}).AssertNoContent()
+	if reason := endReasonOf(t, client, record); reason != "logged_out" {
+		t.Errorf("the application's own sign out ended the record as %q, want logged_out", reason)
+	}
+
+	remembered := rememberedBrowser(t, client)
+	assertSignedOut(t, remembered.GetJSON("/user/sessions"))
+
+	before := map[string]bool{}
+	for _, row := range sessionRows(t, client) {
+		before[row.ID] = true
+	}
+	deleted := signedInBrowser(t, client, "Browser 2")
+	for _, row := range sessionRows(t, client) {
+		if !before[row.ID] {
+			record = row.ID
+		}
+	}
+	if _, err := db.Table("users").Where("id", "=", id).Delete(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertSignedOut(t, deleted.GetJSON("/user/sessions"))
+	if reason := endReasonOf(t, client, record); reason != "logged_out" {
+		t.Errorf("the deleted user's record ended as %q, want logged_out", reason)
+	}
+}
+
+func TestAGuardBeforeAuthenticateSessionRefusesEveryRequest(t *testing.T) {
+	// The order the docs once gave: auth.Session would recall a remember
+	// cookie, or empty a deleted user's session, before Keyring saw it.
+	client := newApp(t, placedByTheApplication(), webGroup(auth.Session[user]{}, keyring.AuthenticateSession[user]{}), webRoutes(ownLogout()))
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertStatus(500)
+	browser(client, "Browser 1").GetJSON("/user/sessions").AssertStatus(500)
+
+	client.AssertReported(keyring.ErrGuardOutsideForTest)
+	if rows := sessionRows(t, client); len(rows) != 0 {
+		t.Errorf("there are %d records, want none", len(rows))
+	}
+}
+
+func TestActingAsStillSignsInATestsRequests(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	found, err := auth.ModelUsers[user]{}.Find(client.Context(), itoa(id))
+	if err != nil || found == nil {
+		t.Fatalf("found %v, %v", found, err)
+	}
+
+	client.ActingAs(found).WithHeader("Accept", "application/json").GetJSON("/user/sessions").AssertOK()
+}
+
+func TestAnAuthSessionOfTheApplicationsOwnInsideKeyringsSignsOutWithTheRecordEnded(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(ownLogout(auth.Session[user]{})))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	record := sessionRows(t, client)[0].ID
+
+	b.PostJSON("/own-logout", map[string]any{}).AssertNoContent()
+
+	if reason := endReasonOf(t, client, record); reason != "logged_out" {
+		t.Errorf("the record ended as %q, want logged_out", reason)
+	}
+	if signedIn(t, b) {
+		t.Error("the browser is still signed in")
+	}
+}
+
+// regenerating moves the session to a new ID on a request asking for it,
+// as middleware before Keyring's might.
+type regenerating struct{}
+
+func (regenerating) Handle(r *web.Request, next web.Next) *web.Response {
+	if r.Header.Get("X-Regenerate") != "" {
+		r.Session().Regenerate()
+	}
+
+	return next(r)
+}
+
+func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t *testing.T) {
+	client := newApp(t, placedByTheApplication(), webGroup(regenerating{}, keyring.AuthenticateSession[user]{}), webRoutes(func(route *routing.Router) {
+		route.Post("/forget-record", func(r *web.Request) *web.Response {
+			r.Session().Forget("keyring.session")
+
+			return web.NoContent()
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.PostJSON("/forget-record", map[string]any{}).AssertNoContent()
+
+	assertSignedOut(t, b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions"))
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Errorf("there are %d records, want the sign in's alone", len(rows))
+	}
+}
+
+func TestASignInEndedWhoseGuardCantSignOutIsntRecordedAfresh(t *testing.T) {
+	// The password changes while the sign in is checked, which ends it, and
+	// the guard can't save the new remember token as it signs out.
+	k := quick()
+	k.FindUsersWith(changingUsers{})
+	client := newApp(t, k, withBrokenRememberTokens())
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertStatus(500)
+
+	rows := sessionRows(t, client)
+	if len(rows) != 1 || rows[0].RevokedAt == nil {
+		t.Errorf("the sign in left %v, want its record ended and no other", rows)
+	}
+	if signedIn(t, b) {
+		t.Error("the browser signed in")
+	}
+}
