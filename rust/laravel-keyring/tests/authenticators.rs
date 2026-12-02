@@ -255,6 +255,86 @@ async fn adding_an_authenticator_app_takes_the_password_and_a_code(
     Ok(())
 }
 
+/// Without the forms' limit, so a test can send more than six a minute.
+fn unlimited_forms() -> Application {
+    let app = support::configure(|keyring| keyring.limits.forms = None).create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = unlimited_forms)]
+async fn a_confirm_with_malformed_fields_adds_nothing(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let begun = browser
+        .post("/user/authenticators/totp", json!({ "password": PASSWORD }))
+        .await
+        .assert_ok()
+        .json();
+    let secret = begun["enrollment"]["secret"].as_str().unwrap().to_owned();
+
+    let cases = [
+        (json!({}), "code", "The code field is required."),
+        (
+            json!({ "code": null }),
+            "code",
+            "The code field is required.",
+        ),
+        (json!({ "code": "" }), "code", "The code field is required."),
+        (
+            json!({ "code": "1".repeat(17) }),
+            "code",
+            "The code field must not be greater than 16 characters.",
+        ),
+        (
+            json!({ "code": 123_456 }),
+            "code",
+            "The code field must be a string.",
+        ),
+        (
+            json!({ "code": code_of(&secret, 0), "name": "x".repeat(65) }),
+            "name",
+            "The name field must not be greater than 64 characters.",
+        ),
+        (
+            json!({ "code": code_of(&secret, 0), "name": "Pho\u{0}ne" }),
+            "name",
+            "The name has characters that aren't valid text.",
+        ),
+        (
+            json!({ "code": code_of(&secret, 0), "name": ["Phone"] }),
+            "name",
+            "The name field must be a string.",
+        ),
+        (
+            json!({ "code": code_of(&secret, 0), "sign_out_others": "yes" }),
+            "sign_out_others",
+            "The sign out others field must be true or false.",
+        ),
+    ];
+
+    for (input, field, message) in cases {
+        let refused = browser
+            .post("/user/authenticators/totp/confirm", input.clone())
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(error(refused, field), message, "{input}");
+    }
+
+    // Nothing was added, and the enrollment is still there to confirm.
+    assert!(factors(id).await?.is_empty());
+    browser
+        .post(
+            "/user/authenticators/totp/confirm",
+            json!({ "code": code_of(&secret, 0), "sign_out_others": "0" }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticator-added");
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn the_new_method_counts_as_verified_and_moves_the_session_on(
     app: Application,
