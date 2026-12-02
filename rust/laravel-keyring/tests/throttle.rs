@@ -348,6 +348,48 @@ async fn a_known_browsers_failures_count_apart_and_its_success_clears_them(
 }
 
 #[laravel::test(app = known_browsers)]
+async fn each_kind_of_browsers_success_clears_only_its_own_failures_in_a_row(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = known_browser(&app).await;
+    let mut stranger = Browser::new(&app, "Browser 2");
+
+    stranger
+        .sign_in("taylor@example.test", WRONG)
+        .await
+        .assert_unprocessable();
+    owner
+        .sign_in("taylor@example.test", WRONG)
+        .await
+        .assert_unprocessable();
+    assert_eq!(counts().await?, (1, 1));
+
+    // A sign in from a new browser of the owner's clears what browsers the
+    // account hasn't signed in from failed, and leaves the known one's.
+    let mut laptop = Browser::new(&app, "Browser 3");
+    laptop
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    assert_eq!(counts().await?, (0, 1));
+
+    // The owner signing in clears their own failure, and leaves a
+    // stranger's guess counted.
+    stranger
+        .sign_in("taylor@example.test", WRONG)
+        .await
+        .assert_unprocessable();
+    owner
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    assert_eq!(counts().await?, (1, 0));
+
+    Ok(())
+}
+
+#[laravel::test(app = known_browsers)]
 async fn signing_out_everywhere_else_forgets_the_accounts_browsers(
     app: Application,
 ) -> laravel::Result<()> {
