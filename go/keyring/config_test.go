@@ -12,25 +12,30 @@ import (
 )
 
 func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
-	for setting, change := range map[string]func(cfg *keyring.Config){
-		"Limits.PerAccount":       func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 },
-		"Limits.Consecutive":      func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 },
-		"Sessions.Max":            func(cfg *keyring.Config) { cfg.Sessions.Max = -1 },
-		"Sessions.Idle":           func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond },
-		"Sessions.RememberIdle":   func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour },
-		"Sessions.Absolute":       func(cfg *keyring.Config) { cfg.Sessions.Absolute = 0 },
-		"PendingLogins":           func(cfg *keyring.Config) { cfg.PendingLogins = 0 },
-		"EstablishedAfter":        func(cfg *keyring.Config) { cfg.EstablishedAfter = -time.Hour },
-		"Limits.RememberNamesFor": func(cfg *keyring.Config) { cfg.Limits.RememberNamesFor = -time.Hour },
-		"Limits.LongestLock":      func(cfg *keyring.Config) { cfg.Limits.LongestLock = 0 },
-		"Limits.LongestIPLock":    func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute },
-		"Devices.CookieLifetime":  func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour },
-		"Devices.TrustFor":        func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour },
+	for _, c := range []struct {
+		name, setting string
+		change        func(cfg *keyring.Config)
+	}{
+		{"Limits.PerAccount", "Limits.PerAccount", func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 }},
+		{"Limits.Consecutive", "Limits.Consecutive", func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 }},
+		{"Sessions.Max", "Sessions.Max", func(cfg *keyring.Config) { cfg.Sessions.Max = -1 }},
+		{"Sessions.Idle", "Sessions.Idle", func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond }},
+		{"Sessions.RememberIdle", "Sessions.RememberIdle", func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour }},
+		{"Sessions.Absolute", "Sessions.Absolute", func(cfg *keyring.Config) { cfg.Sessions.Absolute = 0 }},
+		{"PendingLogins", "PendingLogins", func(cfg *keyring.Config) { cfg.PendingLogins = 0 }},
+		{"EstablishedAfter", "EstablishedAfter", func(cfg *keyring.Config) { cfg.EstablishedAfter = -time.Hour }},
+		{"Limits.RememberNamesFor", "Limits.RememberNamesFor", func(cfg *keyring.Config) { cfg.Limits.RememberNamesFor = -time.Hour }},
+		{"Limits.LongestLock", "Limits.LongestLock", func(cfg *keyring.Config) { cfg.Limits.LongestLock = 0 }},
+		{"Limits.LongestLock under a second", "Limits.LongestLock", func(cfg *keyring.Config) { cfg.Limits.LongestLock = 500 * time.Millisecond }},
+		{"Limits.LongestIPLock", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute }},
+		{"Limits.LongestIPLock under a second", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = time.Millisecond }},
+		{"Devices.CookieLifetime", "Devices.CookieLifetime", func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour }},
+		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour }},
 	} {
-		t.Run(setting, func(t *testing.T) {
-			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}})
-			if err == nil || !strings.Contains(err.Error(), "keyring: "+setting+" is") {
-				t.Errorf("the application started with %v, want Keyring to refuse %s", err, setting)
+		t.Run(c.name, func(t *testing.T) {
+			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](c.change)}})
+			if err == nil || !strings.Contains(err.Error(), "keyring: "+c.setting+" is") {
+				t.Errorf("the application started with %v, want Keyring to refuse %s", err, c.setting)
 			}
 		})
 	}

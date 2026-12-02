@@ -107,12 +107,12 @@ type Limits struct {
 	RememberNamesFor time.Duration
 	// LongestLock is how long a lock on an account grows to at most, each
 	// one twice the last. A refusal past it says what ends it rather than
-	// how long it has left. Register refuses zero, which would leave locks
-	// of a second, so the per-minute limits locked nothing (the PHP package
-	// takes it).
+	// how long it has left. Register refuses less than a second, which
+	// would leave locks of a second, so the per-minute limits locked
+	// nothing (the PHP package takes zero).
 	LongestLock time.Duration
-	// LongestIPLock is the same for an IP address, and refused at zero
-	// likewise.
+	// LongestIPLock is the same for an IP address, and refused under a
+	// second likewise.
 	LongestIPLock time.Duration
 	// LockAfter is how many locks in a day hold an account as if it had
 	// used its failures in a row up. Zero never does.
@@ -277,7 +277,7 @@ func (c Config) check() error {
 		refuse("PendingLogins is %s, which would end every sign in waiting for a second factor as it began: set how long one waits, such as 10 minutes", c.PendingLogins)
 	}
 	for name, longest := range map[string]time.Duration{"Limits.LongestLock": c.Limits.LongestLock, "Limits.LongestIPLock": c.Limits.LongestIPLock} {
-		if longest <= 0 {
+		if longest < time.Second {
 			refuse("%s is %s, which would let the locks lift as they began: set how long one grows to, such as 24 hours", name, longest)
 		}
 	}
