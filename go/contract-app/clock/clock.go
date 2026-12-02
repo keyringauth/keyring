@@ -4,6 +4,7 @@
 package clock
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"sync"
@@ -22,17 +23,31 @@ const header = "X-Keyring-Test-Clock"
 // included.
 //
 // Laravel keeps one clock per application, not one per request, so this
-// moves the clock for the whole application while the request runs, and a
-// lock keeps two moved requests from overlapping. A request without the
-// header that runs at the same time sees the moved clock too. The suite
-// sends one request at a time, so that never happens in a contract run.
+// moves the clock for the whole application while the request runs. A
+// read-write lock keeps that from showing: a moved request holds it for
+// writing, so it runs alone, and every other request holds it for reading,
+// so it never runs while the clock is moved, and waits for a moved request
+// that is waiting its turn. Each holds it until the last of its after-response
+// callbacks, which Laravel runs once the response is flushed: another
+// connection's request can't start in the meantime.
+//
+// The lock is let go exactly once, by a sync.Once. The last callback does it,
+// and so does a timer a few seconds after the request's context is done, for
+// a callback ahead of it that panics, which stops Laravel running the rest.
 //
 // Work a request hands to r.Background outlives it, and may see the real
 // time again.
+//
+// Use must have been called before the first request with the header, or
+// that request is a 500.
 type MoveClock struct {
 	clock appClock
-	moved sync.Mutex
+	lock  sync.RWMutex
 }
+
+// release is how long after a request's context is done its lock is let go
+// of, if its callbacks haven't done it by then.
+const release = 5 * time.Second
 
 // appClock is what MoveClock needs of the application's clock.
 type appClock interface {
@@ -65,31 +80,52 @@ func (m *MoveClock) Use(app *laravel.App) {
 
 // Handle runs a request with the header on the moved clock, refuses one
 // whose header isn't a plain whole number of seconds, and runs any other as
-// it is.
+// it is, while the clock is real.
 func (m *MoveClock) Handle(r *web.Request, next web.Next) *web.Response {
-	values, ok := r.Header[header]
-	if !ok || m.clock == nil {
-		return next(r)
+	values, moved := r.Header[header]
+
+	later := 0
+	if moved {
+		var ok bool
+		if later, ok = seconds(values[0]); !ok || len(values) > 1 {
+			return web.JSON(map[string]any{
+				"message": "The clock header must be a whole number of seconds, 0 to 999999999.",
+			}).WithStatus(http.StatusBadRequest)
+		}
+
+		if m.clock == nil {
+			return web.JSON(map[string]any{
+				"message": "The contract app has no clock to move: MoveClock.Use wasn't called.",
+			}).WithStatus(http.StatusInternalServerError)
+		}
 	}
 
-	later, ok := seconds(values[0])
-	if !ok || len(values) > 1 {
-		return web.JSON(map[string]any{
-			"message": "The clock header must be a whole number of seconds, 0 to 999999999.",
-		}).WithStatus(http.StatusBadRequest)
+	var once sync.Once
+	done := func() {
+		once.Do(func() {
+			if moved {
+				m.clock.Run()
+				m.lock.Unlock()
+			} else {
+				m.lock.RUnlock()
+			}
+		})
 	}
 
-	m.moved.Lock()
-	m.clock.StopAt(time.Now().Add(time.Duration(later) * time.Second))
+	if moved {
+		m.lock.Lock()
+		m.clock.StopAt(time.Now().Add(time.Duration(later) * time.Second))
+	} else {
+		m.lock.RLock()
+	}
 
-	// Back to the real time once the request is done: after its response
-	// is sent and the work after it has run, which r.OnFinish runs in the
-	// order it's given, so this goes last. Deferred, so a handler that
-	// panics puts the clock back too.
-	defer r.OnFinish(func() {
-		m.clock.Run()
-		m.moved.Unlock()
-	})
+	// Registered last, deferred, so it runs after the handler's own
+	// callbacks, and a handler that panics still registers it.
+	defer r.OnFinish(done)
+
+	// If a callback ahead of it panics, Laravel never gets to it, but the
+	// request's context is done by then.
+	context.AfterFunc(r.Context(), func() { time.AfterFunc(release, done) })
 
 	return next(r)
 }
