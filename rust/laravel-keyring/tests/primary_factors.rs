@@ -774,3 +774,60 @@ async fn a_primary_factor_needs_a_key_of_its_own_and_a_category() {
         assert!(error.to_string().contains(reason), "{error}");
     }
 }
+
+/// Three failures in a row lock a factor, with the per-minute limits out
+/// of the way.
+fn capped() -> Application {
+    app_with(|keyring| {
+        keyring.limits.per_ip = None;
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(3);
+    })
+}
+
+#[laravel::test(app = capped)]
+async fn failures_in_a_row_lock_the_factor_for_the_account_it_found(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel::event;
+    use laravel_keyring::events::AccountLocked;
+
+    user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let wrong = json!({ "email": "taylor@example.test", "code": "wrong" });
+    let events = event::fake().only::<AccountLocked<User>>();
+
+    for _ in 0..3 {
+        browser
+            .post("/login/magic", wrong.clone())
+            .await
+            .assert_status(422);
+    }
+
+    // The third failure locked the factor for Taylor, and said so.
+    events.assert_dispatched_where::<AccountLocked<User>>(|event| {
+        event.user.email == "taylor@example.test" && event.factor == "magic"
+    });
+
+    // From then on the right code is refused too, whoever sends it.
+    Browser::new(&app, "Browser 2")
+        .post(
+            "/login/magic",
+            json!({ "email": "taylor@example.test", "code": "magic" }),
+        )
+        .await
+        .assert_status(429)
+        .assert_json_path(
+            "errors.email.0",
+            "Too many failed attempts. Reset your password to sign in again.",
+        );
+    assert!(!browser.signed_in().await);
+
+    // The password counts its failures apart.
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    Ok(())
+}
