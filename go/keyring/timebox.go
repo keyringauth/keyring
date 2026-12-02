@@ -1,9 +1,6 @@
 package keyring
 
-import (
-	"context"
-	"time"
-)
+import "time"
 
 // timebox is started when a request begins to check a sign in. A refusal
 // waits out the rest of the box before it answers, so how long it took says
@@ -26,19 +23,12 @@ func (t timebox) remainingAt(now time.Time) time.Duration {
 	return max(t.length-now.Sub(t.started), 0)
 }
 
-// wait waits out the rest of the box, or until ctx is done. It times on
-// the real clock, not the application's, which a test may have moved.
-func (t timebox) wait(ctx context.Context) {
-	remaining := t.remainingAt(time.Now())
-	if remaining <= 0 {
-		return
-	}
-
-	timer := time.NewTimer(remaining)
-	defer timer.Stop()
-
-	select {
-	case <-timer.C:
-	case <-ctx.Done():
+// wait waits out the rest of the box. It doesn't stop when the request is
+// cancelled: a client that half-closes its connection would otherwise get
+// its refusal early, and the timing would tell again. It times on the real
+// clock, not the application's, which a test may have moved.
+func (t timebox) wait() {
+	if remaining := t.remainingAt(time.Now()); remaining > 0 {
+		time.Sleep(remaining)
 	}
 }

@@ -1,7 +1,6 @@
 package keyring
 
 import (
-	"context"
 	"testing"
 	"time"
 )
@@ -22,7 +21,7 @@ func TestWhatsLeftOfTheTimeboxCountsDownFromTheStart(t *testing.T) {
 
 func TestWaitingTakesTheRestOfTheTimebox(t *testing.T) {
 	box := startTimebox(50 * time.Millisecond)
-	box.wait(context.Background())
+	box.wait()
 
 	if took := time.Since(box.started); took < 50*time.Millisecond {
 		t.Errorf("waiting took %s, less than the box", took)

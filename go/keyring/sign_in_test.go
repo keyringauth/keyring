@@ -145,6 +145,28 @@ func TestAWrongPasswordAndANameNobodyHasGetTheSameAnswerAfterTheSameWait(t *test
 	})
 }
 
+func TestARefusalWaitsOutTheTimeboxEvenWhenTheClientHasGone(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Timebox = 150 * time.Millisecond
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	// A client that half-closes its connection cancels the request's
+	// context, which mustn't cut the box short.
+	gone := browser(client, "Browser 1").WithContext(func(ctx context.Context) context.Context {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+
+		return cancelled
+	})
+
+	started := time.Now()
+	signIn(gone, "taylor@example.test", wrong)
+	if took := time.Since(started); took < 150*time.Millisecond {
+		t.Errorf("a refusal to a client that's gone took %s, inside the timebox", took)
+	}
+}
+
 func TestARightPasswordAnswersAtOnce(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Timebox = 2 * time.Second

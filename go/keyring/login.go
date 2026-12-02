@@ -57,14 +57,14 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	if err != nil {
 		// A failure takes as long as a refusal, so how long it took says
 		// nothing about how far it got.
-		box.wait(r)
+		box.wait()
 
 		return web.Fail(err)
 	}
 
 	switch {
 	case result.refused != nil:
-		box.wait(r)
+		box.wait()
 
 		return web.Fail(k.refusedOn(r, k.config.Username, *result.refused))
 	case result.pending != nil:
