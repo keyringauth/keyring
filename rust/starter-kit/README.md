@@ -35,7 +35,7 @@ Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`.
 
 ## Signing Up and In
 
-Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/sign-in-flow.md#registration) explain why.
+Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/rust/sign-in-flow.md#registration) explain why.
 
 Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
@@ -62,7 +62,7 @@ resources/
 tests/               The app's own routes: who reaches the dashboard and settings
 ```
 
-Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. The [frontend docs](../../docs/frontend.md) list each page's props, and [docs/laravel-rust.md](../../docs/laravel-rust.md) the crate's settings and routes.
+Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. The [frontend docs](../../docs/rust/frontend.md) and [Pages](../../docs/rust/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/rust/configuration.md) the crate's settings.
 
 The app's own routes are in `src/routes.rs`:
 
@@ -79,9 +79,9 @@ The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()
 
 ### Requiring a Second Factor
 
-Every user needs a second factor: a passkey, a security key or an authenticator app. Recovery codes and emailed codes don't count. `src/lib.rs` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `enrollment_url`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
+Every user needs a second factor: a passkey, a security key or an authenticator app. Recovery codes and emailed codes don't count. `src/lib.rs` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `enrollment_url`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/rust/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
 
-It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own installer suggests it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one (`Requirement::aal2().if_enrolled()`), and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/laravel-rust.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
+It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own installer suggests it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one (`Requirement::aal2().if_enrolled()`), and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/rust/policies.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
 
 ### Factors
 
@@ -112,7 +112,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 - **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys and security keys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
 - **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
 - **The schedule.** Keyring schedules `keyring:prune` every day, to delete old devices, ended sessions, email changes and security log entries, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./target/release/app schedule:run`.
-- **Behind a proxy or load balancer,** list it with laravel-rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [Running on More Than One Server](../../docs/laravel-rust.md#running-on-more-than-one-server) says.
+- **Behind a proxy or load balancer,** list it with laravel-rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [A Shared Lock Store](../../docs/rust/security.md#a-shared-lock-store) says.
 - **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
 
 ## Checks
