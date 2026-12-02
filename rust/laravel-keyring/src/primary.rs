@@ -92,10 +92,28 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 /// is for, check their proof, and for one that signs in without a username,
 /// give the browser what it needs to start.
 pub trait IdentifiesUsers<U>: Send + Sync + 'static {
+    /// Check the fields a sign in sent are there and well formed, failing
+    /// with laravel-rust's `InvalidInput`, as the PHP package's
+    /// `identificationRules()` and `rules()` are checked. Keyring calls it
+    /// before anything else, the rate limits included, so a missing field
+    /// gets the same answer whether or not the account is refused without
+    /// saying so. Nothing by default. A test that decides the factor's
+    /// checks (`testing::fake`, with the `testing` feature) skips it, as
+    /// the PHP package's fake skips the rules.
+    fn validate(
+        &self,
+        request: &Request,
+        input: &Input,
+    ) -> impl Future<Output = laravel::Result<()>> + Send {
+        let _ = (request, input);
+
+        std::future::ready(Ok(()))
+    }
+
     /// Who the request is for, from what it sent, as the PHP package's
-    /// `identify()`: `None` when it names nobody. Validate the fields here,
-    /// failing with laravel-rust's `InvalidInput`, as the PHP package's
-    /// `identificationRules()` would: Keyring doesn't.
+    /// `identify()`: `None` when it names nobody. Fields that are missing
+    /// or malformed are for [`validate`](Self::validate), which runs first:
+    /// a refusal from here may come after a rate limit has answered for it.
     ///
     /// Take the same time whether or not someone is found, so the answer
     /// doesn't say which accounts exist. Keyring turns away a user the
@@ -494,6 +512,7 @@ pub(crate) fn leak(field: &str) -> &'static str {
 }
 
 pub(crate) trait ErasedFactor<U>: Send + Sync {
+    fn validate<'a>(&'a self, request: &'a Request, input: &'a Input) -> Boxed<'a, ()>;
     fn identify<'a>(
         &'a self,
         request: &'a Request,
@@ -511,6 +530,10 @@ pub(crate) trait ErasedFactor<U>: Send + Sync {
 }
 
 impl<U: Sync + 'static, T: IdentifiesUsers<U>> ErasedFactor<U> for T {
+    fn validate<'a>(&'a self, request: &'a Request, input: &'a Input) -> Boxed<'a, ()> {
+        Box::pin(IdentifiesUsers::validate(self, request, input))
+    }
+
     fn identify<'a>(
         &'a self,
         request: &'a Request,

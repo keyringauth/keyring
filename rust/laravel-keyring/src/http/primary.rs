@@ -197,6 +197,15 @@ where
     attempts::forget(session);
 
     let input: Map<String, Value> = request.parse()?;
+
+    // Before the limits, as the PHP package's `VerifyFactor` validates
+    // before it looks at a quiet refusal: a missing field is answered the
+    // same whether or not the account is refused. A test that decides the
+    // factor skips it, as the PHP package's fake skips the rules.
+    if crate::faked::decision(factor.key()).await.is_none() {
+        registered.factor.validate(request, &input).await?;
+    }
+
     let ticked = login::Ticked::from_input(&input);
     let timebox = Timebox::start(config.timebox);
 

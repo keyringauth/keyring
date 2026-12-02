@@ -124,6 +124,22 @@ impl IdentifiesUsers<User> for HardwareToken {
 struct MagicCode;
 
 impl IdentifiesUsers<User> for MagicCode {
+    async fn validate(&self, _request: &Request, input: &Input) -> laravel::Result<()> {
+        let mut errors = laravel::validation::InvalidInput::new();
+
+        for field in ["email", "code"] {
+            if input.get(field).and_then(Value::as_str).is_none() {
+                errors.add(field, format!("The {field} field is required."));
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.into())
+        }
+    }
+
     async fn identify(
         &self,
         _request: &Request,
@@ -590,6 +606,51 @@ async fn a_factor_named_by_the_username_has_the_names_limits(
         .sign_in("taylor@example.test", PASSWORD)
         .await
         .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_missing_field_is_answered_alike_whether_or_not_the_account_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    let refused = user("taylor@example.test").await?;
+    user("abigail@example.test").await?;
+    // Taylor's magic code is refused without saying so: failures in a row
+    // past the cap, on record.
+    let now = laravel::now();
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, locked_at, created_at, updated_at)
+        VALUES ('a', {MORPH_CLASS}, {refused}, 'magic', 'magic', 100, 0, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // The right code is refused as a wrong one.
+    browser
+        .post(
+            "/login/magic",
+            json!({ "email": "taylor@example.test", "code": "magic" }),
+        )
+        .await
+        .assert_status(422)
+        .assert_json_path(
+            "errors",
+            json!({ "email": ["These credentials do not match our records."] }),
+        );
+
+    // With the code left out, the factor's own validation answers first,
+    // for the refused account as for anyone else.
+    for email in ["taylor@example.test", "abigail@example.test"] {
+        browser
+            .post("/login/magic", json!({ "email": email }))
+            .await
+            .assert_status(422)
+            .assert_json_path("errors", json!({ "code": ["The code field is required."] }));
+    }
 
     Ok(())
 }
