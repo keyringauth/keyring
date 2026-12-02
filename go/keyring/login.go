@@ -534,14 +534,27 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 	}
 
 	// auth.Logout returns before it empties the session when the user's new
-	// remember token can't be saved, which would leave the session signed
-	// in with its record ended, for the next request to register afresh.
-	loggedOut := auth.Logout(r)
+	// remember token can't be saved, or panics where the auth.Users saving
+	// it does, either of which would leave the session signed in with its
+	// record ended, for the next request to register afresh.
+	loggedOut := logOut(r)
 	if loggedOut != nil {
 		r.Session().Invalidate()
 	}
 
 	return errors.Join(ended, loggedOut)
+}
+
+// logOut is auth.Logout, with a panic returned as an error, so the session
+// is emptied and saved signed out before the request fails.
+func logOut(r *web.Request) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("keyring: auth.Logout panicked: %v", p)
+		}
+	}()
+
+	return auth.Logout(r)
 }
 
 // logout answers POST /logout: it ends the session's record as logged_out

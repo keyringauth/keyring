@@ -100,14 +100,18 @@ func normalizeUsername(username string) string {
 	return strings.ToLower(strings.TrimSpace(username))
 }
 
-// checkUserType refuses a user type Keyring can't read, so the mistake
-// stops the application at startup rather than panicking once someone has
-// signed in: a struct with an integer ID, and an Email and a Password that
-// are each a string or a *string, as auth reads them.
+// checkUserType refuses a user type Keyring or auth can't read, so the
+// mistake stops the application at startup rather than panicking once
+// someone has signed in: a struct with an integer ID, and an Email, a
+// Password and a RememberToken that are each a string or a *string, as auth
+// reads them. auth needs the RememberToken whatever finds the users: it
+// reads it from any browser sending a remember cookie, and auth.ModelUsers
+// sets it as auth.Logout gives the user a new one, so without it a sign out
+// panics.
 func checkUserType[U any]() error {
 	user := reflect.TypeFor[U]()
 	if user.Kind() != reflect.Struct {
-		return fmt.Errorf("keyring: the user type %s isn't a struct: Keyring reads its ID, Email and Password fields", user)
+		return fmt.Errorf("keyring: the user type %s isn't a struct: Keyring reads its ID, Email, Password and RememberToken fields", user)
 	}
 
 	var problems []string
@@ -116,7 +120,7 @@ func checkUserType[U any]() error {
 	} else if !slices.Contains([]reflect.Kind{reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64}, field.Type.Kind()) {
 		problems = append(problems, fmt.Sprintf("its ID is a %s, but Keyring keeps users by integer IDs", field.Type))
 	}
-	for _, name := range []string{"Email", "Password"} {
+	for _, name := range []string{"Email", "Password", "RememberToken"} {
 		field, ok := user.FieldByName(name)
 		switch {
 		case !ok:

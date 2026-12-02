@@ -66,15 +66,29 @@ func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
 		Password *string
 	}
 	type numberPassword struct {
-		ID       uint
-		Email    *string
-		Password int
+		ID            uint
+		Email         *string
+		Password      int
+		RememberToken string
+	}
+	type noRememberToken struct {
+		ID       int64
+		Email    string
+		Password *string
+	}
+	type numberRememberToken struct {
+		ID            int64
+		Email         string
+		Password      string
+		RememberToken int
 	}
 
 	for name, k := range map[string]laravel.Package{
-		"no Email":          keyring.New[noEmail](),
-		"a text ID":         keyring.New[textID](),
-		"a number password": keyring.New[numberPassword](),
+		"no Email":               keyring.New[noEmail](),
+		"a text ID":              keyring.New[textID](),
+		"a number password":      keyring.New[numberPassword](),
+		"no RememberToken":       keyring.New[noRememberToken](),
+		"a number RememberToken": keyring.New[numberRememberToken](),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}})

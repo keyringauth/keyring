@@ -1,6 +1,7 @@
 package keyring_test
 
 import (
+	"context"
 	"testing"
 
 	laravel "go.laravel.com"
@@ -148,6 +149,33 @@ func TestASignedInSessionMovedBeforeKeyringSawItIsSignedOutRatherThanRecorded(t 
 	assertSignedOut(t, b.WithHeader("X-Regenerate", "1").GetJSON("/user/sessions"))
 	if rows := sessionRows(t, client); len(rows) != 1 {
 		t.Errorf("there are %d records, want the sign in's alone", len(rows))
+	}
+}
+
+// panickingRememberTokens finds users as auth.ModelUsers does, but panics
+// as it saves a remember token, as auth.ModelUsers would for a user type
+// without one, were Keyring to start with it.
+type panickingRememberTokens struct {
+	auth.ModelUsers[user]
+}
+
+func (panickingRememberTokens) UpdateRememberToken(context.Context, *user, string) error {
+	panic("the user type has no RememberToken")
+}
+
+func TestASignOutWhoseGuardPanicsStillEmptiesTheSession(t *testing.T) {
+	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Users = append(options.Users, laravel.Users[user](panickingRememberTokens{}))
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+
+	b.PostJSON("/logout", map[string]any{}).AssertStatus(500)
+
+	b.GetJSON("/user/sessions").AssertUnauthorized()
+	rows := sessionRows(t, client)
+	if len(rows) != 1 || rows[0].EndReason == nil || *rows[0].EndReason != "logged_out" {
+		t.Errorf("signing out left %v, want the record ended as logged_out", rows)
 	}
 }
 
