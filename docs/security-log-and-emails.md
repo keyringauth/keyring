@@ -112,6 +112,7 @@ The `link_refused` entry covers each emailed link Keyring checks:
 |---|---|
 | `email_change_confirm`, `email_change_revert` | `token` when the token was wrong. `ended` when the change is over (expired, cancelled, used or undone). `unknown` when there's no such change. Only pressing the page's button is logged. |
 | `password_reset` | `token` when the token wasn't sent to that address or has expired. The entry holds neither the token nor the address. |
+| `sign_in_link` | `token` when the link's token isn't one Keyring made. A link that has ended (used, replaced, expired) isn't logged, since mail scanners open links after they're used. |
 | A signed route's name, such as `verification.verify` | `signature` when the signature didn't match. `expired` when it matched but is out of date. |
 
 Signed links are checked by the `keyring.signed` middleware. It works like Laravel's `signed` middleware, with the refusal logged. To log refusals on a route of your own, add the middleware to it:
@@ -370,13 +371,13 @@ Five emails are part of a flow, not notices, and the flow can't work without the
 
 | Type | Sent To | Passes |
 |---|---|---|
-| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, and `enrolling` (true when it confirms a new email code sign-in method) |
+| `verification_code` | The user, with an [email code](factors.md#email-codes). | `code`, `minutes`, `enrolling` (true when it confirms a new email code sign-in method), and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when the factor sends one |
 | `confirm_email_change` | The new address. | `url`, `expiresAt` |
 | `email_change_notice` | The current address. | `email` (the new address, mostly hidden), `revertUrl`, and `confirmUrl` when this address must confirm too |
 | `email_address_in_use` | An address someone tried to change to, when it already has an account. | |
 | `already_registered` | An address someone tried to [register](sign-in-flow.md#without-revealing-who-has-an-account) with, when it already has an account. | `loginUrl`, and `resetUrl` when password resets are on |
 
-Keyring's `verification_code` puts the code in its body as one run of digits beside the word "code", and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same (see [Email Codes](factors.md#email-codes)).
+Keyring's `verification_code` puts the code in its body as one run of digits beside the word "code", and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same (see [Email Codes](factors.md#email-codes)). One that takes `url` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 
 The email change emails and `already_registered` are sent after the response, so timing doesn't reveal whether an address has an account. An email change is refused before saving if one of its three emails is off, and registration is refused without `already_registered`, unless `registration.reveal_taken` is on.
 

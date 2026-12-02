@@ -110,6 +110,15 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
 
         $this->codes()->replace($owner, $this->issue($code, (string) $authenticator->getKey()));
 
+        $this->deliverFor($attempt, $authenticator, $code);
+    }
+
+    /**
+     * Send a code for a sign in or step-up. Override to send something that
+     * needs the attempt, such as a link to it.
+     */
+    protected function deliverFor(Attempt $attempt, Authenticator $authenticator, #[\SensitiveParameter] string $code): void
+    {
         $this->deliver($attempt->user(), $authenticator, $code);
     }
 
@@ -271,7 +280,12 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
      */
     protected function attemptCodes(Attempt $attempt): string
     {
-        return 'attempt|'.$this->key().'|'.$attempt->id;
+        return $this->attemptCodesById($attempt->id);
+    }
+
+    protected function attemptCodesById(string $id): string
+    {
+        return 'attempt|'.$this->key().'|'.$id;
     }
 
     /**

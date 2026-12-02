@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Notification;
@@ -884,6 +886,343 @@ describe('a step, not a factor', function () {
 
         expect(app(SessionAssurance::class)->level())->toBe(Assurance::AAL1)
             ->and($this->user->keyring->hasSecondFactor())->toBeFalse();
+    });
+});
+
+it('sends no sign-in link, and has no page or button for one, unless the factor asks for it', function () {
+    emailAuthenticator($this->user);
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->post(route('keyring.login.send', 'email-code'));
+
+    expect(Notification::sent($this->user, VerificationCode::class)->sole()->url)->toBeNull();
+
+    $this->get(route('keyring.login.link', ['token' => 'anything']))->assertNotFound();
+    $this->post(route('keyring.login.link.store'), ['code' => sentCode($this->user)])->assertNotFound();
+    $this->assertGuest();
+});
+
+// A sign in's email only skips deliver() when it carries a link, which needs
+// the attempt deliver() isn't given.
+it('still sends a sign in\'s code through a subclass\'s own deliver() without a link', function () {
+    $factor = new class(true) extends EmailCode
+    {
+        /** @var list<string> */
+        public static array $delivered = [];
+
+        protected function deliver(Authenticatable&Model $user, Authenticator $authenticator, string $code): void
+        {
+            self::$delivered[] = $code;
+        }
+    };
+    Keyring::factors([Password::class, $factor, RecoveryCodes::class]);
+    emailAuthenticator($this->user);
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->post(route('keyring.login.send', 'email-code'));
+
+    expect($factor::$delivered)->toHaveCount(1);
+    Notification::assertNothingSent();
+});
+
+// EmailCode::withLink(): a button in the email that does what typing the code
+// does, in the browser that started the sign in, and nowhere else.
+describe('a sign-in link', function () {
+    beforeEach(function () {
+        $this->freezeSecond(); // the props' expiresAt is to the second
+        config(['keyring.limits.per_account' => 100]);
+        Keyring::factors([Password::class, Totp::class, EmailCode::asExtraStep()->withLink(), RecoveryCodes::class]);
+        emailAuthenticator($this->user);
+
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+        $this->post(route('keyring.login.send', 'email-code'));
+    });
+
+    /**
+     * The link in the latest email, and the code beside it.
+     *
+     * @return array{string, string}
+     */
+    function sentLink(User $user): array
+    {
+        $notification = Notification::sent($user, VerificationCode::class)->last();
+
+        return [(string) $notification->url, $notification->code];
+    }
+
+    /**
+     * The same request from a browser with none of this one's session.
+     */
+    function elsewhere(Closure $request): mixed
+    {
+        $session = session()->all();
+        sendBackSession([]);
+
+        try {
+            return $request();
+        } finally {
+            sendBackSession($session);
+        }
+    }
+
+    it('comes in the same email as the code, as a button beside it', function () {
+        [$link, $code] = sentLink($this->user);
+        $mail = renderedMail(Notification::sent($this->user, VerificationCode::class)->sole()->toMail($this->user));
+
+        expect($link)->toStartWith(route('keyring.login.link').'?token=')
+            ->and($mail['text'])->toContain("Your verification code is {$code}")->toContain($link)->toContain('only works in the browser where you started signing in')
+            ->and($mail['html'])->toContain('>Sign in</a>')->toContain(e($link));
+    });
+
+    it('changes nothing when it\'s only opened, as a mail scanner does', function () {
+        [$link, $code] = sentLink($this->user);
+
+        foreach (range(1, 3) as $scan) {
+            elsewhere(fn () => $this->getJson($link)
+                ->assertOk()
+                ->assertJsonPath('page', 'sign-in-link')
+                ->assertJsonPath('props.code', null)
+                ->assertJsonPath('props.sameBrowser', false));
+        }
+
+        $this->getJson($link)->assertOk()->assertJsonPath('props.sameBrowser', true);
+
+        $this->assertGuest();
+        expect(loggedTypes())->not->toContain('signed_in');
+
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => $code])->assertRedirect('/dashboard');
+    });
+
+    it('signs in with the page\'s button in the browser that started', function () {
+        [$link, $code] = sentLink($this->user);
+
+        $this->getJson($link)
+            ->assertJsonPath('props.sameBrowser', true)
+            ->assertJsonPath('props.code', $code)
+            ->assertJsonPath('props.url', '/login/challenge/email-code/link')
+            ->assertJsonPath('props.expiresAt', now()->addMinutes(10)->toAtomString());
+
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertRedirect('/dashboard');
+
+        $this->assertAuthenticatedAs($this->user);
+        expect(loggedTypes())->toContain('signed_in');
+    });
+
+    // Scanners keep the pages they open, and some publish them, so the page
+    // anywhere else asks for the code from the email rather than showing it.
+    it('neither shows the code nor signs in, in another browser', function () {
+        [$link, $code] = sentLink($this->user);
+
+        elsewhere(function () use ($link, $code) {
+            $this->getJson($link)
+                ->assertExactJson([
+                    'page' => 'sign-in-link',
+                    'props' => ['code' => null, 'sameBrowser' => false, 'url' => null, 'expiresAt' => now()->addMinutes(10)->toAtomString()],
+                ]);
+
+            $this->post('/login/challenge/email-code/link', ['code' => $code])
+                ->assertRedirect(route('login'))
+                ->assertSessionHasErrors(['email' => __('keyring::keyring.expired')]);
+
+            $this->assertGuest();
+        });
+
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => $code])->assertRedirect('/dashboard');
+    });
+
+    it('neither shows the code nor signs in, in a browser that\'s signed in already, such as a phone', function () {
+        [$link] = sentLink($this->user);
+
+        elsewhere(fn () => $this->actingAs($this->user)->getJson($link)
+            ->assertJsonPath('props.code', null)
+            ->assertJsonPath('props.sameBrowser', false)
+            ->assertJsonPath('props.expiresAt', now()->addMinutes(10)->toAtomString()));
+    });
+
+    it('won\'t finish a sign in another browser has under way for the same account', function () {
+        [$link, $code] = sentLink($this->user);
+
+        // Someone else with the password, waiting for the owner to press it.
+        elsewhere(function () use ($link, $code) {
+            $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect(route('keyring.login.challenge'));
+
+            $this->getJson($link)->assertJsonPath('props.sameBrowser', false);
+
+            $this->post('/login/challenge/email-code/link', ['code' => $code])
+                ->assertSessionHasErrors(['code' => __('keyring::keyring.invalid')]);
+            $this->assertGuest();
+        });
+    });
+
+    it('works once', function () {
+        [$link, $code] = sentLink($this->user);
+
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertRedirect('/dashboard');
+        $this->post('/logout');
+
+        $this->getJson($link)
+            ->assertJsonPath('props.code', null)
+            ->assertJsonPath('props.sameBrowser', false)
+            ->assertJsonPath('props.expiresAt', null);
+    });
+
+    it('stops working once the code is typed', function () {
+        [$link, $code] = sentLink($this->user);
+
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => $code])->assertRedirect('/dashboard');
+
+        elsewhere(fn () => $this->getJson($link)->assertJsonPath('props.expiresAt', null));
+    });
+
+    it('uses the code up, so it can\'t be typed afterwards', function () {
+        [, $code] = sentLink($this->user);
+        $unspent = session()->all();
+
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertRedirect('/dashboard');
+        $this->post('/logout');
+
+        sendBackSession($unspent);
+
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => $code])
+            ->assertSessionHasErrors(['code' => __('keyring::keyring.invalid')]);
+        $this->assertGuest();
+    });
+
+    it('ends with its code', function (string $end) {
+        [$link, $code] = sentLink($this->user);
+
+        match ($end) {
+            'expired' => $this->travel(11)->minutes(),
+            'replaced' => $this->post(route('keyring.login.send', 'email-code')),
+            'out of guesses' => collect(range(1, 5))->each(fn () => $this->post(route('keyring.login.verify', 'email-code'), ['code' => '00000000'])),
+        };
+
+        $this->getJson($link)->assertJsonPath('props.code', null)->assertJsonPath('props.sameBrowser', false);
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertSessionHasErrors();
+        $this->assertGuest();
+    })->with(['expired', 'replaced', 'out of guesses']);
+
+    it('ends with the sign in, though its code has time left', function () {
+        $this->travel(5)->minutes();
+        Notification::fake();
+        $this->post(route('keyring.login.send', 'email-code'));
+        [$link] = sentLink($this->user);
+
+        $this->getJson($link)->assertJsonPath('props.expiresAt', now()->addMinutes(5)->toAtomString());
+
+        $this->travel(5)->minutes();
+        $this->travel(1)->second();
+
+        $this->getJson($link)->assertJsonPath('props.code', null)->assertJsonPath('props.expiresAt', null);
+    });
+
+    it('counts a wrong code sent with its button against the same guesses as a typed one', function () {
+        [, $code] = sentLink($this->user);
+
+        foreach (range(1, 4) as $guess) {
+            $this->post(route('keyring.login.verify', 'email-code'), ['code' => '00000000']);
+        }
+
+        $this->post('/login/challenge/email-code/link', ['code' => '00000000'])
+            ->assertSessionHasErrors(['code' => __('keyring::keyring.too_many_codes')]);
+        $this->post('/login/challenge/email-code/link', ['code' => $code])
+            ->assertSessionHasErrors(['code' => __('keyring::keyring.too_many_codes')]);
+        $this->assertGuest();
+    });
+
+    it('is held to the account\'s rate limits like a typed code', function () {
+        config(['keyring.limits.per_account' => 2]);
+        [, $code] = sentLink($this->user);
+
+        foreach (range(1, 2) as $guess) {
+            $this->post(route('keyring.login.verify', 'email-code'), ['code' => '00000000']);
+        }
+
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertSessionHasErrors('code');
+        $this->assertGuest();
+
+        $this->travel(61)->seconds();
+        $this->post('/login/challenge/email-code/link', ['code' => $code])->assertRedirect('/dashboard');
+    });
+
+    it('opens its page sixty times a minute from one address', function () {
+        [$link] = sentLink($this->user);
+
+        foreach (range(1, 60) as $open) {
+            $this->getJson($link)->assertOk();
+        }
+
+        $this->getJson($link)->assertTooManyRequests();
+    });
+
+    it('answers a frontend Laravel doesn\'t serve with the page\'s props, and the sign in', function () {
+        [$link, $code] = sentLink($this->user);
+
+        elsewhere(fn () => $this->getJson($link)->assertExactJson([
+            'page' => 'sign-in-link',
+            'props' => ['code' => null, 'sameBrowser' => false, 'url' => null, 'expiresAt' => now()->addMinutes(10)->toAtomString()],
+        ]));
+
+        $this->getJson($link)->assertOk()
+            ->assertJsonPath('page', 'sign-in-link')
+            ->assertJsonPath('props.sameBrowser', true)
+            ->assertJsonPath('props.url', '/login/challenge/email-code/link');
+
+        $this->postJson('/login/challenge/email-code/link', ['code' => '00000000'])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['code' => __('keyring::keyring.invalid')]);
+
+        $this->postJson('/login/challenge/email-code/link', ['code' => $code])
+            ->assertOk()
+            ->assertJsonPath('status', 'authenticated')
+            ->assertJsonPath('redirect', url('/dashboard'));
+    });
+
+    it('answers a frontend with nothing to show once the link has ended', function () {
+        [$link] = sentLink($this->user);
+        $this->post(route('keyring.login.send', 'email-code'));
+
+        $this->getJson($link)->assertExactJson([
+            'page' => 'sign-in-link',
+            'props' => ['code' => null, 'sameBrowser' => false, 'url' => null, 'expiresAt' => null],
+        ]);
+    });
+
+    it('logs a link Keyring didn\'t make, and shows no code', function (string $token) {
+        $this->getJson(route('keyring.login.link', ['token' => $token]))
+            ->assertOk()
+            ->assertJsonPath('props.code', null)
+            ->assertJsonPath('props.sameBrowser', false);
+
+        expect(logEntry('link_refused')->meta)->toBe(['link' => 'sign_in_link', 'reason' => 'token']);
+    })->with([
+        'garbled' => 'not-a-link',
+        'something else Keyring encrypted' => fn () => Crypt::encryptString(json_encode(['attempt', 'code'])),
+        'a link missing its parts' => fn () => Crypt::encryptString(json_encode(['keyring-sign-in-link', 'attempt'])),
+    ]);
+
+    it('is sent with the headers of a page an emailed link opens', function () {
+        [$link, $code] = sentLink($this->user);
+
+        $this->inertia()->get($link)->assertJsonPath('component', 'auth/sign-in-link')
+            ->assertHeader('Referrer-Policy', 'no-referrer')->assertHeader('X-Frame-Options', 'DENY');
+
+        // An Inertia app keeps the page's policy, so it loads the next in full.
+        $this->post('/login/challenge/email-code/link', ['code' => $code])
+            ->assertStatus(409)
+            ->assertHeader('X-Inertia-Location', url('/dashboard'));
+    });
+
+    it('isn\'t sent for a step-up or to add the address', function () {
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => sentLink($this->user)[1]]);
+        $this->freshAt(now()->subHour());
+        Notification::fake();
+
+        $this->post(route('keyring.authenticators.store', 'totp'))->assertRedirect(route('keyring.confirm.challenge'));
+        $this->post(route('keyring.confirm.send', 'email-code'))->assertSessionHas('status', 'code-sent');
+
+        Authenticator::query()->where('factor', 'email-code')->delete();
+        $this->freshAt(now())->postJson(route('keyring.authenticators.store', 'email-code'))->assertOk();
+
+        expect(Notification::sent($this->user, VerificationCode::class)->pluck('url')->all())->toBe([null, null]);
     });
 });
 

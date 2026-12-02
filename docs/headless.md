@@ -178,6 +178,7 @@ Only the root changes. The paths stay Keyring's, so the frontend serves a page a
 | Email verification | `/auth/email/verify/{id}/{hash}?expires=...&signature=...` | `email-verification` |
 | Email change, confirm or undo | `/auth/email-changes/{change}/confirm/{token}`, `/auth/email-changes/{change}/revert/{token}` | `email-change` |
 | "This wasn't me" | `/auth/devices/{device}/report?expires=...&signature=...` | `device-report` |
+| Sign in, from an email code's email with [`withLink()`](factors.md#signing-in-from-the-email) | `/auth/login/challenge/email-code/link?token=...` | `sign-in-link` |
 
 Some emails also link to `/auth/login` and `/auth/forgot-password`. The emails about a new sign-in method and new recovery codes link to your settings page when you set [`authenticators_url`](configuration.md#account-changes-and-enrollment). A path there goes after the same root.
 
@@ -304,6 +305,7 @@ Map each page name to a route of your frontend:
 | `email-verification` | `/auth/email/verify/{id}/{hash}` | `pages/auth/email/verify/[id]/[hash].vue` |
 | `email-change` | `/auth/email-changes/{change}/{action}/{token}` | `pages/auth/email-changes/[change]/[action]/[token].vue` |
 | `device-report` | `/auth/devices/{device}/report` | `pages/auth/devices/[device]/report.vue` |
+| `sign-in-link` | `/auth/login/challenge/email-code/link` | `pages/auth/login/challenge/email-code/link.vue` |
 | `challenge` | `/auth/login/challenge` | `pages/auth/login/challenge.vue` |
 | `confirm` | `/auth/confirm` | `pages/auth/confirm.vue` |
 
@@ -626,6 +628,7 @@ export default defineNuxtConfig({
     '/auth/email/verify/**': emailedLink,
     '/auth/email-changes/**': emailedLink,
     '/auth/devices/**': emailedLink,
+    '/auth/login/challenge/email-code/link': emailedLink,
   },
 })
 ```
@@ -636,6 +639,7 @@ Each page posts its secret in the body, to a path without it, as on any Keyring 
 
 - The reset page has the token in its path and the address in its query. It posts `token`, `email`, `password` and `password_confirmation` to `POST /auth/reset-password`.
 - The email change page posts `token` to `POST /auth/email-changes/{change}/confirm` or `/revert`.
+- The sign-in link page posts `code` to its `url` prop, and only has one in the browser that started the sign in. Load it as JSON first: its props say whether this browser holds the sign in (`sameBrowser`), with the `code` to post when it does, and whether the link still works (`expiresAt`, `null` once it has ended). Posting it answers as [verifying](sign-in-flow.md#verifying) does, so `navigate` follows it. See [Signing In From the Email](factors.md#signing-in-from-the-email) for what the page says in each case.
 - The verification and "this wasn't me" pages post `expires` and `signature` to their own path on Laravel. Loading the page as JSON first gets the address being verified or the device's description, and checks the link: a bad or expired signature is a `403`. The verification page needs the user signed in, and answers a `401` when they aren't. Send them to sign in, then back to the link. For a user whose address is already verified, it answers with the `email-verified` status instead.
 
 Where registration [hides who has an account](sign-in-flow.md#without-revealing-who-has-an-account), Keyring remembers the link in the session, and signing in verifies the address. That `401` is the `sign-in-to-verify` status, with its `message`, and `page` set to `login`. Nothing is flashed for a JSON request, so keep the message from the `401` and show it on your login page yourself.
@@ -664,7 +668,33 @@ function report() {
 </script>
 ```
 
-Load these pages in the browser (`server: false`), as the example does. That keeps the link's secret out of the Nuxt server's logs, and the request comes from the user's own IP address, which their [rate limit](security.md#rate-limiting) counts.
+The sign-in link page loads the same way, and posts the code only where the props say this browser holds the sign in:
+
+```vue
+<!-- pages/auth/login/challenge/email-code/link.vue -->
+<script setup lang="ts">
+import { loadPage, useForm } from '@keyringjs/keyring/vue-headless'
+
+const route = useRoute()
+
+const { data } = await useAsyncData(
+  'sign-in-link',
+  () => loadPage<{ code: string | null, sameBrowser: boolean, url: string | null, expiresAt: string | null }>(route.fullPath),
+  { server: false },
+)
+
+// Signed in, or on to the challenge for another factor: navigate follows it.
+const form = useForm({}, { navigate: useKeyringNavigate() })
+
+function signIn() {
+  const { url, code } = data.value!.props!
+
+  form.post(url!, { transform: () => ({ code }) })
+}
+</script>
+```
+
+Load these pages in the browser (`server: false`), as the examples do. That keeps the link's secret out of the Nuxt server's logs, and the request comes from the user's own IP address, which their [rate limit](security.md#rate-limiting) counts.
 
 ### Rendering on the Server
 

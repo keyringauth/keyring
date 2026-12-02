@@ -19,7 +19,7 @@ class LinkRefused
     use Dispatchable, SerializesModels;
 
     /**
-     * @param  string  $link  "email_change_confirm", "email_change_revert" or "password_reset", or for a signed link the name of its route
+     * @param  string  $link  "email_change_confirm", "email_change_revert", "password_reset" or "sign_in_link", or for a signed link the name of its route
      * @param  'unknown'|'token'|'ended'|'signature'|'expired'  $reason  there's no such change; the token was wrong, or right for a change that's over; the signature was wrong, or right and out of date
      */
     public function __construct(

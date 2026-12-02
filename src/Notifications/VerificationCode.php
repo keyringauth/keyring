@@ -12,6 +12,9 @@ use Keyring\Support\MailText;
  * The code for signing in with an email code, or for adding one as a sign-in
  * method ($enrolling). Not queued, so it arrives while the user waits.
  * $contact is "support_contact" from config/keyring.php: a URL or an address.
+ * $url is the sign-in link, when the factor sends one (EmailCode::withLink()):
+ * a button that signs in from the browser that started, and anywhere else
+ * opens a page asking for the code to be typed there.
  *
  * The code is in a line of its own text, as one run of digits beside the
  * word "code", in the HTML and the plain-text part alike. That's what mail
@@ -26,6 +29,7 @@ class VerificationCode extends Notification
         public int $minutes,
         public bool $enrolling = false,
         public ?string $contact = null,
+        #[\SensitiveParameter] public ?string $url = null,
     ) {}
 
     /**
@@ -41,10 +45,16 @@ class VerificationCode extends Notification
         $message = new MailMessage()
             ->subject(__('Your verification code'))
             ->line(__('Your verification code is :code', ['code' => $this->code]))
-            ->line(__('It expires in :minutes minutes.', ['minutes' => $this->minutes]))
-            ->line($this->enrolling
-                ? __('If you didn\'t ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password.')
-                : __('If you didn\'t try to sign in, someone may know your password. Please change it.'));
+            ->line(__('It expires in :minutes minutes.', ['minutes' => $this->minutes]));
+
+        if ($this->url !== null) {
+            $message->action(__('Sign in'), $this->url)
+                ->line(__('The button only works in the browser where you started signing in. Anywhere else, type the code there instead.'));
+        }
+
+        $message->line($this->enrolling
+            ? __('If you didn\'t ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password.')
+            : __('If you didn\'t try to sign in, someone may know your password. Please change it.'));
 
         return $this->contact === null
             ? $message
