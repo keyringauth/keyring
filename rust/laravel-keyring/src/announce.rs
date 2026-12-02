@@ -189,12 +189,14 @@ pub(crate) fn revoked(revoked: Vec<Revoked>) -> Pin<Box<dyn Future<Output = ()> 
 }
 
 /// A record the registry handed back, as its announcement needs it, with
-/// why and when it ended as the call that ended it says. One that isn't
-/// ended is left out, as a row is.
+/// why and when it ended as the call that ended it says. The registry
+/// handed it back as ended, so it's announced whether or not it says when:
+/// one without `revoked_at` ended when the call did ([`Revoked::of`]), as
+/// the PHP package's `revokedAt ?? now()`.
 fn handed_back(revoked: Revoked) -> Option<Ended> {
     let record = revoked.record?;
 
-    record.revoked_at.is_some().then(|| Ended {
+    Some(Ended {
         id: record.id,
         origin: record.origin,
         user_id: record.user_id,
@@ -208,17 +210,18 @@ fn handed_back(revoked: Revoked) -> Option<Ended> {
 }
 
 /// The records with these IDs from a registry other than the database, for
-/// a call that ended them without the registry handing them back.
+/// a call that ended them without the registry handing them back. One
+/// that isn't ended by now is left out, as a row is.
 async fn found(registry: &dyn registry::ErasedRegistry, revoked: &[Revoked]) -> Vec<Ended> {
     let mut ended = Vec::new();
 
     for one in revoked {
         match registry.find(&one.id).await {
-            Ok(Some(record)) => ended.extend(handed_back(Revoked {
+            Ok(Some(record)) if record.revoked_at.is_some() => ended.extend(handed_back(Revoked {
                 record: Some(Box::new(record)),
                 ..one.clone()
             })),
-            Ok(None) => {}
+            Ok(_) => {}
             Err(error) => laravel::report(error),
         }
     }
