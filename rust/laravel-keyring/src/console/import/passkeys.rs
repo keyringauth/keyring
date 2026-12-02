@@ -286,7 +286,10 @@ fn is_record(record: &Map<String, Value>) -> bool {
 
 /// What to tell the operator about passkeys that were imported but won't
 /// be accepted, and whose they are: laravel/passkeys offers RS256, which
-/// Keyring only takes when the app lists it.
+/// Keyring only takes when the app lists it. The PHP package's wording,
+/// naming `KeyringConfig` where it names `config/keyring.php`. This crate
+/// can't check EdDSA whatever the list says, so listing it isn't offered
+/// as the fix.
 pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) -> String {
     let count = users.len();
     let passkeys = format!(
@@ -300,10 +303,10 @@ pub(super) fn refusal(config: &KeyringConfig, algorithm: &str, users: &[i64]) ->
         .any(|name| name == algorithm);
 
     let why = if listed && algorithm == "RS256" {
-        "the RSA key is shorter than webauthn.minimum_rsa_bits in config/keyring.php allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey".to_owned()
-    } else if !listed && matches!(algorithm, "ES256" | "EdDSA" | "RS256") {
+        "the RSA key is shorter than webauthn.minimum_rsa_bits in KeyringConfig allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey".to_owned()
+    } else if !listed && matches!(algorithm, "ES256" | "RS256") {
         format!(
-            "{algorithm} isn't in webauthn.algorithms. Add '{algorithm}' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey"
+            "{algorithm} isn't in webauthn.algorithms. Add \"{algorithm}\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey"
         )
     } else {
         "this server can't check those signatures, so their users will need to add a new passkey"
@@ -413,8 +416,50 @@ mod tests {
 
         assert_eq!(
             refusal(&config, "RS256", &[1, 2, 1]),
-            "3 imported passkeys signing with RS256 will be refused at sign in: RS256 isn't in webauthn.algorithms. Add 'RS256' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. Users 1, 2."
+            "3 imported passkeys signing with RS256 will be refused at sign in: RS256 isn't in webauthn.algorithms. Add \"RS256\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. Users 1, 2."
         );
+    }
+
+    #[test]
+    fn eddsa_is_never_offered_as_a_fix() {
+        let unlisted = KeyringConfig::default();
+        let mut listed = KeyringConfig::default();
+        listed.webauthn.algorithms = vec!["ES256".into(), "EdDSA".into()];
+
+        for config in [unlisted, listed] {
+            assert_eq!(
+                refusal(&config, "EdDSA", &[4]),
+                "1 imported passkey signing with EdDSA will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 4."
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_rsa_key_is_sent_to_the_minimum() {
+        let mut config = KeyringConfig::default();
+        config.webauthn.algorithms = vec!["ES256".into(), "RS256".into()];
+
+        assert_eq!(
+            refusal(&config, "RS256", &[5]),
+            "1 imported passkey signing with RS256 will be refused at sign in: the RSA key is shorter than webauthn.minimum_rsa_bits in KeyringConfig allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey. User 5."
+        );
+    }
+
+    #[test]
+    fn a_refusal_names_no_config_file() {
+        let mut config = KeyringConfig::default();
+        config.webauthn.algorithms = vec!["RS256".into()];
+
+        assert_eq!(
+            refusal(&config, "ES256", &[6]),
+            "1 imported passkey signing with ES256 will be refused at sign in: ES256 isn't in webauthn.algorithms. Add \"ES256\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. User 6."
+        );
+    }
+
+    #[test]
+    fn an_unreadable_key_cannot_be_checked() {
+        let config = KeyringConfig::default();
+
         assert_eq!(
             refusal(&config, "a key that can't be read", &[3]),
             "1 imported passkey signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 3."
