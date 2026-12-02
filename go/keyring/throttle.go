@@ -222,9 +222,11 @@ func consecutiveFor(settings Limits, devices bool, factor string, owner *account
 // throttle runs an attempt under its limits, as the PHP package's
 // EnsureNotThrottled step does. check looks at the proof, true when it's
 // right, and isn't called when a limit refuses the attempt. A wrong proof
-// calls onFailed (FactorFailed), and a refusal a limit made quietly calls
-// onLockout where onFailed would have been, as the PHP package announces
-// it. Both are called once the failure is counted, so a listener that
+// calls onFailed with refused false (the caller announces FactorFailed),
+// and a refusal a limit made quietly calls it with refused true and how
+// long until the lock lets one through (the caller announces a Lockout
+// where FactorFailed would have been, as the PHP package announces it).
+// Either way it's called once the failure is counted, so a listener that
 // fails can't keep it from counting.
 func throttle(ctx context.Context, limits []limit, settings Limits, check func() (bool, error), onFailed func(refused bool, retryAfter *int64) error) (outcome, error) {
 	var quiet, announced []limit

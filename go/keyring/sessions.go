@@ -34,9 +34,12 @@ import (
 // page shows and a revocation names is the record's handle, a keyed hash of
 // the ID it started on, as the PHP package makes it.
 //
-// Every change to which sessions an owner has runs under a lock on the
-// owner, as the PHP package's Sessions::holding() runs them under a row lock
-// on the user. See holding.
+// A change that counts or finds an owner's sessions before it changes them
+// (starting one kept to Sessions.Max, ending all of them on some devices)
+// runs under a lock on the owner, as the PHP package's Sessions::holding()
+// runs them under a row lock on the user. See holding. Ending one record
+// by its ID (endSession) doesn't take it: it's one update that only ends a
+// record still open, so there's nothing for another change to miss.
 
 // sessionKey is the session key that holds the ID of the browser's record:
 // the PHP package's Sessions::KEY.

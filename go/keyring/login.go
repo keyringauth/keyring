@@ -367,8 +367,10 @@ func (e *lockedOutError) Unwrap() error {
 // was on before ends. It returns the sign in's "was this you?" alerts, which
 // it also flashes as keyring.alerts.
 //
-// All of it or none: if anything after auth.Login fails, the record is
-// ended and the browser signed out before the error is returned.
+// If signing the guard in or recording the sign in fails, the record (if
+// it was made) is ended and the browser signed out before the error is
+// returned. Once it's recorded the browser is signed in: a listener that
+// fails after that returns its error with the sign in done.
 func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification) ([]any, error) {
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
