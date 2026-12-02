@@ -64,11 +64,14 @@ type Config struct {
 	// comfortably longer than one password hash takes.
 	Timebox time.Duration
 	// PendingLogins is how long a sign in that proved its password waits
-	// for its second factor before it has to start again.
+	// for its second factor before it has to start again. Register refuses
+	// less than a second, which no second factor could be given in (the
+	// PHP package takes zero).
 	PendingLogins time.Duration
 	// EstablishedAfter is how long an account has to have had a sign-in
 	// method before Keyring counts on it as the account's own (the PHP
-	// package's authenticator_changes.established_after).
+	// package's authenticator_changes.established_after). Register refuses
+	// a negative one.
 	EstablishedAfter time.Duration
 	Limits           Limits
 	Sessions         Sessions
@@ -77,7 +80,8 @@ type Config struct {
 }
 
 // Limits are the rate limits on signing in, as the PHP package's
-// keyring.limits. Register refuses a negative count or duration.
+// keyring.limits. Register refuses a negative count or duration, and the
+// zeros noted below.
 type Limits struct {
 	// PerAccount is how many sign-in attempts an account gets a minute,
 	// from browsers it hasn't signed in from and from those it has, each.
@@ -98,13 +102,17 @@ type Limits struct {
 	// nothing back.
 	ConsecutiveElsewhere int
 	// RememberNamesFor is how long the failures in a row under a name as it
-	// was typed are kept.
+	// was typed are kept. Under a second keeps them a second, as the cache
+	// keeps nothing for less.
 	RememberNamesFor time.Duration
 	// LongestLock is how long a lock on an account grows to at most, each
 	// one twice the last. A refusal past it says what ends it rather than
-	// how long it has left.
+	// how long it has left. Register refuses zero, which would leave locks
+	// of a second, so the per-minute limits locked nothing (the PHP package
+	// takes it).
 	LongestLock time.Duration
-	// LongestIPLock is the same for an IP address.
+	// LongestIPLock is the same for an IP address, and refused at zero
+	// likewise.
 	LongestIPLock time.Duration
 	// LockAfter is how many locks in a day hold an account as if it had
 	// used its failures in a row up. Zero never does.
@@ -144,12 +152,14 @@ type Devices struct {
 	// HTTPS.
 	Cookie string
 	// CookieLifetime is how long the browser keeps the device cookie.
+	// Register refuses a negative one.
 	CookieLifetime time.Duration
 	// Limit is how many devices an account keeps. A new one past it takes
 	// the place of the one seen longest ago. Zero is no limit.
 	Limit int
 	// TrustFor is how long a device stays trusted once a sign in that
-	// proved two factors asked to trust it.
+	// proved two factors asked to trust it. Zero trusts none. Register
+	// refuses a negative one.
 	TrustFor time.Duration
 	// Describe names a user agent for people, in place of Keyring's own
 	// "Firefox on Windows": with a real user agent parser, say. Return ""
@@ -259,6 +269,22 @@ func (c Config) check() error {
 	}
 	if c.Timebox < 0 {
 		refuse("Timebox is %s: set it to zero for none, or longer", c.Timebox)
+	}
+	if c.PendingLogins < time.Second {
+		refuse("PendingLogins is %s, which would end every sign in waiting for a second factor as it began: set how long one waits, such as 10 minutes", c.PendingLogins)
+	}
+	for name, longest := range map[string]time.Duration{"Limits.LongestLock": c.Limits.LongestLock, "Limits.LongestIPLock": c.Limits.LongestIPLock} {
+		if longest <= 0 {
+			refuse("%s is %s, which would let the locks lift as they began: set how long one grows to, such as 24 hours", name, longest)
+		}
+	}
+	for name, d := range map[string]time.Duration{
+		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,
+		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Devices.TrustFor": c.Devices.TrustFor,
+	} {
+		if d < 0 {
+			refuse("%s is %s: set it to zero or longer", name, d)
+		}
 	}
 
 	if len(problems) == 0 {

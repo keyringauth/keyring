@@ -13,12 +13,19 @@ import (
 
 func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 	for setting, change := range map[string]func(cfg *keyring.Config){
-		"Limits.PerAccount":     func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 },
-		"Limits.Consecutive":    func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 },
-		"Sessions.Max":          func(cfg *keyring.Config) { cfg.Sessions.Max = -1 },
-		"Sessions.Idle":         func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond },
-		"Sessions.RememberIdle": func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour },
-		"Sessions.Absolute":     func(cfg *keyring.Config) { cfg.Sessions.Absolute = 0 },
+		"Limits.PerAccount":       func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 },
+		"Limits.Consecutive":      func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 },
+		"Sessions.Max":            func(cfg *keyring.Config) { cfg.Sessions.Max = -1 },
+		"Sessions.Idle":           func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond },
+		"Sessions.RememberIdle":   func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour },
+		"Sessions.Absolute":       func(cfg *keyring.Config) { cfg.Sessions.Absolute = 0 },
+		"PendingLogins":           func(cfg *keyring.Config) { cfg.PendingLogins = 0 },
+		"EstablishedAfter":        func(cfg *keyring.Config) { cfg.EstablishedAfter = -time.Hour },
+		"Limits.RememberNamesFor": func(cfg *keyring.Config) { cfg.Limits.RememberNamesFor = -time.Hour },
+		"Limits.LongestLock":      func(cfg *keyring.Config) { cfg.Limits.LongestLock = 0 },
+		"Limits.LongestIPLock":    func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute },
+		"Devices.CookieLifetime":  func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour },
+		"Devices.TrustFor":        func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour },
 	} {
 		t.Run(setting, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](change)}})
@@ -33,6 +40,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 	k := keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Limits.PerIP, cfg.Limits.Consecutive, cfg.Limits.ConsecutiveElsewhere = 0, 0, 0
 		cfg.Sessions.Max, cfg.Sessions.Idle, cfg.Sessions.RememberIdle = 0, 0, 0
+		cfg.Limits.RememberNamesFor, cfg.EstablishedAfter, cfg.Devices.TrustFor = 0, 0, 0
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)
