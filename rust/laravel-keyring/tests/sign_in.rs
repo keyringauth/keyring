@@ -97,6 +97,83 @@ async fn authenticators_stored_under_another_type_refuse_the_sign_in(
     Ok(())
 }
 
+/// What the PHP package writes for a user on its `pgsql` connection.
+const PHP_USER_TYPE: &str = "pgsql:users";
+
+/// An open session the PHP side registered for the user.
+async fn php_session(id: i64) -> laravel::Result<String> {
+    let (record, user_id) = ("php-session".to_owned(), id.to_string());
+    let now = laravel::time::Timestamp::now().as_second();
+    let expires_at = now + 3_600;
+
+    db::query!(
+        "INSERT INTO keyring_sessions (id, user_id, user_type, guard, assurance,
+            authenticated_at, last_activity_at, expires_at, remembered)
+        VALUES ({record}, {user_id}, {PHP_USER_TYPE}, 'web', 1, {now}, {now}, {expires_at}, false)"
+    )
+    .insert()
+    .await?;
+
+    Ok(record)
+}
+
+/// laravel-rust names its default connection `postgres`, where Laravel
+/// names it `pgsql`: `session_user_type` left at that default doesn't match
+/// what the PHP side writes.
+fn on_another_connection_name() -> Application {
+    support::configure(|keyring| keyring.session_user_type = "postgres:users".to_owned()).create()
+}
+
+fn on_the_php_connection_name() -> Application {
+    support::configure(|keyring| keyring.session_user_type = PHP_USER_TYPE.to_owned()).create()
+}
+
+#[laravel::test(app = on_another_connection_name)]
+async fn sessions_stored_under_another_connection_refuse_the_sign_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    php_session(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let answer = browser.sign_in("taylor@example.test", PASSWORD).await;
+
+    answer.assert_server_error();
+    let error = answer.error().map(ToString::to_string).unwrap_or_default();
+    assert!(
+        error.contains("session_user_type is `postgres:users`")
+            && error.contains("under the type `pgsql:users`"),
+        "the error names both types: {error}"
+    );
+    assert!(!browser.signed_in().await);
+    assert_eq!(sessions().await?, 1);
+
+    Ok(())
+}
+
+#[laravel::test(app = on_the_php_connection_name)]
+async fn sessions_under_the_same_type_sign_in_and_sign_out_everywhere_together(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let php = php_session(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .sign_in("taylor@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    browser.delete("/user/sessions").await.assert_ok();
+
+    let ended = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {php}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(ended.as_deref(), Some("signed_out_everywhere"));
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
 #[laravel::test(app = support::app)]
 async fn an_unconfirmed_authenticator_asks_for_nothing_more(
     app: Application,

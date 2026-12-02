@@ -314,6 +314,8 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
     let account = started.account;
     let registry = registry::current()?;
 
+    ensure_one_user_type(&registry, account, started.now).await?;
+
     holding(account, || async {
         let (max, idle, now) = (started.max, started.idle, started.now);
         let id = insert(&registry, started).await?;
@@ -330,6 +332,50 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
         Ok(id)
     })
     .await
+}
+
+/// Fails closed, as reading the user's authenticators does for
+/// `authenticatable_type`: an open record for this user ID under another
+/// `connection:table` with the same table means `session_user_type` doesn't
+/// match what the PHP side writes for this user (`pgsql:users` against
+/// `postgres:users`, say). Signing in anyway would split their sessions in
+/// two, and signing out everywhere, a password change or deleting the
+/// account on either side would leave the other side's open. Only the
+/// database registry is looked at: it's the one the PHP side shares.
+async fn ensure_one_user_type(
+    registry: &Registry,
+    account: &Account,
+    now: i64,
+) -> laravel::Result<()> {
+    let Registry::Database(database) = registry else {
+        return Ok(());
+    };
+    let kind = &account.session_kind;
+    let others = database
+        .other_types(&account.session_user_id(), kind, now)
+        .await?;
+
+    match others
+        .into_iter()
+        .find(|other| table_of(other) == table_of(kind))
+    {
+        Some(stored) => Err(laravel::Error::msg(format!(
+            "Keyring refused to sign in user {}: keyring_sessions has open sessions for them \
+             under the type `{stored}`, but KeyringConfig::session_user_type is `{kind}`. Set it \
+             (or KEYRING_SESSION_USER_TYPE) to the `connection:table` the PHP package writes for \
+             this user, or signing out everywhere on one side would leave the other side's \
+             sessions open.",
+            account.id
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The table a `connection:table` user type names.
+fn table_of(user_type: &str) -> &str {
+    user_type
+        .rsplit_once(':')
+        .map_or(user_type, |(_, table)| table)
 }
 
 /// End the owner's sessions past the `max` most recently used, leaving

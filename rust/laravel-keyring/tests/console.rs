@@ -1069,6 +1069,10 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_output_contains("keyring.features.devices = true;")
         .assert_output_contains("keyring.features.manage_authenticators = true;")
         .assert_output_missing("keyring.features.registration")
+        .assert_output_contains(&format!(
+            "set session_user_type (or KEYRING_SESSION_USER_TYPE) to the connection and table it writes, such as pgsql:users. It's {} now",
+            support::session_user_type()
+        ))
         .assert_error_output_contains("Keyring installed.");
 
     app.command("keyring:install --feature=email-changes")

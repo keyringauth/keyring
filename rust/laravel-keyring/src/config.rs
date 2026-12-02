@@ -59,7 +59,12 @@ pub struct KeyringConfig {
     /// The PHP package writes the connection and table the user's ID is
     /// unique in, as `connection:table` (`RegisteredSession::typeOf()`),
     /// such as `pgsql:users`. `KEYRING_SESSION_USER_TYPE` sets it without
-    /// code; the default is the `DB_CONNECTION` and the `users` table.
+    /// code; the default is the `DB_CONNECTION` and the `users` table. Set
+    /// it to what the PHP side writes when the two share a database.
+    ///
+    /// A user ID with open sessions under another `connection:table` for the
+    /// same table refuses to sign in, with an error that names both, rather
+    /// than splitting the user's sessions between the two types.
     pub session_user_type: String,
     /// Every refused sign in takes at least this long, so response timing
     /// doesn't reveal whether an account exists. Keep it comfortably longer

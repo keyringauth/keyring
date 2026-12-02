@@ -374,6 +374,26 @@ impl DatabaseSessionRegistry {
         Ok(count > 0)
     }
 
+    /// The user types of the open records for this user ID that are under
+    /// any type but `user_type`.
+    pub(crate) async fn other_types(
+        &self,
+        user_id: &str,
+        user_type: &str,
+        now: i64,
+    ) -> laravel::Result<Vec<String>> {
+        self.on(async {
+            self.table()
+                .filter(db::raw!(
+                    "user_id = {user_id} AND user_type <> {user_type}
+                    AND revoked_at IS NULL AND replaced_by IS NULL AND expires_at > {now}"
+                ))
+                .pluck::<String>("user_type")
+                .await
+        })
+        .await
+    }
+
     /// Move an open record to `new`, a copy of it, and end it, in one
     /// transaction: a rotation, or with `seen`, the address and browser a
     /// risk step-up moved it for. Returns whether it moved: `false` when it

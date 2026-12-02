@@ -210,7 +210,10 @@ The PHP package writes a user's type in two places, and the crate has a setting 
 | `authenticatable_type` | `keyring_authenticators.authenticatable_type`, `keyring_failure_counts.authenticatable_type`, `keyring_devices.authenticatable_type` | The user model's morph class, such as `App\Models\User`, or its morph map alias | `App\Models\User` |
 | `session_user_type` (`KEYRING_SESSION_USER_TYPE`) | `keyring_sessions.user_type` | The connection and table the user's ID is unique in, as `connection:table`, such as `pgsql:users` | `DB_CONNECTION:users`, or `postgres:users` when `DB_CONNECTION` is unset |
 
-When the two share a database, set both to what the PHP side writes. A sign in with authenticators stored under any other `authenticatable_type` fails with a server error that names both types, rather than signing in on the password alone. So an application supports one user type.
+When the two share a database, set both to what the PHP side writes. Laravel names a PostgreSQL connection `pgsql` where laravel-rust's default is `postgres`, so the default `session_user_type` is often not what the PHP side writes: `keyring:install` prints the value in use. Each setting fails closed in its own way:
+
+- A sign in with authenticators stored under any other `authenticatable_type` fails with a server error that names both types, rather than signing in on the password alone. So an application supports one user type.
+- A sign in for a user with open sessions under another `session_user_type` for the same table (`pgsql:users` against `postgres:users`, say) fails with a server error that names both, rather than splitting their sessions in two, where signing out everywhere, a password change or deleting the account on one side would leave the other side's sessions open. A mismatch is only found once both sides have an open session for the same user, so check the setting before going live.
 
 ## Frontend
 

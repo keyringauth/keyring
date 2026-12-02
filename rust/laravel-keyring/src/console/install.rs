@@ -216,11 +216,21 @@ impl Install {
                 "Run a queue worker, or use the sync queue connection: the security emails are queued",
                 "keyring:sign-out signs one user out everywhere, or everyone with --all",
             ]
-            .map(str::to_owned),
+            .map(str::to_owned)
+            .into_iter()
+            .chain([shared_database_note(&super::config().session_user_type)]),
         ));
 
         Ok(SUCCESS)
     }
+}
+
+/// What to set when the PHP package shares the database, which writes its
+/// own connection's name into `keyring_sessions.user_type`.
+fn shared_database_note(session_user_type: &str) -> String {
+    format!(
+        "If the PHP package shares this database, set session_user_type (or KEYRING_SESSION_USER_TYPE) to the connection and table it writes, such as pgsql:users. It's {session_user_type} now, and a sign in fails while a user has open sessions under another connection for the same table"
+    )
 }
 
 /// The `with_config` that turns on what was picked.
