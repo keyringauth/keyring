@@ -445,6 +445,36 @@ async fn clearing_the_account_leaves_a_second_factors_failures(
     Ok(())
 }
 
+#[laravel::test(app = known_browsers)]
+async fn clearing_the_account_clears_every_factor_that_starts_a_sign_in(
+    _app: Application,
+) -> laravel::Result<()> {
+    let id = user("taylor@example.test").await?;
+    let now = laravel::now();
+
+    // A single sign-on link's failures in a row are kept under the link.
+    db::query!(
+        "INSERT INTO keyring_failure_counts
+            (id, authenticatable_type, authenticatable_id, factor, authenticator, failures,
+                known_failures, locked_at, created_at, updated_at)
+        VALUES ('a', {MORPH_CLASS}, {id}, 'sso', 'link', 2, 0, {now}, {now}, {now}),
+            ('b', {MORPH_CLASS}, {id}, 'passkey', 'key', 2, 0, {now}, {now}, {now}),
+            ('c', {MORPH_CLASS}, {id}, 'password', 'password', 2, 0, {now}, {now}, {now}),
+            ('d', {MORPH_CLASS}, {id}, 'totp', 'app', 2, 0, {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    clear_account(id).await?;
+
+    let left = db::query!("SELECT factor FROM keyring_failure_counts")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(left.as_deref(), Some("totp"));
+
+    Ok(())
+}
+
 /// What a support tool calls once the owner has proved who they are.
 async fn unlock_factor(id: i64, factor: &str) -> laravel::Result<()> {
     let user = Users.find(&id).await?.expect("the user");

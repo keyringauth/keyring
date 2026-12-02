@@ -455,9 +455,10 @@ pub(crate) async fn cleared(account: &str) -> laravel::Result<String> {
 /// `Throttle::clearAccount()` does when a password is reset: the account's
 /// minute counts, its locks and how long the next would last, for its known
 /// browsers and everyone else's, and the failures in a row on the factors
-/// that can start a sign in (the password, passkeys and the application's
-/// own first factors), with whatever they had got refused. A password refused for too many failures in a row,
-/// or held by `lock_after`, stays refused until this is called. Keyring's
+/// that can start a sign in (the password, passkeys, single sign-on links
+/// and the application's own first factors), with whatever they had got
+/// refused. A password refused for too many failures in a row, or held by
+/// `lock_after`, stays refused until this is called. Keyring's
 /// password reset and change call it; call it from a support tool once the
 /// owner has proved who they are some other way, say. Nothing here checks
 /// who asked.
@@ -503,10 +504,12 @@ where
 
     let (kind, id) = (&account.kind, account.id);
     // The factors that can start a sign in, whose limits are the account's,
-    // the application's own first factors among them.
+    // as the PHP package's `clearAccount()` takes them: single sign-on's
+    // links and the application's own first factors among them.
     let mut factors = vec![
         Factor::Password.key().to_owned(),
         Factor::Passkey.key().to_owned(),
+        Factor::Sso.key().to_owned(),
     ];
     factors.extend(crate::primary::keys());
 
