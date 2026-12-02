@@ -1,12 +1,15 @@
 package keyring_test
 
 import (
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"go.laravel.com/schema"
 
 	"github.com/keyringphp/keyring/go/keyring"
+	"github.com/keyringphp/keyring/go/keyring/migrations"
 )
 
 // The tables, and the names of their indexes, as the PHP package's
@@ -123,5 +126,26 @@ func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
 		if want := !slices.Contains(required, column.Name); column.Nullable != want {
 			t.Errorf("keyring_pending_changes.%s is nullable: %v, want %v", column.Name, column.Nullable, want)
 		}
+	}
+}
+
+func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
+	files, err := filepath.Glob("../../database/migrations/*.php")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("found no PHP migrations: %v", err)
+	}
+
+	var want, got []string
+	for _, file := range files {
+		want = append(want, strings.TrimSuffix(filepath.Base(file), ".php"))
+	}
+	for _, migration := range migrations.All {
+		got = append(got, migration.Name)
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+
+	if !slices.Equal(got, want) {
+		t.Errorf("the Go migrations are %v, want the PHP package's %v", got, want)
 	}
 }
