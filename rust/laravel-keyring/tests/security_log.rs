@@ -530,6 +530,57 @@ async fn a_passkey_whose_count_didnt_go_up_is_a_suspected_clone(
     Ok(())
 }
 
+/// The password, then the challenge page's options for the passkey.
+async fn passkey_challenge(browser: &mut Browser<'_>) -> Value {
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+
+    browser.get("/login/challenge/passkey").await.json()["props"]["challenge"]["options"].clone()
+}
+
+#[laravel::test(app = every_notice)]
+async fn a_second_factor_passkey_whose_count_didnt_go_up_is_a_suspected_clone(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let options = passkey_challenge(&mut browser).await;
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok();
+    browser.post("/logout", json!({})).await.assert_status(204);
+
+    let events = event::fake().only::<CloneSuspected<User>>();
+
+    // The server has seen 1. This answer says 1 again, as a copy would.
+    key.counter = 0;
+    let options = passkey_challenge(&mut browser).await;
+    browser
+        .post(
+            "/login/challenge/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.credential.0",
+            "That didn't work. Check it and try again.",
+        );
+
+    assert!(!browser.signed_in().await);
+    events.assert_dispatched_where::<CloneSuspected<User>>(|event| {
+        event.user.id == id && event.authenticator.factor == "passkey"
+    });
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_suspected_clone_isnt_emailed_unless_its_turned_on(
     app: Application,
