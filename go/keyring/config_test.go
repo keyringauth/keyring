@@ -54,3 +54,33 @@ func TestWithNoIdleLimitASessionUnusedForLongCarriesOn(t *testing.T) {
 	}
 	b.GetJSON("/user/sessions").AssertOK().AssertJSONCount("sessions", 1)
 }
+
+func TestAUserTypeKeyringCantReadStopsTheApplicationStarting(t *testing.T) {
+	type noEmail struct {
+		ID       int64
+		Password string
+	}
+	type textID struct {
+		ID       string
+		Email    string
+		Password *string
+	}
+	type numberPassword struct {
+		ID       uint
+		Email    *string
+		Password int
+	}
+
+	for name, k := range map[string]laravel.Package{
+		"no Email":          keyring.New[noEmail](),
+		"a text ID":         keyring.New[textID](),
+		"a number password": keyring.New[numberPassword](),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}})
+			if err == nil || !strings.Contains(err.Error(), "keyring: users sign in as") {
+				t.Errorf("the application started with %v, want Keyring to refuse the user type", err)
+			}
+		})
+	}
+}

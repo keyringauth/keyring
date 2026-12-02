@@ -17,6 +17,7 @@ package keyring
 
 import (
 	"context"
+	"errors"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -59,7 +60,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, change := range k.configure {
 		change(&cfg)
 	}
-	if err := cfg.check(); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check()); err != nil {
 		return err
 	}
 	k.config = cfg

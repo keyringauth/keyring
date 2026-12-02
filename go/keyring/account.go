@@ -3,6 +3,7 @@ package keyring
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -97,4 +98,37 @@ func textOf[U any](user *U, name string) string {
 // in lower case, so Taylor@Example.com finds taylor@example.com.
 func normalizeUsername(username string) string {
 	return strings.ToLower(strings.TrimSpace(username))
+}
+
+// checkUserType refuses a user type Keyring can't read, so the mistake
+// stops the application at startup rather than panicking once someone has
+// signed in: a struct with an integer ID, and an Email and a Password that
+// are each a string or a *string, as auth reads them.
+func checkUserType[U any]() error {
+	user := reflect.TypeFor[U]()
+	if user.Kind() != reflect.Struct {
+		return fmt.Errorf("keyring: the user type %s isn't a struct: Keyring reads its ID, Email and Password fields", user)
+	}
+
+	var problems []string
+	if field, ok := user.FieldByName("ID"); !ok {
+		problems = append(problems, "it has no ID field: add ID int64")
+	} else if !slices.Contains([]reflect.Kind{reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64}, field.Type.Kind()) {
+		problems = append(problems, fmt.Sprintf("its ID is a %s, but Keyring keeps users by integer IDs", field.Type))
+	}
+	for _, name := range []string{"Email", "Password"} {
+		field, ok := user.FieldByName(name)
+		switch {
+		case !ok:
+			problems = append(problems, fmt.Sprintf("it has no %s field: add %s string", name, name))
+		case field.Type.Kind() != reflect.String && !(field.Type.Kind() == reflect.Pointer && field.Type.Elem().Kind() == reflect.String):
+			problems = append(problems, fmt.Sprintf("its %s is a %s, but it must be a string or a *string", name, field.Type))
+		}
+	}
+
+	if len(problems) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf("keyring: users sign in as %s, but %s", user, strings.Join(problems, "; "))
 }
