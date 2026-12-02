@@ -543,36 +543,41 @@ func TestARememberCookiesSignInIsSignedOutEvenWhenTheGuardFails(t *testing.T) {
 func TestSignInsAtOnceKeepTheAccountToTheSessionLimit(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Max = 2
-		cfg.Limits.PerAccount, cfg.Limits.PerIP = 100, 0
+		cfg.Limits.PerAccount, cfg.Limits.PerIP = 1000, 0
 	}))
 	createUser(t, client, "taylor@example.test")
 
 	// Without the owner's lock, two sign ins each count the sessions
-	// without the other's and end too many or too few. The race isn't
-	// lost every run, but most runs of a dozen at once lose it.
-	const browsers = 12
-	var wg sync.WaitGroup
-	statuses := make([]int, browsers)
-	for i := range browsers {
-		b := browser(client, "Browser "+itoa(int64(i)))
-		wg.Go(func() {
-			statuses[i] = signIn(b, "taylor@example.test", password).Status
-		})
-	}
-	wg.Wait()
+	// without the other's and end too many or too few. One burst loses
+	// that race now and then rather than every time, and the next burst's
+	// sign ins put the count right again, so it's checked after each of a
+	// dozen small bursts (small, as the lock's waits are a quarter of a
+	// second). Without the lock, about four runs in five fail on SQLite.
+	const rounds, browsers = 12, 3
+	for round := range rounds {
+		var wg sync.WaitGroup
+		statuses := make([]int, browsers)
+		for i := range browsers {
+			b := browser(client, "Browser "+itoa(int64(round*browsers+i)))
+			wg.Go(func() {
+				statuses[i] = signIn(b, "taylor@example.test", password).Status
+			})
+		}
+		wg.Wait()
 
-	open := 0
-	for _, row := range sessionRows(t, client) {
-		if row.RevokedAt == nil {
-			open++
+		for i, status := range statuses {
+			if status != 200 {
+				t.Fatalf("sign in %d of round %d answered %d", i, round, status)
+			}
 		}
-	}
-	for i, status := range statuses {
-		if status != 200 {
-			t.Errorf("sign in %d answered %d", i, status)
+		open := 0
+		for _, row := range sessionRows(t, client) {
+			if row.RevokedAt == nil {
+				open++
+			}
 		}
-	}
-	if open != 2 {
-		t.Errorf("%d sessions are open after %d sign ins at once, want the limit of 2", open, browsers)
+		if open != 2 {
+			t.Fatalf("%d sessions are open after round %d of %d sign ins at once, want the limit of 2", open, round, browsers)
+		}
 	}
 }
