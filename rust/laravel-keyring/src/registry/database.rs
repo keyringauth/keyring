@@ -556,36 +556,64 @@ impl DatabaseSessionRegistry {
 }
 
 impl SessionRegistry for DatabaseSessionRegistry {
-    /// A new record is inserted. One stored already has its columns written
-    /// over, but never `revoked_at`, `replaced_by` or `replaced_at`, so a
-    /// stale copy can't undo what ended it.
+    /// The whole record, in one upsert, as the PHP package's `save()`: a new
+    /// record is inserted as it is, ended or moved on included. One stored
+    /// already has its columns written over, but never `revoked_at`,
+    /// `replaced_by` or `replaced_at`, so a stale copy can't undo what ended
+    /// it. An empty origin, and empty impersonation columns, are left out, so
+    /// they're neither written nor cleared.
     async fn save(&self, session: &SessionRecord) -> laravel::Result<()> {
-        let id = &session.id;
+        let mut row = db::values! {
+            id: &session.id,
+            user_id: &session.user_id,
+            user_type: &session.user_type,
+            guard: &session.guard,
+            device_id: &session.device_id,
+            assurance: session.assurance,
+            ip: &session.ip,
+            user_agent: &session.user_agent,
+            authenticated_at: session.authenticated_at,
+            last_activity_at: session.last_activity_at,
+            expires_at: session.expires_at,
+            revoked_at: session.revoked_at,
+            replaced_by: &session.replaced_by,
+            replaced_at: session.replaced_at,
+            remembered: session.remembered,
+        };
 
-        let changed = self
-            .on(async {
-                self.table()
-                    .filter(db::raw!("id = {id}"))
-                    .update(db::values! {
-                        user_id: &session.user_id,
-                        user_type: &session.user_type,
-                        guard: &session.guard,
-                        device_id: &session.device_id,
-                        assurance: session.assurance,
-                        ip: &session.ip,
-                        user_agent: &session.user_agent,
-                        authenticated_at: session.authenticated_at,
-                        last_activity_at: session.last_activity_at,
-                        expires_at: session.expires_at,
-                        remembered: session.remembered,
-                    })
-                    .await
-            })
-            .await?;
+        let mut updates = vec![
+            "user_id",
+            "user_type",
+            "guard",
+            "device_id",
+            "assurance",
+            "ip",
+            "user_agent",
+            "authenticated_at",
+            "last_activity_at",
+            "expires_at",
+            "remembered",
+        ];
 
-        if changed == 0 {
-            self.insert(session).await?;
+        if let Some(origin) = &session.origin {
+            row = row.set("origin", origin);
+            updates.push("origin");
         }
+
+        if session.impersonator_id.is_some() {
+            row = row
+                .set("impersonator_id", &session.impersonator_id)
+                .set("impersonator_type", &session.impersonator_type)
+                .set("impersonator_session", &session.impersonator_session);
+            updates.extend([
+                "impersonator_id",
+                "impersonator_type",
+                "impersonator_session",
+            ]);
+        }
+
+        self.on(async { self.table().upsert(row, ["id"], updates).await })
+            .await?;
 
         Ok(())
     }
