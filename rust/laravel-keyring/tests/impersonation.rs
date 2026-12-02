@@ -735,3 +735,74 @@ async fn a_sign_out_that_cant_end_the_admins_session_still_signs_out_and_changes
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn an_id_nobody_has_is_refused_as_one_that_may_not_be_impersonated(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = admin(&app).await?;
+    let admin = id_of(ADMIN).await?;
+    let other_admin = user("admin@second.test").await?;
+
+    let unknown = browser
+        .post("/impersonate/999999", json!({}))
+        .await
+        .assert_status(403)
+        .json();
+    let unparsable = browser
+        .post("/impersonate/abc", json!({}))
+        .await
+        .assert_status(403)
+        .json();
+    let refused = browser
+        .post(&format!("/impersonate/{other_admin}"), json!({}))
+        .await
+        .assert_status(403)
+        .json();
+
+    // Nothing in the answer says which IDs have an account.
+    assert_eq!(unknown, refused);
+    assert_eq!(unparsable, refused);
+    assert_eq!(
+        refused,
+        json!({ "status": "impersonation-refused", "message": "You can't sign in as that user." })
+    );
+
+    // The log says what happened, on the admin's account.
+    assert_eq!(
+        logged(admin, "impersonation_refused").await?,
+        [
+            json!({ "reason": "not_found", "user": "999999" }),
+            json!({ "reason": "not_found", "user": "abc" }),
+            json!({ "reason": "not_allowed", "user": other_admin.to_string() }),
+        ]
+    );
+
+    // Still the admin, impersonating nobody.
+    let banner = browser.get("/banner").await.json();
+    assert_eq!(banner["active"], false);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_refused_start_from_a_page_is_a_403_page(app: Application) -> laravel::Result<()> {
+    let mut browser = admin(&app).await?;
+    let other_admin = user("admin@second.test").await?;
+
+    let request = app.post(format!("/impersonate/{other_admin}"));
+    let answer = browser.send_for_page(request).await;
+
+    answer.assert_status(403);
+    assert!(
+        answer
+            .text()
+            .contains("You can&#039;t sign in as that user.")
+            || answer.text().contains("You can't sign in as that user."),
+        "{}",
+        answer.text()
+    );
+    assert_eq!(browser.get("/banner").await.json()["active"], false);
+
+    Ok(())
+}
