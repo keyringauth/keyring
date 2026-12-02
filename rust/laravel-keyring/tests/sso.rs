@@ -467,6 +467,121 @@ async fn a_user_held_for_a_new_password_can_still_confirm_at_their_provider(
     Ok(())
 }
 
+/// The provider at [`idp::ISSUER`] with its discovery document changed as
+/// `discovery` says, its token endpoint answering every code with `tokens`.
+fn discovering(discovery: Value, tokens: Value) -> laravel::http::client::HttpFake {
+    use laravel::http::client;
+
+    let mut document = json!({
+        "issuer": idp::ISSUER,
+        "authorization_endpoint": format!("{}/authorize", idp::ISSUER),
+        "token_endpoint": format!("{}/token", idp::ISSUER),
+        "jwks_uri": format!("{}/jwks", idp::ISSUER),
+    });
+    for (key, value) in discovery.as_object().cloned().unwrap_or_default() {
+        document[key] = value;
+    }
+
+    client::fake()
+        .prevent_stray_requests()
+        .with(
+            &format!("{}/.well-known/openid-configuration", idp::ISSUER),
+            document,
+        )
+        .with(
+            &format!("{}/jwks", idp::ISSUER),
+            json!({ "keys": [Key::es256(7).jwk("old")] }),
+        )
+        .with(&format!("{}/token", idp::ISSUER), tokens)
+}
+
+/// Where the redirect sent a new browser: its state and nonce.
+async fn redirected(browser: &mut Browser<'_>) -> (String, String) {
+    let url = browser
+        .get(&format!("/auth/{}/redirect", idp::NAME))
+        .await
+        .assert_ok()
+        .json()["url"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+
+    idp::sent_to(&url)
+}
+
+#[laravel::test(app = sso)]
+async fn a_callback_without_the_iss_its_provider_promises_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let provider = discovering(
+        json!({ "authorization_response_iss_parameter_supported": true }),
+        json!({ "access_token": "access", "token_type": "Bearer" }),
+    );
+    let mut browser = Browser::new(&app, "Browser");
+    let (state, _) = redirected(&mut browser).await;
+
+    // The callback came back with a code but no iss, as one sent to another
+    // issuer and replayed here would.
+    browser
+        .get(&format!(
+            "/auth/{}/callback?code=the-code&state={state}",
+            idp::NAME
+        ))
+        .await
+        .assert_unprocessable();
+
+    assert!(!browser.signed_in().await);
+    // Refused before the code went anywhere.
+    provider.assert_not_sent(|request| request.url().ends_with("/token"));
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_token_endpoint_that_sends_no_id_token_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let _provider = discovering(
+        json!({}),
+        json!({ "access_token": "access", "token_type": "Bearer" }),
+    );
+    let mut browser = Browser::new(&app, "Browser");
+    let (state, _) = redirected(&mut browser).await;
+
+    browser
+        .get(&idp::callback(&state))
+        .await
+        .assert_unprocessable();
+    assert_eq!(
+        browser.last().json()["errors"]["email"][0],
+        "We couldn't sign you in with Idp. Please try again."
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = sso)]
+async fn a_discovery_document_for_another_issuer_sends_nobody_there(
+    app: Application,
+) -> laravel::Result<()> {
+    let provider = discovering(
+        json!({ "issuer": "https://evil.test" }),
+        json!({ "access_token": "access" }),
+    );
+    let mut browser = Browser::new(&app, "Browser");
+
+    let answer = browser.get(&format!("/auth/{}/redirect", idp::NAME)).await;
+
+    assert!(answer.status() != 200, "answered {}", answer.status());
+    assert_eq!(answer.json()["url"], Value::Null);
+    provider.assert_not_sent(|request| request.url().ends_with("/token"));
+
+    Ok(())
+}
+
 fn base64_url(value: &str) -> String {
     use base64::Engine;
 
