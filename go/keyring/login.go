@@ -1,9 +1,29 @@
 package keyring
 
 import (
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/hash"
+	"go.laravel.com/str"
 	"go.laravel.com/urls"
+	"go.laravel.com/validation"
 	"go.laravel.com/web"
+	"golang.org/x/text/unicode/norm"
 )
+
+// alertsKey is where a sign in flashes its "was this you?" alerts, as the
+// PHP package's SignIn::ALERTS.
+const alertsKey = "keyring.alerts"
 
 // showLogin answers GET /login with the login page.
 func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
@@ -17,4 +37,570 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 		// is on.
 		"providers": []any{},
 	})
+}
+
+// login answers POST /login: a sign in with a password, through the rate
+// limits, the password and the policy, as the PHP package's pipeline runs
+// it. Signed in, on to the challenge for a second factor, or refused.
+func (k *Keyring[U]) login(r *web.Request) *web.Response {
+	// As the PHP package's Keyring::attempt() forgets a sign in that was
+	// half done in this browser first.
+	forgetPendingLogin(r)
+
+	username, password, remember, invalid := k.credentials(r)
+	if invalid != nil {
+		return web.Fail(invalid)
+	}
+
+	box := startTimebox(k.config.Timebox)
+	result, err := k.attemptPassword(r, username, password, remember)
+	if err != nil {
+		// A failure takes as long as a refusal, so how long it took says
+		// nothing about how far it got.
+		box.wait(r)
+
+		return web.Fail(err)
+	}
+
+	switch {
+	case result.refused != nil:
+		box.wait(r)
+
+		return web.Fail(k.refusedOn(r, k.config.Username, *result.refused))
+	case result.pending != nil:
+		// A proof was just made, so whoever planted or copied the old
+		// session ID mustn't share the progress.
+		r.Session().Regenerate()
+		if err := savePendingLogin(r, *result.pending); err != nil {
+			return web.Fail(err)
+		}
+
+		return k.challenged(r)
+	}
+
+	alerts, err := k.completeSignIn(r, result.user, result.proved)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return k.authenticated(r, alerts)
+}
+
+// credentials returns the username and password the form sent, and whether
+// "remember me" was ticked, or a 422 that names each field that's missing.
+// They're checked before the rate limits, as the Rust crate checks them: a
+// missing field says nothing about any account.
+func (k *Keyring[U]) credentials(r *web.Request) (string, string, bool, error) {
+	input, err := r.Bind[map[string]any]()
+	if err != nil {
+		return "", "", false, err
+	}
+
+	field := func(name string) string {
+		value, _ := input[name].(string)
+
+		return value
+	}
+	username, password := field(k.config.Username), field("password")
+
+	var errs validation.Errors
+	if strings.TrimSpace(username) == "" {
+		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field is required."}})
+	}
+	if password == "" {
+		errs = append(errs, validation.FieldError{Field: "password", Messages: []string{"The password field is required."}})
+	}
+	if errs != nil {
+		return "", "", false, &web.InputError{Fields: errs}
+	}
+
+	return username, password, boolean(input["remember"]), nil
+}
+
+// boolean reads a field as Laravel's Request::boolean() does: true, 1,
+// "1", "true", "on" and "yes" are true, and anything else false.
+func boolean(value any) bool {
+	switch value := value.(type) {
+	case bool:
+		return value
+	case float64:
+		return value == 1
+	case string:
+		return slices.Contains([]string{"1", "true", "on", "yes"}, strings.ToLower(value))
+	}
+
+	return false
+}
+
+// signInResult is where a password sign in got to: signed in (user and
+// proved), on to the challenge (pending), or refused.
+type signInResult[U any] struct {
+	user    *U
+	proved  []verification
+	pending *attempt
+	refused *signInRefusal
+}
+
+// signInRefusal is why a sign in was refused.
+type signInRefusal struct {
+	// throttled is whether a rate limit refused it, rather than the
+	// password.
+	throttled bool
+	// retryAfter is how many seconds until a throttled one may try again,
+	// or nil when waiting won't.
+	retryAfter *int64
+}
+
+// attemptPassword runs a password sign in up to the point of signing in.
+// Nothing here changes the session. The account's limits are its user's,
+// so the user is found by the name typed before the password is checked,
+// as the PHP package does.
+func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, remember bool) (signInResult[U], error) {
+	if err := event.Dispatch(r, Attempting{Factor: "password", Purpose: "login"}); err != nil {
+		return signInResult[U]{}, err
+	}
+
+	username := normalizeUsername(typed)
+	found, err := k.users.FindForLogin(r, username)
+	if err != nil {
+		return signInResult[U]{}, err
+	}
+
+	var owner *account
+	if found != nil {
+		found := accountOf(k.config, found)
+		owner = &found
+	}
+	known, err := k.knownBrowser(r, owner)
+	if err != nil {
+		return signInResult[U]{}, err
+	}
+	// A name nobody has is looked for too, so it costs what a real one
+	// does.
+	markOf := "name:" + username
+	if owner != nil {
+		markOf = owner.key()
+	}
+	cleared, err := clearedMark(r, markOf)
+	if err != nil {
+		return signInResult[U]{}, err
+	}
+	limits := passwordLimits(k.config.Limits, username, r.IP(), owner, known, cleared)
+
+	// Who the attempt is for: an account the name found that has a
+	// password, as the PHP package's Password::identify() finds nobody for
+	// a blank one. The limits above are the account's either way.
+	var identified *U
+	if found != nil && passwordOf(found) != "" {
+		identified = found
+	}
+
+	var result signInResult[U]
+	check := func() (bool, error) {
+		hashed := ""
+		if identified != nil {
+			hashed = passwordOf(identified)
+		}
+
+		// CheckLogin takes as long for a name nobody has as for a wrong
+		// password, and the timebox evens out the rest. The hash isn't
+		// upgraded here, as Laravel's Attempt would: auth.Session signs a
+		// fingerprint of it into every session, so a new hash would sign
+		// out the user's other sessions.
+		if !hash.From(r).CheckLogin(forVerifying(password, hashed), hashed) || identified == nil {
+			return false, nil
+		}
+
+		proof := passwordProof(r)
+		if err := event.Dispatch(r, FactorVerified[U]{User: identified, Factor: "password"}); err != nil {
+			return false, err
+		}
+
+		authenticators, err := loadAuthenticators(r, *owner, true)
+		if err != nil {
+			return false, err
+		}
+
+		// One Keyring can't check would be skipped, letting the password
+		// alone through, so the sign in is refused instead, as the PHP
+		// package's DetermineRequirement refuses it.
+		if factors := unregistered(authenticators); len(factors) > 0 {
+			laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(identified), strings.Join(factors, ", ")))
+
+			return false, unavailable(k.config.Username)
+		}
+
+		proved := []verification{proof}
+		required := requirementFor(r, k.config, authenticators)
+		if required.isMetBy(proved) {
+			result.user, result.proved = identified, proved
+		} else {
+			pending := startAttempt(r, k.config, identified, proved, required, remember)
+			result.pending = &pending
+		}
+
+		return true, nil
+	}
+	onFailed := func(refused bool, retryAfter *int64) error {
+		// A quiet refusal is announced where the password would have been
+		// checked, as a lockout.
+		if refused {
+			return event.Dispatch(r, Lockout{Factor: "password", RetryAfter: retryAfter})
+		}
+
+		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: "password", Username: username})
+	}
+
+	throttledResult, err := throttle(r, limits, k.config.Limits, check, onFailed)
+	if err != nil {
+		return signInResult[U]{}, err
+	}
+
+	if throttledResult.accountLocked && identified != nil {
+		if err := event.Dispatch(r, AccountLocked[U]{User: identified, Factor: "password"}); err != nil {
+			return signInResult[U]{}, err
+		}
+	}
+
+	switch throttledResult.result {
+	case failed:
+		return signInResult[U]{refused: &signInRefusal{}}, nil
+	case lockedOut:
+		if !throttledResult.announced {
+			if err := event.Dispatch(r, Lockout{Factor: "password", RetryAfter: throttledResult.retryAfter}); err != nil {
+				return signInResult[U]{}, err
+			}
+		}
+
+		return signInResult[U]{refused: &signInRefusal{throttled: true, retryAfter: throttledResult.retryAfter}}, nil
+	}
+
+	return result, nil
+}
+
+// forVerifying is the password to check against a stored hash, as the PHP
+// package's PasswordRules::forVerifying(): in NFC, and for a bcrypt hash,
+// which reads only 72 bytes and stops at a NUL, a password longer or with a
+// NUL is swapped for a random one, a wrong password in every way, so it
+// never passes on its start alone.
+func forVerifying(password, hashed string) string {
+	password = norm.NFC.String(password)
+
+	if (hashed == "" || strings.HasPrefix(hashed, "$2")) && (len(password) > hash.MaxBytes || strings.ContainsRune(password, 0)) {
+		return str.Random(32)
+	}
+
+	return password
+}
+
+// unavailable refuses a user with an authenticator of a factor Keyring for
+// Go can't check yet, with a 422 on field, as the PHP package's
+// "unavailable" message.
+func unavailable(field string) error {
+	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{"Your account needs a sign-in method that isn't set up. Please contact support."}}}}
+}
+
+// refusedOn answers a refused sign in with its message on field: the same
+// 422 for a wrong password and for a name nobody has, and a 429 for a
+// lockout. A browser that doesn't ask for JSON gets the 422 whatever the
+// refusal, which Laravel sends back to the form with the message, as the
+// PHP package's ValidationException goes back whatever its status.
+func (k *Keyring[U]) refusedOn(r *web.Request, field string, refusal signInRefusal) error {
+	message := "These credentials do not match our records."
+	if refusal.throttled {
+		message = k.lockedOutMessage(refusal.retryAfter)
+	}
+
+	invalid := &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
+	if !refusal.throttled || !r.ExpectsJSON() {
+		return invalid
+	}
+
+	return &lockedOutError{InputError: invalid}
+}
+
+// lockedOutMessage is a lockout's message, as the PHP package's
+// Throttle::lockedOut() words it: a lock that lifts by itself says how long
+// it has left, and one past LongestLock says what ends it.
+func (k *Keyring[U]) lockedOutMessage(retryAfter *int64) string {
+	if retryAfter == nil || *retryAfter > seconds(k.config.Limits.LongestLock) {
+		return "Too many failed attempts. Reset your password to sign in again."
+	}
+
+	wait := max(*retryAfter, 1)
+	unit := "seconds"
+	if wait == 1 {
+		unit = "second"
+	}
+
+	return "Too many login attempts. Please try again in " + strconv.FormatInt(wait, 10) + " " + unit + "."
+}
+
+// lockedOutError is a lockout: its message on a field, with a 429.
+type lockedOutError struct {
+	*web.InputError
+}
+
+// StatusCode returns 429.
+func (e *lockedOutError) StatusCode() int {
+	return http.StatusTooManyRequests
+}
+
+func (e *lockedOutError) Unwrap() error {
+	return e.InputError
+}
+
+// completeSignIn signs the user in: the one place a browser becomes signed
+// in, as the PHP package's SignIn::complete(). auth.Login moves the browser
+// to a new session ID, what was proved is kept in the session, the
+// browser's device is recorded, then the session is recorded in the
+// registry at the level what was proved reaches, and a record the browser
+// was on before ends. It returns the sign in's "was this you?" alerts, which
+// it also flashes as keyring.alerts.
+//
+// All of it or none: if anything after auth.Login fails, the record is
+// ended and the browser signed out before the error is returned.
+func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification) ([]any, error) {
+	owner := accountOf(k.config, user)
+	previous := recordOf(r)
+	level := assuranceOf(proved)
+
+	device, ended, err := k.recordSignIn(r, user, owner, proved, level, previous)
+	if err != nil {
+		// Whatever failed may fail again as the record is ended, and the
+		// browser is signed out all the same.
+		_ = k.signOut(r, reasonLoggedOut)
+
+		return nil, err
+	}
+
+	// A password reset or change, an email change, or a sign-in method
+	// taken off the account signs out the sessions registered by then. This
+	// one was still being checked, and is only registered now, so it's
+	// looked at again: changed meanwhile, it ends here.
+	if ended {
+		if err := k.signOut(r, reasonLoggedOut); err != nil {
+			return nil, err
+		}
+
+		return nil, &web.InputError{Fields: validation.Errors{{Field: k.config.Username, Messages: []string{"These credentials do not match our records."}}}}
+	}
+
+	signedIn := Authenticated[U]{User: user}
+	for _, v := range proved {
+		signedIn.Factors = append(signedIn.Factors, v.Factor)
+	}
+	if device != nil {
+		signedIn.DeviceID = device.id
+	}
+	if err := event.Dispatch(r, signedIn); err != nil {
+		return nil, err
+	}
+
+	// "Was this you?" for anything suspicious since the user last signed
+	// in, from the security log, which comes with step 3 of the port.
+	alerts := []any{}
+	r.Session().Flash(alertsKey, alerts)
+
+	if device != nil && device.isNew {
+		if err := event.Dispatch(r, NewDeviceSignedIn[U]{User: user, DeviceID: device.id, DeviceName: device.name}); err != nil {
+			return nil, err
+		}
+	}
+
+	return alerts, nil
+}
+
+// recordSignIn signs the guard in and records the sign in: the device, the
+// session's record, and the end of the one the browser was on. It reports
+// whether the user changed meanwhile, which ends the sign in.
+func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, previous string) (*signedInDevice, bool, error) {
+	// auth.Login gives the session a new ID, so one an attacker planted
+	// stops working. "Remember me" comes with step 6 of the port.
+	if err := auth.Login(r, user, false); err != nil {
+		return nil, false, err
+	}
+	resetAssurance(r, proved)
+
+	device, err := k.recordDevice(r, owner, deviceProof{secondFactor: level >= 2, anything: true})
+	if err != nil {
+		return nil, false, err
+	}
+
+	now := unixNow(r)
+	started := startedSession{
+		owner:     owner,
+		guard:     k.config.Guard,
+		assurance: level,
+		ip:        recordedIP(r),
+		userAgent: storedUserAgent(r.Header.Get("User-Agent")),
+		now:       now,
+		expiresAt: now + seconds(k.config.Sessions.Absolute),
+		max:       k.config.Sessions.Max,
+		idle:      idleOf(k.config),
+	}
+	if device != nil {
+		started.deviceID = &device.id
+	}
+	id, err := startSession(r, started)
+	if err != nil {
+		return nil, false, err
+	}
+	r.Session().Put(sessionKey, id)
+	r.Session().Forget(rememberedKey)
+
+	// A browser that signs in while it's on a record leaves it, so nothing
+	// is left listed with nobody on it.
+	if previous != "" && previous != id {
+		if _, err := endSession(r, previous, reasonSignedInAgain, now); err != nil {
+			return nil, false, err
+		}
+	}
+
+	changed, err := k.changedMeanwhile(r, user)
+	if err != nil {
+		return nil, false, err
+	}
+	if changed {
+		return device, true, nil
+	}
+
+	kept, err := keepsItsAuthenticators(r, owner, proved)
+
+	return device, !kept, err
+}
+
+// changedMeanwhile reports whether the user is gone, or their password or
+// address is no longer the one this request loaded and checked. It's read
+// after the session is registered: if they're still the same, a change
+// hasn't saved yet, and its sign-out will find this session.
+func (k *Keyring[U]) changedMeanwhile(r *web.Request, user *U) (bool, error) {
+	now, err := k.users.Find(r, strconv.FormatInt(idOf(user), 10))
+	if err != nil || now == nil {
+		return now == nil, err
+	}
+
+	return subtle.ConstantTimeCompare([]byte(credentialsOf(user)), []byte(credentialsOf(now))) != 1, nil
+}
+
+// keepsItsAuthenticators reports whether every authenticator the sign in
+// proved is still one of the account's, confirmed: one taken off meanwhile
+// ends it.
+func keepsItsAuthenticators(r *web.Request, owner account, proved []verification) (bool, error) {
+	var ids []string
+	for _, v := range proved {
+		if v.Authenticator != nil {
+			ids = append(ids, *v.Authenticator)
+		}
+	}
+	if len(ids) == 0 {
+		return true, nil
+	}
+
+	count, err := db.Table("keyring_authenticators").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id).
+		WhereNotNull("confirmed_at").
+		WhereIn("id", ids).
+		Count(r)
+
+	return count == len(slices.Compact(slices.Sorted(slices.Values(ids)))), err
+}
+
+// rememberedKey is set on a session "remember me" may bring back, the PHP
+// package's Sessions::REMEMBERED.
+const rememberedKey = "keyring.remembered"
+
+// signOut signs the browser out: it ends its record for reason, then
+// auth.Logout, which gives the user a new remember token and moves the
+// browser to a new, empty session with a new CSRF token. The browser is
+// signed out whatever happens to the record, as in the PHP package's
+// SignIn::out(): a record that can't be ended is returned as the error,
+// never left signed in for the next request to take up.
+//
+// Laravel Go has no way to sign one browser out alone (Laravel's
+// logoutCurrentDevice()), so the user's other remembered browsers are
+// signed out with it.
+func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
+	var ended error
+	if id := recordOf(r); id != "" {
+		_, ended = endSession(r, id, reason, unixNow(r))
+	}
+
+	return errors.Join(ended, auth.Logout(r))
+}
+
+// logout answers POST /logout: it ends the session's record as logged_out
+// and signs the browser out, which moves it to a new session for the guest
+// that's left. A JSON request gets a 204, and a browser goes to the site's
+// root, both with nothing the session cached left in the browser.
+func (k *Keyring[U]) logout(r *web.Request) *web.Response {
+	user := auth.User[U](r)
+
+	if err := k.signOut(r, reasonLoggedOut); err != nil {
+		return web.Fail(err)
+	}
+	if user != nil {
+		if err := event.Dispatch(r, LoggedOut[U]{User: user}); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	if wantsJSON(r) {
+		return clearSiteData(web.NoContent())
+	}
+
+	return clearSiteData(web.Redirect(urls.To(r, "/")))
+}
+
+// clearSiteData has the browser drop what the session cached, as the PHP
+// package does on any sign out.
+func clearSiteData(res *web.Response) *web.Response {
+	return res.WithHeader("Clear-Site-Data", `"cache", "storage"`)
+}
+
+// authenticated answers a sign in, as the PHP package's
+// AuthenticatedResponse: on to the page the browser was going to before it
+// was sent to sign in, or Home, with the sign in's "was this you?" alerts.
+func (k *Keyring[U]) authenticated(r *web.Request, alerts []any) *web.Response {
+	redirect := k.intendedOr(r, k.config.Home)
+
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status   string `json:"status"`
+			Redirect string `json:"redirect"`
+			Alerts   []any  `json:"alerts"`
+		}{"authenticated", redirect, alerts})
+	}
+
+	return web.Redirect(redirect)
+}
+
+// intendedOr is the page the browser was going to before it was sent to
+// sign in, which Laravel's auth keeps in the session, if it's on this site,
+// or else the path given, as an absolute URL.
+func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
+	root := urls.To(r, "/")
+	if intended, ok := r.Session().Pull[string]("url.intended"); ok && strings.HasPrefix(intended, strings.TrimSuffix(root, "/")+"/") {
+		return intended
+	}
+
+	return urls.To(r, fallback)
+}
+
+// challenged answers a sign in that waits for a second factor, as the PHP
+// package's ChallengeResponse: a 202 naming the challenge page for JSON,
+// or a redirect to it.
+func (k *Keyring[U]) challenged(r *web.Request) *web.Response {
+	url := urls.To(r, k.config.Prefix+"/login/challenge")
+
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status   string `json:"status"`
+			Page     string `json:"page"`
+			Redirect string `json:"redirect"`
+		}{"challenge", "challenge", url}).WithStatus(http.StatusAccepted)
+	}
+
+	return web.Redirect(url)
 }

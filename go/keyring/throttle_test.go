@@ -1,0 +1,348 @@
+package keyring_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+
+	"github.com/keyringphp/keyring/go/keyring"
+)
+
+// tight is three attempts a minute from one address, and a cap of four
+// failures in a row, with a minute's attempts for an account out of the
+// way.
+func tight(cfg *keyring.Config) {
+	cfg.Limits.PerIP = 3
+	cfg.Limits.PerAccount = 100
+	cfg.Limits.Consecutive = 4
+}
+
+// knownBrowsers is four failures in a row on the password, of which
+// browsers the account hasn't signed in from may make two, with the
+// per-minute limits out of the way and devices on.
+func knownBrowsers(cfg *keyring.Config) {
+	cfg.Limits.PerIP = 0
+	cfg.Limits.PerAccount = 100
+	cfg.Limits.Consecutive = 4
+	cfg.Limits.ConsecutiveElsewhere = 2
+	cfg.Features.Devices = true
+}
+
+// failureCounts are the password's failures in a row, from browsers the
+// account hasn't signed in from and from those it has, or -1 for no row.
+func failureCounts(t testing.TB, client *laraveltest.Client) (int64, int64) {
+	t.Helper()
+
+	type counts struct {
+		Failures      int64 `db:"failures"`
+		KnownFailures int64 `db:"known_failures"`
+	}
+	row, err := db.SelectOne[counts](client.Context(), "select failures, known_failures from keyring_failure_counts")
+	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
+		return -1, -1
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return row.Failures, row.KnownFailures
+}
+
+func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 5 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	signIn(b, "taylor@example.test", password).
+		AssertStatus(429).
+		AssertExactJSON(map[string]any{
+			"message": "Too many login attempts. Please try again in 60 seconds.",
+			"errors":  map[string]any{"email": []any{"Too many login attempts. Please try again in 60 seconds."}},
+		})
+	if signedIn(t, b) {
+		t.Error("the browser signed in past the limit")
+	}
+}
+
+func TestEachLockoutLastsTwiceAsLongAsTheLast(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for _, lock := range []string{"60", "120", "240"} {
+		for range 5 {
+			signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+		}
+
+		signIn(b, "taylor@example.test", wrong).
+			AssertStatus(429).
+			AssertJSONPath("errors.email.0", "Too many login attempts. Please try again in "+lock+" seconds.")
+
+		wait, _ := time.ParseDuration(lock + "s")
+		client.Travel(wait + time.Second)
+	}
+}
+
+func TestANameNobodyHasIsRefusedAfterAsManyFailuresAsOneWithAnAccount(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	b := browser(client, "Browser 1")
+
+	for range 5 {
+		signIn(b, "nobody@example.test", wrong).AssertStatus(422)
+	}
+	signIn(b, "nobody@example.test", wrong).AssertStatus(429)
+}
+
+func TestTheLimitOnAnAccountCountsEveryNameThatFindsIt(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+
+	// Each spelling has a minute of its own, as typed, but they're all the
+	// account's, whose own limit refuses the sixth without saying so.
+	spellings := []string{"taylor@example.test", "Taylor@example.test", "TAYLOR@example.test", " taylor@example.test", "taylor@Example.test"}
+	for _, spelling := range spellings {
+		signIn(browser(client, "Browser 1"), spelling, wrong).AssertStatus(422)
+	}
+
+	signIn(browser(client, "Browser 2"), "taylor@EXAMPLE.test", password).AssertStatus(429)
+}
+
+func TestAnAttemptTheAddressRefusesIsntCountedAgainstTheAccount(t *testing.T) {
+	client := newApp(t, quick(tight))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 3 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	signIn(b, "taylor@example.test", wrong).AssertStatus(429)
+
+	if failures, _ := failureCounts(t, client); failures != 3 {
+		t.Errorf("the account has %d failures in a row, want 3", failures)
+	}
+}
+
+func TestFailuresInARowUpToTheCapRefuseThePasswordUntilCleared(t *testing.T) {
+	client := newApp(t, quick(tight))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	// However slowly they come: a new minute for every attempt.
+	for range 4 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+		client.Travel(61 * time.Second)
+	}
+	if failures, _ := failureCounts(t, client); failures != 4 {
+		t.Errorf("the account has %d failures in a row, want 4", failures)
+	}
+
+	signIn(b, "taylor@example.test", password).
+		AssertStatus(429).
+		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.")
+	if signedIn(t, b) {
+		t.Error("the browser signed in past the cap")
+	}
+
+	clearAccount(t, client, "taylor@example.test")
+	if failures, _ := failureCounts(t, client); failures != -1 {
+		t.Errorf("clearing the account left %d failures in a row", failures)
+	}
+	signIn(b, "taylor@example.test", password).AssertOK()
+}
+
+func clearAccount(t testing.TB, client *laraveltest.Client, email string) {
+	t.Helper()
+
+	found, err := auth.ModelUsers[user]{}.FindForLogin(client.Context(), email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keyring.From[user](client.Context()).ClearAccount(client.Context(), found); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSigningInClearsTheAccountsFailuresAndGivesBackTheAddressAttempt(t *testing.T) {
+	client := newApp(t, quick(tight))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	createUser(t, client, "other@example.test")
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	if failures, _ := failureCounts(t, client); failures != 1 {
+		t.Errorf("the account has %d failures in a row, want 1", failures)
+	}
+
+	signIn(b, "taylor@example.test", password).AssertOK()
+	if failures, _ := failureCounts(t, client); failures != -1 {
+		t.Errorf("signing in left %d failures in a row", failures)
+	}
+
+	// The address has had two attempts and gave one back, so two more fit
+	// in its three a minute before it refuses.
+	other := browser(client, "Browser 2")
+	for range 2 {
+		signIn(other, "other@example.test", wrong).AssertStatus(422)
+	}
+	signIn(other, "other@example.test", wrong).AssertStatus(429)
+}
+
+func TestClearingTheAccountStartsItsMinuteOver(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 5 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	signIn(b, "taylor@example.test", password).AssertStatus(429)
+
+	clearAccount(t, client, "taylor@example.test")
+
+	// The name typed keeps its count, and the right password still gets
+	// past it.
+	signIn(b, "taylor@example.test", password).AssertOK()
+}
+
+// knownBrowser is a browser that has signed in to the account, and signed
+// out again: it keeps its device cookie.
+func knownBrowser(t testing.TB, client *laraveltest.Client) *laraveltest.Client {
+	t.Helper()
+
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.PostJSON("/logout", map[string]any{}).AssertNoContent()
+
+	return b
+}
+
+func TestAStrangerGuessingCantLockTheOwnersBrowserOut(t *testing.T) {
+	client := newApp(t, quick(knownBrowsers))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	owner := knownBrowser(t, client)
+	stranger := browser(client, "Browser 2")
+
+	for range 2 {
+		signIn(stranger, "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	// The stranger has made the failures strangers may make, the right
+	// password included.
+	signIn(stranger, "taylor@example.test", password).AssertStatus(429)
+	if failures, known := failureCounts(t, client); failures != 2 || known != 0 {
+		t.Errorf("the counts are %d and %d, want 2 and 0", failures, known)
+	}
+
+	// The owner's browser has the rest.
+	signIn(owner, "taylor@example.test", password).AssertOK()
+
+	// Signing in clears only what its own kind of browser failed, or it
+	// would hand the stranger their guesses back.
+	if failures, known := failureCounts(t, client); failures != 2 || known != 0 {
+		t.Errorf("the counts are %d and %d, want 2 and 0", failures, known)
+	}
+	signIn(stranger, "taylor@example.test", password).AssertStatus(429)
+}
+
+func TestAKnownBrowsersFailuresCountApartAndItsSuccessClearsThem(t *testing.T) {
+	client := newApp(t, quick(knownBrowsers))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	owner := knownBrowser(t, client)
+
+	for range 3 {
+		signIn(owner, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	if failures, known := failureCounts(t, client); failures != 0 || known != 3 {
+		t.Errorf("the counts are %d and %d, want 0 and 3", failures, known)
+	}
+
+	signIn(owner, "taylor@example.test", password).AssertOK()
+	if failures, _ := failureCounts(t, client); failures != -1 {
+		t.Error("the owner's sign in left their failures counted")
+	}
+}
+
+func TestTheLockStrangersReachLastsUntilTheAccountIsCleared(t *testing.T) {
+	client := newApp(t, quick(knownBrowsers))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	stranger := browser(client, "Browser 1")
+
+	for range 2 {
+		signIn(stranger, "taylor@example.test", wrong).AssertStatus(422)
+	}
+
+	// However long anyone waits past the longest lock, a browser the
+	// account hasn't signed in from can't sign in, the right password
+	// included.
+	client.Travel(48 * time.Hour)
+	signIn(browser(client, "Browser 2"), "taylor@example.test", password).
+		AssertStatus(429).
+		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.")
+
+	clearAccount(t, client, "taylor@example.test")
+	signIn(browser(client, "Browser 3"), "taylor@example.test", password).AssertOK()
+}
+
+func TestARefusalIsAnnouncedAsALockoutAndAWrongPasswordAsAFailure(t *testing.T) {
+	var failed, lockouts, locked int
+	listeners := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners,
+			laravel.Listen(func(_ context.Context, e keyring.FactorFailed[user]) error {
+				failed++
+
+				return nil
+			}),
+			laravel.Listen(func(_ context.Context, e keyring.Lockout) error {
+				lockouts++
+
+				return nil
+			}),
+			laravel.Listen(func(_ context.Context, e keyring.AccountLocked[user]) error {
+				locked++
+
+				return nil
+			}),
+		)
+	})
+	client := newApp(t, quick(tight), listeners)
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 3 {
+		signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	signIn(b, "taylor@example.test", wrong).AssertStatus(429)
+
+	if failed != 3 || lockouts != 1 || locked != 0 {
+		t.Errorf("FactorFailed %d, Lockout %d, AccountLocked %d times, want 3, 1 and 0", failed, lockouts, locked)
+	}
+
+	// The fourth failure in a row, a minute on, reaches the cap.
+	client.Travel(61 * time.Second)
+	signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+	if locked != 1 {
+		t.Errorf("AccountLocked was dispatched %d times, want once", locked)
+	}
+}

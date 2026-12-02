@@ -1,0 +1,230 @@
+package keyring
+
+import (
+	"net/http"
+
+	"go.laravel.com/auth"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
+)
+
+// keyringCookies is the middleware that gives Keyring's routes a jar for
+// the cookies Keyring sets as it signs someone in, and sets them on the
+// response, when AuthenticateSession isn't running outside to do it.
+type keyringCookies struct{}
+
+// Handle runs next with a cookie jar.
+func (keyringCookies) Handle(r *web.Request, next web.Next) *web.Response {
+	return withCookieJar(r, next)
+}
+
+// Guest is the middleware on Keyring's routes for guests, such as GET and
+// POST /login: a browser someone is signed in on is sent to [Config.Home]
+// with a 302, a JSON request too, as the Rust crate sends it. Laravel Go's
+// auth.RedirectIfAuthenticated would send it to a route named dashboard or
+// home, or /.
+type Guest[U any] struct{}
+
+// Handle sends a signed-in browser Home, and lets a guest through.
+func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	if !auth.Check(r) {
+		return next(r)
+	}
+
+	return web.Redirect(urls.To(r, From[U](r).config.Home))
+}
+
+// AuthenticateSession checks every signed-in request against the session
+// registry, as the PHP package's AuthenticateSession does, so ending a
+// session takes effect on its next request, whatever the session driver:
+// one whose record has ended, expired, gone unused too long or isn't the
+// user's is signed out, and answered with a 401 the frontend reads as
+// signed out. A signed-in request carries on, noting that the session was
+// used (once a minute at most, so the table isn't written on every
+// request).
+//
+// A session that signed in some other way, the application's own
+// auth.Login, is given a record of its own when the request that signed it
+// in is done. One the application signed out itself, with auth.Logout, has
+// its record ended as logged_out.
+//
+// It runs after auth.Session[U] in the web group, where Keyring adds both
+// unless [Sessions.Middleware] is off.
+type AuthenticateSession[U any] struct{}
+
+// Handle checks the request's session against its record.
+func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	if !r.HasSession() {
+		return next(r)
+	}
+
+	return withCookieJar(r, func(r *web.Request) *web.Response {
+		return m.handle(r, next)
+	})
+}
+
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next) *web.Response {
+	k := From[U](r)
+	user := auth.User[U](r)
+
+	if user == nil {
+		res := next(r)
+		// The application's own auth.Login, which Keyring's sign ins never
+		// leave without a record.
+		if signedIn := auth.User[U](r); signedIn != nil && recordOf(r) == "" {
+			if err := k.register(r, signedIn); err != nil {
+				return web.Fail(err)
+			}
+		}
+
+		return res
+	}
+
+	id := recordOf(r)
+	if id == "" {
+		// A "remember me" cookie brought the browser back: auth.Session
+		// signed it in, which moved it to a new session ID. Carrying such a
+		// session on to the record it was issued with comes with step 6 of
+		// the port. Until then it's signed out rather than given a whole new
+		// window, so a session that ended can't come back that way.
+		if len(r.Session().Destroyed()) > 0 {
+			return k.signedOutBy(r, reasonRevoked)
+		}
+
+		if err := k.register(r, user); err != nil {
+			return web.Fail(err)
+		}
+
+		return k.carryOn(r, next)
+	}
+
+	record, err := findSession(r, id)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	now := unixNow(r)
+	// The session was registered, but its record is gone (revoked and
+	// pruned, or the table was cleared): signed out rather than started
+	// over with a fresh window.
+	if record == nil {
+		return k.signedOutBy(r, reasonRevoked)
+	}
+	if reason := k.ended(*record, accountOf(k.config, user), now); reason != "" {
+		return k.signedOutBy(r, reason)
+	}
+
+	if now-record.LastActivityAt >= 60 {
+		if err := touchSession(r, record.ID, now); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	return k.carryOn(r, next)
+}
+
+// carryOn runs the rest of a signed-in request, and ends the session's
+// record when the application signed the browser out itself, with
+// auth.Logout, as Laravel Go dispatches nothing Keyring could hear it by.
+// Keyring's own sign out has ended it already.
+func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
+	id := recordOf(r)
+	res := next(r)
+
+	if id != "" && !auth.Check(r) {
+		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	return res
+}
+
+// ended is why this user can't carry on with the record, or "" when they
+// can, as the PHP package's AuthenticateSession::ended() decides.
+func (k *Keyring[U]) ended(record sessionRecord, owner account, now int64) endReason {
+	idle := idleOf(k.config)
+
+	switch {
+	// Revoked for timing out, as the sweep does, says so, as the same
+	// visit would had nothing swept it first.
+	case record.ReplacedBy == nil && record.timedOut(idle):
+		if record.ExpiresAt <= *record.RevokedAt {
+			return reasonExpired
+		}
+
+		return reasonIdle
+	case record.RevokedAt != nil:
+		return reasonRevoked
+	case record.ExpiresAt <= now:
+		return reasonExpired
+	case !record.belongsTo(owner):
+		return reasonOtherUser
+	// A record "remember me" has carried on from. Telling the browser that
+	// did from a copy of its cookies comes with step 6 of the port; until
+	// then neither carries on.
+	case record.ReplacedBy != nil:
+		return reasonRevoked
+	case record.idledOut(now, idle):
+		return reasonIdle
+	}
+
+	return ""
+}
+
+// register records a session that signed in some other way, as the PHP
+// package's AuthenticateSession::register(): on the browser's device, if
+// it has one, at no assurance level, since Keyring saw nothing proved.
+func (k *Keyring[U]) register(r *web.Request, user *U) error {
+	owner := accountOf(k.config, user)
+	now := unixNow(r)
+	started := startedSession{
+		owner:     owner,
+		guard:     k.config.Guard,
+		ip:        recordedIP(r),
+		userAgent: storedUserAgent(r.Header.Get("User-Agent")),
+		now:       now,
+		expiresAt: now + seconds(k.config.Sessions.Absolute),
+		max:       k.config.Sessions.Max,
+		idle:      idleOf(k.config),
+	}
+
+	device, err := findDevice(r, k.deviceToken(r), owner, 0)
+	if err != nil {
+		return err
+	}
+	if device != nil {
+		started.deviceID = &device.ID
+	}
+
+	id, err := startSession(r, started)
+	if err != nil {
+		return err
+	}
+	r.Session().Put(sessionKey, id)
+	r.Session().Put(activeKey, now)
+
+	return nil
+}
+
+// signedOutBy signs out a browser whose session ended, for reason, and
+// answers it as the PHP package's SignedOutResponse: a 401 naming the login
+// page for JSON, or a redirect to it with the signed-out status, with
+// nothing the session cached left in the browser.
+func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response {
+	if err := k.signOut(r, reason); err != nil {
+		return web.Fail(err)
+	}
+
+	login := urls.To(r, k.config.Prefix+"/login")
+	if wantsJSON(r) {
+		return clearSiteData(web.JSON(struct {
+			Status   string `json:"status"`
+			Message  string `json:"message"`
+			Page     string `json:"page"`
+			Redirect string `json:"redirect"`
+		}{"signed-out", "You've been signed out. Please sign in again.", "login", login}).WithStatus(http.StatusUnauthorized))
+	}
+
+	return clearSiteData(web.Redirect(login).With("status", "signed-out"))
+}

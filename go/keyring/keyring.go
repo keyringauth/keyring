@@ -9,12 +9,17 @@
 // Install it in bootstrap/app.go, with the application's user type:
 //
 //	Packages: []laravel.Package{keyring.New[models.User]()},
+//
+// Keyring signs users in through auth.Session for that type, which it adds
+// to the web group itself, followed by its own [AuthenticateSession]: don't
+// add auth.Session to the group yourself (see [Sessions.Middleware]).
 package keyring
 
 import (
 	"context"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 
@@ -27,6 +32,7 @@ import (
 type Keyring[U any] struct {
 	configure []func(cfg *Config)
 	config    Config
+	users     auth.Users[U]
 }
 
 // New returns the package. Each configure function changes the settings
@@ -35,17 +41,37 @@ func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
 	return &Keyring[U]{configure: configure}
 }
 
+// FindUsersWith has Keyring find and load users with users, the same
+// auth.Users the application registers in laravel.Options.Users, so a user
+// it leaves out can't sign in with Keyring either. Without it Keyring uses
+// auth.ModelUsers on [Config.Username]: Laravel Go keeps the application's
+// own provider to itself.
+func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
+	k.users = users
+
+	return k
+}
+
 // Register installs Keyring in an application: its settings, its tables,
-// and its routes in the web group.
+// its middleware in the web group, and its routes in the web group.
 func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg := configFromEnv(app.Env())
 	for _, change := range k.configure {
 		change(&cfg)
 	}
 	k.config = cfg
+	if k.users == nil {
+		k.users = auth.ModelUsers[U]{Username: cfg.Username}
+	}
 
 	app.Services(k)
 	app.Migrations(migrations.All...)
+
+	if cfg.Sessions.Middleware {
+		app.Middleware(func(m *laravel.Middleware) {
+			m.Web.Append(auth.Session[U]{Username: cfg.Username}, AuthenticateSession[U]{})
+		})
+	}
 
 	if cfg.Routes {
 		app.Web(func(route *routing.Router, _ *config.Config) {
@@ -62,8 +88,16 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 // group itself unless [Config.Routes] is off, for an application that
 // places them in a group of its own.
 func (k *Keyring[U]) Routes(route *routing.Router) {
-	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}).Group(func(route *routing.Router) {
-		route.Get("/login", k.showLogin).Name("login")
+	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
+		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
+			route.Get("/login", k.showLogin).Name("login")
+			route.Post("/login", k.login).Name("login.store")
+		})
+
+		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
+			route.Post("/logout", k.logout).Name("logout")
+		})
 	})
 }
 

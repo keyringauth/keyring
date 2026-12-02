@@ -1,0 +1,21 @@
+package keyring
+
+import "go.laravel.com/web"
+
+// KeyedHashForTest is keyedHash, for the tests to check handles against.
+func KeyedHashForTest(key []byte, purpose, value string) string {
+	hashed, err := keyedHash(key, purpose, value)
+	if err != nil {
+		panic(err)
+	}
+
+	return hashed
+}
+
+// SignInForTest signs user in on r with the password proved, as a sign in
+// Keyring completes does, for a route of a test's own.
+func SignInForTest[U any](r *web.Request, user *U) error {
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)})
+
+	return err
+}
