@@ -819,3 +819,37 @@ async fn a_sign_in_whose_provider_didnt_say_when_isnt_recent(
 
     Ok(())
 }
+
+/// Five attempts a minute from one address.
+fn sso_per_ip() -> Application {
+    with(|keyring| keyring.limits.per_ip = Some(5))
+}
+
+#[laravel::test(app = sso_per_ip)]
+async fn posting_to_sign_in_with_sso_names_nobody_and_counts_against_the_address(
+    app: Application,
+) -> laravel::Result<()> {
+    let key = Key::es256(7);
+    let _provider = Idp::serve(vec![key.jwk("k")]);
+    idp::link(user(EMAIL).await?, SUBJECT).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // Whatever it's sent, only the provider's callback says who signed in.
+    let forged = json!({ "email": EMAIL, "subject": SUBJECT, "issuer": idp::ISSUER });
+    for _ in 0..5 {
+        browser
+            .post("/login/sso", forged.clone())
+            .await
+            .assert_unprocessable()
+            .assert_json_path(
+                "errors.email.0",
+                "These credentials do not match our records.",
+            );
+    }
+    assert!(!browser.signed_in().await);
+
+    // Each was an attempt from the address.
+    browser.post("/login/sso", forged).await.assert_status(429);
+
+    Ok(())
+}
