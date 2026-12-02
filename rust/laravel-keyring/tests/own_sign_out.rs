@@ -5,11 +5,15 @@
 mod support;
 
 use laravel::Application;
+use laravel::auth::Auth;
 use laravel::db;
+use laravel::http::{Request, StatusCode};
+use laravel::session::Session;
+use laravel_keyring::Sessions;
 use laravel_keyring::events::RegisteredSessionEnded;
 use serde_json::json;
 
-use self::support::{Browser, PASSWORD, user};
+use self::support::{Browser, PASSWORD, User, Users, user};
 
 const TAYLOR: &str = "taylor@example.test";
 
@@ -82,6 +86,57 @@ async fn keyrings_own_sign_out_is_announced_once(app: Application) -> laravel::R
 
     assert_eq!(end_reasons(id).await?, [Some("logged_out".to_owned())]);
     assert_eq!(events.dispatched::<RegisteredSessionEnded>().len(), 1);
+
+    Ok(())
+}
+
+/// The application with a route of its own that moves the session to a new
+/// record, as signing out everywhere else does, then signs out.
+fn moving_app() -> Application {
+    support::configure(|_| {})
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/move-and-logout", move_and_logout);
+            });
+        })
+        .create()
+}
+
+async fn move_and_logout(
+    auth: Auth<User>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<StatusCode> {
+    let user = auth.user().await?.ok_or_else(|| laravel::abort(401))?;
+    Sessions::<Users>::sign_out_others(&user, &session, &request).await?;
+    auth.logout().await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The record ended is the one the session is on when the application
+/// signs out, not the one it was on when the request came in, as the PHP
+/// package reads it when `Logout` fires.
+#[laravel::test(app = moving_app)]
+async fn the_applications_own_sign_out_ends_the_record_the_session_moved_to(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(TAYLOR).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(TAYLOR, PASSWORD).await.assert_ok();
+    let events = laravel::event::fake().only::<RegisteredSessionEnded>();
+
+    browser
+        .post("/move-and-logout", json!({}))
+        .await
+        .assert_status(204);
+
+    assert!(!browser.signed_in().await);
+    // The first record moved on, and the one it moved to ended.
+    assert_eq!(end_reasons(id).await?, [Some("logged_out".to_owned())]);
+    let announced = events.dispatched::<RegisteredSessionEnded>();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].reason, "logged_out");
 
     Ok(())
 }

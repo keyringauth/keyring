@@ -389,6 +389,12 @@ where
 /// and someone in again isn't seen: the guard holds a user, as the PHP
 /// package's `Login` isn't a sign-out either, though its `Logout` before it
 /// is.
+///
+/// The record ended is the one the session was on when the handler signed
+/// out, as the PHP package reads it when `Logout` fires: a handler that
+/// moved the session to a new record first, with
+/// [`Sessions::sign_out_others`](crate::Sessions::sign_out_others), ends
+/// the new one.
 async fn hand_on<U>(
     auth: &Auth<U>,
     session: &Session,
@@ -400,11 +406,11 @@ where
     U::Id: IntegerId,
 {
     // Read first: signing out empties the session.
-    let recorded = session.get::<String>(sessions::KEY);
     let parked = impersonation::parked(session);
     let encrypter = request.encrypter().ok().cloned();
 
-    let response = next.run(request).await;
+    let (response, recorded) =
+        sessions::noting_the_record(session.get::<String>(sessions::KEY), next.run(request)).await;
 
     if let Some(id) = recorded
         && let Err(error) = Box::pin(signed_out_by_app(
@@ -735,7 +741,7 @@ where
     crate::assurance::flush(session);
 
     if joining {
-        session.put(sessions::KEY, &record.id);
+        sessions::put_record(session, &record.id);
         remember::bind(session, true);
         crate::assurance::touch(session, config);
 
@@ -760,7 +766,7 @@ where
         };
     };
 
-    session.put(sessions::KEY, &current);
+    sessions::put_record(session, &current);
     remember::bind(session, true);
 
     // Not noted for `EndUnsavedSignIns`, as a sign in's record is: the page
@@ -1019,7 +1025,7 @@ where
     })
     .await?;
 
-    session.put(sessions::KEY, &id);
+    sessions::put_record(session, &id);
     remember::bind(session, false);
 
     Ok(())
