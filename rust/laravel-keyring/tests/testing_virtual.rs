@@ -170,7 +170,7 @@ async fn an_answer_from_another_origin_is_refused(app: Application) -> laravel::
     user(EMAIL).await?;
     let mut key = VirtualAuthenticator::new();
     let mut browser = signed_in(&app).await;
-    register(&mut browser, "passkey", &mut key).await;
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
 
     let mut elsewhere = sign_in_with(&app, |options| {
         key.assert_from(options, "https://evil.test")
@@ -191,7 +191,7 @@ async fn a_rewound_counter_looks_like_a_cloned_key(app: Application) -> laravel:
     user(EMAIL).await?;
     let mut key = VirtualAuthenticator::new();
     let mut browser = signed_in(&app).await;
-    register(&mut browser, "passkey", &mut key).await;
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
 
     assert!(
         sign_in_with(&app, |options| key.assert(options))
@@ -215,7 +215,7 @@ async fn a_synced_passkey_that_doesnt_count_signs_in_again(
     user(EMAIL).await?;
     let mut key = VirtualAuthenticator::new().synced(true).counts(false);
     let mut browser = signed_in(&app).await;
-    register(&mut browser, "passkey", &mut key).await;
+    assert_eq!(register(&mut browser, "passkey", &mut key).await, 200);
 
     let meta = db::query!("SELECT meta FROM keyring_authenticators WHERE factor = 'passkey'")
         .scalar::<Value>()

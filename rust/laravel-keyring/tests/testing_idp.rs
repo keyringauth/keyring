@@ -187,39 +187,151 @@ async fn github_says_who_signed_in_through_its_api(app: Application) -> laravel:
     Ok(())
 }
 
-#[laravel::test(app = oidc)]
-async fn tokens_keyring_refuses_sign_nobody_in(app: Application) -> laravel::Result<()> {
-    let id = user(EMAIL).await?;
-    AuthenticatorFactory::sso_default().create_for(id).await?;
+/// Why each refused sign in was refused, by the provider's name: Keyring
+/// reports a refused ID token, and the tests run side by side.
+static REFUSED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    let refusals: [fn(&FakeIdentityProvider); 5] = [
+/// The default provider under a name of the test's own, with what it
+/// refuses noted in [`REFUSED`]. Each is an app of its own, so its keys
+/// are read afresh rather than from another case's cache.
+fn refusing(name: &'static str) -> Application {
+    let provider = FakeIdentityProvider::default().provider(name);
+    let app = support::configure(move |keyring: &mut KeyringConfig| {
+        keyring.features.sso = true;
+        keyring.sso.providers.push(provider);
+    })
+    .with_errors(|errors, _| {
+        errors.report::<laravel_keyring::sso::SsoFailed>(|failed| {
+            REFUSED
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(failed.to_string());
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// Sign in through the provider named `name` once `refuse` has changed the
+/// tokens it signs, and check it was refused for `why`.
+async fn refused_for(
+    app: &Application,
+    name: &str,
+    refuse: impl FnOnce(&FakeIdentityProvider),
+    why: &str,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    AuthenticatorFactory::sso(name, "248289761001", "https://idp.test", None)
+        .create_for(id)
+        .await?;
+    let idp = FakeIdentityProvider::default();
+    idp.serve();
+    refuse(&idp);
+
+    let mut browser = signed_in_through(app, &idp, name).await;
+    assert!(!browser.signed_in().await);
+
+    let expected = format!("[{name}]: {why}");
+    let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+    // Reported as `Single sign-on failed (invalid_token): ` and the reason.
+    assert!(
+        refused
+            .iter()
+            .any(|reported| reported.ends_with(&format!(" {expected}"))),
+        "{expected} not in {refused:?}"
+    );
+
+    Ok(())
+}
+
+fn refusing_expired() -> Application {
+    refusing("expired")
+}
+
+#[laravel::test(app = refusing_expired)]
+async fn an_expired_token_signs_nobody_in(app: Application) -> laravel::Result<()> {
+    refused_for(
+        &app,
+        "expired",
         |idp| {
             idp.expired();
         },
+        "The ID token has expired.",
+    )
+    .await
+}
+
+fn refusing_unsigned() -> Application {
+    refusing("unsigned")
+}
+
+#[laravel::test(app = refusing_unsigned)]
+async fn an_unsigned_token_signs_nobody_in(app: Application) -> laravel::Result<()> {
+    refused_for(
+        &app,
+        "unsigned",
         |idp| {
             idp.unsigned();
         },
+        "The ID token is signed with [none], which isn't allowed.",
+    )
+    .await
+}
+
+fn refusing_hmac() -> Application {
+    refusing("hmac")
+}
+
+#[laravel::test(app = refusing_hmac)]
+async fn a_token_signed_with_the_public_key_as_a_secret_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    refused_for(
+        &app,
+        "hmac",
         |idp| {
             idp.signed_with_public_key_as_secret();
         },
+        "The ID token is signed with [HS256], which isn't allowed.",
+    )
+    .await
+}
+
+fn refusing_unpublished() -> Application {
+    refusing("unpublished")
+}
+
+#[laravel::test(app = refusing_unpublished)]
+async fn a_token_signed_with_an_unpublished_key_signs_nobody_in(
+    app: Application,
+) -> laravel::Result<()> {
+    refused_for(
+        &app,
+        "unpublished",
         |idp| {
             idp.signed_with_unpublished_key();
         },
+        "The ID token is not signed by any of the provider's keys.",
+    )
+    .await
+}
+
+fn refusing_audience() -> Application {
+    refusing("audience")
+}
+
+#[laravel::test(app = refusing_audience)]
+async fn a_token_for_another_app_signs_nobody_in(app: Application) -> laravel::Result<()> {
+    refused_for(
+        &app,
+        "audience",
         |idp| {
             idp.with_claims(json!({ "aud": "someone-else" }));
         },
-    ];
-
-    for refuse in refusals {
-        let idp = FakeIdentityProvider::default();
-        idp.serve();
-        refuse(&idp);
-
-        let mut browser = signed_in_through(&app, &idp, "fake").await;
-        assert!(!browser.signed_in().await);
-    }
-
-    Ok(())
+        "The ID token is for another app.",
+    )
+    .await
 }
 
 #[laravel::test(app = oidc)]
