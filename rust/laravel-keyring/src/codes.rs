@@ -1225,6 +1225,7 @@ pub(crate) async fn confirm_enrollment(
     factor: &Factor,
     enrollment: &crate::enrollment::Enrollment,
     input: &Input,
+    authenticators: &[crate::login::authenticators::Authenticator],
     config: &KeyringConfig,
     encrypter: &Encrypter,
 ) -> laravel::Result<Option<crate::changes::Adding>> {
@@ -1264,7 +1265,7 @@ pub(crate) async fn confirm_enrollment(
     };
     let credential_id = enrollment.state_str("credential_id");
 
-    if crate::enrollment::credential_taken(credential_id).await? {
+    if crate::enrollment::credential_taken(credential_id, factor, authenticators).await? {
         return Ok(None);
     }
 

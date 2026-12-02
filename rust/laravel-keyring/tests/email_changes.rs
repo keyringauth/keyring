@@ -933,6 +933,43 @@ async fn a_wrong_token_is_said_to_be_wrong(app: Application) -> laravel::Result<
     Ok(())
 }
 
+/// Keyring's routes under a prefix with a word in it that its own paths
+/// use.
+fn under_revert() -> Application {
+    support::configure(|keyring| {
+        keyring.features.email_changes = true;
+        keyring.prefix = "/revert".to_owned();
+    })
+    .create()
+}
+
+#[laravel::test(app = under_revert)]
+async fn a_links_page_is_told_apart_by_its_route_not_the_prefix(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(OLD).await?;
+    let change = change_to(id, NEW, None).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    let confirm = browser
+        .get(&format!("/revert/email-changes/{change}/confirm/confirm-1"))
+        .await;
+    confirm.assert_ok();
+    assert_eq!(confirm.json()["props"]["action"], "confirm");
+    assert_eq!(
+        confirm.json()["props"]["url"],
+        format!("/revert/email-changes/{change}/confirm")
+    );
+
+    let revert = browser
+        .get(&format!("/revert/email-changes/{change}/revert/revert-1"))
+        .await;
+    revert.assert_ok();
+    assert_eq!(revert.json()["props"]["action"], "revert");
+
+    Ok(())
+}
+
 #[laravel::test(app = changes)]
 async fn the_undo_and_the_reservation_end_with_the_revert_window(
     app: Application,

@@ -1282,6 +1282,54 @@ async fn a_chain_with_an_rsa_key_under_2048_bits_isnt_taken(
     Ok(())
 }
 
+/// The maker's attestation certificate itself listed as the root, as FIDO
+/// metadata lists some models', without the root that signed it.
+fn trusting_the_attestation_certificate() -> Application {
+    let lines = support::attestation::LEAF
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{lines}\n-----END CERTIFICATE-----\n");
+
+    attesting(vec![Box::leak(pem.into_boxed_str())], None)
+}
+
+#[laravel::test(app = trusting_the_attestation_certificate)]
+async fn a_key_whose_own_certificate_is_listed_as_the_root_is_taken(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = security_key_options(&mut browser).await;
+
+    // As the PHP package's `Attestation::chains()`: no path to check.
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &Maker::test()) }),
+        )
+        .await
+        .assert_ok();
+
+    // A key sending another certificate isn't taken for it.
+    let options = security_key_options(&mut browser).await;
+    let maker = Maker::with(
+        support::attestation::SHA1_LEAF,
+        support::attestation::SHA1_LEAF_KEY,
+    );
+    browser
+        .post(
+            "/user/authenticators/security-key/confirm",
+            json!({ "credential": VirtualPasskey::new().attest_packed(&options, &maker) }),
+        )
+        .await
+        .assert_unprocessable();
+
+    Ok(())
+}
+
 #[laravel::test(app = taking_another_model)]
 async fn a_model_the_factor_doesnt_list_isnt_taken(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;

@@ -32,6 +32,19 @@ pub(crate) fn path_in(prefix: &str, path: &str) -> String {
     format!("/{joined}")
 }
 
+/// Whether a route, by its URI pattern and handler, is Keyring's own at
+/// `path` (as [`path`] gives it): registered there, or by this crate under
+/// a group of the application's own with a prefix of its own. Keyring's
+/// URLs don't follow a group's prefix, so it's no way to move the routes
+/// (set [`KeyringConfig::prefix`]), but the session lock and the emailed
+/// links' headers still hold for them there rather than quietly going.
+pub(crate) fn is_route(uri: &str, handler: &str, path: &str) -> bool {
+    uri == path
+        || (handler.starts_with(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            && path != "/"
+            && uri.ends_with(path))
+}
+
 /// The full URL of one of Keyring's own pages, for a redirect or a JSON
 /// answer, as the PHP package's `route()`: on [`KeyringConfig::domain`]
 /// with the request's scheme and port when it's set, and otherwise on the
@@ -82,6 +95,19 @@ pub(crate) fn host(config: &KeyringConfig) -> Option<String> {
 /// parameters route, and then fails to make a URL to it; this says so at
 /// startup.
 pub(crate) fn check(config: &KeyringConfig) -> laravel::Result<()> {
+    // Keyring makes its URLs from the prefix as it's written, so it has to
+    // be a plain path: a `{parameter}` there would be sent as it is.
+    if config.prefix.chars().any(|character| {
+        matches!(character, '{' | '}' | '?' | '#')
+            || character.is_whitespace()
+            || character.is_control()
+    }) {
+        return Err(laravel::Error::msg(format!(
+            "Keyring: prefix {:?} isn't a plain path. Set it to the path Keyring's routes are under, such as account, without {{parameters}}, a query or a fragment.",
+            config.prefix
+        )));
+    }
+
     let Some(host) = host(config) else {
         return Ok(());
     };
@@ -132,6 +158,33 @@ mod tests {
             on_host("https://example.test", "auth.example.test").as_deref(),
             Some("https://auth.example.test")
         );
+    }
+
+    #[test]
+    fn only_a_plain_path_is_a_prefix() {
+        let with = |prefix: &str| KeyringConfig {
+            prefix: prefix.to_owned(),
+            ..KeyringConfig::default()
+        };
+
+        assert!(check(&with("/account")).is_ok());
+        // A word Keyring's own paths use is a path like any other.
+        assert!(check(&with("/revert/account")).is_ok());
+
+        for prefix in ["/{team}", "/account?x=1", "/account#top", "/my account"] {
+            assert!(check(&with(prefix)).is_err(), "{prefix}");
+        }
+    }
+
+    #[test]
+    fn keyrings_own_route_is_known_under_a_group_of_the_applications() {
+        let keyring = "laravel_keyring::http::login::store<app::Users>";
+
+        assert!(is_route("/login", keyring, "/login"));
+        assert!(is_route("/login", "app::login", "/login"));
+        assert!(is_route("/nested/login", keyring, "/login"));
+        assert!(!is_route("/nested/login", "app::login", "/login"));
+        assert!(!is_route("/nested/xlogin", keyring, "/login"));
     }
 
     #[test]

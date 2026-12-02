@@ -374,16 +374,35 @@ where
 /// Whether a credential ID a factor of the application's own gave its new
 /// authenticator can't be kept: longer than the column allows, or already
 /// another authenticator's. Its confirm is then answered as a wrong proof.
-pub(crate) async fn credential_taken(id: Option<&str>) -> laravel::Result<bool> {
+///
+/// One of the user's own `authenticators` of a factor they can have only
+/// one of doesn't count: adding the new one replaces it, as the PHP
+/// package deletes it before saving the new one, so the same credential
+/// can be added again.
+pub(crate) async fn credential_taken(
+    id: Option<&str>,
+    factor: &Factor,
+    authenticators: &[Authenticator],
+) -> laravel::Result<bool> {
     let Some(id) = id else {
         return Ok(false);
     };
 
-    Ok(id.len() > 512
-        || laravel::db::query!("SELECT id FROM keyring_authenticators WHERE credential_id = {id}")
+    if id.len() > 512 {
+        return Ok(true);
+    }
+
+    let found =
+        laravel::db::query!("SELECT id FROM keyring_authenticators WHERE credential_id = {id}")
             .scalar::<String>()
-            .await?
-            .is_some())
+            .await?;
+
+    Ok(found.is_some_and(|row| {
+        factor.multiple()
+            || !authenticators
+                .iter()
+                .any(|replaced| replaced.id == row && &replaced.factor == factor)
+    }))
 }
 
 /// Where an enrollment of a factor of the application's own keeps the name
@@ -607,7 +626,15 @@ pub(crate) async fn confirm<U: Sync + 'static>(
             confirm_key(factor, enrollment, input, session, config).await
         }
         Factor::EmailCode | Factor::Code(_) => {
-            crate::codes::confirm_enrollment(factor, enrollment, input, config, encrypter).await
+            crate::codes::confirm_enrollment(
+                factor,
+                enrollment,
+                input,
+                authenticators,
+                config,
+                encrypter,
+            )
+            .await
         }
         Factor::Primary(_) | Factor::Second(_) => {
             let Some((enrolls, default_name)) = crate::second::enrolls::<U>(factor).await? else {
@@ -634,7 +661,7 @@ pub(crate) async fn confirm<U: Sync + 'static>(
                     )
                 });
 
-            if credential_taken(new.credential_id.as_deref()).await? {
+            if credential_taken(new.credential_id.as_deref(), factor, authenticators).await? {
                 return Ok(None);
             }
 

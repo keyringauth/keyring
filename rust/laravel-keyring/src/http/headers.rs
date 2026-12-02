@@ -62,14 +62,19 @@ impl Middleware for SecurityHeaders {
             laravel::context::add_hidden(super::BROWSER, !request.expects_json());
         }
 
-        let route = request
-            .current_route()
-            .map(|route| (request.method().clone(), route.uri().to_owned()));
-        // Keyring's routes, as they're registered under `prefix`.
+        let route = request.current_route().map(|route| {
+            (
+                request.method().clone(),
+                route.uri().to_owned(),
+                route.handler().to_owned(),
+            )
+        });
+        // Keyring's routes, as they're registered under `prefix`, or in a
+        // group of the application's own with a prefix of its own.
         let is = |(method, uri): &Route| {
-            route
-                .as_ref()
-                .is_some_and(|(at, path)| at == method && *path == crate::urls::path(uri))
+            route.as_ref().is_some_and(|(at, path, handler)| {
+                at == method && crate::urls::is_route(path, handler, &crate::urls::path(uri))
+            })
         };
         let emailed_link = EMAILED_LINKS.iter().any(|(page, _)| is(page));
         let leaving =

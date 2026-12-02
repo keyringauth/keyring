@@ -38,12 +38,16 @@
 //! be taken out even dangerously here: they're fixed places in Keyring's own
 //! code around the steps, not steps (see [`Steps::dangerously_replace`]).
 //!
-//! Before a verification goes on, Keyring checks that the risk lock was
-//! looked at for it, unless its step was dangerously changed. If not, as
-//! when a step of the application's own took back the mark, it logs an
-//! error, dispatches [`VerificationRefused`](crate::events::VerificationRefused)
-//! (a `verification_refused` entry in the security log) and refuses it as a
-//! wrong proof, as the PHP package's `CompleteAttempt` does.
+//! Before a verification completes the attempt, signing the user in or
+//! confirming them, Keyring checks that the risk lock was looked at for
+//! it, unless its step was dangerously changed. If not, as when a step of
+//! the application's own took back the mark, it logs an error, dispatches
+//! [`VerificationRefused`](crate::events::VerificationRefused) (a
+//! `verification_refused` entry in the security log) and refuses it as a
+//! wrong proof, as the PHP package's `CompleteAttempt` does. One that
+//! leaves the attempt short of its requirement goes on to the challenge
+//! page unchecked, as in the PHP package: the steps run again for every
+//! answer there, so the answer that completes it is checked then.
 //!
 //! ```no_run
 //! # #[derive(Clone)] struct User;
@@ -715,6 +719,9 @@ where
 {
     let login = context.attempt.purpose == events::Purpose::Login;
     let steps = steps();
+    // What was proved, as the caller goes by it whatever a step does to
+    // the context's copy.
+    let proved = context.attempt.verifications.clone();
 
     for entry in steps.between() {
         let flow = match entry {
@@ -762,7 +769,23 @@ where
         }
     }
 
-    let skipped = skipped_checks(&context, &steps);
+    // Only an attempt this completes meets the final gate, as the PHP
+    // package's `CompleteAttempt` saves one that isn't for the challenge
+    // page first. Whether it does is decided as the caller then decides
+    // it, from what was proved and the requirement it goes by: for a sign
+    // in the step's, else the one it was started with, else the policy's;
+    // for a confirm the one it was started with.
+    let requirement = if login {
+        context.requirement.clone().or_else(|| stored.cloned())
+    } else {
+        stored.cloned().or_else(|| context.requirement.clone())
+    }
+    .unwrap_or_else(|| crate::policy::sign_in(user, &context.attempt, authenticators, config));
+    let skipped = if requirement.is_met_by(&proved) {
+        skipped_checks(&context, &steps)
+    } else {
+        Vec::new()
+    };
 
     if !skipped.is_empty() {
         tracing::error!(

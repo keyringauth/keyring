@@ -269,6 +269,42 @@ impl Oidc {
 /// })
 /// # }
 /// ```
+///
+/// # Wrapping Google or Microsoft
+///
+/// A PHP subclass inherits every override of the class it extends. A
+/// driver that keeps a [`Google`](super::Google) or
+/// [`Microsoft`](super::Microsoft) inherits none of them: each hook it
+/// doesn't write itself is Keyring's default here, not that driver's. So
+/// write every hook the wrapped driver changes, passing it on (or calling
+/// it, then adding to it), as the example does for Google:
+///
+/// - **Google:** [`accepted_issuer`](Self::accepted_issuer),
+///   [`takes_claims_parameter`](Self::takes_claims_parameter) and
+///   [`reauthentication_parameters`](Self::reauthentication_parameters).
+/// - **Microsoft:** [`trusts_discovered_issuer`](Self::trusts_discovered_issuer),
+///   [`accepts_issuer_parameter`](Self::accepts_issuer_parameter),
+///   [`accepted_issuer`](Self::accepted_issuer),
+///   [`trusts_key`](Self::trusts_key),
+///   [`reauthentication_parameters`](Self::reauthentication_parameters),
+///   [`email_verified`](Self::email_verified) and
+///   [`identity_from`](Self::identity_from).
+///
+/// Most of them fail closed when they're forgotten: without Microsoft's
+/// issuer hooks, a multi-tenant sign in is refused. Two don't.
+/// Microsoft's `trusts_key` is what ties each of its signing keys to its
+/// own tenant on the `common` and `organizations` endpoints; without it,
+/// any key Microsoft publishes is believed for any tenant. Microsoft's
+/// `email` is whatever a tenant's administrator typed, and its
+/// `email_verified` only believes one the tenant that owns the domain
+/// vouches for (`xms_edov`); without it, Keyring goes by an
+/// `email_verified` claim, which Microsoft doesn't use to say that.
+///
+/// Pass `identity_from` on by calling Keyring's [`identity_from`] with the
+/// wrapper, then doing what the wrapped driver adds (for Microsoft,
+/// refusing a request with `max_age` whose token has no `auth_time`).
+/// Calling the wrapped driver's own `identity_from` checks the token with
+/// that driver's hooks rather than the wrapper's.
 pub trait OpenIdConnect: Send + Sync + 'static {
     /// The provider's entry and discovery document.
     fn oidc(&self) -> &Oidc;

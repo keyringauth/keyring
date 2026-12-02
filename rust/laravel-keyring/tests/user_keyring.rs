@@ -40,11 +40,8 @@ async fn a_password_alone_signs_in_and_proves_one_factor(_app: Application) -> l
     assert!(!keyring.has_second_factor());
     assert!(keyring.can_meet(&Requirement::aal1()));
     assert!(!keyring.can_meet(&Requirement::aal2()));
-    assert!(
-        keyring
-            .default_authenticator()
-            .is_none_or(|default| default.factor == "password")
-    );
+    // The password is virtual, and nothing a challenge asks for.
+    assert_eq!(keyring.default_authenticator(), None);
     assert!(keyring.unregistered().is_empty());
 
     Ok(())

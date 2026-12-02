@@ -146,11 +146,11 @@ where
 {
     let config = config();
     let user = auth.user().await?;
-    let action = if request.path().contains("/revert/") {
-        "revert"
-    } else {
-        "confirm"
-    };
+    // By the route, not the path: a prefix may say anything.
+    let reverts = request
+        .current_route()
+        .is_some_and(|route| route.uri().ends_with("/revert/{token}"));
+    let action = if reverts { "revert" } else { "confirm" };
     let route = format!("keyring.email.{action}");
 
     super::forms::limit_pages(&config, &request, user.as_ref(), &route).await?;

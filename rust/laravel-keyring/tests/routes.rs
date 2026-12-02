@@ -35,6 +35,72 @@ fn routed_by_the_app() -> Application {
         .create()
 }
 
+/// Keyring's routes placed by the application in a group with a prefix of
+/// its own, which the docs say not to do: Keyring's URLs don't follow it.
+fn nested_by_the_app() -> Application {
+    support::configure(|config| {
+        config.routes = false;
+        config.features.reset_passwords = true;
+    })
+    .with_routing(|routing, config| {
+        let keyring = config.section::<KeyringConfig>().clone();
+
+        routing.web(move |route| {
+            route.prefix("/nested").group(|route| {
+                laravel_keyring::http::routes::<Users>(route, &keyring);
+            });
+        });
+    })
+    .create()
+}
+
+#[laravel::test(app = nested_by_the_app)]
+async fn nested_in_a_group_the_lock_and_the_emailed_links_headers_still_hold(
+    app: Application,
+) -> laravel::Result<()> {
+    use std::time::{Duration, Instant};
+
+    user(TAYLOR).await?;
+
+    // An emailed link's page still sends no Referer.
+    Browser::new(&app, "Browser 1")
+        .get("/nested/reset-password/a-token?email=taylor%40example.test")
+        .await
+        .assert_ok()
+        .assert_header("referrer-policy", "no-referrer");
+
+    // And a sign in still waits for the session lock.
+    let first = app.get("/nested/login").await;
+    let id = first
+        .cookie(&laravel::config().session.cookie)
+        .expect("the first answer starts a session");
+    let lock = laravel::cache::lock(&format!("session:{id}"), Duration::from_secs(10))?;
+    assert!(lock.acquire().await?);
+    let started = Instant::now();
+
+    let sign_in = async {
+        let answer = app
+            .post("/nested/login")
+            .with_cookies_from(&first)
+            .json(json!({ "email": TAYLOR, "password": PASSWORD }))
+            .await;
+
+        (answer, started.elapsed())
+    };
+    let other_request = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        lock.release().await
+    };
+
+    let ((answer, answered_after), released) = tokio::join!(sign_in, other_request);
+
+    assert!(released?);
+    answer.assert_ok();
+    assert!(answered_after >= Duration::from_millis(300));
+
+    Ok(())
+}
+
 /// Middleware of the application's own, which marks each answer.
 #[derive(Clone, Copy)]
 struct Marked;

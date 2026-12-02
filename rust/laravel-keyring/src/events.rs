@@ -88,7 +88,8 @@ pub struct Verification {
     pub at: i64,
     /// What kinds of factor it proved: `knowledge`, `possession`,
     /// `inherence`, or `address` for a step that isn't a factor, such as an
-    /// emailed code.
+    /// emailed code. A requirement goes by these; left empty, by what its
+    /// factor proves.
     pub categories: Vec<&'static str>,
     /// When the user really proved it, for a sign in at an identity
     /// provider that said when (`auth_time`): `Some(0)` when it should have
@@ -130,10 +131,15 @@ impl Verification {
     }
 
     /// The proof it stands for, to check against a requirement. What it
-    /// proved (`categories`) is its factor's to say, as it is for every
-    /// proof Keyring makes, so categories set by hand count for nothing.
+    /// proved is its `categories`, as the PHP package's `Requirement` goes
+    /// by `Verification::$categories`, so one a session recorded keeps
+    /// counting for what it proved then. Left empty, they're what its
+    /// factor says, as `Verification::of()` takes the factor's when it's
+    /// given none.
     pub(crate) fn proof(&self) -> Proof {
         Proof {
+            recorded: (!self.categories.is_empty())
+                .then(|| crate::login::Categories::named(&self.categories)),
             authenticator: self.authenticator.clone(),
             user_verified: self.user_verified,
             at: self.at,

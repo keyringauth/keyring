@@ -216,6 +216,93 @@ async fn laravel_passkeys_come_across_and_sign_in(app: Application) -> laravel::
     Ok(())
 }
 
+/// A credential exactly as laravel/passkeys writes it, made with its own
+/// code rather than this crate's: `StorePasskey::createPasskey()` puts
+/// `WebAuthn::toJson()` (webauthn-lib 5.3's serializer) through
+/// `json_decode()`, then the model's `json` cast `json_encode()`s it. So
+/// webauthn-lib's key order, `otherUI` left out for being null, an empty
+/// trust path as `[]`, and a user handle that's the hex of
+/// `hash_hmac('sha256', 'users|1', ...)`, laravel/passkeys'
+/// `getPasskeyUserHandle()`. A synced passkey from a phone. Its private
+/// key is [`LARAVEL_PASSKEYS_SECRET`].
+const LARAVEL_PASSKEYS_ROW: &str = r#"{"publicKeyCredentialId":"bGFyYXZlbC1wYXNza2V5cw","type":"public-key","transports":["hybrid","internal"],"attestationType":"none","trustPath":[],"aaguid":"00000000-0000-0000-0000-000000000000","credentialPublicKey":"pQECAyYgASFYIFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfIlggRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q","userHandle":"OGMxNzNiOGU5MGE0NTkwODIxMzMyMmU3YTAyMWE4NDllMDI3YmM1ODVmNzg1MDQ1NmY1YzRmNWM0MTU3MGU5Nw","counter":0,"backupEligible":true,"backupStatus":true,"uvInitialized":true}"#;
+const LARAVEL_PASSKEYS_CREDENTIAL_ID: &str = "bGFyYXZlbC1wYXNza2V5cw";
+const LARAVEL_PASSKEYS_HANDLE: &str =
+    "8c173b8e90a45908213322e7a021a849e027bc585f7850456f5c4f5c41570e97";
+const LARAVEL_PASSKEYS_SECRET: [u8; 32] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 30, 31, 32,
+];
+
+#[laravel::test(app = app)]
+async fn a_row_laravel_passkeys_wrote_comes_across_and_signs_in(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let credential: Value = serde_json::from_str(LARAVEL_PASSKEYS_ROW)?;
+    // Bound as JSON, which writes it back as it came.
+    assert_eq!(credential.to_string(), LARAVEL_PASSKEYS_ROW);
+    laravel_passkey(
+        1,
+        id,
+        "iPhone",
+        LARAVEL_PASSKEYS_CREDENTIAL_ID,
+        credential.clone(),
+    )
+    .await?;
+
+    let run = app.command("keyring:import fortify").await;
+    run.assert_successful();
+    assert_eq!(count(run.output(), "Passkeys"), Some(1));
+    assert_eq!(count(run.output(), "Passkeys refused at sign in"), Some(0));
+
+    let rows = imported(id).await?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    let record: String = row.try_get("public_key")?;
+    if database::driver() == Driver::Sqlite {
+        // As the PHP package's json_encode() of it: the same bytes.
+        assert_eq!(record, LARAVEL_PASSKEYS_ROW);
+    }
+    assert_eq!(serde_json::from_str::<Value>(&record)?, credential);
+    assert_eq!(
+        row.try_get::<String>("credential_id")?,
+        LARAVEL_PASSKEYS_CREDENTIAL_ID
+    );
+    assert_eq!(row.try_get::<String>("name")?, "iPhone");
+    assert_eq!(
+        row.try_get::<Value>("transports")?,
+        json!(["hybrid", "internal"])
+    );
+    assert_eq!(
+        row.try_get::<Value>("meta")?,
+        json!({ "imported_from": "laravel/passkeys", "user_verified": true })
+    );
+
+    // The key laravel/passkeys registered signs in, answering with
+    // laravel/passkeys' user handle and as a synced passkey.
+    let mut key = VirtualPasskey::with_key(
+        &LARAVEL_PASSKEYS_SECRET,
+        b"laravel-passkeys",
+        LARAVEL_PASSKEYS_HANDLE.as_bytes(),
+    );
+    key.backup_eligible = true;
+    key.backed_up = true;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = browser.get("/login/passkey/options").await.json()["options"].clone();
+    browser
+        .post(
+            "/login/passkey",
+            json!({ "credential": key.assert(&options) }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "authenticated");
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_dry_run_counts_passkeys_and_writes_nothing(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
@@ -390,7 +477,7 @@ async fn a_passkey_whose_algorithm_isnt_taken_comes_across_and_is_said_to_be_ref
             })
             .await;
         run.assert_successful().assert_error_output_contains(&format!(
-            "2 imported passkeys signing with RS256 will be refused at sign in: RS256 isn't in webauthn.algorithms. Add 'RS256' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. Users {id}, {other}."
+            "2 imported passkeys signing with RS256 will be refused at sign in: RS256 isn't in webauthn.algorithms. Add \"RS256\" to that list in KeyringConfig to keep them working, or their users will need to add a new passkey. Users {id}, {other}."
         ));
         assert_eq!(count(run.output(), "Passkeys"), Some(3));
         assert_eq!(count(run.output(), "Passkeys refused at sign in"), Some(2));
@@ -431,7 +518,7 @@ async fn an_rsa_key_shorter_than_the_app_allows_is_said_to_be_refused(
         .await
         .assert_successful()
         .assert_error_output_contains(&format!(
-            "1 imported passkey signing with RS256 will be refused at sign in: the RSA key is shorter than webauthn.minimum_rsa_bits in config/keyring.php allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey. User {id}."
+            "1 imported passkey signing with RS256 will be refused at sign in: the RSA key is shorter than webauthn.minimum_rsa_bits in KeyringConfig allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey. User {id}."
         ));
     assert_eq!(imported(id).await?.len(), 1);
 
