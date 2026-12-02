@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -103,9 +104,15 @@ func (k *Keyring[U]) credentials(r *web.Request) (string, string, bool, error) {
 	}
 	username, password := field(k.config.Username), field("password")
 
+	// As the PHP package's Password::identificationRules(): required, and
+	// max:255, counted in characters once Laravel's TrimStrings has trimmed
+	// it.
 	var errs validation.Errors
-	if strings.TrimSpace(username) == "" {
+	switch trimmed := strings.TrimSpace(username); {
+	case trimmed == "":
 		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field is required."}})
+	case utf8.RuneCountInString(trimmed) > 255:
+		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field must not be greater than 255 characters."}})
 	}
 	if password == "" {
 		errs = append(errs, validation.FieldError{Field: "password", Messages: []string{"The password field is required."}})

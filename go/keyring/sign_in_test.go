@@ -196,6 +196,23 @@ func TestMissingFieldsAreA422NamingEachOne(t *testing.T) {
 		AssertJSONPath("errors.password.0", "The password field is required.")
 }
 
+func TestAUsernameLongerThan255CharactersIsA422(t *testing.T) {
+	client := newApp(t, quick())
+
+	// 255 characters, some of them two bytes, is as long as it may be.
+	longest := strings.Repeat("é", 100) + strings.Repeat("a", 142) + "@example.test"
+	signIn(browser(client, "Browser 1"), longest, wrong).
+		AssertStatus(422).
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+
+	signIn(browser(client, "Browser 2"), "a"+longest, wrong).
+		AssertStatus(422).
+		AssertExactJSON(map[string]any{
+			"message": "The email field must not be greater than 255 characters.",
+			"errors":  map[string]any{"email": []any{"The email field must not be greater than 255 characters."}},
+		})
+}
+
 func TestAPasswordLongerThanBcryptReadsNeverPassesOnItsStart(t *testing.T) {
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
