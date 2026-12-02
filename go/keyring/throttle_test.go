@@ -365,3 +365,33 @@ func TestARefusalIsAnnouncedAsALockoutAndAWrongPasswordAsAFailure(t *testing.T) 
 		t.Errorf("AccountLocked was dispatched %d times, want once", locked)
 	}
 }
+
+func TestLockAfterHoldsAnAccountWithNoCapOnFailuresInARow(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerIP = 0
+		cfg.Limits.PerAccount = 3
+		cfg.Limits.Consecutive = 0
+		cfg.Limits.LockAfter = 2
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+
+	// Two lockouts in a day.
+	for range 2 {
+		b := browser(client, "Browser 1")
+		for range 3 {
+			signIn(b, "taylor@example.test", wrong).AssertStatus(422)
+		}
+		signIn(b, "taylor@example.test", wrong).AssertStatus(429)
+		client.Travel(5 * time.Minute)
+	}
+
+	// However long anyone waits, the account is held until it's cleared.
+	client.Travel(2 * time.Hour)
+	signIn(browser(client, "Browser 2"), "taylor@example.test", password).
+		AssertStatus(429).
+		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.")
+
+	clearAccount(t, client, "taylor@example.test")
+	signIn(browser(client, "Browser 3"), "taylor@example.test", password).AssertOK()
+}

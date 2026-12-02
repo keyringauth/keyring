@@ -3,7 +3,6 @@ package keyring
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"time"
 
@@ -36,7 +35,8 @@ type failureCount struct {
 	// cap is how many failures in a row are allowed from anywhere, or 0 for
 	// no cap.
 	cap int64
-	// share is how many of them the attempt's kind of browser may make.
+	// share is how many of them the attempt's kind of browser may make, or
+	// 0 for no limit of its own.
 	share int64
 	// known is whether the attempt comes from a browser the account has
 	// signed in from.
@@ -77,20 +77,12 @@ func (f *failureCount) knownFlag() int64 {
 	return 0
 }
 
-func (f *failureCount) capOrMax() int64 {
-	if f.cap <= 0 {
-		return math.MaxInt64
-	}
-
-	return f.cap
-}
-
-func (f *failureCount) shareOrMax() int64 {
-	if f.share <= 0 {
-		return math.MaxInt64
-	}
-
-	return f.share
+// limits are the cap and the share as the statements take them, with 0
+// for none. A statement checks against one only when it's above 0, rather
+// than binding the largest int64 for none, which PostgreSQL won't take
+// against an integer column.
+func (f *failureCount) limits() (int64, int64) {
+	return max(f.cap, 0), max(f.share, 0)
 }
 
 // failuresSoFar is the failures in a row the attempt's kind of browser had
@@ -129,7 +121,7 @@ func (f *failureCount) refuses(ctx context.Context) (bool, error) {
 	}
 	f.row = &row
 
-	return row.Locked == 1 || f.cap > 0 && (row.Failures+row.KnownFailures >= f.cap || f.failuresSoFar() >= f.shareOrMax()), nil
+	return row.Locked == 1 || f.cap > 0 && (row.Failures+row.KnownFailures >= f.cap || f.share > 0 && f.failuresSoFar() >= f.share), nil
 }
 
 // reserve counts the attempt before its password is looked at, and reports
@@ -171,6 +163,7 @@ func (f *failureCount) failed(ctx context.Context, hold bool) (bool, error) {
 
 	kind, id := f.ownerColumns()
 	known, now := f.knownFlag(), storedNow(ctx)
+	limit, share := f.limits()
 	holding := int64(0)
 	if hold {
 		holding = 1
@@ -182,9 +175,9 @@ func (f *failureCount) failed(ctx context.Context, hold bool) (bool, error) {
 			updated_at = ?
 		where authenticatable_type = ? and authenticatable_id = ? and authenticator = ?
 			and (case when ? = 1 then known_locked_at else locked_at end) is null
-			and (? = 1 or failures + known_failures >= ?
-				or (case when ? = 1 then known_failures else failures end) >= ?)`,
-		known, now, known, now, now, kind, id, f.authenticator, known, holding, f.capOrMax(), known, f.shareOrMax())
+			and (? = 1 or ? > 0 and failures + known_failures >= ?
+				or ? > 0 and (case when ? = 1 then known_failures else failures end) >= ?)`,
+		known, now, known, now, now, kind, id, f.authenticator, known, holding, limit, limit, share, known, share)
 	if err != nil {
 		return false, err
 	}
@@ -288,6 +281,7 @@ func (f *failureCount) count(ctx context.Context) error {
 func (f *failureCount) increment(ctx context.Context) (bool, error) {
 	kind, id := f.ownerColumns()
 	known := f.knownFlag()
+	limit, share := f.limits()
 
 	updated, err := db.Exec(ctx, `update keyring_failure_counts
 		set failures = failures + (case when ? = 1 then 0 else 1 end),
@@ -295,9 +289,9 @@ func (f *failureCount) increment(ctx context.Context) (bool, error) {
 			updated_at = ?
 		where authenticatable_type = ? and authenticatable_id = ? and authenticator = ?
 			and (case when ? = 1 then known_locked_at else locked_at end) is null
-			and failures + known_failures < ?
-			and (case when ? = 1 then known_failures else failures end) < ?`,
-		known, known, storedNow(ctx), kind, id, f.authenticator, known, f.capOrMax(), known, f.shareOrMax())
+			and (? = 0 or failures + known_failures < ?)
+			and (? = 0 or (case when ? = 1 then known_failures else failures end) < ?)`,
+		known, known, storedNow(ctx), kind, id, f.authenticator, known, limit, limit, share, known, share)
 	if err != nil {
 		return false, err
 	}
