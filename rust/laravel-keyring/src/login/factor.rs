@@ -299,6 +299,13 @@ pub struct Proof {
     pub provider_amr: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_acr: Option<String>,
+    /// What it proved as it was recorded, for a proof read back from a
+    /// verification: counted in place of what its factor says now, as the
+    /// PHP package's `Requirement` goes by `Verification::$categories`. So
+    /// an application changing its own factor's categories doesn't grade
+    /// again what sessions already proved. `None` for a proof made now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recorded: Option<Categories>,
 }
 
 impl Proof {
@@ -319,6 +326,7 @@ impl Proof {
             authenticated_at: None,
             provider_amr: Vec::new(),
             provider_acr: None,
+            recorded: None,
         }
     }
 
@@ -415,9 +423,23 @@ impl Category {
 
 /// A set of [`Category`], as a code factor of the application's own
 /// proves them: kept as bits, so the set a key was registered with can be
-/// compared and read anywhere in the process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// compared and read anywhere in the process. Stored as the list of their
+/// names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(from = "Vec<Category>", into = "Vec<Category>")]
 pub(crate) struct Categories(u8);
+
+impl From<Vec<Category>> for Categories {
+    fn from(categories: Vec<Category>) -> Self {
+        Self::of(categories)
+    }
+}
+
+impl From<Categories> for Vec<Category> {
+    fn from(categories: Categories) -> Self {
+        categories.as_slice().to_vec()
+    }
+}
 
 impl Categories {
     pub(crate) fn of(categories: impl IntoIterator<Item = Category>) -> Self {
@@ -426,6 +448,16 @@ impl Categories {
                 .into_iter()
                 .fold(0, |bits, category| bits | category.bit()),
         )
+    }
+
+    /// The set the names say, as a verification records them: a name it
+    /// doesn't know counts for nothing.
+    pub(crate) fn named<S: AsRef<str>>(names: &[S]) -> Self {
+        Self::of(names.iter().filter_map(|name| {
+            Category::ALL
+                .into_iter()
+                .find(|category| category.key() == name.as_ref())
+        }))
     }
 
     /// The set, in [`Category::ALL`]'s order, as `Proof::categories()`
@@ -449,8 +481,13 @@ impl Categories {
 impl Proof {
     /// What kinds of factor it proved, as each of the PHP package's factors
     /// says in `categories()`: a passkey only counts as something the user
-    /// is when it verified them this time.
+    /// is when it verified them this time. A proof read back from a
+    /// verification goes by what was [recorded](Self::recorded).
     pub(crate) fn categories(&self) -> &'static [Category] {
+        if let Some(recorded) = self.recorded {
+            return recorded.as_slice();
+        }
+
         match &self.factor {
             Factor::Password => &[Category::Knowledge],
             Factor::Totp | Factor::Recovery => &[Category::Possession],

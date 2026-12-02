@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::config::KeyringConfig;
-use crate::login::{Category, Factor, Proof, Requirement, assurance, unix_now};
+use crate::login::{Categories, Category, Factor, Proof, Requirement, assurance, unix_now};
 
 /// Where the proofs are kept: the PHP package's `SessionAssurance::KEY`.
 pub(crate) const KEY: &str = "keyring.verified";
@@ -234,6 +234,9 @@ impl Verification {
             authenticated_at: self.authenticated_at,
             provider_amr: self.provider_amr.clone(),
             provider_acr: self.provider_acr.clone(),
+            // What it proved when it was proved, as the PHP package reads
+            // a verification back, whatever the factor says now.
+            recorded: Some(Categories::named(&self.categories)),
             ..Proof::new(factor)
         }
     }
@@ -516,8 +519,33 @@ mod tests {
             serde_json::from_value::<Verification>(kept)
                 .unwrap()
                 .proof(),
-            proof
+            Proof {
+                recorded: Some(Categories::of([Category::Possession, Category::Inherence])),
+                ..proof
+            }
         );
+    }
+
+    #[test]
+    fn a_proof_read_back_counts_for_what_was_recorded() {
+        // An authenticator app's code recorded as something the user knows,
+        // as an application's own factor recorded under categories it has
+        // since changed would be.
+        let read = serde_json::from_value::<Verification>(json!({
+            "factor": "totp",
+            "authenticator": "app",
+            "categories": ["knowledge"],
+            "at": 1_700_000_000,
+        }))
+        .unwrap()
+        .proof();
+        let password = Proof::new(Factor::Password);
+
+        assert_eq!(read.categories(), [Category::Knowledge]);
+        // So beside a password it's one kind of factor, as the PHP
+        // package's requirement counts it, not two.
+        assert!(!Requirement::aal2().is_met_by(&[password.clone(), read]));
+        assert!(Requirement::aal2().is_met_by(&[password, Proof::by(Factor::Totp, "app")]));
     }
 
     fn parked(proofs: &[Proof]) -> Scratch {
@@ -629,7 +657,10 @@ mod tests {
             serde_json::from_value::<Verification>(kept)
                 .unwrap()
                 .proof(),
-            proof
+            Proof {
+                recorded: Some(Categories::of([Category::Knowledge])),
+                ..proof.clone()
+            }
         );
         assert_eq!(proof.proved_at_if_known(), None);
     }

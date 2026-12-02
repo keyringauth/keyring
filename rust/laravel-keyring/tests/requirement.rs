@@ -37,6 +37,23 @@ fn device_bound_key() -> Verification {
 }
 
 #[test]
+fn a_verification_counts_for_the_categories_it_names() {
+    // As the PHP package's `Verification::$categories`: what was recorded,
+    // and the factor's own only when it names none.
+    let recorded_as_knowledge = Verification {
+        categories: vec!["knowledge"],
+        ..proved("totp")
+    };
+
+    assert!(Requirement::aal2().is_met_by(&[proved("password"), proved("totp")]));
+    assert!(!Requirement::aal2().is_met_by(&[proved("password"), recorded_as_knowledge]));
+    assert!(Requirement::aal2().is_met_by(&[Verification {
+        categories: vec!["possession", "inherence"],
+        ..proved("my-factor")
+    }]));
+}
+
+#[test]
 fn factors_counts_kinds_of_factor_and_needs_nothing_the_user_has() {
     let password = proved("password");
     let passkey = passkey_verified();
