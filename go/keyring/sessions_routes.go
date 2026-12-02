@@ -40,7 +40,7 @@ func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
 		}
 		if !listed.Impersonated {
 			if record.UserAgent != nil {
-				listed.Name = nullable(k.describeDevice(*record.UserAgent))
+				listed.Name = nullable(k.describeDevice(r, *record.UserAgent))
 			}
 			listed.IP, listed.Device = record.IP, record.DeviceID
 		}

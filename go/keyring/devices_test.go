@@ -241,3 +241,17 @@ func TestWithDevicesOffTheBrowserIsGivenProofOfItsSignIn(t *testing.T) {
 		t.Errorf("the proof is %v", decoded)
 	}
 }
+
+func TestADescriberThatPanicsNamesNothingAndIsReported(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.Devices = true
+		cfg.Devices.Describe = func(string) string { panic("no parser") }
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/sessions").AssertOK().AssertJSONPath("sessions.0.name", nil)
+
+	client.AssertReported(keyring.ErrDescribePanickedForTest)
+}

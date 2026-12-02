@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -209,7 +211,7 @@ func (k *Keyring[U]) recordDevice(r *web.Request, owner account, proved devicePr
 
 	now := storedNow(r)
 	agent := r.Header.Get("User-Agent")
-	name := k.describeDevice(agent)
+	name := k.describeDevice(r, agent)
 	stored := storedUserAgent(agent)
 	ip := recordedIP(r)
 
@@ -384,9 +386,10 @@ func (k *Keyring[U]) rememberBrowser(r *web.Request, owner account) error {
 // describeDevice names a user agent for people, such as "Firefox on
 // Windows", with Devices.Describe when the application set one, or "" for
 // one it can't name. A describer of the application's own that panics gives
-// no name, and a name longer than a device's column holds is cut to fit,
-// so neither fails the sign in it was only naming a browser for.
-func (k *Keyring[U]) describeDevice(agent string) (name string) {
+// no name, and the panic is reported, as the PHP package's rescue() reports
+// it; a name longer than a device's column holds is cut to fit. So neither
+// fails the sign in it was only naming a browser for.
+func (k *Keyring[U]) describeDevice(ctx context.Context, agent string) (name string) {
 	if agent == "" {
 		return ""
 	}
@@ -395,13 +398,17 @@ func (k *Keyring[U]) describeDevice(agent string) (name string) {
 	}
 
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w naming %q: %v", errDescribePanicked, agent, recovered))
 			name = ""
 		}
 	}()
 
 	return cut(k.config.Devices.Describe(agent), 255)
 }
+
+// errDescribePanicked is reported when Devices.Describe panics.
+var errDescribePanicked = errors.New("keyring: Devices.Describe panicked")
 
 // storedUserAgent is the request's user agent as the tables keep it: valid
 // UTF-8, at most 500 characters, as the PHP package's UserAgent::from()
