@@ -1,0 +1,70 @@
+package hooks_test
+
+import (
+	"regexp"
+	"testing"
+	"time"
+
+	"go.laravel.com/crypt"
+	"go.laravel.com/db"
+)
+
+func TestTheTotpHookGivesTheUserAConfirmedAuthenticatorApp(t *testing.T) {
+	client := newApp(t)
+	client.FreezeSecond()
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+
+	res := client.PostJSON("/_keyring-test/totp", map[string]any{"email": "Taylor@Example.test", "addedDaysAgo": 8}).
+		AssertCreated().
+		AssertJSONPath("algorithm", "SHA1").
+		AssertJSONPath("digits", 6).
+		AssertJSONPath("period", 30)
+	secret := res.JSON[map[string]any]()["secret"].(string)
+	if !regexp.MustCompile(`^[A-Z2-7]{32}$`).MatchString(secret) {
+		t.Errorf("the secret is %q, want 32 base32 characters", secret)
+	}
+
+	type row struct {
+		Type        string    `db:"authenticatable_type"`
+		Factor      string    `db:"factor"`
+		Name        string    `db:"name"`
+		Secret      string    `db:"secret"`
+		Meta        string    `db:"meta"`
+		ConfirmedAt time.Time `db:"confirmed_at"`
+		CreatedAt   time.Time `db:"created_at"`
+	}
+	stored, err := db.SelectOne[row](client.Context(), "select authenticatable_type, factor, name, secret, meta, confirmed_at, created_at from keyring_authenticators")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Type != `Workbench\App\Models\User` || stored.Factor != "totp" || stored.Name != "Authenticator app" || stored.Meta != `{"algorithm":"sha1"}` {
+		t.Errorf("the authenticator is %+v", stored)
+	}
+	// Encrypted with the APP_KEY, as the PHP package's encrypted cast keeps
+	// it.
+	if decrypted, err := crypt.DecryptString(client.Context(), stored.Secret); err != nil || decrypted != secret {
+		t.Errorf("the stored secret decrypts to %q (%v), want the secret answered", decrypted, err)
+	}
+	added := client.Now().UTC().Truncate(time.Second).AddDate(0, 0, -8)
+	if !stored.ConfirmedAt.Equal(added) || !stored.CreatedAt.Equal(added) {
+		t.Errorf("the authenticator was added %v and confirmed %v, want %v", stored.CreatedAt, stored.ConfirmedAt, added)
+	}
+}
+
+func TestTheTotpHookAnswersA404ForAnAddressNobodyHas(t *testing.T) {
+	client := newApp(t)
+
+	client.PostJSON("/_keyring-test/totp", map[string]any{"email": "nobody@example.test"}).
+		AssertNotFound().
+		AssertJSONStructure([]any{"message"})
+}
+
+func TestTheTotpHookChecksItsFields(t *testing.T) {
+	client := newApp(t)
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+
+	client.PostJSON("/_keyring-test/totp", map[string]any{}).AssertUnprocessable()
+	client.PostJSON("/_keyring-test/totp", map[string]any{"email": "taylor@example.test", "addedDaysAgo": 3651}).AssertUnprocessable()
+	client.PostJSON("/_keyring-test/totp", map[string]any{"email": "taylor@example.test", "addedDaysAgo": -1}).AssertUnprocessable()
+	client.PostJSON("/_keyring-test/totp", map[string]any{"email": "taylor@example.test", "addedDaysAgo": "soon"}).AssertUnprocessable()
+}

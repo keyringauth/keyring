@@ -6,13 +6,13 @@ import (
 	"strings"
 
 	laravel "go.laravel.com"
-	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/lottery"
 
 	"github.com/keyringphp/keyring/go/keyring"
+	"github.com/keyringphp/keyring/go/keyring/useragent"
 
 	"app/clock"
 	"app/database/migrations"
@@ -27,7 +27,7 @@ func Options() laravel.Options {
 	return laravel.Options{
 		Env:      Env(),
 		Drivers:  []db.Driver{sqlite.Driver},
-		Packages: []laravel.Package{keyring.New[models.User]()},
+		Packages: []laravel.Package{keyring.New[models.User](Keyring)},
 		Configure: func(cfg *config.Config, _ *config.Env) {
 			// A request on a moved clock mustn't sweep anybody else's
 			// session, as the PHP app turns the lottery off.
@@ -37,7 +37,6 @@ func Options() laravel.Options {
 			// Outside everything else, so the moved clock is what loading
 			// the session sees too.
 			m.Global.Prepend(moveClock)
-			m.Web.Append(auth.Session[models.User]{})
 		},
 		Routes: laravel.Routes{
 			Bare: routes.Hooks,
@@ -50,6 +49,29 @@ func Options() laravel.Options {
 
 			return moveClock
 		},
+	}
+}
+
+// Keyring configures Keyring as contract/README.md asks.
+func Keyring(cfg *keyring.Config) {
+	// Every request comes from 127.0.0.1, so the limit on one address
+	// would otherwise be reached by the suite as a whole. The limit on one
+	// account still applies.
+	cfg.Limits.PerIP = 10_000
+	// The PHP contract app's user model and connection, so the two write
+	// the same rows.
+	cfg.AuthenticatableType = `Workbench\App\Models\User`
+	cfg.SessionUserType = "sqlite:users"
+	// Every feature on, as in the PHP app.
+	cfg.Features.Devices = true
+	// The app's own name for its own user agent, KeyringContractApp, and
+	// Keyring's reading of every other, as the PHP app has it.
+	cfg.Devices.Describe = func(agent string) string {
+		if strings.Contains(agent, "KeyringContractApp/") {
+			return "Contract App"
+		}
+
+		return useragent.Describe(agent)
 	}
 }
 

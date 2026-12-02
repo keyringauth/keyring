@@ -1,6 +1,7 @@
 package hooks_test
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -15,7 +16,13 @@ func newApp(t *testing.T) *laraveltest.Client {
 	t.Helper()
 
 	return laraveltest.New(t, bootstrap.Options(),
-		laraveltest.Env(map[string]string{"DATABASE_URL": "sqlite::memory:", "BCRYPT_ROUNDS": "4"}),
+		laraveltest.Env(map[string]string{
+			"DATABASE_URL":  "sqlite::memory:",
+			"BCRYPT_ROUNDS": "4",
+			// The app reads no .env file, so a test gives it a key of its
+			// own, as contract/bin/run-go does.
+			"APP_KEY": "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		}),
 		laraveltest.RefreshDatabase,
 	)
 }
