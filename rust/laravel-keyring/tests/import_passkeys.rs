@@ -18,10 +18,10 @@ use self::support::{Browser, MORPH_CLASS, user};
 const EMAIL: &str = "taylor@example.test";
 const OTHER: &str = "jess@example.test";
 
-/// When the tests' laravel/passkeys rows were added, and last used.
-const ADDED: &str = "2025-12-01 10:00:00";
+/// When the tests' laravel/passkeys rows were added (2025-12-01 10:00:00),
+/// and last used (2026-11-01 09:30:00).
 const ADDED_AT: i64 = 1_764_583_200;
-const USED: &str = "2026-11-01 09:30:00";
+const USED_AT: i64 = ADDED_AT + 335 * 86_400 - 30 * 60;
 
 fn app() -> Application {
     let app = support::app();
@@ -58,10 +58,13 @@ async fn laravel_passkey(
     credential_id: &str,
     credential: Value,
 ) -> laravel::Result<()> {
+    let added = Timestamp::from_second(ADDED_AT).unwrap();
+    let used = Timestamp::from_second(USED_AT).unwrap();
+
     db::query!(
         "INSERT INTO passkeys
             (id, user_id, name, credential_id, credential, last_used_at, created_at, updated_at)
-        VALUES ({id}, {user}, {name}, {credential_id}, {credential}, {USED}, {ADDED}, {ADDED})"
+        VALUES ({id}, {user}, {name}, {credential_id}, {credential}, {used}, {added}, {added})"
     )
     .insert()
     .await?;
@@ -190,7 +193,7 @@ async fn laravel_passkeys_come_across_and_sign_in(app: Application) -> laravel::
     assert_eq!(row.try_get::<Timestamp>("confirmed_at")?, added);
     assert_eq!(
         row.try_get::<Timestamp>("last_used_at")?,
-        Timestamp::from_second(ADDED_AT + 335 * 86_400 - 30 * 60).unwrap()
+        Timestamp::from_second(USED_AT).unwrap()
     );
 
     // It signs in, alone.

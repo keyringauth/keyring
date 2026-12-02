@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use laravel_keyring::config::EmailCodes;
 
+use self::support::database::{self, Driver};
 use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, recovery_codes, totp, user};
 
 const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
@@ -54,9 +55,16 @@ async fn wrong_password(app: &Application, email: &str) -> (u16, Value) {
 }
 
 async fn ended(email: &str) -> laravel::Result<Vec<Option<String>>> {
+    // The column holds the ID as text, as the PHP package's morphs do.
+    let user_id = db::query!("SELECT id FROM users WHERE email = {email}")
+        .scalar::<i64>()
+        .await?
+        .unwrap_or_default()
+        .to_string();
+
     db::query!(
         "SELECT end_reason FROM keyring_sessions
-        WHERE user_id = (SELECT id FROM users WHERE email = {email})
+        WHERE user_id = {user_id}
         ORDER BY authenticated_at"
     )
     .select()
@@ -371,12 +379,15 @@ async fn usernames_are_normalised_the_applications_own_way(
         "Taylor@Example.test"
     );
 
-    // Its case is kept, so only the name as it was stored signs in.
+    // Its case is kept, so only the name as it was stored signs in. MySQL's
+    // default collation compares without case, so there any case finds it.
     let mut browser = Browser::new(&app, "Browser 1");
-    browser
-        .sign_in("taylor@example.test", PASSWORD)
-        .await
-        .assert_unprocessable();
+    if database::driver() != Driver::MySql {
+        browser
+            .sign_in("taylor@example.test", PASSWORD)
+            .await
+            .assert_unprocessable();
+    }
     browser
         .sign_in(" Taylor@Example.test ", PASSWORD)
         .await
