@@ -163,3 +163,69 @@ async fn a_stale_copy_doesnt_undo_what_ended_a_record(_app: Application) -> lara
 
     Ok(())
 }
+
+fn owner() -> laravel_keyring::registry::SessionOwner {
+    laravel_keyring::registry::SessionOwner {
+        user_type: support::session_user_type(),
+        user_id: "1".to_owned(),
+    }
+}
+
+#[laravel::test(app = app)]
+async fn revoking_all_but_one_and_one_device_ends_only_those(
+    _app: Application,
+) -> laravel::Result<()> {
+    let registry = DatabaseSessionRegistry::default();
+    let now = now();
+    let kept = record('a', now);
+    let other = record('b', now);
+    let elsewhere = SessionRecord {
+        device_id: Some("other".to_owned()),
+        ..record('c', now)
+    };
+    let someone_else = SessionRecord {
+        user_id: "2".to_owned(),
+        ..record('d', now)
+    };
+
+    for session in [&kept, &other, &elsewhere, &someone_else] {
+        registry.save(session).await?;
+    }
+
+    let on_device = registry
+        .revoke_device(&owner(), "other", SessionEndReason::DeviceRevoked, now)
+        .await
+        .map_err(|partial| partial.error)?;
+    assert_eq!(on_device.len(), 1);
+    assert_eq!(on_device[0].id, elsewhere.id);
+    assert_eq!(on_device[0].revoked_at, Some(now));
+
+    // Again, it's over already: nothing more is ended.
+    let again = registry
+        .revoke_device(&owner(), "other", SessionEndReason::DeviceRevoked, now)
+        .await
+        .map_err(|partial| partial.error)?;
+    assert!(again.is_empty());
+
+    let revoked = registry
+        .revoke_all(
+            &owner(),
+            Some(&kept.id),
+            SessionEndReason::SignedOutEverywhere,
+            now,
+        )
+        .await
+        .map_err(|partial| partial.error)?;
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0].id, other.id);
+
+    let left = registry.for_user(&owner(), now).await?;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, kept.id);
+
+    // Another user's session was never theirs to end.
+    let untouched = registry.find(&someone_else.id).await?.expect("the record");
+    assert_eq!(untouched.revoked_at, None);
+
+    Ok(())
+}
