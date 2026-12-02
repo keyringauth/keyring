@@ -234,15 +234,20 @@ pub fn is_local(url: &str) -> bool {
 }
 
 /// Whether both URLs are on the same host and port, the scheme's own port
-/// when they name none.
+/// when they name none. A URL that doesn't parse, or has no host or port,
+/// is never the same host as anything, not even itself.
 pub fn same_host(url: &str, other: &str) -> bool {
-    let port = |url: &str| {
-        url::Url::parse(url)
-            .ok()
-            .and_then(|url| url.port_or_known_default())
+    let place = |url: &str| {
+        let port = url::Url::parse(url).ok()?.port_or_known_default()?;
+        let host = host(url);
+
+        (!host.is_empty()).then_some((host, port))
     };
 
-    host(url) == host(other) && port(url) == port(other)
+    match (place(url), place(other)) {
+        (Some(url), Some(other)) => url == other,
+        _ => false,
+    }
 }
 
 /// The URL's host in lowercase, without IPv6's brackets or the trailing
@@ -386,6 +391,16 @@ mod tests {
         assert!(!is_secure("http://idp.example.com", true));
         assert!(!is_secure("ftp://idp.example.com", true));
         assert!(!is_secure("not a url", true));
+    }
+
+    #[test]
+    fn a_url_that_does_not_parse_is_never_the_same_host() {
+        assert!(!same_host("not a url", "not a url"));
+        assert!(!same_host("", ""));
+        assert!(!same_host("https://idp.example.com", "not a url"));
+        assert!(!same_host("not a url", "https://idp.example.com"));
+        assert!(!same_host("mailto:a@example.com", "mailto:a@example.com"));
+        assert!(!same_host("custom://host/x", "custom://host/x"));
     }
 
     #[test]
