@@ -59,6 +59,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, change := range k.configure {
 		change(&cfg)
 	}
+	if err := cfg.check(); err != nil {
+		return err
+	}
 	k.config = cfg
 	if k.users == nil {
 		k.users = auth.ModelUsers[U]{Username: cfg.Username}

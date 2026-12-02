@@ -1,7 +1,10 @@
 package keyring
 
 import (
+	"errors"
+	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,22 +77,25 @@ type Config struct {
 }
 
 // Limits are the rate limits on signing in, as the PHP package's
-// keyring.limits. A zero count is no limit.
+// keyring.limits. Register refuses a negative count or duration.
 type Limits struct {
 	// PerAccount is how many sign-in attempts an account gets a minute,
 	// from browsers it hasn't signed in from and from those it has, each.
+	// It can't be turned off, as in the PHP package: Register refuses
+	// zero, which would refuse every sign in.
 	PerAccount int
 	// PerIP is how many sign-in attempts one IP address gets a minute, for
-	// every account together.
+	// every account together. Zero is no limit.
 	PerIP int
 	// Consecutive is how many failures in a row an account's password
 	// gets, from anywhere, before it's refused until the account's limits
-	// are cleared (a password reset clears them).
+	// are cleared (a password reset clears them). Zero is no cap.
 	Consecutive int
 	// ConsecutiveElsewhere is how many of those a browser the account
 	// hasn't signed in from may make, so whoever is guessing can't use the
 	// whole cap up for the owner. It needs Features.Devices: without
-	// devices no browser is known, so the whole cap is shared.
+	// devices no browser is known, so the whole cap is shared. Zero keeps
+	// nothing back.
 	ConsecutiveElsewhere int
 	// RememberNamesFor is how long the failures in a row under a name as it
 	// was typed are kept.
@@ -113,12 +119,14 @@ type Sessions struct {
 	// Max is how many sessions an account may have at once. A sign in past
 	// it ends whichever has gone unused longest. Zero is no limit.
 	Max int
-	// Idle is how long a session may go unused before it ends.
+	// Idle is how long a session may go unused before it ends, in whole
+	// seconds. Zero is no limit, as the PHP package's null.
 	Idle time.Duration
 	// RememberIdle is the same for a session that ticked "remember me".
 	RememberIdle time.Duration
 	// Absolute is how long a session lasts from its sign in, however much
-	// it's used.
+	// it's used, in whole seconds. It can't be turned off: Register
+	// refuses less than a second.
 	Absolute time.Duration
 	// Middleware is whether Keyring adds its [AuthenticateSession], which
 	// runs auth.Session for the user type itself, to the web group. Turn it
@@ -217,4 +225,44 @@ func connectionName(env *config.Env) string {
 	}
 
 	return "sqlite"
+}
+
+// check refuses settings that can't work, so a mistake stops the
+// application at startup rather than at the first sign in.
+func (c Config) check() error {
+	var problems []string
+	refuse := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
+
+	if c.Limits.PerAccount <= 0 {
+		refuse("Limits.PerAccount is %d, which would refuse every sign in: set how many attempts an account gets a minute, such as 5", c.Limits.PerAccount)
+	}
+	for name, count := range map[string]int{
+		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
+		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
+		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit,
+	} {
+		if count < 0 {
+			refuse("%s is %d: set it to zero for no limit, or a count above it", name, count)
+		}
+	}
+	for name, idle := range map[string]time.Duration{"Sessions.Idle": c.Sessions.Idle, "Sessions.RememberIdle": c.Sessions.RememberIdle} {
+		if idle < 0 || idle > 0 && idle < time.Second {
+			refuse("%s is %s: set it to zero for no limit, or a second or more", name, idle)
+		}
+	}
+	if c.Sessions.Absolute < time.Second {
+		refuse("Sessions.Absolute is %s, which would end every session as it began: set how long one lasts, such as 30 days", c.Sessions.Absolute)
+	}
+	if c.Timebox < 0 {
+		refuse("Timebox is %s: set it to zero for none, or longer", c.Timebox)
+	}
+
+	if len(problems) == 0 {
+		return nil
+	}
+	slices.Sort(problems)
+
+	return errors.New("keyring: " + strings.Join(problems, "; "))
 }

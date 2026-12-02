@@ -90,9 +90,11 @@ func (s sessionRecord) belongsTo(owner account) bool {
 }
 
 // idledOut reports whether it has gone unused for longer than it may by
-// now.
+// now. With no idle limit it never does.
 func (s sessionRecord) idledOut(now int64, idle idleLimits) bool {
-	return now-s.LastActivityAt > idle.limit(s.Remembered)
+	limit := idle.limit(s.Remembered)
+
+	return limit > 0 && now-s.LastActivityAt > limit
 }
 
 // timedOut reports whether it ended by timing out, as the PHP package's
@@ -104,7 +106,7 @@ func (s sessionRecord) timedOut(idle idleLimits) bool {
 
 // idleLimits are how long a session may go unused, in seconds:
 // Sessions.Idle, or Sessions.RememberIdle for one that ticked "remember
-// me".
+// me". Zero is no limit, as the PHP package's null.
 type idleLimits struct {
 	plain, remembered int64
 }
