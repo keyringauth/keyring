@@ -146,7 +146,7 @@ If routes need AAL2, or your app tells users they have two-factor authentication
 
 A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets, imported with [`keyring:import`](upgrading-from-fortify.md#importing-two-factor-data), are 20 letters and digits, and their case matters.
 
-A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). `factors.recovery_codes`' `count` changes the size of a set, and `RecoveryCodes::generate_count()` makes one of another size in your own code.
+A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). `factors.recovery_codes`' `count` changes the size of a set, and a `count` of 0 stops the application booting. `RecoveryCodes::generate(&encrypter)` makes a set in your own code, and `RecoveryCodes::generate_count()` one of another size.
 
 When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working.
 
