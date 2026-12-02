@@ -15,7 +15,9 @@ use laravel::db;
 use laravel::testing::prelude::*;
 use serde_json::Value;
 
-use self::support::{Browser, PASSWORD, User, user};
+use laravel_keyring::config::EmailCodes;
+
+use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, recovery_codes, totp, user};
 
 const NEW_PASSWORD: &str = "saffron kettle orbit meadow";
 
@@ -25,6 +27,10 @@ static BANNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn ban(email: &str) {
     BANNED.lock().unwrap().push(email.to_owned());
+}
+
+fn unban(email: &str) {
+    BANNED.lock().unwrap().retain(|banned| banned != email);
 }
 
 fn banned(user: &User) -> bool {
@@ -128,6 +134,118 @@ async fn a_signed_in_account_that_is_kept_out_is_signed_out_everywhere(
     );
     assert_eq!(logged("sessions_revoked").await?, 1);
     assert!(!there.signed_in().await);
+
+    Ok(())
+}
+
+/// The same, with emailed codes on and the clock stopped at the start of a
+/// second, so the authenticator app's codes come out exact.
+fn gated_with_codes() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.email_codes = Some(EmailCodes::as_extra_step()),
+        |provider| provider.allow_sign_in_when(|user: &User| !banned(user)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// Past the password, on to the challenge.
+async fn password_step<'a>(app: &'a Application, email: &str) -> Browser<'a> {
+    let mut browser = Browser::new(app, "Browser 1");
+    browser
+        .sign_in(email, PASSWORD)
+        .await
+        .assert_status(202)
+        .assert_json_path("page", "challenge");
+    browser
+}
+
+/// The answer a pending login that's over gets, as the PHP package's
+/// `AttemptStore` drops one: back to the login page.
+fn assert_expired(answer: &laravel::testing::TestResponse) {
+    answer
+        .assert_unprocessable()
+        .assert_json_path("page", "login")
+        .assert_json_path(
+            "errors.email.0",
+            "Your sign in timed out. Please start again.",
+        );
+}
+
+#[laravel::test(app = gated_with_codes)]
+async fn a_sign_in_waiting_for_its_second_factor_ends_once_the_account_is_kept_out(
+    app: Application,
+) -> laravel::Result<()> {
+    const EMAIL: &str = "banned-midway@example.test";
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    let recovery = recovery_codes(id).await?;
+    let now = laravel::now();
+    let row = laravel::str::ulid().to_string().to_lowercase();
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at,
+                created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'email-code', 'Email', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let mail = laravel::mail::fake();
+
+    // Each banned after the password, before the second factor.
+    let mut page = password_step(&app, EMAIL).await;
+    ban(EMAIL);
+    assert_expired(page.get("/login/challenge").await);
+    unban(EMAIL);
+
+    let mut send = password_step(&app, EMAIL).await;
+    ban(EMAIL);
+    assert_expired(
+        send.post("/login/challenge/email-code/send", json!({}))
+            .await,
+    );
+    unban(EMAIL);
+    assert!(
+        mail.sent::<laravel::mail::Message>()
+            .iter()
+            .all(|sent| sent.subject() != "Your verification code")
+    );
+
+    let mut app_code = password_step(&app, EMAIL).await;
+    ban(EMAIL);
+    assert_expired(
+        app_code
+            .post("/login/challenge/totp", json!({ "code": code(0) }))
+            .await,
+    );
+    assert!(!app_code.signed_in().await);
+    unban(EMAIL);
+
+    let mut recovery_code = password_step(&app, EMAIL).await;
+    ban(EMAIL);
+    assert_expired(
+        recovery_code
+            .post("/login/challenge/recovery", json!({ "code": recovery[0] }))
+            .await,
+    );
+    assert!(!recovery_code.signed_in().await);
+    unban(EMAIL);
+
+    // Nothing single use was spent on them: once let in again, the same
+    // code and the same recovery code still work.
+    let mut again = password_step(&app, EMAIL).await;
+    again
+        .post("/login/challenge/totp", json!({ "code": code(0) }))
+        .await
+        .assert_ok();
+    assert!(again.signed_in().await);
+
+    let mut with_recovery = password_step(&app, EMAIL).await;
+    with_recovery
+        .post("/login/challenge/recovery", json!({ "code": recovery[0] }))
+        .await
+        .assert_ok();
 
     Ok(())
 }

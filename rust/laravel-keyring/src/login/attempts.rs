@@ -237,9 +237,12 @@ pub(crate) fn forget_for(session: &Session, purpose: Purpose) {
 /// The attempt for `purpose` in the session and its user, unless it can't
 /// be read back (the key changed, or it isn't Keyring's), it expired, it
 /// started under another guard, its user is gone, their password or
-/// address changed since, or an authenticator it proved is no longer on the account. A
-/// confirm also has to be the signed-in user's (`signed_in`, their ID). One
-/// that doesn't stand is forgotten.
+/// address changed since, an authenticator it proved is no longer on the
+/// account, or the user may no longer sign in
+/// ([`allows_sign_in`](crate::verification::allows_sign_in)), as the PHP
+/// package's `AttemptStore::stillStands()`. A confirm also has to be the
+/// signed-in user's (`signed_in`, their ID). One that doesn't stand is
+/// forgotten, and answered as one that expired.
 pub(crate) async fn current_for<P>(
     session: &Session,
     purpose: Purpose,
@@ -264,7 +267,7 @@ where
             if attempt.purpose == purpose
                 && (purpose == Purpose::Login || signed_in == Some(attempt.user_id)) =>
         {
-            still_stands(attempt, users, config, now).await?
+            still_stands(attempt, users, session, config, now).await?
         }
         _ => None,
     };
@@ -279,6 +282,7 @@ where
 async fn still_stands<P>(
     attempt: Attempt,
     users: &P,
+    session: &Session,
     config: &KeyringConfig,
     now: i64,
 ) -> laravel::Result<Option<(Attempt, P::User)>>
@@ -303,6 +307,12 @@ where
     );
 
     if !same || !keeps_its_authenticators(&attempt.verifications, attempt.user_id, config).await? {
+        return Ok(None);
+    }
+
+    // Banned, say, since the first factor: no challenge page, no codes
+    // sent, and nothing single use spent on a sign in that can't finish.
+    if !crate::verification::allows_sign_in(&user, Some(session)).await? {
         return Ok(None);
     }
 
