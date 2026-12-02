@@ -219,6 +219,11 @@ jobs:
       # application without it gets it, with and without Inertia.
       - run: cargo check -p laravel-keyring --all-targets --locked && cargo check -p laravel-keyring --all-targets --features inertia --locked
         working-directory: rust
+      # Every build above has the `testing` feature, which the crate's own
+      # tests turn on. The starter kit's app alone is built as a real
+      # application is, without it, so the test helpers stay out of it.
+      - run: cargo check -p keyring-starter-kit --locked
+        working-directory: rust
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the crate passes, listed
