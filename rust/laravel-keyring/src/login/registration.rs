@@ -542,6 +542,10 @@ fn vouched_for(
         return false;
     };
 
+    if listed_as_its_own_root(&statement.certificates, &trusted) {
+        return true;
+    }
+
     let mut roots = AttestationCaListBuilder::new();
 
     for root in &trusted {
@@ -609,11 +613,40 @@ const HARDENED_SIGNATURES: [&str; 10] = [
 /// `PathValidationConfig::HARDENED_MINIMUM_RSA_KEY_SIZE`.
 const HARDENED_RSA_BITS: usize = 2048;
 
+/// Whether the key sent only its own attestation certificate, and that
+/// certificate is itself one of the roots, as the PHP package's
+/// `Attestation::chains()` takes it without checking a path: FIDO metadata
+/// lists some models' own attestation certificate as the root. The
+/// statement is still signed with its key, which webauthn-rs-core has
+/// checked by now.
+fn listed_as_its_own_root(certificates: &[Vec<u8>], roots: &[String]) -> bool {
+    let [leaf] = certificates else {
+        return false;
+    };
+
+    roots.iter().any(|root| {
+        x509_parser::pem::parse_x509_pem(root.as_bytes())
+            .is_ok_and(|(_, pem)| pem.contents == *leaf)
+    })
+}
+
 /// Whether the attestation chain holds up to the PHP package's hardened
-/// path validation: every certificate the key sent signed with one of
+/// path validation, which checks each certificate's signature as it walks
+/// down from the root: every certificate the key sent signed with one of
 /// [`HARDENED_SIGNATURES`], and no RSA key under [`HARDENED_RSA_BITS`]
-/// among them or in the trusted root that signed the last of them. A
+/// among those that signed one, the trusted root that signed the last of
+/// them and every certificate sent but the key's own. Its own key signs
+/// only the statement, which isn't sized, as in the PHP package. A
 /// certificate that can't be read refuses the key.
+///
+/// The root is found as webauthn-rs-core then finds it, by a name exactly
+/// equal to the last certificate's issuer (crypto-glue's
+/// `X509Store::locate_authority_certificate`), and only a root found that
+/// way is used to check the chain. So a root whose name only matches
+/// loosely, as OpenSSL would match it, never signs for a chain here, and
+/// needn't be sized. Any root by that exact name with a short key refuses
+/// the key, though the PHP package takes the chain when another root by
+/// the same name signed it.
 fn hardened_chain(certificates: &[Vec<u8>], roots: &[String]) -> bool {
     use x509_parser::prelude::{FromDer, X509Certificate};
     use x509_parser::public_key::PublicKey;
@@ -638,12 +671,16 @@ fn hardened_chain(certificates: &[Vec<u8>], roots: &[String]) -> bool {
                 .algorithm
                 .to_id_string()
                 .as_str(),
-        ) || short_rsa(&certificate)
-        {
+        ) {
             return false;
         }
 
         sent.push(certificate);
+    }
+
+    // Each certificate after the key's own signed the one before it.
+    if sent.iter().skip(1).any(short_rsa) {
+        return false;
     }
 
     let Some(last) = sent.last() else {
@@ -660,7 +697,7 @@ fn hardened_chain(certificates: &[Vec<u8>], roots: &[String]) -> bool {
             continue;
         };
 
-        if root.subject() == last.issuer() && short_rsa(&root) {
+        if root.subject().as_raw() == last.issuer().as_raw() && short_rsa(&root) {
             return false;
         }
     }
@@ -924,5 +961,61 @@ mod tests {
         assert!(check_settings(&config).is_err());
 
         assert!(check_settings(&KeyringConfig::default()).is_ok());
+    }
+
+    // Made with OpenSSL, good until 2126, for tests alone: a P-256 root, an
+    // attestation certificate with a 1024-bit RSA key it signed, and a
+    // 1024-bit RSA intermediate it signed, which signed an attestation
+    // certificate with a P-256 key. Every signature is over SHA-256.
+    const CHAIN_ROOT: &str = "-----BEGIN CERTIFICATE-----\nMIIB7DCCAZGgAwIBAgIUSzfb/5k+PRP6wO5ZNXv3vgKbkpgwCgYIKoZIzj0EAwIw\nQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xGzAZBgNVBAMM\nEktleXJpbmcgQ2hhaW4gUm9vdDAgFw0yNjEyMDIwMDI2NTVaGA8yMTI2MTEwODAw\nMjY1NVowQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xGzAZ\nBgNVBAMMEktleXJpbmcgQ2hhaW4gUm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEH\nA0IABJRLBa8lrmHKlhgkVS4pleQSlPtsKwlvTm0XqROYbOPPDOhxdjt2CWLNKLWM\n9IjLLLd982E+N/qoTmjuRbq9Jj+jYzBhMB0GA1UdDgQWBBRYGgUjTUWkb/JTXsbj\nOd8PqdKw2TAfBgNVHSMEGDAWgBRYGgUjTUWkb/JTXsbjOd8PqdKw2TAPBgNVHRMB\nAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAKBggqhkjOPQQDAgNJADBGAiEAzZNj\njinEFl7m0/xeOFfU5Aorl/K2FxneM9fsZw2DjOoCIQDVkAbBg5G9Tt7LJmnwOm5w\nLIDw8T/L9f5irJK3ibK0ZA==\n-----END CERTIFICATE-----";
+    const RSA_LEAF: &str = "MIICQDCCAeWgAwIBAgIUG20ai4/OoklO1Ts5YI3yx0ViBVIwCgYIKoZIzj0EAwIwQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xGzAZBgNVBAMMEktleXJpbmcgQ2hhaW4gUm9vdDAgFw0yNjEyMDIwMDI2NTVaGA8yMTI2MTEwODAwMjY1NVowYjELMAkGA1UEBhMCVVMxFTATBgNVBAoMDEtleXJpbmcgVGVzdDEiMCAGA1UECwwZQXV0aGVudGljYXRvciBBdHRlc3RhdGlvbjEYMBYGA1UEAwwPS2V5cmluZyBSU0EgS2V5MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQC296/6glgVP6eTWyNn/NYRAvuK2AOYepZqudOkfH0o1iubEIji+KW4g0YzPvYkVNjaQenDRU1oq8kUka+iRrDdxtkOcz9n+s1bn8DX+PrMGVMBjyH2ERu6QZa3r747ntQtA7WbFu+TTwF913tH7/mocNV83Pz+QvwZCp8ZpnWaYwIDAQABo1AwTjAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBSseE0IRS547PjNyeGi5KQzlbiNlzAfBgNVHSMEGDAWgBRYGgUjTUWkb/JTXsbjOd8PqdKw2TAKBggqhkjOPQQDAgNJADBGAiEA7y3q85N+u0GT5v59D8ApEfL7iHqOoQXjfB29C3qRaPECIQCDJ2GVDv7klF4SIdFaSQ7sMQngRgwAm/BOIqxS2o3sMg==";
+    const SHORT_INTERMEDIATE: &str = "MIICOTCCAeCgAwIBAgIUG20ai4/OoklO1Ts5YI3yx0ViBVMwCgYIKoZIzj0EAwIwQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xGzAZBgNVBAMMEktleXJpbmcgQ2hhaW4gUm9vdDAgFw0yNjEyMDIwMDI2NTVaGA8yMTI2MTEwODAwMjY1NVowSjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xIzAhBgNVBAMMGktleXJpbmcgU2hvcnQgSW50ZXJtZWRpYXRlMIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQCt1chKDI7szedEend1tlVctxE+bE4GEc9OqrYTG0so1yjDHHIA8YcGmGE7NRzeyMU0pNXgSQRECPZVavM9glA1MNmoi4NnCUpMIPwuNw0qtwVRPGYhH+uPfh6qe59VoTl3D97h6+dnhiRwOUmRn0hWhAB8feYVT/EjEjZyL9OMKwIDAQABo2MwYTAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUpUGKfdJ/spooxe3cL4X8dL74FeIwHwYDVR0jBBgwFoAUWBoFI01FpG/yU17G4znfD6nSsNkwCgYIKoZIzj0EAwIDRwAwRAIgFAejY24rU/YeCV68RwqwxxMTM7kP0Pwum0Ika4+bS34CID452IbIBWu8xnmM1LPcM+4qhtmI1/uAsxraZgP6m/nF";
+    const CHAINED_LEAF: &str = "MIICRDCCAa2gAwIBAgIUfILH4fAYz8KPZlmBUUFfWEquvCowDQYJKoZIhvcNAQELBQAwSjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgQ2hhaW4xIzAhBgNVBAMMGktleXJpbmcgU2hvcnQgSW50ZXJtZWRpYXRlMCAXDTI2MTIwMjAwMjY1NVoYDzIxMjYxMTA4MDAyNjU1WjBmMQswCQYDVQQGEwJVUzEVMBMGA1UECgwMS2V5cmluZyBUZXN0MSIwIAYDVQQLDBlBdXRoZW50aWNhdG9yIEF0dGVzdGF0aW9uMRwwGgYDVQQDDBNLZXlyaW5nIENoYWluZWQgS2V5MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAETZcbt1UqN5nQFeQku5u2Kxz4iWuLj/xKrRqcKo1+skS9MLP6eM4Jabnr/Xa4Oi+8NkqOcH6uiH6A7DGdIiv0XaNQME4wDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQUCeQo64uRA2sbvzZtzKAZtbghT2cwHwYDVR0jBBgwFoAUpUGKfdJ/spooxe3cL4X8dL74FeIwDQYJKoZIhvcNAQELBQADgYEAEgbHdpyoFnDq/8MOHgH+HcCrAne5Jyi7wqqGmDU3phmjORuRYd6fzWeNGlAjB4Ufziig2Lv++BYOWegwg7O13YtV1gI3LkAlBI9mJQxEz09MzZ4ub3fENpDqy8RmPtg6Q7ApaLyjjhVl+KqIbyeBP3k53BLZy5jF6Dg3N0fs5Ao=";
+
+    fn der(base64: &str) -> Vec<u8> {
+        STANDARD.decode(base64).unwrap()
+    }
+
+    #[test]
+    fn a_short_rsa_key_on_the_attestation_certificate_itself_is_not_sized() {
+        // As the PHP package's path validation: only keys that signed a
+        // certificate are sized, and this one signed only the statement.
+        assert!(hardened_chain(&[der(RSA_LEAF)], &[CHAIN_ROOT.to_owned()]));
+    }
+
+    #[test]
+    fn a_short_rsa_key_that_signed_a_certificate_refuses_the_chain() {
+        assert!(!hardened_chain(
+            &[der(CHAINED_LEAF), der(SHORT_INTERMEDIATE)],
+            &[CHAIN_ROOT.to_owned()]
+        ));
+    }
+
+    #[test]
+    fn a_short_rsa_root_refuses_only_the_chain_it_signed() {
+        // A root by another name signed nothing here.
+        assert!(hardened_chain(
+            &[der(RSA_LEAF)],
+            &[CHAIN_ROOT.to_owned(), SHORT_RSA_ROOT.to_owned()]
+        ));
+    }
+
+    // The 1024-bit RSA root in the integration tests' fixtures.
+    const SHORT_RSA_ROOT: &str = "-----BEGIN CERTIFICATE-----\nMIICcjCCAdugAwIBAgIURVC3Y6dc3LHVRElyXUlgbJw9A7wwDQYJKoZIhvcNAQEL\nBQAwQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgU2hvcnQxGzAZBgNV\nBAMMEktleXJpbmcgU2hvcnQgUm9vdDAgFw0yNjEyMDEyMjAwNThaGA8yMTI2MTEw\nNzIyMDA1OFowQjELMAkGA1UEBhMCVVMxFjAUBgNVBAoMDUtleXJpbmcgU2hvcnQx\nGzAZBgNVBAMMEktleXJpbmcgU2hvcnQgUm9vdDCBnzANBgkqhkiG9w0BAQEFAAOB\njQAwgYkCgYEAwpoBIw1TY9mzo0SyXdK/IrQb7BADeqwGzMfmu/XXQW+LtGNzXDpW\n7FrnTUyN3eReaEKoavHyTG8IR3nKqpDf/rsUbfaVSWJkFUV/ToZ9vJKNoNbO/X/L\nR7XLwOn0R6cKdQ8b4AHp5VnoB7tgKunHK+/PQwMMuXBAp56Txo/ph8sCAwEAAaNj\nMGEwHQYDVR0OBBYEFAgjIga/kzfQJZIailnMNhNgjOIqMB8GA1UdIwQYMBaAFAgj\nIga/kzfQJZIailnMNhNgjOIqMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQD\nAgEGMA0GCSqGSIb3DQEBCwUAA4GBAKbSPaMEfubQnGVmfI1u1rnbRkOsNSJ2Bv+6\nMu0UUx+2lhb/qUrwLQbRuq4SsqrUOYXqUDked4vhOVLdcFP6sOJ8Y9TuCunRgMEy\ngA48uV827K+BY5iOTapAdEzCI76oHZczTaiyVrIYlcWz3aO+yp5Wy4Bjv9Rs1F3s\nN1p5lWI9\n-----END CERTIFICATE-----";
+
+    #[test]
+    fn a_leaf_listed_as_a_root_is_its_own_root() {
+        let leaf = der(RSA_LEAF);
+
+        assert!(listed_as_its_own_root(
+            std::slice::from_ref(&leaf),
+            &[CHAIN_ROOT.to_owned(), pem(&leaf)]
+        ));
+        // Only alone: a chain sent with it is checked as a chain.
+        assert!(!listed_as_its_own_root(
+            &[leaf.clone(), der(SHORT_INTERMEDIATE)],
+            &[pem(&leaf)]
+        ));
+        assert!(!listed_as_its_own_root(&[leaf], &[CHAIN_ROOT.to_owned()]));
     }
 }
