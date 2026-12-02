@@ -95,6 +95,21 @@ func TestARevokedSessionIsSignedOutAtOnceAndTheOthersStay(t *testing.T) {
 	}
 }
 
+func TestAPageVisitSignedOutComesBackToThePageOnceSignedInAgain(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	if _, err := db.Table("keyring_sessions").Update(client.Context(), db.Values{"revoked_at": client.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+
+	b.WithHeader("Accept", "text/html").WithoutRedirects().Get("/user/sessions?page=2").
+		AssertRedirect(site("/login")).
+		AssertSessionHas("url.intended", site("/user/sessions?page=2"))
+
+	signIn(b, "taylor@example.test", password).AssertOK().AssertJSONPath("redirect", site("/user/sessions?page=2"))
+}
+
 func TestASessionUnusedForTheIdleLimitIsSignedOut(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Sessions.Idle = 10 * time.Minute

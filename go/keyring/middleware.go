@@ -97,7 +97,7 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded, be
 			}
 			r.Session().Forget(sessionKey)
 
-			return k.signedOutAnswer(r)
+			return k.signedOutAnswer(r, k.intendedURL(r))
 		}
 
 		res := next(r)
@@ -245,15 +245,19 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 // page for JSON, or a redirect to it with the signed-out status, with
 // nothing the session cached left in the browser.
 func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response {
+	intended := k.intendedURL(r)
 	if err := k.signOut(r, reason); err != nil {
 		return web.Fail(err)
 	}
 
-	return k.signedOutAnswer(r)
+	return k.signedOutAnswer(r, intended)
 }
 
-// signedOutAnswer is the answer to a browser that was just signed out.
-func (k *Keyring[U]) signedOutAnswer(r *web.Request) *web.Response {
+// signedOutAnswer is the answer to a browser that was just signed out,
+// which keeps where it was going in the new session, for once it signs in
+// again, as Laravel's own auth middleware does.
+func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Response {
+	r.Session().Put("url.intended", intended)
 	login := k.loginURL(r)
 	if wantsJSON(r) {
 		return clearSiteData(web.JSON(struct {

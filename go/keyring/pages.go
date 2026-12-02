@@ -60,3 +60,33 @@ func (k *Keyring[U]) challengeURL(r *web.Request) string {
 
 	return strings.TrimSuffix(k.loginURL(r), "/") + "/challenge"
 }
+
+// onSite reports whether an absolute URL is on this site.
+func onSite(r *web.Request, url string) bool {
+	return strings.HasPrefix(url, strings.TrimSuffix(urls.To(r, "/"), "/")+"/")
+}
+
+// intendedURL is where to come back to once signed in, as the PHP
+// package's ChoosesFormat::intendedUrl(): a page visit comes back to
+// itself, and anything else to the page it came from (Laravel's
+// url()->previous(): the Referer, else the session's previous URL), when
+// that's on this site, or else Home. Read it before the session is
+// emptied.
+func (k *Keyring[U]) intendedURL(r *web.Request) string {
+	if r.Method == http.MethodGet && !r.ExpectsJSON() {
+		return r.FullURL()
+	}
+
+	previous := r.Header.Get("Referer")
+	if previous == "" {
+		previous = r.Session().PreviousURL()
+	}
+	if previous == "" {
+		previous = "/"
+	}
+	if previous = urls.To(r, previous); onSite(r, previous) {
+		return previous
+	}
+
+	return urls.To(r, k.config.Home)
+}

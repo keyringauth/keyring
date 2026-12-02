@@ -590,8 +590,7 @@ func (k *Keyring[U]) authenticated(r *web.Request, alerts []any) *web.Response {
 // sign in, which Laravel's auth keeps in the session, if it's on this site,
 // or else the path given, as an absolute URL.
 func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
-	root := urls.To(r, "/")
-	if intended, ok := r.Session().Pull[string]("url.intended"); ok && strings.HasPrefix(intended, strings.TrimSuffix(root, "/")+"/") {
+	if intended, ok := r.Session().Pull[string]("url.intended"); ok && onSite(r, intended) {
 		return intended
 	}
 
