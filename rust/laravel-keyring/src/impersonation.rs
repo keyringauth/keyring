@@ -548,7 +548,7 @@ where
         switch_to(auth, session, user).await?;
         session.put(KEY, &parked);
         security_log::note_impersonated(user_account.id).await;
-        session.put(sessions::KEY, &record);
+        sessions::put_record(session, &record);
         crate::remember::bind(session, false);
 
         // The impersonated session's record, for `EndUnsavedSignIns` to end
@@ -1128,7 +1128,7 @@ where
     let went_back = async {
         switch_to(auth, session, impersonator).await?;
         let level = restore(session, config, catch_up(config, parked.parked.clone()).0).await?;
-        session.put(sessions::KEY, &own.id);
+        sessions::put_record(session, &own.id);
         crate::remember::bind(session, parked.remembered);
 
         let contested = sessions::rotate(&account, session, now).await?;

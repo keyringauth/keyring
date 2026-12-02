@@ -661,7 +661,7 @@ where
         })
         .await?;
 
-        session.put(sessions::KEY, &id);
+        sessions::put_record(session, &id);
         crate::remember::bind(session, ticked.remember);
 
         if let Some(record) = request.extension::<SignInRecord>() {

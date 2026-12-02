@@ -30,6 +30,45 @@ use crate::registry::{self, ErasedRegistry, PartialRevocation, Registry, Session
 /// package's `Sessions::KEY`.
 pub(crate) const KEY: &str = "keyring.session";
 
+tokio::task_local! {
+    /// The record the request's session is on, kept up as Keyring moves it
+    /// to another, while the application's handler runs: signing out
+    /// empties the session, so the record it was on when the application
+    /// signed out is read from here, as the PHP package reads it when
+    /// Laravel's `Logout` fires.
+    static ON: std::sync::Mutex<Option<String>>;
+}
+
+/// Put the session on the record `id`, and note it for
+/// [`noting_the_record`].
+pub(crate) fn put_record(session: &Session, id: &str) {
+    session.put(KEY, id);
+
+    let _ = ON.try_with(|on| {
+        *on.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
+    });
+}
+
+/// Run `work`, starting on the record `id`, and return its output with the
+/// record the session was on last: the one Keyring put it on meanwhile
+/// ([`put_record`]), or `id`.
+pub(crate) async fn noting_the_record<T>(
+    id: Option<String>,
+    work: impl Future<Output = T>,
+) -> (T, Option<String>) {
+    ON.scope(std::sync::Mutex::new(id), async move {
+        let output = work.await;
+        let on = ON.with(|on| {
+            on.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        });
+
+        (output, on)
+    })
+    .await
+}
+
 /// A new record's details, from the sign-in request.
 #[derive(Debug, Clone)]
 pub(crate) struct Started<'a> {
@@ -927,7 +966,7 @@ pub(crate) async fn rotate(
     let swapped = match session.get::<String>(KEY) {
         Some(id) => swap(account, &id, now).await.map(|moved| match moved {
             Moved::To(new) => {
-                session.put(KEY, &new);
+                put_record(session, &new);
                 None
             }
             Moved::Contested(ended) => ended.map(|ended| *ended),
@@ -1035,9 +1074,9 @@ pub(crate) async fn reregister_quietly(
     .await?;
 
     if moved {
-        session.put(KEY, &new);
+        put_record(session, &new);
     } else if let Some(joined) = stepped_up_alongside(record, ip, user_agent, now).await? {
-        session.put(KEY, &joined.id);
+        put_record(session, &joined.id);
     }
 
     Ok(())
