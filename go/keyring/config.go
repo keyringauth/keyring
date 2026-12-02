@@ -1,6 +1,12 @@
 package keyring
 
-import "go.laravel.com/config"
+import (
+	"net/url"
+	"strings"
+	"time"
+
+	"go.laravel.com/config"
+)
 
 // Config is Keyring's settings, with the defaults of the PHP package's
 // config/keyring.php. Keyring reads them from the environment at the top of
@@ -24,15 +30,188 @@ type Config struct {
 	// that doesn't ask for JSON is then a 404. A JSON request still gets
 	// the page's name and props.
 	Pages bool
+	// Home is where a sign in goes once it's done, unless the browser was
+	// on its way somewhere else, and where a signed-in browser at a page
+	// for guests is sent. KEYRING_HOME sets it without code.
+	Home string
+	// Username is the field the login form sends the username in, and the
+	// field a refused sign in puts its message on.
+	Username string
+	// Guard is the guard name each session's record keeps, as the PHP
+	// package keeps it. Laravel Go has one session guard, so it only names
+	// it.
+	Guard string
+	// AuthenticatableType is what keyring_authenticators, keyring_devices
+	// and keyring_failure_counts keep as the user's type, beside the ID. The
+	// PHP package writes the user model's morph class there, such as
+	// App\Models\User: set it to what the PHP side writes when the two
+	// share a database.
+	AuthenticatableType string
+	// SessionUserType is what keyring_sessions keeps as the user's type:
+	// the connection and table the user's ID is unique in, as
+	// connection:table, such as pgsql:users, which is what the PHP package
+	// writes (RegisteredSession::typeOf()). KEYRING_SESSION_USER_TYPE sets
+	// it without code. It starts as DB_CONNECTION, or else the PHP name of
+	// DATABASE_URL's driver, and the users table.
+	SessionUserType string
+	// Timebox is how long every refused sign in takes at least, so how
+	// long an answer took doesn't show whether the account exists. Keep it
+	// comfortably longer than one password hash takes.
+	Timebox time.Duration
+	// PendingLogins is how long a sign in that proved its password waits
+	// for its second factor before it has to start again.
+	PendingLogins time.Duration
+	// EstablishedAfter is how long an account has to have had a sign-in
+	// method before Keyring counts on it as the account's own (the PHP
+	// package's authenticator_changes.established_after).
+	EstablishedAfter time.Duration
+	Limits           Limits
+	Sessions         Sessions
+	Devices          Devices
+	Features         Features
+}
+
+// Limits are the rate limits on signing in, as the PHP package's
+// keyring.limits. A zero count is no limit.
+type Limits struct {
+	// PerAccount is how many sign-in attempts an account gets a minute,
+	// from browsers it hasn't signed in from and from those it has, each.
+	PerAccount int
+	// PerIP is how many sign-in attempts one IP address gets a minute, for
+	// every account together.
+	PerIP int
+	// Consecutive is how many failures in a row an account's password
+	// gets, from anywhere, before it's refused until the account's limits
+	// are cleared (a password reset clears them).
+	Consecutive int
+	// ConsecutiveElsewhere is how many of those a browser the account
+	// hasn't signed in from may make, so whoever is guessing can't use the
+	// whole cap up for the owner.
+	ConsecutiveElsewhere int
+	// RememberNamesFor is how long the failures in a row under a name as it
+	// was typed are kept.
+	RememberNamesFor time.Duration
+	// LongestLock is how long a lock on an account grows to at most, each
+	// one twice the last. A refusal past it says what ends it rather than
+	// how long it has left.
+	LongestLock time.Duration
+	// LongestIPLock is the same for an IP address.
+	LongestIPLock time.Duration
+	// LockAfter is how many locks in a day hold an account as if it had
+	// used its failures in a row up. Zero never does.
+	LockAfter int
+}
+
+// Sessions are the session registry's settings, as the PHP package's
+// keyring.sessions. Keyring for Go keeps the registry in keyring_sessions
+// on the application's database: the PHP package's driver, table and
+// connection settings aren't ported.
+type Sessions struct {
+	// Max is how many sessions an account may have at once. A sign in past
+	// it ends whichever has gone unused longest. Zero is no limit.
+	Max int
+	// Idle is how long a session may go unused before it ends.
+	Idle time.Duration
+	// RememberIdle is the same for a session that ticked "remember me".
+	RememberIdle time.Duration
+	// Absolute is how long a session lasts from its sign in, however much
+	// it's used.
+	Absolute time.Duration
+	// Middleware is whether Keyring adds auth.Session for the user type and
+	// its own [AuthenticateSession] after it to the web group. Turn it off
+	// to place them yourself: auth.Session first.
+	Middleware bool
+}
+
+// Devices are the settings for the browsers each account signs in from, as
+// the PHP package's keyring.devices.
+type Devices struct {
+	// Cookie is the device cookie's name. Empty is known_device, with the
+	// __Host- or __Secure- prefix wherever the application is served over
+	// HTTPS.
+	Cookie string
+	// CookieLifetime is how long the browser keeps the device cookie.
+	CookieLifetime time.Duration
+	// Limit is how many devices an account keeps. A new one past it takes
+	// the place of the one seen longest ago. Zero is no limit.
+	Limit int
+	// TrustFor is how long a device stays trusted once a sign in that
+	// proved two factors asked to trust it.
+	TrustFor time.Duration
+	// Describe names a user agent for people, in place of Keyring's own
+	// "Firefox on Windows": with a real user agent parser, say. Return ""
+	// for one it can't name. Nil uses Keyring's.
+	Describe func(userAgent string) string
+}
+
+// Features are the parts of Keyring an application turns on, as the PHP
+// package's Features.
+type Features struct {
+	// Devices records the browsers each account signs in from, known by a
+	// long-lived cookie, and lists them. Off, as in the PHP package's
+	// config.
+	Devices bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
-// starts them. None of the settings Keyring has so far is read from the
-// environment, where the PHP package's aren't either.
-func configFromEnv(_ *config.Env) Config {
+// starts them, with KEYRING_HOME and KEYRING_SESSION_USER_TYPE read from
+// the environment.
+func configFromEnv(env *config.Env) Config {
 	return Config{
-		Routes: true,
-		Prefix: "",
-		Pages:  true,
+		Routes:              true,
+		Prefix:              "",
+		Pages:               true,
+		Home:                env.String("KEYRING_HOME", "/dashboard"),
+		Username:            "email",
+		Guard:               "web",
+		AuthenticatableType: `App\Models\User`,
+		SessionUserType:     env.String("KEYRING_SESSION_USER_TYPE", connectionName(env)+":users"),
+		Timebox:             500 * time.Millisecond,
+		PendingLogins:       10 * time.Minute,
+		EstablishedAfter:    7 * 24 * time.Hour,
+		Limits: Limits{
+			PerAccount:           5,
+			PerIP:                20,
+			Consecutive:          100,
+			ConsecutiveElsewhere: 80,
+			RememberNamesFor:     30 * 24 * time.Hour,
+			LongestLock:          24 * time.Hour,
+			LongestIPLock:        15 * time.Minute,
+		},
+		Sessions: Sessions{
+			Max:          100,
+			Idle:         2 * time.Hour,
+			RememberIdle: 14 * 24 * time.Hour,
+			Absolute:     30 * 24 * time.Hour,
+			Middleware:   true,
+		},
+		Devices: Devices{
+			CookieLifetime: 400 * 24 * time.Hour,
+			Limit:          50,
+			TrustFor:       30 * 24 * time.Hour,
+		},
 	}
+}
+
+// connectionName is the name the PHP package's Laravel gives the default
+// connection: DB_CONNECTION, or else the driver DATABASE_URL names, as
+// Laravel's config/database.php names its connections.
+func connectionName(env *config.Env) string {
+	if name := env.String("DB_CONNECTION", ""); name != "" {
+		return name
+	}
+
+	scheme := ""
+	if parsed, err := url.Parse(env.String("DATABASE_URL", "")); err == nil {
+		scheme = strings.ToLower(parsed.Scheme)
+	}
+
+	switch scheme {
+	case "postgres", "postgresql", "pgsql":
+		return "pgsql"
+	case "mysql", "mariadb", "sqlite":
+		return scheme
+	}
+
+	return "sqlite"
 }
