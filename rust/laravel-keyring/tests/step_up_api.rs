@@ -306,3 +306,36 @@ async fn a_level_and_a_moment_are_asked_together(app: Application) -> laravel::R
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn a_level_and_a_moment_the_account_cant_give_send_the_user_to_enroll(
+    app: Application,
+) -> laravel::Result<()> {
+    let mut browser = signed_in_with_code(&app).await?;
+    let signed_in = now();
+    app.travel(Duration::from_secs(60));
+
+    // Nothing the user has could give AAL3, however fresh: a confirm can't
+    // help, so none is started, and asked silently it isn't met.
+    browser
+        .get(&format!("/authorize/silently?level=aal3&since={signed_in}"))
+        .await
+        .assert_exact_json(json!(false));
+    browser
+        .get(&format!("/authorize?level=aal3&since={signed_in}"))
+        .await
+        .assert_status(403)
+        .assert_json_path("status", "enroll-first");
+
+    // No confirm was started for it, so there's nothing to answer.
+    browser
+        .post("/confirm/totp", json!({ "code": code(1) }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.code.0",
+            "Your sign in timed out. Please start again.",
+        );
+
+    Ok(())
+}
