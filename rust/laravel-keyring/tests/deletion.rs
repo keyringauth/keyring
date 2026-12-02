@@ -6,8 +6,9 @@
 mod support;
 
 use laravel::Application;
-use laravel::auth::UserProvider;
+use laravel::auth::{Authenticatable, UserProvider};
 use laravel::db;
+use laravel::hash::PasswordHash;
 use laravel_keyring::events::RegisteredSessionEnded;
 
 use self::support::{Browser, MORPH_CLASS, PASSWORD, Users, user};
@@ -353,6 +354,63 @@ async fn without_password_resets_the_reset_links_are_left_alone(
 
     assert_eq!(reset_links(TAYLOR).await?, 1);
     assert_eq!(owned(taylor).await?, [0; 7]);
+
+    Ok(())
+}
+
+/// A user type the provider wasn't given, as an application's admins
+/// signed in under a guard of their own would be.
+#[derive(Clone)]
+struct Admin {
+    id: i64,
+    email: String,
+}
+
+impl laravel::notification::ReceivesMail for Admin {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.email))
+    }
+}
+
+impl Authenticatable for Admin {
+    type Id = i64;
+
+    fn auth_id(&self) -> i64 {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        None
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        None
+    }
+}
+
+#[laravel::test(app = app)]
+async fn deleting_a_user_of_another_type_touches_nothing(app: Application) -> laravel::Result<()> {
+    let (taylor, _, _) = two_users(&app).await?;
+    let kept = owned(taylor).await?;
+    // An admin with Taylor's ID and address: nothing Keyring keeps is
+    // theirs, as the PHP package keeps every row under the model's own type.
+    let admin = Admin {
+        id: taylor,
+        email: TAYLOR.to_owned(),
+    };
+
+    assert!(laravel_keyring::user_deleted(&admin).await.is_err());
+    assert!(laravel_keyring::user_soft_deleted(&admin).await.is_err());
+
+    assert_eq!(end_reasons(taylor).await?, [None, None]);
+    assert_eq!(owned(taylor).await?, kept);
+    assert_eq!(reset_links(TAYLOR).await?, 1);
+    assert_eq!(
+        remember_token(taylor).await?.as_deref(),
+        Some("the-old-token")
+    );
+    assert_eq!(trusted_devices(taylor).await?, 1);
+    assert_eq!(cancelled_changes(taylor).await?, 0);
 
     Ok(())
 }

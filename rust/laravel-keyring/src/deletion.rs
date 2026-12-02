@@ -151,14 +151,21 @@ where
 ///
 /// # Errors
 ///
-/// When the database or the cache fails. Everything is tried whatever
-/// fails first, and the first failure is returned, so calling it again
-/// finishes what was left.
+/// When the user's type isn't the one the
+/// [`KeyringServiceProvider`](crate::KeyringServiceProvider) was given,
+/// before anything is touched, or the database or the cache fails.
+/// Everything is tried whatever fails first, and the first failure is
+/// returned, so calling it again finishes what was left.
 pub async fn user_deleted<U>(user: &U) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
     U::Id: IntegerId,
 {
+    // Keyring's rows are kept under the provider's user type, as the PHP
+    // package's are under the model's own morph class. A user of any other
+    // type has none here, and their ID is someone else's.
+    laravel::container::resolve::<Deletions<U>>().await?;
+
     let config = config();
     let account = Account::of(user, &config)?;
 
