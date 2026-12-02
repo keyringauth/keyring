@@ -6,12 +6,14 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
+	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/str"
@@ -196,11 +198,21 @@ func TestMissingFieldsAreA422NamingEachOne(t *testing.T) {
 
 func TestAPasswordLongerThanBcryptReadsNeverPassesOnItsStart(t *testing.T) {
 	client := newApp(t, quick())
-	createUser(t, client, "taylor@example.test")
+	id := createUser(t, client, "taylor@example.test")
 
-	// Bcrypt reads 72 bytes: the right password with more after it.
-	long := password + "................................................................"
-	signIn(browser(client, "Browser 1"), "taylor@example.test", long).AssertStatus(422)
+	// Bcrypt reads 72 bytes: a password of exactly that many, then the same
+	// with more after it, which bcrypt alone would let through.
+	stored := strings.Repeat("correct horse battery staple ", 3)[:72]
+	hashed, err := hash.Make(client.Context(), stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": hashed}); err != nil {
+		t.Fatal(err)
+	}
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", stored+"and more").AssertStatus(422)
+	signIn(browser(client, "Browser 2"), "taylor@example.test", stored).AssertOK()
 }
 
 func TestAPasswordAloneDoesntSignInAUserWithAnAuthenticatorApp(t *testing.T) {
