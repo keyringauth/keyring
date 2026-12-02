@@ -251,6 +251,40 @@ func TestAPasswordAloneDoesntSignInAUserWithAnAuthenticatorApp(t *testing.T) {
 	}
 }
 
+func TestAuthenticatorsStoredUnderAnotherTypeRefuseTheSignIn(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 30)
+	// As if Config.AuthenticatableType were a morph map's alias rather than
+	// what the PHP side writes.
+	if _, err := db.Table("keyring_authenticators").Update(client.Context(), db.Values{"authenticatable_type": "user"}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertStatus(500)
+
+	client.AssertReported(keyring.ErrAuthenticatableTypeForTest)
+	if signedIn(t, b) {
+		t.Error("a user whose authenticator is under another type signed in on the password alone")
+	}
+	if rows := sessionRows(t, client); len(rows) != 0 {
+		t.Errorf("the refused sign in recorded %d sessions", len(rows))
+	}
+}
+
+func TestAnUnconfirmedAuthenticatorUnderAnotherTypeRefusesTheSignInToo(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	addTotp(t, client, id, 30)
+	if _, err := db.Table("keyring_authenticators").Update(client.Context(), db.Values{"authenticatable_type": "user", "confirmed_at": nil}); err != nil {
+		t.Fatal(err)
+	}
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertStatus(500)
+	client.AssertReported(keyring.ErrAuthenticatableTypeForTest)
+}
+
 func TestAnAuthenticatorAppTheAccountHasHadAWhileAsksForItToo(t *testing.T) {
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")

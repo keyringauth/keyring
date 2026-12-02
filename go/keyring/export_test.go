@@ -19,3 +19,7 @@ func SignInForTest[U any](r *web.Request, user *U) error {
 
 	return err
 }
+
+// ErrAuthenticatableTypeForTest is errAuthenticatableType, for the tests to
+// find among the errors reported.
+var ErrAuthenticatableTypeForTest = errAuthenticatableType

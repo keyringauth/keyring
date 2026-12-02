@@ -45,7 +45,9 @@ type Config struct {
 	// and keyring_failure_counts keep as the user's type, beside the ID. The
 	// PHP package writes the user model's morph class there, such as
 	// App\Models\User: set it to what the PHP side writes when the two
-	// share a database.
+	// share a database. A sign in is refused with an error when the user
+	// has authenticators under any other type, rather than let in on the
+	// password alone.
 	AuthenticatableType string
 	// SessionUserType is what keyring_sessions keeps as the user's type:
 	// the connection and table the user's ID is unique in, as

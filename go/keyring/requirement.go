@@ -3,6 +3,8 @@ package keyring
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -231,22 +233,46 @@ var factorCategories = map[string][]string{
 	"recovery": {possession},
 }
 
+// errAuthenticatableType is returned when keyring_authenticators has rows
+// for the user under another type than [Config.AuthenticatableType].
+var errAuthenticatableType = errors.New("keyring: keyring_authenticators has rows for the user under another authenticatable_type than Config.AuthenticatableType")
+
+// storedAuthenticator is a keyring_authenticators row as
+// loadAuthenticators reads it.
+type storedAuthenticator struct {
+	authenticator
+	Type        string     `db:"authenticatable_type"`
+	ConfirmedAt *time.Time `db:"confirmed_at"`
+}
+
 // loadAuthenticators returns the user's confirmed authenticators, with the
 // password first when the user has one.
+//
+// It fails closed, as the Rust crate's: rows for this user's ID under any
+// type but [Config.AuthenticatableType] mean the setting doesn't match what
+// the PHP side writes, and reading none would sign a user with a second
+// factor in on the password alone.
 func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([]authenticator, error) {
-	stored, err := db.Table("keyring_authenticators").
-		Select("id", "factor", "name", "meta", "created_at").
-		Where("authenticatable_type", "=", owner.kind).
+	rows, err := db.Table("keyring_authenticators").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "confirmed_at").
 		Where("authenticatable_id", "=", owner.id).
-		WhereNotNull("confirmed_at").
 		OrderBy("id").
-		Get[authenticator](ctx)
+		Get[storedAuthenticator](ctx)
 	if err != nil {
 		return nil, err
 	}
 
+	var stored []authenticator
 	if hasPassword {
-		stored = append([]authenticator{{ID: "password", Factor: "password", Name: "Password", virtual: true}}, stored...)
+		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true})
+	}
+	for _, row := range rows {
+		if row.Type != owner.kind {
+			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
+		}
+		if row.ConfirmedAt != nil {
+			stored = append(stored, row.authenticator)
+		}
 	}
 
 	return stored, nil
