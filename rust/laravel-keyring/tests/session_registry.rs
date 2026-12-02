@@ -319,9 +319,15 @@ fn own_with_a_limit() -> Application {
     })
 }
 
-/// The database driver on a table of the application's own.
+/// The database driver on a table of the application's own, for users in
+/// a table that isn't there, so nothing takes the row lock on the user: on
+/// MySQL, the `CREATE TABLE` that makes the sessions table commits the
+/// test's transaction, and the row lock's can't open inside what's left.
 fn own_table() -> Application {
-    configured(|keyring| keyring.sessions.table = "app_sessions".to_owned())
+    configured(|keyring| {
+        keyring.sessions.table = "app_sessions".to_owned();
+        keyring.session_user_type = "app:app_users".to_owned();
+    })
 }
 
 /// A copy of `keyring_sessions`'s columns under another name.

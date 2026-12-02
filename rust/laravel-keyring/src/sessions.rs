@@ -9,10 +9,12 @@
 //! Every change to which sessions an owner has (starting one, ending one or
 //! all the others, moving one to a new record) runs under a lock on the
 //! owner, as the PHP package's `Sessions::holding()` runs them under a row
-//! lock on the user. See [`holding`]. A move to a new record takes that row
-//! lock as well, so it and the PHP side wait for each other: see
-//! [`holding_user_row`].
+//! lock on the user. See [`holding`]. A move to a new record, and a sign in
+//! kept to `sessions.max`, take that row lock as well, so they and the PHP
+//! side wait for each other: see [`holding_user_row`].
 
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, PoisonError, RwLock};
 use std::time::Duration;
 
 use hkdf::Hkdf;
@@ -246,6 +248,17 @@ where
     }
 }
 
+/// How long [`holding_user_row`] waits for the user's row at most: well
+/// within [`HOLD_FOR`], so the change still has time to run under the
+/// owner's lock once it has the row. Whole seconds, as MySQL counts them.
+const ROW_WAIT_FOR: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+tokio::task_local! {
+    /// A shorter wait for the user's row, for a test that runs out of it.
+    pub(crate) static ROW_WAIT: Duration;
+}
+
 /// Run `work` in a transaction on the default connection that first locks
 /// the user's row for update, as the PHP package's `RowLock::hold($user)`
 /// does under `Sessions::holding()` and around changes to sign-in methods.
@@ -257,10 +270,17 @@ where
 /// it once it has moved, and never sees the new one.
 ///
 /// The row is the one `session_user_type` names, as `connection:table`: the
-/// user's ID in the `id` column of that table, on the default connection.
-/// SQLite has no row locks (its writers take turns on the whole database),
-/// and a table that isn't there is one the PHP side can't lock either, so
-/// on either `work` runs as it is.
+/// user's ID in the `id` column of that table, on the default connection,
+/// locked `FOR UPDATE` as Laravel's `lockForUpdate()` locks it. It's waited
+/// for [`ROW_WAIT_FOR`] at most: past that, the change fails without
+/// running, rather than going ahead without the lock. SQLite has no row
+/// locks (its writers take turns on the whole database), and a table that
+/// isn't there is one the PHP side can't lock either, so on either `work`
+/// runs as it is ([`user_table`]).
+///
+/// What `work` ends is announced once the owner's lock goes ([`holding`]),
+/// after the commit. A record whose end rolled back with the transaction
+/// isn't announced: the announcement reads the row, which isn't ended.
 ///
 /// Boxed, so the futures of everything that moves a session stay small.
 pub(crate) async fn holding_user_row<T, F>(account: &Account, work: F) -> laravel::Result<T>
@@ -268,36 +288,137 @@ where
     F: Future<Output = laravel::Result<T>>,
 {
     let work = Box::pin(work);
-    let Some(table) = Box::pin(user_table(account)).await? else {
+    let Some((table, driver)) = Box::pin(user_table(account)).await? else {
         return work.await;
     };
     let id = account.id;
 
     Box::pin(db::transaction(async |_| {
-        db::table(table)
-            .select(["id"])
-            .filter(db::raw!("id = {id}"))
-            .lock_for_update()
-            .pluck::<i64>("id")
-            .await?;
+        lock_row(driver, table, id).await?;
 
         work.await
     }))
     .await
 }
 
-/// The table [`holding_user_row`] locks the user's row in, if it locks one.
-async fn user_table(account: &Account) -> laravel::Result<Option<&str>> {
+/// Lock the user's row in `table` for update, in the transaction that's
+/// open, waiting [`ROW_WAIT_FOR`] at most: PostgreSQL's `lock_timeout` for
+/// the transaction, or MySQL's `innodb_lock_wait_timeout` for the
+/// connection, put back as it was once the row is locked.
+async fn lock_row(driver: db::Driver, table: &str, id: i64) -> laravel::Result<()> {
+    let wait = row_wait();
+    let locking = db::table(table)
+        .select(["id"])
+        .filter(db::raw!("id = {id}"))
+        .lock_for_update()
+        .pluck::<i64>("id");
+    let timed_out = |error: laravel::Error| {
+        error.context(format!(
+            "Keyring couldn't lock user {id}'s row in {table}, waiting {} seconds at most",
+            wait.as_secs()
+        ))
+    };
+
+    if driver == db::Driver::Postgres {
+        let millis = wait.as_millis().to_string();
+        let was = db::query!("SELECT current_setting('lock_timeout')")
+            .scalar::<String>()
+            .await?
+            .unwrap_or_else(|| "0".to_owned());
+        db::query!("SELECT set_config('lock_timeout', {millis}, true)")
+            .scalar::<String>()
+            .await?;
+
+        // A lock that timed out aborts the transaction, which rolls back
+        // the setting with it.
+        locking.await.map_err(timed_out)?;
+
+        db::query!("SELECT set_config('lock_timeout', {was}, true)")
+            .scalar::<String>()
+            .await?;
+    } else {
+        let seconds = i64::try_from(wait.as_secs().max(1)).unwrap_or(i64::MAX);
+        let was = db::query!("SELECT CAST(@@SESSION.innodb_lock_wait_timeout AS SIGNED)")
+            .scalar::<i64>()
+            .await?
+            .unwrap_or(50);
+        db::query!("SET SESSION innodb_lock_wait_timeout = {seconds}")
+            .statement()
+            .await?;
+
+        // A lock that timed out leaves the transaction open, and the
+        // setting outlives it, so it's put back either way.
+        let locked = locking.await;
+        let put_back = db::query!("SET SESSION innodb_lock_wait_timeout = {was}")
+            .statement()
+            .await;
+        locked.map_err(timed_out)?;
+        put_back?;
+    }
+
+    Ok(())
+}
+
+/// [`ROW_WAIT_FOR`], or the test's own [`ROW_WAIT`].
+fn row_wait() -> Duration {
+    #[cfg(test)]
+    if let Ok(wait) = ROW_WAIT.try_with(|wait| *wait) {
+        return wait;
+    }
+
+    ROW_WAIT_FOR
+}
+
+/// Whether each table [`user_table`] has looked for is there, by connection
+/// name, for the whole process: a table isn't looked for again until it
+/// restarts.
+static USER_TABLES: LazyLock<RwLock<BTreeMap<(String, String), bool>>> =
+    LazyLock::new(|| RwLock::new(BTreeMap::new()));
+
+/// The table [`holding_user_row`] locks the user's row in, and the
+/// default connection's driver, if it locks one. A table that isn't there
+/// is warned of once, the first time it's looked for.
+async fn user_table(account: &Account) -> laravel::Result<Option<(&str, db::Driver)>> {
     let Some((_, table)) = account.session_kind.rsplit_once(':') else {
         return Ok(None);
     };
     let connection = db::default_connection()?;
+    let driver = connection.driver();
 
-    if table.is_empty() || connection.driver() == db::Driver::Sqlite {
+    if table.is_empty() || driver == db::Driver::Sqlite {
         return Ok(None);
     }
 
-    Ok(connection.schema().has_table(table).await?.then_some(table))
+    let key = (connection.name().to_owned(), table.to_owned());
+    let known = USER_TABLES
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(&key)
+        .copied();
+    let there = match known {
+        Some(there) => there,
+        None => {
+            let there = connection.schema().has_table(table).await?;
+            let first = USER_TABLES
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, there)
+                .is_none();
+
+            if first && !there {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring found no table {table} on the {} connection, which session_user_type `{}` names, so it doesn't lock the user's row as the PHP package does: if the PHP package serves these users on this database, its changes to their sessions and sign-in methods won't wait for Keyring's.",
+                    connection.name(),
+                    account.session_kind
+                );
+            }
+
+            there
+        }
+    };
+
+    Ok(there.then_some((table, driver)))
 }
 
 /// Record a session that just signed in, and return the record's ID,
@@ -307,11 +428,19 @@ async fn user_table(account: &Account) -> laravel::Result<Option<&str>> {
 /// once take turns under the owner's lock, so neither counts the sessions
 /// without the other's.
 ///
-/// A revocation that fails takes the whole sign in with it: the new record
-/// is taken back before the lock goes ([`withdraw`]), so it doesn't count
-/// toward the limit, and the sessions ended before the failure stay ended
-/// and are announced, as the PHP package does on a registry that announces
-/// straight away.
+/// With `sessions.max` on the database registry, the record is stored and
+/// the others counted under the PHP package's row lock on the user too
+/// ([`holding_user_row`]), as its `register()` does, so a sign in on each
+/// side at once can't each count the sessions without the other's. Without
+/// a limit, the PHP package stores the record as it is, and so does this.
+///
+/// A revocation that fails takes the whole sign in with it. Under the row
+/// lock, its transaction rolls back, the new record and the revocations
+/// included, and nothing is announced. Otherwise the new record is taken
+/// back before the lock goes ([`withdraw`]), so it doesn't count toward the
+/// limit, and the sessions ended before the failure stay ended and are
+/// announced, as the PHP package does on a registry that announces straight
+/// away.
 pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
     let account = started.account;
     let registry = registry::current()?;
@@ -320,18 +449,25 @@ pub(crate) async fn start(started: Started<'_>) -> laravel::Result<String> {
 
     holding(account, || async {
         let (max, idle, now) = (started.max, started.idle, started.now);
-        let id = insert(&registry, started).await?;
+        let registering = async {
+            let id = insert(&registry, started).await?;
 
-        if let Some(max) = max
-            && let Err(error) = keep_to(&registry, account, &id, max, idle, now).await
-        {
-            // A failure here is left to the one already being returned.
-            let _ = withdraw(&id).await;
+            if let Some(max) = max
+                && let Err(error) = keep_to(&registry, account, &id, max, idle, now).await
+            {
+                // A failure here is left to the one already being returned.
+                let _ = withdraw(&id).await;
 
-            return Err(error);
+                return Err(error);
+            }
+
+            Ok(id)
+        };
+
+        match (&registry, max) {
+            (Registry::Database(_), Some(_)) => holding_user_row(account, registering).await,
+            _ => registering.await,
         }
-
-        Ok(id)
     })
     .await
 }
@@ -2152,6 +2288,21 @@ mod tests {
         Ok(())
     }
 
+    /// As the PHP side's `Sessions::signOutEverywhere()`, under the row
+    /// lock on the user: every open record of theirs ended in one
+    /// statement.
+    async fn php_signs_out_everywhere(owner: &Account, now: i64) -> laravel::Result<u64> {
+        let (kind, user) = (owner.session_kind.clone(), owner.session_user_id());
+
+        db::query!(
+            "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out_everywhere'
+            WHERE user_type = {kind} AND user_id = {user}
+                AND revoked_at IS NULL AND replaced_by IS NULL"
+        )
+        .update()
+        .await
+    }
+
     // The PHP package signs out everywhere under a row lock on the user
     // (`RowLock::hold()`), with one locking read that can't see a record
     // inserted after it began. A move here waits for that lock, so it finds
@@ -2160,84 +2311,271 @@ mod tests {
     async fn a_move_waits_for_the_php_packages_row_lock_on_the_user(
         app: Application,
     ) -> laravel::Result<()> {
-        use test_support::database::{self, Driver};
-
         let _shared = Shared::start(&app).await;
 
         // SQLite has no row locks: its writers take turns anyway.
-        if database::driver() == Driver::Sqlite {
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
             return Ok(());
         }
 
         let now = crate::login::unix_now();
-        let owner = Account {
-            session_kind: format!("{}:keyring_test_users", database::driver().connection()),
-            ..fresh_owner()
-        };
-        let (user_id, kind, user) = (
-            owner.id,
-            owner.session_kind.clone(),
-            owner.session_user_id(),
-        );
-        db::query!("CREATE TABLE IF NOT EXISTS keyring_test_users (id BIGINT PRIMARY KEY)")
-            .statement()
-            .await?;
-        db::query!("INSERT INTO keyring_test_users (id) VALUES ({user_id})")
-            .insert()
-            .await?;
+        let owner = test_support::user_with_row().await?;
         let id = started_for(&owner, now).await?;
-        let (held, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let moving_done = AtomicBool::new(false);
 
-        // As the PHP side's `Sessions::signOutEverywhere()`: the row lock on
-        // the user, then every open record ended, then the commit.
+        let (moved, ended, waited) =
+            test_support::behind_user_row(owner.id, swap(&owner, &id, now), async || {
+                php_signs_out_everywhere(&owner, now).await
+            })
+            .await?;
+        let left = active(&owner, now, Idle::flat(7_200)).await?;
+        test_support::drop_users().await?;
+
+        assert!(waited, "the move waited for the row lock on the user");
+        assert_eq!(ended, 1);
+        assert_eq!(moved?.new_record(), None);
+        assert!(left.is_empty());
+
+        Ok(())
+    }
+
+    // "Remember me" carrying a session on waits for the same lock, so the
+    // record it would carry on from has ended by the time it looks.
+    #[laravel::test(app = shared)]
+    async fn resuming_waits_for_the_php_packages_row_lock_on_the_user(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let id = started_for(&owner, now).await?;
+        let record = find(&id).await?.expect("the record");
+
+        let (resumed, ended, waited) = test_support::behind_user_row(
+            owner.id,
+            resume(&owner, &record, None, None, now),
+            async || php_signs_out_everywhere(&owner, now).await,
+        )
+        .await?;
+        let left = active(&owner, now, Idle::flat(7_200)).await?;
+        test_support::drop_users().await?;
+
+        assert!(waited, "resuming waited for the row lock on the user");
+        assert_eq!(ended, 1);
+        assert_eq!(resumed?, None);
+        assert!(left.is_empty());
+
+        Ok(())
+    }
+
+    // The PHP package's `register()` counts a user's sessions against
+    // `sessions.max` under the row lock on the user, and so does a sign in
+    // here, so neither counts without the other's.
+    #[laravel::test(app = shared)]
+    async fn a_sign_in_kept_to_the_limit_waits_for_the_php_packages_row_lock_on_the_user(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        started_for(&owner, now).await?;
+        let signing_in = start(Started {
+            account: &owner,
+            guard: "web",
+            assurance: 1,
+            device_id: None,
+            ip: None,
+            user_agent: None,
+            now,
+            expires_at: now + 3_600,
+            remembered: false,
+            max: Some(1),
+            idle: Idle::flat(7_200),
+        });
+
+        let (signed_in, ended, waited) =
+            test_support::behind_user_row(owner.id, signing_in, async || {
+                php_signs_out_everywhere(&owner, now).await
+            })
+            .await?;
+        let left = active(&owner, now, Idle::flat(7_200)).await?;
+        test_support::drop_users().await?;
+
+        assert!(waited, "the sign in waited for the row lock on the user");
+        assert_eq!(ended, 1);
+        let id = signed_in?;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].id, id);
+
+        Ok(())
+    }
+
+    // Under the row lock, a sign in kept to the limit is one transaction, as
+    // the PHP package's is: when ending a session fails, nothing it did is
+    // kept, and nothing is announced.
+    #[laravel::test(app = shared)]
+    async fn a_sign_in_that_fails_under_the_row_lock_on_the_user_rolls_back_whole(
+        app: Application,
+    ) -> laravel::Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let _shared = Shared::start(&app).await;
+
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let events = laravel::event::fake().only::<crate::events::RegisteredSessionEnded>();
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let mut before = Vec::new();
+        for _ in 0..3 {
+            before.push(started_for(&owner, now).await?);
+        }
+        let signing_in = crate::announce::faults::FAIL_AFTER.scope(
+            AtomicUsize::new(1),
+            start(Started {
+                account: &owner,
+                guard: "web",
+                assurance: 1,
+                device_id: None,
+                ip: None,
+                user_agent: None,
+                now,
+                expires_at: now + 3_600,
+                remembered: false,
+                max: Some(1),
+                idle: Idle::flat(7_200),
+            }),
+        );
+
+        let failed = signing_in.await.is_err();
+        let mut left: Vec<String> = active(&owner, now, Idle::flat(7_200))
+            .await?
+            .into_iter()
+            .map(|record| record.id)
+            .collect();
+        test_support::drop_users().await?;
+
+        assert!(failed);
+        left.sort_unstable();
+        before.sort_unstable();
+        assert_eq!(left, before);
+        assert!(
+            events
+                .dispatched::<crate::events::RegisteredSessionEnded>()
+                .is_empty()
+        );
+
+        Ok(())
+    }
+
+    // A row the PHP side holds for longer than the wait fails the change,
+    // rather than letting it go ahead without the lock.
+    #[laravel::test(app = shared)]
+    async fn a_move_that_cant_lock_the_users_row_in_time_fails(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let user = owner.id;
+        let id = started_for(&owner, now).await?;
+        let (held, done) = (Notify::new(), Notify::new());
+
         let php = db::transaction(async |tx| {
             db::query!(
                 tx,
-                "SELECT id FROM keyring_test_users WHERE id = {user_id} FOR UPDATE"
+                "SELECT id FROM keyring_test_users WHERE id = {user} FOR UPDATE"
             )
             .select()
             .await?;
             held.notify_one();
-            release.notified().await;
+            done.notified().await;
 
-            db::query!(
-                tx,
-                "UPDATE keyring_sessions SET revoked_at = {now}, end_reason = 'signed_out_everywhere'
-                WHERE user_type = {kind} AND user_id = {user}
-                    AND revoked_at IS NULL AND replaced_by IS NULL"
-            )
-            .update()
-            .await
+            Ok(())
         });
-        let racing = async {
+        let moving = async {
             held.notified().await;
-            let moving = async {
-                let moved = swap(&owner, &id, now).await;
-                moving_done.store(true, Ordering::SeqCst);
-                moved
-            };
-            let releasing = async {
-                Hold::default().waiting(1).await;
-                let waited = !moving_done.load(Ordering::SeqCst);
-                release.notify_one();
-                waited
-            };
+            let started = Instant::now();
+            let moved = ROW_WAIT
+                .scope(Duration::from_secs(1), swap(&owner, &id, now))
+                .await;
+            done.notify_one();
 
-            tokio::join!(moving, releasing)
+            (moved, started.elapsed())
         };
 
-        let (ended, (moved, waited)) = tokio::join!(php, racing);
-        let moved = moved?.new_record();
-        let left = active(&owner, now, Idle::flat(7_200)).await?;
-        db::query!("DELETE FROM keyring_test_users WHERE id = {user_id}")
-            .delete()
-            .await?;
+        let (php, (moved, took)) = tokio::join!(php, moving);
+        php?;
+        let record = find(&id).await?.expect("the record");
+        test_support::drop_users().await?;
 
-        assert!(waited, "the move waited for the row lock on the user");
-        assert_eq!(ended?, 1);
-        assert_eq!(moved, None);
-        assert!(left.is_empty());
+        let error = moved.expect_err("the move failed").to_string();
+        assert!(error.contains("couldn't lock user"), "{error}");
+        assert!(took < Duration::from_secs(5), "it waited {took:?}");
+        assert_eq!(record.revoked_at, None);
+        assert_eq!(record.replaced_by, None);
+
+        Ok(())
+    }
+
+    // The wait for the row is the row lock's alone: the transaction it runs
+    // in, or the connection, is left as it was.
+    #[laravel::test(app = shared)]
+    async fn the_wait_for_the_users_row_is_put_back_once_it_is_locked(
+        app: Application,
+    ) -> laravel::Result<()> {
+        use test_support::database::{self, Driver};
+
+        let _shared = Shared::start(&app).await;
+
+        let read = || async {
+            match database::driver() {
+                Driver::Postgres => {
+                    db::query!("SELECT current_setting('lock_timeout')")
+                        .scalar::<String>()
+                        .await
+                }
+                _ => {
+                    db::query!("SELECT CAST(@@SESSION.innodb_lock_wait_timeout AS CHAR)")
+                        .scalar::<String>()
+                        .await
+                }
+            }
+        };
+
+        if database::driver() == Driver::Sqlite {
+            return Ok(());
+        }
+
+        let owner = test_support::user_with_row().await?;
+        let (before, during, after) = db::transaction(async |_| {
+            let before = read().await?;
+            let during = holding_user_row(&owner, read()).await?;
+            let after = read().await?;
+
+            Ok((before, during, after))
+        })
+        .await?;
+        test_support::drop_users().await?;
+
+        assert_eq!(before, during);
+        assert_eq!(before, after);
 
         Ok(())
     }

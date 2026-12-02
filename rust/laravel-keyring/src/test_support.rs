@@ -354,3 +354,82 @@ pub(crate) async fn race(
 
     got
 }
+
+/// The table the tests that share the PHP package's row lock on the user
+/// lock their user's row in, standing in for the application's users.
+const USERS: &str = "keyring_test_users";
+
+/// An owner of the test's own whose `session_user_type` names [`USERS`],
+/// with their row in it, made with the table if it isn't there. The test
+/// drops the table with [`drop_users`] once it's done.
+pub(crate) async fn user_with_row() -> laravel::Result<crate::account::Account> {
+    let id = fresh_id();
+    db::query!("CREATE TABLE IF NOT EXISTS keyring_test_users (id BIGINT PRIMARY KEY)")
+        .statement()
+        .await?;
+    db::query!("INSERT INTO keyring_test_users (id) VALUES ({id})")
+        .insert()
+        .await?;
+
+    Ok(crate::account::Account {
+        id,
+        kind: "App\\Models\\User".into(),
+        session_kind: format!("{}:{USERS}", database::driver().connection()),
+    })
+}
+
+/// Drop the table [`user_with_row`] made.
+pub(crate) async fn drop_users() -> laravel::Result<()> {
+    db::query!("DROP TABLE IF EXISTS keyring_test_users")
+        .statement()
+        .await?;
+
+    Ok(())
+}
+
+/// Run `racer` while a transaction of the test's own holds the user's row,
+/// as the PHP package's `RowLock::hold()` does, then `then` in it, and let
+/// go once the racer waits on the row (or a second has passed). Returns
+/// what the two returned, and whether the racer was still waiting when the
+/// row was let go.
+pub(crate) async fn behind_user_row<T, U>(
+    user: i64,
+    racer: impl Future<Output = T>,
+    then: impl AsyncFnOnce() -> laravel::Result<U>,
+) -> laravel::Result<(T, U, bool)> {
+    let (held, release) = (Notify::new(), Notify::new());
+    let done = std::sync::atomic::AtomicBool::new(false);
+
+    let holding = db::transaction(async |tx| {
+        db::query!(
+            tx,
+            "SELECT id FROM keyring_test_users WHERE id = {user} FOR UPDATE"
+        )
+        .select()
+        .await?;
+        held.notify_one();
+        release.notified().await;
+
+        then().await
+    });
+    let racing = async {
+        held.notified().await;
+        let running = async {
+            let output = racer.await;
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            output
+        };
+        let releasing = async {
+            Hold::default().waiting(1).await;
+            let waited = !done.load(std::sync::atomic::Ordering::SeqCst);
+            release.notify_one();
+            waited
+        };
+
+        tokio::join!(running, releasing)
+    };
+
+    let (then, (output, waited)) = tokio::join!(holding, racing);
+
+    Ok((output, then?, waited))
+}

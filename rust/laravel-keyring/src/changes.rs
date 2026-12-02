@@ -129,10 +129,15 @@ pub(crate) const LAST_FACTOR: &str =
 /// package's `RowLock::hold($user)`: the lock on the user that changes to
 /// their sessions and their password take too, so two can't each find the
 /// account unfrozen, or each count on the other's authenticator still being
-/// there, and a password set meanwhile can't come between. The change also
-/// holds the PHP package's row lock on the user
-/// ([`sessions::holding_user_row`]), so one made on the PHP side can't come
-/// between either.
+/// there, and a password set meanwhile can't come between.
+///
+/// The change also runs in a transaction on the default connection that
+/// locks the user's row `FOR UPDATE`, in the table `session_user_type`
+/// names, as the PHP package's row lock does, so one made on the PHP side
+/// can't come between either. The row is waited for 5 seconds at most, and
+/// past that the change fails without running. On SQLite, or when that
+/// table isn't there, the change runs without it
+/// ([`sessions::holding_user_row`]).
 async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
@@ -1355,7 +1360,50 @@ where
 
 #[cfg(test)]
 mod tests {
+    use laravel::Application;
+
     use super::*;
+    use crate::test_support::{self, Shared};
+
+    // The migrations are the ones the provider adds, loaded again here.
+    #[allow(clippy::duplicate_mod)]
+    fn shared() -> Application {
+        test_support::shared(
+            Application::configure()
+                .for_testing(env!("CARGO_MANIFEST_DIR"))
+                .with_migrations(db::migrations!("database/migrations")),
+        )
+    }
+
+    // The PHP package changes sign-in methods under a row lock on the user
+    // (`RowLock::hold()`), and a change here waits for it, so neither comes
+    // between the other's check and its write.
+    #[laravel::test(app = shared)]
+    async fn a_change_waits_for_the_php_packages_row_lock_on_the_user(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+
+        // SQLite has no row locks: its writers take turns anyway.
+        if test_support::database::driver() == test_support::database::Driver::Sqlite {
+            return Ok(());
+        }
+
+        let owner = test_support::user_with_row().await?;
+
+        let (changed, (), waited) = test_support::behind_user_row(
+            owner.id,
+            holding(&owner, || async { Ok(()) }),
+            async || Ok(()),
+        )
+        .await?;
+        test_support::drop_users().await?;
+
+        assert!(waited, "the change waited for the row lock on the user");
+        changed?;
+
+        Ok(())
+    }
 
     #[test]
     fn a_wait_is_rounded_up_to_the_unit_people_use() {

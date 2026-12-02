@@ -18,7 +18,11 @@
 //! Announcements go out as soon as [`revoked`] is called, so it mustn't be
 //! called inside a `db::transaction`: a rollback would leave announced a
 //! session that never ended, and listeners would run while the transaction
-//! holds its rows. Nothing in the crate revokes inside one; laravel-rust
+//! holds its rows. The only revocations inside one are Keyring's own, in
+//! the transaction that holds the user's row
+//! ([`holding_user_row`](crate::sessions::holding_user_row)), always under
+//! the owner's lock, so they're announced once it goes, after the commit;
+//! one that rolled back is left out, as its row isn't ended. laravel-rust
 //! has no public way to ask whether one is open, so this can't be asserted.
 //!
 //! What the sweep reads is read from the database that was written to, as
