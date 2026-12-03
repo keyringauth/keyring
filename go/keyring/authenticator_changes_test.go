@@ -2,6 +2,8 @@ package keyring_test
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,19 @@ func forgetting(t testing.TB, configure ...func(cfg *keyring.Config)) *laravelte
 	return managingWith(t, []laraveltest.Option{laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Cache = forgetfulCache{cache.NewMemoryStore()}
 	})}, configure...)
+}
+
+// knownSince is when the account's browsers were last forgotten, or 0.
+func knownSince(t testing.TB, client *laraveltest.Client, id int64) int64 {
+	t.Helper()
+
+	sum := sha1.Sum([]byte(`user:App\Models\User:` + itoa(id)))
+	since, _, err := cache.Get[int64](client.Context(), "keyring:known-since:"+hex.EncodeToString(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return since
 }
 
 // unchecking is an application that manages sign-in methods without
@@ -80,6 +95,31 @@ func TestAnAddWhoseBrowsersCantBeForgottenSavesNothing(t *testing.T) {
 	}
 	if types := loggedTypes(t, client); count(types, "authenticator_added") != 0 || count(types, "recovery_codes_generated") != 0 {
 		t.Fatalf("%v", types)
+	}
+}
+
+func TestAnAddedMethodForgetsTheAccountsBrowsers(t *testing.T) {
+	client := managing(t)
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	b := withPassword(t, client)
+	secret := beganApp(t, b, map[string]any{"password": password})
+	if since := knownSince(t, client, id); since != 0 {
+		t.Fatalf("the browsers were forgotten at %d before anything was added", since)
+	}
+
+	client.Travel(time.Minute)
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK()
+	if since := knownSince(t, client, id); since != client.Now().Unix() {
+		t.Fatalf("the browsers were forgotten at %d, want now", since)
+	}
+
+	// New recovery codes are upkeep: they forget nothing.
+	client.Travel(time.Minute)
+	b.PostJSON("/user/authenticators/recovery", map[string]any{}).AssertOK()
+	b.PostJSON("/user/authenticators/recovery/confirm", map[string]any{}).AssertOK()
+	if since := knownSince(t, client, id); since != client.Now().Add(-time.Minute).Unix() {
+		t.Fatalf("new recovery codes forgot the browsers at %d", since)
 	}
 }
 
@@ -188,4 +228,218 @@ func TestRecoveryCodesMadeMeanwhileAreKept(t *testing.T) {
 	if types := loggedTypes(t, client); count(types, "recovery_codes_generated") != 0 {
 		t.Fatalf("%v", types)
 	}
+}
+
+func TestAnswersWithSecretsAreNeverCached(t *testing.T) {
+	client := managing(t)
+	createUser(t, client, "taylor@example.test")
+	b := withPassword(t, client)
+
+	begun := b.PostJSON("/user/authenticators/totp", map[string]any{"password": password}).AssertOK().AssertHeaderContains("Cache-Control", "no-store")
+	secret := begun.JSON[map[string]any]()["enrollment"].(map[string]any)["secret"].(string)
+	confirmed := b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertOK().AssertHeaderContains("Cache-Control", "no-store")
+	if codes, _ := confirmed.JSON[map[string]any]()["recoveryCodes"].([]any); len(codes) != 8 {
+		t.Fatalf("%v", codes)
+	}
+	b.PostJSON("/user/authenticators/recovery", map[string]any{}).AssertOK().AssertHeaderContains("Cache-Control", "no-store")
+}
+
+func TestChangesWaitForTheOwnersLock(t *testing.T) {
+	keyring.WaitForOwnerForTest(t.Cleanup, 100*time.Millisecond)
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
+	other := addApp(t, client, id, otherSecret, "sha1")
+	b := withApp(t, client, app)
+	secret := beganApp(t, b, map[string]any{})
+
+	// Another change to Taylor's sign-in methods or sessions holds their
+	// lock.
+	release, err := keyring.HoldOwnerForTest(client.Context(), &user{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}).AssertStatus(500)
+	b.PatchJSON("/user/authenticators/"+other, map[string]any{"name": "Old phone"}).AssertStatus(500)
+	b.DeleteJSON("/user/authenticators/"+other, map[string]any{}).AssertStatus(500)
+	release()
+
+	if rows := managedRows(t, client, id); len(rows) != 2 || rowOf2(t, client, other).Name != "Authenticator app" {
+		t.Fatalf("a change went ahead without the lock: %+v", rows)
+	}
+	b.PatchJSON("/user/authenticators/"+other, map[string]any{"name": "Old phone"}).AssertOK()
+}
+
+func TestAChangeWaitsForThePHPSidesRowLock(t *testing.T) {
+	// Without a fresh verification first: the app is added once the
+	// browser has signed in with the password alone.
+	client, php := sharedApp(t, quick(managingAuthenticators, func(cfg *keyring.Config) { cfg.ChangesMiddleware = nil }))
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	app := addApp(t, client, id, appSecret, "sha1")
+
+	// The PHP side holds the user's row, as its own change does.
+	php.holdUser(id)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.PatchJSON("/user/authenticators/"+app, map[string]any{"name": "Old phone"}).AssertOK()
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the rename didn't wait for the user's row")
+	}
+	if rowOf2(t, client, app).Name != "Authenticator app" {
+		t.Error("the rename was saved while the PHP side held the row")
+	}
+	php.exec("commit")
+	<-done
+
+	if rowOf2(t, client, app).Name != "Old phone" {
+		t.Error("the rename wasn't saved once the row was let go")
+	}
+}
+
+func TestConfirmingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
+	t.Run("factor", func(t *testing.T) {
+		client := managing(t)
+		createUser(t, client, "taylor@example.test")
+		elsewhere := withPassword(t, client)
+		b := withPassword(t, client)
+		secret := beganApp(t, b, map[string]any{"password": password})
+
+		b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0), "sign_out_others": true}).AssertOK()
+		if signedIn(t, elsewhere) {
+			t.Error("the other session is still signed in")
+		}
+		if !signedIn(t, b) {
+			t.Error("this session was signed out")
+		}
+		if revoked := loggedOf(t, client, "sessions_revoked"); len(revoked) != 1 {
+			t.Errorf("%+v", revoked)
+		}
+	})
+
+	t.Run("recovery", func(t *testing.T) {
+		client := managing(t)
+		id := createUser(t, client, "taylor@example.test")
+		app := addApp(t, client, id, appSecret, "sha1")
+		elsewhere := withApp(t, client, app)
+		b := withApp(t, client, app)
+		b.PostJSON("/user/authenticators/recovery", map[string]any{}).AssertOK()
+
+		b.PostJSON("/user/authenticators/recovery/confirm", map[string]any{"sign_out_others": true}).AssertOK()
+		if signedIn(t, elsewhere) {
+			t.Error("the other session is still signed in")
+		}
+		if !signedIn(t, b) {
+			t.Error("this session was signed out")
+		}
+	})
+}
+
+func TestAProofLetsNewRecoveryCodesReplaceTheSetAndFreezesTheAccountAgain(t *testing.T) {
+	client := managing(t)
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
+	set := addRecoverySet(t, client, id, `["`+strings.Repeat("0", 64)+`"]`)
+	backdate(t, client, set, 8)
+	key := newPasskey(t)
+	backdate(t, client, key.add(t, client, id, nil), 8)
+	// A second app, added now: the account is frozen.
+	addApp(t, client, id, otherSecret, "sha1")
+	b := browser(client, "Browser 1")
+	signInWithPasskey(b, key.assert(t, loginOptions(t, b))).AssertOK()
+
+	b.PostJSON("/user/authenticators/recovery", map[string]any{}).AssertUnprocessable().AssertJSONPath("frozen.reason", "new-authenticator")
+
+	options := b.PostJSON("/user/authenticators/passkey/proof-options", map[string]any{"action": "replace", "target": "recovery"}).AssertOK().
+		JSON[map[string]any]()["options"].(map[string]any)
+	b.PostJSON("/user/authenticators/recovery", map[string]any{"proof": map[string]any{"factor": "passkey", "credential": key.assert(t, options)}}).AssertOK()
+	b.GetJSON("/session-has?key=keyring.enrollment.recovery").AssertJSONPath("has", true)
+
+	// The confirm is let past the freeze by the proof given as it began.
+	client.Travel(2 * time.Minute)
+	b.PostJSON("/user/authenticators/recovery/confirm", map[string]any{}).AssertOK()
+	if now := rowOf(t, client, id, "recovery"); now.ID == set {
+		t.Fatal("the established set wasn't replaced")
+	}
+
+	// Replacing a set the account counted on starts the freeze over.
+	changed, _ := db.Table("keyring_sign_in_changes").WhereNotNull("changed_at").Count(client.Context())
+	if changed != 1 {
+		t.Fatalf("%d", changed)
+	}
+	until := client.Now().UTC().Add(7 * 24 * time.Hour).Format("2006-01-02T15:04:05+00:00")
+	b.PatchJSON("/user/authenticators/"+app, map[string]any{"name": "Renamed"}).AssertUnprocessable().
+		AssertJSONPath("frozen.reason", "recent-change").AssertJSONPath("frozen.until", until)
+}
+
+func TestThePasswordIsAskedForAgainWhenTheSecondFactorWentMeanwhile(t *testing.T) {
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
+	b := withApp(t, client, app)
+	// An established second factor: no password to begin.
+	secret := beganApp(t, b, map[string]any{})
+
+	keyring.OnAddingForTest(t.Cleanup, func(ctx context.Context) {
+		if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Delete(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	assertErrorOn(t, b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 0)}), "password", "Enter your password to add this sign-in method.")
+
+	if rows := managedRows(t, client, id); len(rows) != 0 {
+		t.Fatalf("%+v", rows)
+	}
+	if refused := loggedOf(t, client, "enrollment_refused"); len(refused) != 1 || *refused[0].Meta != `{"reason":"password"}` {
+		t.Fatalf("%+v", refused)
+	}
+}
+
+func TestANewerPasskeyCantAnswerAProofsOptions(t *testing.T) {
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
+	old := newPasskey(t)
+	backdate(t, client, old.add(t, client, id, nil), 8)
+	newer := newPasskey(t)
+	newer.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+	signInWithPasskey(b, old.assert(t, loginOptions(t, b))).AssertOK()
+
+	options := b.PostJSON("/user/authenticators/passkey/proof-options", map[string]any{"action": "remove", "target": app}).AssertOK().
+		JSON[map[string]any]()["options"].(map[string]any)
+	assertErrorOn(t, b.DeleteJSON("/user/authenticators/"+app, map[string]any{"proof": map[string]any{"factor": "passkey", "credential": newer.assert(t, options)}}),
+		"proof", "That didn't prove it's you. Try again.")
+	rowOf2(t, client, app)
+}
+
+func TestAProofAimedAtOneKeyTakesOnlyThatKeysAnswer(t *testing.T) {
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	app := addAppAgo(t, client, id, 8)
+	first := newPasskey(t)
+	firstID := first.add(t, client, id, nil)
+	backdate(t, client, firstID, 8)
+	second := newPasskey(t)
+	secondID := second.add(t, client, id, nil)
+	backdate(t, client, secondID, 8)
+	// A second app, added now: the account is frozen.
+	addApp(t, client, id, otherSecret, "sha1")
+	b := browser(client, "Browser 1")
+	signInWithPasskey(b, first.assert(t, loginOptions(t, b))).AssertOK()
+
+	proofOptions := func() map[string]any {
+		return b.PostJSON("/user/authenticators/passkey/proof-options", map[string]any{"action": "remove", "target": app}).AssertOK().
+			JSON[map[string]any]()["options"].(map[string]any)
+	}
+
+	assertErrorOn(t, b.DeleteJSON("/user/authenticators/"+app, map[string]any{"proof": map[string]any{"factor": "passkey", "authenticator": firstID, "credential": second.assert(t, proofOptions())}}),
+		"proof", "That didn't prove it's you. Try again.")
+	rowOf2(t, client, app)
+
+	b.DeleteJSON("/user/authenticators/"+app, map[string]any{"proof": map[string]any{"factor": "passkey", "authenticator": secondID, "credential": second.assert(t, proofOptions())}}).AssertOK()
 }
