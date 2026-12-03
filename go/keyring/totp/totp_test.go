@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	"keyringauth.com/go/totp"
 )
 
 // RFC 6238, appendix B: the test secrets for each digest, and the

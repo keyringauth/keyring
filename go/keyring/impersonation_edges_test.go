@@ -16,7 +16,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The impersonation's edges: what fails part way, what the application

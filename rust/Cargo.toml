@@ -6,7 +6,7 @@ members = ["laravel-keyring", "contract-app", "starter-kit"]
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/keyringphp/keyring"
+repository = "https://github.com/keyringauth/keyring"
 
 [workspace.dependencies]
 # Pinned exactly, as laravel-rust pins its own crates: 0.x makes no promise

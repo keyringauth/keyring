@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Locations: where a locator places a request, which a device keeps and

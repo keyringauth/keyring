@@ -12,9 +12,9 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/internal/faked"
+	"keyringauth.com/go/keyringtest"
 )
 
 // The instant timebox on every route that checks a sign in, and the fake

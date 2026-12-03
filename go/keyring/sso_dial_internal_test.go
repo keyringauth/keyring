@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/hosts"
+	"keyringauth.com/go/hosts"
 )
 
 // rebound is a transport to providers whose names resolve to the server

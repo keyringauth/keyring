@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/useragent"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/useragent"
 
 	"app/actions"
 	"app/capture"

@@ -17,8 +17,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/keyringtest"
 )
 
 // Setups that break one guarantee each, and the check that catches it.

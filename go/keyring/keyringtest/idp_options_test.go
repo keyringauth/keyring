@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/httpclient"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/keyringtest"
 )
 
 // The fake identity provider's options, read off what it answers: the

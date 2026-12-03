@@ -23,7 +23,7 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Changing the password while signed in (PUT /user/password), through an

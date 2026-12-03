@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/totp"
 
 	"app/models"
 )

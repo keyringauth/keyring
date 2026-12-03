@@ -12,7 +12,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/geo"
+	"keyringauth.com/go/geo"
 )
 
 // Locations, as the PHP package's LocatesIps, HeaderLocator and Location

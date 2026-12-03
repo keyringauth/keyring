@@ -1,4 +1,4 @@
-module github.com/keyringphp/keyring/go/keyring
+module keyringauth.com/go
 
 go 1.27
 

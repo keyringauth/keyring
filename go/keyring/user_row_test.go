@@ -15,7 +15,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The PHP package and Keyring for Go serving the same users on one

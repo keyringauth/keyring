@@ -64,7 +64,7 @@ Your users keep their passwords, authenticator apps, recovery codes and `laravel
 
 ## Replacing Fortify in a Starter Kit
 
-Laravel's starter kits come with Fortify wired in. A new app from a kit is still an upgrade, just one with no users to import. Follow the [steps](#steps) and skip the import. The tables are a checklist, based on the React starter kit that the [example application](https://github.com/keyringphp/example) started from. Other kits differ in places.
+Laravel's starter kits come with Fortify wired in. A new app from a kit is still an upgrade, just one with no users to import. Follow the [steps](#steps) and skip the import. The tables are a checklist, based on the React starter kit that the [example application](https://github.com/keyringauth/example) started from. Other kits differ in places.
 
 **Remove**
 

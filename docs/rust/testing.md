@@ -22,7 +22,7 @@ Add the crate's `testing` feature to your dev-dependencies only:
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>", features = ["testing"] }
+laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:

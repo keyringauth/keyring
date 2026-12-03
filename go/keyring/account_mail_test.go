@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/queue"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The account emails (the verification link, the note to a taken address

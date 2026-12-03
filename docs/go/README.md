@@ -1,6 +1,6 @@
 # Keyring for Go Documentation
 
-Keyring has a Go implementation for [Laravel for Go](https://laravel.com/go): the `github.com/keyringphp/keyring/go/keyring` package. It handles the authentication side of a Laravel for Go application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your app owns the pages and the account actions.
+Keyring has a Go implementation for [Laravel for Go](https://laravel.com/go): the `keyringauth.com/go` package. It handles the authentication side of a Laravel for Go application: signing in, registration, password resets, email verification, second factors, passkeys, single sign-on, step-up, devices, sessions and account changes. It ships no UI. Your app owns the pages and the account actions.
 
 The package is early. It shares no code with the PHP package, but it shares a database and the [HTTP contract suite](../../contract/README.md), so the routes, JSON, status codes and tables are the same, and a frontend built against one works with the other. These pages mirror the [PHP docs](../README.md) page by page, and say where the Go port differs. [Differences From PHP](differences.md) collects every difference in one place.
 

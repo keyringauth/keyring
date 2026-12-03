@@ -33,8 +33,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/migrations"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/migrations"
 )
 
 // Registering, through an action like the PHP package's CreateNewUser stub.

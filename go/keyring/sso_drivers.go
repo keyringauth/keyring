@@ -15,8 +15,8 @@ import (
 
 	"go.laravel.com/httpclient"
 
-	"github.com/keyringphp/keyring/go/keyring/hosts"
-	"github.com/keyringphp/keyring/go/keyring/jose"
+	"keyringauth.com/go/hosts"
+	"keyringauth.com/go/jose"
 )
 
 // Keyring's own drivers, as the PHP package's OAuth2Provider,

@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // keyring:install, as the Rust crate's tests/console.rs has it: it checks

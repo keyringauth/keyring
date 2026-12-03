@@ -31,7 +31,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The client a [FakeIdentityProvider] knows, as the PHP package's

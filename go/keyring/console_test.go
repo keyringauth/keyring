@@ -18,7 +18,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The console commands (keyring:prune, keyring:sweep and keyring:sign-out),

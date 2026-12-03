@@ -11,13 +11,13 @@
     "inertia",
     "headless"
   ],
-  "homepage": "https://keyringphp.com/docs/0.x/frontend",
+  "homepage": "https://keyringauth.com/docs/0.x/frontend",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/keyringphp/keyring.git",
+    "url": "git+https://github.com/keyringauth/keyring.git",
     "directory": "js"
   },
-  "bugs": "https://github.com/keyringphp/keyring/issues",
+  "bugs": "https://github.com/keyringauth/keyring/issues",
   "type": "module",
   "sideEffects": false,
   "files": [

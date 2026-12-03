@@ -29,8 +29,8 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/migrations"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/migrations"
+	"keyringauth.com/go/webauthn"
 )
 
 // Keyring is the package, for users of type U, which is the application's

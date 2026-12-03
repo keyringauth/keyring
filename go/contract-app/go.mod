@@ -3,8 +3,8 @@ module app
 go 1.27
 
 require (
-	github.com/keyringphp/keyring/go/keyring v0.0.0
 	go.laravel.com v0.1.1
+	keyringauth.com/go v0.0.0
 )
 
 require (
@@ -52,4 +52,4 @@ require (
 
 // Until Keyring for Go is released, the contract app builds the module
 // beside it.
-replace github.com/keyringphp/keyring/go/keyring => ../keyring
+replace keyringauth.com/go => ../keyring

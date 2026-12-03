@@ -14,8 +14,8 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/schema"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/migrations"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/migrations"
 )
 
 // The tables, and the names of their indexes, as the PHP package's

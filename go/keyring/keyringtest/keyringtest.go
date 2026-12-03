@@ -50,8 +50,8 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/internal/faked"
 )
 
 // Keyring is the helpers for one test's application, whose users are of

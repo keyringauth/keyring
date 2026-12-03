@@ -21,7 +21,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Forgotten passwords: /forgot-password and /reset-password, with the

@@ -22,8 +22,8 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/keyringtest"
 )
 
 // The conformance checks, as the PHP package's KeyringConformance and the

@@ -38,7 +38,7 @@ Keyring handles the authentication side of a PHP Laravel application: signing in
 
 - [Frontend](frontend.md): the Inertia pages, and the `@keyringjs/keyring` package.
 - [Headless Frontends](headless.md): a frontend Laravel doesn't serve, such as Nuxt on another subdomain, or a Nuxt or Next.js app that passes requests on to Laravel from its own origin.
-- [Example Application](https://github.com/keyringphp/example): every page, written in React.
+- [Example Application](https://github.com/keyringauth/example): every page, written in React.
 - [Extending Keyring](extending.md): every option and hook in one place.
 - [Recipes](recipes.md): worked examples with real packages.
 - [Testing](testing.md): test helpers, fakes, factories and the conformance suite.

@@ -7,8 +7,8 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/keyringtest"
 )
 
 // The virtual authenticator: real WebAuthn answers to Keyring's options,

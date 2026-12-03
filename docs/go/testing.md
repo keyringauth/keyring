@@ -43,7 +43,7 @@ func TestBillingNeedsASecondFactor(t *testing.T) {
 Refused checks take at least `Config.Timebox` (500 ms). `keyringtest.New` gives you the helpers for the application the client tests, and has its refusals answer at once from then on, as the PHP package's `InteractsWithKeyring` swaps in its `InstantTimebox`:
 
 ```go
-import "github.com/keyringphp/keyring/go/keyring/keyringtest"
+import "keyringauth.com/go/keyringtest"
 
 client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
 kt := keyringtest.New[models.User](t, client)

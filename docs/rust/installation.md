@@ -33,7 +33,7 @@ Depend on this repository, pinned to a commit, along with laravel-rust and a dat
 ```toml
 [dependencies]
 laravel-rust = { version = "=0.1.4", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
 ```
 
 Leave out `features = ["inertia"]` if your pages aren't Inertia components.

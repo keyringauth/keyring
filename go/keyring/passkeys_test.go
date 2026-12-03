@@ -22,8 +22,8 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/webauthn"
 )
 
 // virtualPasskey is a software passkey for the tests: a P-256 key pair that

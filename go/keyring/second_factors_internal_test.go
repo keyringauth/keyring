@@ -10,7 +10,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	"keyringauth.com/go/totp"
 )
 
 func TestCodesLoseTheSpacesAndDashesTheyrePastedWith(t *testing.T) {

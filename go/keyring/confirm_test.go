@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 func TestTooManyWrongPasswordsOnTheConfirmPageLockItForAMinute(t *testing.T) {

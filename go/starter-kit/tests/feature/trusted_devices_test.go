@@ -3,7 +3,7 @@ package feature_test
 import (
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	"keyringauth.com/go/keyringtest"
 
 	"app/models"
 	"app/tests"

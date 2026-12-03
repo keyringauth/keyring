@@ -19,8 +19,8 @@ import (
 	"go.laravel.com/cache"
 	"go.laravel.com/httpclient"
 
-	"github.com/keyringphp/keyring/go/keyring/hosts"
-	"github.com/keyringphp/keyring/go/keyring/jose"
+	"keyringauth.com/go/hosts"
+	"keyringauth.com/go/jose"
 )
 
 // What Keyring reads from identity providers, as the PHP package's

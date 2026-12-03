@@ -11,12 +11,12 @@
         "totp"
     ],
     "license": "MIT",
-    "homepage": "https://keyringphp.com",
+    "homepage": "https://keyringauth.com",
     "support": {
-        "issues": "https://github.com/keyringphp/keyring/issues",
-        "source": "https://github.com/keyringphp/keyring",
-        "docs": "https://keyringphp.com/docs",
-        "security": "https://github.com/keyringphp/keyring/security/policy"
+        "issues": "https://github.com/keyringauth/keyring/issues",
+        "source": "https://github.com/keyringauth/keyring",
+        "docs": "https://keyringauth.com/docs",
+        "security": "https://github.com/keyringauth/keyring/security/policy"
     },
     "type": "library",
     "require": {

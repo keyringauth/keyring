@@ -20,7 +20,7 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 func TestAPasswordSignsInAUserWithoutASecondFactorAndRecordsTheSession(t *testing.T) {

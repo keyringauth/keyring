@@ -57,7 +57,7 @@ Keyring renders components named `auth/login`, `auth/challenge` and so on. The [
 - **The challenge page**, and `confirm` for step-up, shows whichever factor comes next. [`useChallenge`](#the-challenge-page) does the work.
 - **The login page** can offer [passkeys](#signing-in-with-a-passkey) and [identity providers](#signing-in-with-an-identity-provider) from its `providers` prop.
 
-Settings pages for sign-in methods, sessions, devices and the email address are yours to build too, with the [helpers below](#managing-authenticators). The [example application](https://github.com/keyringphp/example) has every page, in React.
+Settings pages for sign-in methods, sessions, devices and the email address are yours to build too, with the [helpers below](#managing-authenticators). The [example application](https://github.com/keyringauth/example) has every page, in React.
 
 ## The Pages Emailed Links Open
 
