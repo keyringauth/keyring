@@ -5,7 +5,7 @@ A [Laravel for Rust](https://crates.io/crates/laravel-rust) application with Ine
 - Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code, a passkey or a security key.
 - Settings for the name and email address (changing it confirms the new address first), the password, sign-in methods (passkeys, security keys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), and sessions and devices.
-- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, and "this wasn't me" for a new device.
+- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, "this wasn't me" for a new device, and the sign-in link beside an emailed code, which it sends once `email_codes` has `with_link()`.
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
 
