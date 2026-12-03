@@ -295,3 +295,98 @@ async fn registering_refuses_an_address_that_isnt_one(app: Application) -> larav
 
     Ok(())
 }
+
+/// A browser for a sign in over several requests: it sends back the
+/// cookies the app gave it, as Keyring knows a device by its cookie.
+struct Browser<'a> {
+    app: &'a Application,
+    user_agent: &'static str,
+    jar: Vec<(String, String)>,
+}
+
+impl<'a> Browser<'a> {
+    fn new(app: &'a Application, user_agent: &'static str) -> Self {
+        Self {
+            app,
+            user_agent,
+            jar: Vec::new(),
+        }
+    }
+
+    async fn post(&mut self, uri: &str, body: serde_json::Value) -> TestResponse {
+        let mut request = self
+            .app
+            .post(uri)
+            .json(body)
+            .header("accept", "application/json")
+            .header("user-agent", self.user_agent);
+
+        for (name, value) in &self.jar {
+            request = request.cookie(name, value);
+        }
+
+        let response = request.await;
+
+        for header in response.headers().get_all("set-cookie") {
+            let Some((name, _)) = header
+                .to_str()
+                .ok()
+                .and_then(|cookie| cookie.split_once('='))
+            else {
+                continue;
+            };
+            self.jar.retain(|(held, _)| held != name);
+
+            if let Some(value) = response.cookie(name).filter(|value| !value.is_empty()) {
+                self.jar.push((name.to_owned(), value));
+            }
+        }
+
+        response
+    }
+}
+
+#[laravel::test(app = app)]
+async fn a_trusted_browser_isnt_asked_for_the_second_factor_again(
+    app: Application,
+) -> laravel::Result<()> {
+    // The challenge page's "don't ask again on this device": `policy` in
+    // src/lib.rs lets that browser sign in with the password alone, and any
+    // other is still asked.
+    let user = user("taylor@example.com", true).await?;
+    enrolled(&user).await?;
+    let credentials = json!({
+        "email": "taylor@example.com",
+        "password": "correct horse battery staple",
+    });
+    let code = laravel_keyring::testing::totp_code_for_secret(
+        "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+        "sha1",
+        0,
+    );
+
+    let mut trusted = Browser::new(&app, "Browser 1");
+    trusted
+        .post("/login", credentials.clone())
+        .await
+        .assert_status(202);
+    trusted
+        .post(
+            "/login/challenge/totp",
+            json!({ "code": code, "trust": true }),
+        )
+        .await
+        .assert_ok();
+    trusted.post("/logout", json!({})).await.assert_status(204);
+
+    trusted
+        .post("/login", credentials.clone())
+        .await
+        .assert_ok();
+
+    // Another browser is still asked.
+    let mut other = Browser::new(&app, "Browser 2");
+    other.post("/login", credentials).await.assert_status(202);
+
+    Ok(())
+}
