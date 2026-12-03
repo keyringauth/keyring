@@ -90,15 +90,24 @@ it('lets a held user with no second factor reach the change-password page behind
     Route::middleware(['web', 'auth', 'keyring.enrolled'])->group(function () {
         Route::get('/account/password', fn () => 'choose a new password');
         Route::get('/account/security', fn () => 'add a second factor');
+        Route::get('/account/billing', fn () => 'billing')->name('billing');
     });
 
-    config(['keyring.password_change_url' => '/account/password', 'keyring.enrollment_url' => '/account/security']);
+    config([
+        'keyring.password_change_url' => '/account/password',
+        'keyring.password_change_except' => ['billing'],
+        'keyring.enrollment_url' => '/account/security',
+    ]);
 
     signInWithPassword();
     Keyring::requirePasswordChange($this->user);
 
     $this->get('/account/security')->assertRedirect('/account/password');
     $this->get('/account/password')->assertOk()->assertSee('choose a new password');
+
+    // Only the change-password page: a route the hold lets through still
+    // asks for a second factor.
+    $this->get('/account/billing')->assertRedirect('/account/security');
 
     // Once they've chosen one, the page asks for a second factor again.
     chooseNewPassword();

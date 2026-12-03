@@ -41,7 +41,6 @@ class RequireEnrollment
     public function __construct(
         protected KeyringManager $keyring,
         protected StepUp $stepUp,
-        protected PasswordHolds $holds,
     ) {}
 
     public function handle(Request $request, Closure $next, string $level = 'aal2', string ...$also): Response
@@ -101,7 +100,7 @@ class RequireEnrollment
         return $url !== null
             && $request->hasSession()
             && $request->is(Uri::of($url)->path())
-            && $this->holds->holdsSession($user);
+            && app(PasswordHolds::class)->holdsSession($user);
     }
 
     /**
