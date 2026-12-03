@@ -10,10 +10,12 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/cookie"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/middleware"
+	"go.laravel.com/routing"
 	"go.laravel.com/session"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
@@ -171,4 +173,146 @@ func TestACopyThatStartedBeforeTheIDWasRememberedIsSignedOutAlone(t *testing.T) 
 			t.Error("the browser was signed out")
 		}
 	})
+}
+
+// recordingStore is a session store that counts what it's asked to
+// destroy, since a store that destroyed what it was asked would only lose
+// sessions already gone.
+type recordingStore struct {
+	*session.MemoryStore
+	destroyed, others atomic.Int32
+}
+
+func (s *recordingStore) Destroy(ctx context.Context, id string) error {
+	s.destroyed.Add(1)
+
+	return s.MemoryStore.Destroy(ctx, id)
+}
+
+func (s *recordingStore) DestroyOthers(context.Context, string, string) error {
+	s.others.Add(1)
+
+	return nil
+}
+
+// recording is an application whose sessions are in store, registered by
+// name.
+func recording(store *recordingStore, with ...laraveltest.Option) []laraveltest.Option {
+	return append([]laraveltest.Option{
+		laraveltest.Env(map[string]string{"SESSION_DRIVER": "recording"}),
+		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.SessionStores = map[string]session.Store{"recording": store}
+		}),
+	}, with...)
+}
+
+func TestACopySignedOutOnItsWayDestroysNothing(t *testing.T) {
+	store := &recordingStore{MemoryStore: session.NewMemoryStore(time.Hour)}
+	held, release := make(chan struct{}), make(chan struct{})
+	client := newApp(t, quick(), recording(store, pausedBeforeAuthenticateSession("/user/sessions", held, release))...)
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/confirm").AssertOK()
+
+	copied := make(chan *webtest.Response, 1)
+	go func() { copied <- b.GetJSON("/user/sessions") }()
+	<-held
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+	store.destroyed.Store(0)
+	close(release)
+
+	// It invalidates the copy it signs out, which isn't saved: the store
+	// isn't asked to destroy the session it came with either.
+	(<-copied).AssertUnauthorized()
+	if n := store.destroyed.Load(); n != 0 {
+		t.Errorf("the copy destroyed %d sessions, want none", n)
+	}
+}
+
+func TestARequestSentAlongsideDestroysNoOtherSessions(t *testing.T) {
+	store := &recordingStore{MemoryStore: session.NewMemoryStore(time.Hour)}
+	client := newApp(t, quick(), recording(store, webRoutes(func(route *routing.Router) {
+		route.Get("/destroy-others", func(r *web.Request) *web.Response {
+			r.Session().DestroyOtherSessions("1")
+
+			return web.NoContent()
+		})
+	}))...)
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	opened := b.GetJSON("/login").AssertOK()
+	stale := copyOf(t, client, opened.Cookie(sessionCookie(client)), "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	// Sent alongside the sign in, it isn't saved, nor does it destroy the
+	// user's other sessions, the one the sign in moved the browser to
+	// among them.
+	stale.GetJSON("/destroy-others").AssertNoContent()
+	if n := store.others.Load(); n != 0 {
+		t.Errorf("the request sent alongside destroyed the user's other sessions %d times", n)
+	}
+}
+
+func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
+	var client *laraveltest.Client
+	var ran atomic.Int32
+	// Each request to sign in after the first spends six seconds, so the
+	// fourth starts its session twelve seconds after the first answered.
+	slow := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
+		if r.URL.Path == "/login" && r.Method == "POST" {
+			if n := ran.Add(1); n == 2 || n == 3 {
+				client.Travel(6 * time.Second)
+			}
+		}
+
+		return next(r)
+	})
+	client = newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Middleware = func(m *laravel.Middleware, _ *config.Config) {
+			at := slices.IndexFunc(m.Web, func(mw web.Middleware) bool {
+				_, starts := mw.(middleware.StartSession)
+
+				return starts
+			})
+			m.Web = slices.Insert(m.Web, at+1, web.Middleware(slow))
+		}
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	guest := sessionIDAt(t, b.GetJSON("/login").AssertOK())
+
+	// Four presses at once, queued on the session lock.
+	lock := cache.Lock(client.Context(), "session:"+guest, time.Minute)
+	if held, err := lock.Acquire(client.Context()); err != nil || !held {
+		t.Fatalf("the session lock couldn't be taken: %v", err)
+	}
+	answers := make(chan *webtest.Response, 4)
+	for range 4 {
+		go func() { answers <- signIn(b, "taylor@example.test", password) }()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := lock.Release(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	signedInOnce := 0
+	for range 4 {
+		res := <-answers
+		if res.Status == 200 {
+			signedInOnce++
+
+			continue
+		}
+		// Each was sent before the sign in answered, however long it
+		// waited for the lock: none starts a fresh session the browser
+		// would be sent, signing it out.
+		res.AssertStatus(419)
+		assertKeptNoCookies(t, client, res)
+	}
+	if signedInOnce != 1 {
+		t.Errorf("four presses signed in %d times, want once", signedInOnce)
+	}
+	if !signedIn(t, b) {
+		t.Error("the browser was signed out")
+	}
 }
