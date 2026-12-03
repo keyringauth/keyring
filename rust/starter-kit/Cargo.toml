@@ -22,3 +22,8 @@ laravel-rust = { version = "=0.1.4", default-features = false, features = ["iner
 # at the repository instead: see the README.
 laravel-keyring = { path = "../laravel-keyring", features = ["inertia"] }
 serde_json = "1"
+
+[dev-dependencies]
+# Keyring's helpers for an application's tests, for an authenticator app's
+# codes.
+laravel-keyring = { path = "../laravel-keyring", features = ["inertia", "testing"] }
