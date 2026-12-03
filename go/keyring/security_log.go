@@ -125,29 +125,29 @@ type Entry[U any] struct {
 // SecurityEvent model has it.
 type SecurityEvent struct {
 	// ID is a lowercase ULID, so a later entry has a greater one.
-	ID string
+	ID string `db:"id"`
 	// AuthenticatableType and AuthenticatableID are whose account it's
 	// about, or nil for nobody.
-	AuthenticatableType *string
-	AuthenticatableID   *int64
-	Type                string
-	Severity            Severity
-	Factor              *string
-	DeviceID            *string
-	IP                  *string
-	UserAgent           *string
+	AuthenticatableType *string  `db:"authenticatable_type"`
+	AuthenticatableID   *int64   `db:"authenticatable_id"`
+	Type                string   `db:"type"`
+	Severity            Severity `db:"severity"`
+	Factor              *string  `db:"factor"`
+	DeviceID            *string  `db:"device_id"`
+	IP                  *string  `db:"ip"`
+	UserAgent           *string  `db:"user_agent"`
 	// RequestID ties one request's entries together: the application's
 	// own ID for the request (SecurityLog.ContextKey), or else the one
 	// Keyring gave it, the same for every entry the request wrote, on any
 	// route, as Keyring notes every request in the global middleware.
 	// Outside a request each entry gets one of its own. Nil without a
 	// ContextKey.
-	RequestID *string
+	RequestID *string `db:"request_id"`
 	// Meta is the details as keyring_events keeps them: PHP's JSON, or nil
 	// for none.
-	Meta      *string
-	SeenAt    *time.Time
-	CreatedAt time.Time
+	Meta      *string    `db:"meta"`
+	SeenAt    *time.Time `db:"seen_at"`
+	CreatedAt time.Time  `db:"created_at"`
 }
 
 // Record logs an entry: in keyring_events with Features.SecurityLog on, and

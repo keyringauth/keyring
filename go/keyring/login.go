@@ -372,7 +372,7 @@ func (e *lockedOutError) Unwrap() error {
 // it was made) is ended and the browser signed out before the error is
 // returned. Once it's recorded the browser is signed in: a listener that
 // fails after that returns its error with the sign in done.
-func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification) ([]any, error) {
+func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
@@ -410,8 +410,9 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	}
 
 	// "Was this you?" for anything suspicious since the user last signed
-	// in, from the security log: its alerts are still to be ported.
-	alerts := []any{}
+	// in. Flashed for the next page, JSON requests included, as the PHP
+	// package flashes them; the JSON answer carries them too.
+	alerts := k.signInAlerts(r, user, device)
 	r.Session().Flash(alertsKey, alerts)
 
 	if device != nil && device.isNew {
@@ -590,14 +591,14 @@ func clearSiteData(res *web.Response) *web.Response {
 // authenticated answers a sign in, as the PHP package's
 // AuthenticatedResponse: on to the page the browser was going to before it
 // was sent to sign in, or Home, with the sign in's "was this you?" alerts.
-func (k *Keyring[U]) authenticated(r *web.Request, alerts []any) *web.Response {
+func (k *Keyring[U]) authenticated(r *web.Request, alerts []Alert) *web.Response {
 	redirect := k.intendedOr(r, k.config.Home)
 
 	if wantsJSON(r) {
 		return web.JSON(struct {
-			Status   string `json:"status"`
-			Redirect string `json:"redirect"`
-			Alerts   []any  `json:"alerts"`
+			Status   string  `json:"status"`
+			Redirect string  `json:"redirect"`
+			Alerts   []Alert `json:"alerts"`
 		}{"authenticated", redirect, alerts})
 	}
 

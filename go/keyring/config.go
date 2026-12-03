@@ -192,6 +192,10 @@ type SecurityLog struct {
 	// RefusalsPer is how long Refusals counts over. Register refuses less
 	// than a second while Refusals is on.
 	RefusalsPer time.Duration
+	// Alerts are the entry types a sign in answers as "was this you?"
+	// alerts, once each, from the account's entries the browser could not
+	// have caused (see [Keyring.PullAlerts]). Empty answers none.
+	Alerts []string
 }
 
 // Features are the parts of Keyring an application turns on, as the PHP
@@ -253,6 +257,10 @@ func configFromEnv(env *config.Env) Config {
 			ContextKey:  "trace_id",
 			Refusals:    20,
 			RefusalsPer: time.Hour,
+			Alerts: []string{
+				"second_factor_failed", "device_reported", "email_change_reverted", "clone_suspected",
+				"remember_me_reused", "session_contested",
+			},
 		},
 		Features: Features{
 			SecurityLog: true,

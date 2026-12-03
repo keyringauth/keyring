@@ -1,6 +1,10 @@
 package keyring
 
-import "go.laravel.com/web"
+import (
+	"context"
+
+	"go.laravel.com/web"
+)
 
 // KeyedHashForTest is keyedHash, for the tests to check handles against.
 func KeyedHashForTest(key []byte, purpose, value string) string {
@@ -35,3 +39,15 @@ var ErrGuardOutsideForTest = errGuardOutside
 // ErrLogPanickedForTest is errLogPanicked, for the tests to find among the
 // errors reported.
 var ErrLogPanickedForTest = errLogPanicked
+
+// ErrAlertsUnreadForTest is errAlertsUnread, for the tests to find among
+// the errors reported.
+var ErrAlertsUnreadForTest = errAlertsUnread
+
+// OnAlertsReadForTest runs f between reading the alerts and marking them,
+// until the test ends.
+func OnAlertsReadForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := alertsRead
+	alertsRead = f
+	cleanup(func() { alertsRead = previous })
+}
