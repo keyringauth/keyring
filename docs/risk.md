@@ -207,7 +207,7 @@ Signals run at one or both checkpoints, from `Keyring\Risk\Checkpoint`:
 
 `SessionFingerprintChanged` runs at `Request`. With the default response, a session whose browser changes is asked to verify again, and the owner is emailed, on every switch. To end such a session instead, answer `Action::reauthenticate()` at `Checkpoint::Request`.
 
-A request-time step-up gives the session a new record and revokes the old one, so only the request that noticed the change carries on, and an older cookie copy is signed out. With [`sessions.end_on_lapse`](devices-and-sessions.md#ending-a-session-with-its-level) on, a request-time step-up signs the session out instead.
+A request-time step-up gives the session a new record and revokes the old one, so only the request that noticed the change carries on, and an older cookie copy is signed out. The new record counts as used by that request, so the session's idle time starts over from it. With [`sessions.end_on_lapse`](devices-and-sessions.md#ending-a-session-with-its-level) on, a request-time step-up signs the session out instead.
 
 ## Configuring Signals
 

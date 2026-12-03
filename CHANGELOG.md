@@ -8,6 +8,22 @@
 - `CodeFactor` sends a sign in's or step-up's code through a new `deliverFor($attempt, $authenticator, $code)`, which calls `deliver()` unless a factor overrides it to send something that needs the attempt. `EmailCode` does when it sends a link, so a subclass of it that overrides `deliver()` should override `deliverFor()` too.
 - The `verification_code` email's first line is `Your verification code is 48291374`: the code as one run of digits beside the word "code", in place of a code on a line of its own split into groups of four. Mail apps that offer to copy a code, or fill it in, look for this, though none promises to. The code stays out of the subject, which mail providers and apps keep in their logs. See [Email Codes](docs/factors.md#email-codes).
 
+### Sessions and Devices
+
+- A session a [request-time step-up](docs/risk.md#checkpoints) moves to a new record counts as used by that request. The new record kept the old one's last activity, and the request's use was noted on the old, revoked record, so a session stepped up close to its `sessions.idle` limit idled out minutes later: 119 minutes idle under the two-hour limit, a step-up, and two minutes on it was signed out.
+
+### Policies and Step-Up
+
+- `keyring.enrolled` lets a user who has to [choose a new password](docs/protected-changes.md#requiring-a-password-change) through to `password_change_url`. A held user without a second factor was sent from that page to the enrollment page and back again, round in a loop.
+
+### Account Changes
+
+- Making the default authenticator the default again (`PATCH /user/authenticators/{authenticator}` with `default: true`) keeps it the default. It left the user with no default at all.
+
+### Security
+
+- The count of a typed name's failures in a row from the account's known browsers is kept under `{factor}|consecutive-known|{name}`, where it was the name's own key with `|known` on the end. A name typed with that ending, such as `victim@example.com|known`, shared the known browsers' count, so anyone could use it up, and the owner's first wrong password from their own browser was answered with a `429`. The known browsers' counts under typed names that are in flight when you upgrade start over once. See the [upgrade guide](UPGRADE.md#typed-name-counts).
+
 ## v0.4.0 - 2026-11-29
 
 ### Single Sign-On

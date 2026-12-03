@@ -220,6 +220,7 @@ While a user is held:
 
 - They can still sign in, but on signed-in requests in the `web` group they're sent to `password_change_url` with the `change-password` status. JSON requests get a `403` with that status and the URL as `redirect`. Without `password_change_url`, every page is a plain `403`, so set it before you turn holds on.
 - Only the change-password page, `PUT /user/password`, the [confirm page](step-up.md#the-confirm-flow) and the identity provider sign-in it offers, signing out, and email verification get through. Anything else is held, linking an identity provider included, unless you name its route in `password_change_except`.
+- `password_change_url` gets past [`keyring.enrolled`](policies.md#requiring-a-second-factor) while they're held, so a user without a second factor isn't sent back and forth between it and the enrollment page. Once the hold ends, the page asks for a second factor again.
 - Unnamed routes are always held. Name only routes that are safe while the password is compromised, such as read-only endpoints a [headless frontend](headless.md) calls.
 - The hold ends when the password changes through `PUT /user/password` or a [password reset](#resetting-the-password). The new password must differ from the current one. `PUT /user/password` refuses the current password for everyone.
 - A reset to the same password goes through like any other, but leaves the hold in place, so the form doesn't reveal that the guess was right.
