@@ -223,8 +223,12 @@ func (k *Keyring[U]) canTrustDevice(r *web.Request, shown attempt, chosen authen
 // is signed in, as after a password that was enough, with the sign in's
 // alerts; short of it, a 202 back to the challenge page for the next one.
 func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
-	factor := r.PathValue("factor")
+	return k.verifyChallengeOf(r, r.PathValue("factor"))
+}
 
+// verifyChallengeOf is verifyChallenge for the factor given: the route's,
+// or the email code for a sign-in link's button.
+func (k *Keyring[U]) verifyChallengeOf(r *web.Request, factor string) *web.Response {
 	pending, user, err := k.currentAttempt(r, purposeLogin, 0)
 	if err != nil {
 		return web.Fail(err)

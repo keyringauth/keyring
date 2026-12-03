@@ -99,6 +99,24 @@ type EmailCodes struct {
 	// mail.Mailable). Don't set a recipient: Keyring addresses it to the
 	// user.
 	Mail func(ctx context.Context, code VerificationCode) mail.Mailable
+	// Link puts a "Sign in" button beside the code in the sign-in email,
+	// as the PHP package's EmailCode::withLink(): off unless set (see
+	// [EmailCodes.WithLink]). Pressed in the browser that's signing in,
+	// it does what typing the code would. Opened anywhere else, its page
+	// asks for the code from the email to be typed where the sign in
+	// started, and shows no code. Step-up and enrollment emails carry the
+	// code alone. See signin_links.go.
+	Link bool
+}
+
+// WithLink is the settings with the sign-in link on ([EmailCodes.Link]):
+//
+//	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
+func (e *EmailCodes) WithLink() *EmailCodes {
+	with := *e
+	with.Link = true
+
+	return &with
 }
 
 // EmailCodesAsExtraStep turns emailed codes on as a step at sign in,
@@ -158,6 +176,27 @@ type SendsCodes[U any] interface {
 	// the code. An error fails the request, and the code that was kept
 	// stays the one to type.
 	Deliver(ctx context.Context, user *U, to CodeRecipient, code string) error
+}
+
+// SendsCodesFor is what a code factor's [SendsCodes] may also do: send a
+// sign in's or step-up's code with something that needs the attempt, such
+// as a link to it, as the PHP package's CodeFactor::deliverFor(). When the
+// sender has it, those codes go out through DeliverFor, and Deliver sends
+// only the codes that confirm adding a sign-in method.
+type SendsCodesFor[U any] interface {
+	DeliverFor(ctx context.Context, attempt CodeAttempt, user *U, to CodeRecipient, code string) error
+}
+
+// CodeAttempt is the sign in or step-up a code is sent for, as
+// [SendsCodesFor] gets it.
+type CodeAttempt struct {
+	// ID is the attempt's ID: 40 random characters, which every copy of
+	// the session that holds it shares.
+	ID string
+	// Purpose is login for a sign in, or confirm for a step-up.
+	Purpose string
+	// ExpiresAt is when the attempt ends.
+	ExpiresAt time.Time
 }
 
 // MakesCodeAuthenticators is what a code factor's [SendsCodes] may also do:
@@ -699,7 +738,8 @@ func codeChallenge(ctx context.Context, settings codeSettings, current attempt) 
 }
 
 // deliverCode sends the code: an emailed one to the user's address, any
-// other through its factor's sender.
+// other through its factor's sender, as the PHP package's
+// CodeFactor::deliver(). Every code an enrollment sends goes out here.
 func (k *Keyring[U]) deliverCode(ctx context.Context, user *U, settings codeSettings, to CodeRecipient, code string) error {
 	if settings.key != "email-code" {
 		for _, factor := range k.codeFactors {
@@ -711,6 +751,44 @@ func (k *Keyring[U]) deliverCode(ctx context.Context, user *U, settings codeSett
 		return fmt.Errorf("keyring: there's no sender for the %s factor", settings.key)
 	}
 
+	return k.emailCode(ctx, user, to, code, "")
+}
+
+// deliverCodeFor sends the code for a sign in or step-up, as the PHP
+// package's CodeFactor::deliverFor(): through deliverCode, unless the
+// factor sends something that needs the attempt. An emailed code with
+// [EmailCodes.Link] on goes out with a link to the sign in it was sent
+// for (a step-up's carries the code alone), and a code factor of the
+// application's own whose sender has [SendsCodesFor] goes out through it.
+func (k *Keyring[U]) deliverCodeFor(ctx context.Context, user *U, settings codeSettings, current attempt, to CodeRecipient, code string) error {
+	if settings.key == "email-code" {
+		if !k.config.Factors.EmailCodes.Link || current.Purpose != purposeLogin {
+			return k.deliverCode(ctx, user, settings, to, code)
+		}
+
+		link, err := k.signInLink(ctx, current, code)
+		if err != nil {
+			return err
+		}
+
+		return k.emailCode(ctx, user, to, code, link)
+	}
+
+	for _, factor := range k.codeFactors {
+		if sender, ok := factor.Sender.(SendsCodesFor[U]); ok && factor.Key == settings.key {
+			attempt := CodeAttempt{ID: current.ID, Purpose: current.Purpose, ExpiresAt: time.Unix(current.ExpiresAt, 0).UTC()}
+
+			return sender.DeliverFor(ctx, attempt, user, to, code)
+		}
+	}
+
+	return k.deliverCode(ctx, user, settings, to, code)
+}
+
+// emailCode emails the code to the user's address, in [VerificationCode]
+// or the application's own email (EmailCodes.Mail), with the sign-in link
+// when there's one.
+func (k *Keyring[U]) emailCode(ctx context.Context, user *U, to CodeRecipient, code, link string) error {
 	// As the PHP package's mail channel: a user with no address is sent
 	// nothing.
 	recipient := recipientOf(user)
@@ -718,7 +796,7 @@ func (k *Keyring[U]) deliverCode(ctx context.Context, user *U, settings codeSett
 		return nil
 	}
 
-	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact}
+	message := VerificationCode{Code: code, Minutes: int(to.ExpiresIn / time.Minute), Enrolling: to.Enrolling, Contact: k.config.SupportContact, URL: link}
 	var mailable mail.Mailable = message
 	if build := k.config.Factors.EmailCodes.Mail; build != nil {
 		var err error
@@ -772,7 +850,7 @@ func (k *Keyring[U]) sendCode(ctx context.Context, user *U, settings codeSetting
 		return false, err
 	}
 
-	return true, k.deliverCode(ctx, user, settings, recipient, code)
+	return true, k.deliverCodeFor(ctx, user, settings, current, recipient, code)
 }
 
 // recipientFor is the authenticator as its factor's sender gets it, its
@@ -987,7 +1065,14 @@ func (k *Keyring[U]) hinted(user *U, authenticators []authenticator) []authentic
 // emailed code or for adding one as a sign-in method (Enrolling), as the
 // PHP package's VerificationCode notification. It's a mail.Mailable, never
 // queued, so it arrives while the user waits; give [EmailCodes.Mail] a
-// function to send the application's own. It never prints the code.
+// function to send the application's own. It never prints the code or the
+// link.
+//
+// The code is in a line of its own, as one run of digits beside the word
+// "code", in the HTML and the plain-text part alike. That's what mail apps
+// look for when they offer to copy a code or fill it in. Nothing promises
+// they will: it's their guess, not a standard. It isn't in the subject,
+// which mail providers and apps keep in their logs.
 type VerificationCode struct {
 	Code string
 	// Minutes is how long the code works.
@@ -996,43 +1081,49 @@ type VerificationCode struct {
 	// Contact is [Config.SupportContact]: a page's URL or an address, or
 	// "".
 	Contact string
+	// URL is the sign-in link, when emailed codes send one
+	// ([EmailCodes.Link]), or "": a button that signs in from the browser
+	// that started, and anywhere else opens a page asking for the code to
+	// be typed in the browser that started.
+	URL string
 }
 
-// String hides the code, so it never reaches a log.
+// String hides the code and the link, so they never reach a log.
 func (c VerificationCode) String() string {
 	return "keyring.VerificationCode{[redacted]}"
 }
 
-// GoString hides it from %#v too.
+// GoString hides them from %#v too.
 func (c VerificationCode) GoString() string {
 	return c.String()
 }
 
-// Grouped is the code in groups of four, as the email shows it: 1234 5678.
-func (c VerificationCode) Grouped() string {
-	var groups []string
-	for start := 0; start < len(c.Code); start += 4 {
-		groups = append(groups, c.Code[start:min(start+4, len(c.Code))])
-	}
-
-	return strings.Join(groups, " ")
-}
-
 // Build returns Keyring's own email, with the PHP package's lines: the
-// code in bold, in groups of four, how long it works, what to do if it
-// wasn't the user, and who to contact. A plain-text body, its lines a blank
-// line apart, with the code as **1234 5678**, and an HTML one with
-// everything escaped and the code as <strong>1234 5678</strong>, without
-// Laravel's notification layout, as the other emails have it.
+// code (Your verification code is 48291374), how long it works, the "Sign
+// in" button and which browser it works in when there's a link, what to do
+// if it wasn't the user, and who to contact. A plain-text body, its lines
+// a blank line apart and the button as "Sign in: " and its URL, and an
+// HTML one with everything escaped, without Laravel's notification layout,
+// as the other emails have it.
 func (c VerificationCode) Build() mail.Message {
 	notYou := "If you didn't try to sign in, someone may know your password. Please change it."
 	if c.Enrolling {
 		notYou = "If you didn't ask to add this email as a sign-in method, someone may be signed in to your account. Please change your password."
 	}
+	first := "Your verification code is " + c.Code
 	expires := "It expires in " + strconv.Itoa(c.Minutes) + " minutes."
 
-	text := []string{"Your verification code is:", "**" + c.Grouped() + "**", expires, notYou}
-	htmlLines := []string{paragraph("Your verification code is:"), "<p><strong>" + html.EscapeString(c.Grouped()) + "</strong></p>", paragraph(expires), paragraph(notYou)}
+	text := []string{first, expires}
+	htmlLines := []string{paragraph(first), paragraph(expires)}
+
+	if c.URL != "" {
+		const which = "The button only works in the browser where you started signing in. Anywhere else, type the code in that browser instead."
+		text = append(text, "Sign in: "+c.URL, which)
+		htmlLines = append(htmlLines, `<p><a href="`+html.EscapeString(c.URL)+`">Sign in</a></p>`, paragraph(which))
+	}
+
+	text = append(text, notYou)
+	htmlLines = append(htmlLines, paragraph(notYou))
 
 	if c.Contact != "" {
 		const line = "If this wasn't you and you need help, contact us:"

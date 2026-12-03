@@ -243,6 +243,14 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
 			})
 
+			// The button on the page a sign-in link opens
+			// (EmailCodes.Link): the code, verified as typing it would
+			// be. Its own route, so it's sent with the headers of the
+			// form on a page an emailed link opens.
+			if k.config.sendsSignInLinks() {
+				route.Post("/login/challenge/email-code/link", k.verifySignInLink).Middleware(BlockSession{}).Name("keyring.login.link.store")
+			}
+
 			// Signing in with any primary factor but the password's own
 			// form, as the PHP package's /login/{factor}: a passkey alone,
 			// single sign-on (which names nobody without a provider's
@@ -291,6 +299,16 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 		if k.config.Features.Devices {
 			route.Get("/devices/{device}/report", k.showDeviceReport).Middleware(limitPages[U]{}, validSignature[U]{}).Name("keyring.devices.report")
 			route.Post("/devices/{device}/report", k.reportDevice).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("keyring.devices.report.store")
+		}
+
+		// The link in an emailed code's sign-in email, when it sends one
+		// (an emailed link like those above, its button posting the code
+		// to keyring.login.link.store), for anyone who opens it, signed in
+		// or not: the page asks for the code to be typed where the sign in
+		// started, unless this browser holds the sign in it was sent for.
+		// A 404 while emailed codes send no links.
+		if k.config.sendsSignInLinks() {
+			route.Get("/login/challenge/email-code/link", k.showSignInLink).Middleware(limitPages[U]{}).Name("keyring.login.link")
 		}
 
 		// The link in a verification email, for whoever opens it: a browser

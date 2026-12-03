@@ -127,9 +127,9 @@ func TestAStepToAnAddressOfItsOwnIsGuardedAsAFactorAndAnEmailedCodeIsnt(t *testi
 	}
 }
 
-func TestTheCodeEmailHasTheCodeInBoldInGroupsOfFour(t *testing.T) {
+func TestTheCodeEmailHasTheCodeAsOneRunOfDigitsBesideTheWordCode(t *testing.T) {
 	message := VerificationCode{Code: "01234567", Minutes: 10}.Build()
-	if message.Subject != "Your verification code" || !strings.Contains(message.Text, "**0123 4567**") || !strings.Contains(message.HTML, "<strong>0123 4567</strong>") {
+	if message.Subject != "Your verification code" || !strings.Contains(message.Text, "Your verification code is 01234567\n") || !strings.Contains(message.HTML, "<p>Your verification code is 01234567</p>") {
 		t.Errorf("the email is %+v", message)
 	}
 	if !strings.Contains(message.Text, "It expires in 10 minutes.") || !strings.Contains(message.Text, "If you didn't try to sign in") {
@@ -137,7 +137,7 @@ func TestTheCodeEmailHasTheCodeInBoldInGroupsOfFour(t *testing.T) {
 	}
 
 	enrolling := VerificationCode{Code: "012345678", Minutes: 5, Enrolling: true, Contact: "help@example.test"}.Build()
-	if !strings.Contains(enrolling.Text, "**0123 4567 8**") || !strings.Contains(enrolling.Text, "add this email as a sign-in method") || !strings.Contains(enrolling.HTML, "mailto:help@example.test") {
+	if !strings.Contains(enrolling.Text, "Your verification code is 012345678\n") || !strings.Contains(enrolling.Text, "add this email as a sign-in method") || !strings.Contains(enrolling.HTML, "mailto:help@example.test") {
 		t.Errorf("the email is %+v", enrolling)
 	}
 

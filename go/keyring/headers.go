@@ -15,6 +15,7 @@ var emailedLinks = []string{
 	"keyring.email.confirm",
 	"keyring.email.revert",
 	"keyring.devices.report",
+	"keyring.login.link",
 }
 
 // emailedLinksForms are the routes those pages' forms post to, in the same
@@ -25,6 +26,7 @@ var emailedLinksForms = []string{
 	"keyring.email.confirm.store",
 	"keyring.email.revert.store",
 	"keyring.devices.report.store",
+	"keyring.login.link.store",
 }
 
 // SecurityHeaders is the middleware every Keyring route runs, as the PHP
