@@ -488,16 +488,11 @@ func visitorFrom(r *web.Request) visitor {
 // middleware, so every request has it, on the web group's routes, the API
 // group's and any other: two entries one request writes share its ID, an
 // entry written in a db.Transaction the request opened keeps its address
-// and browser, and refusals that name nobody are counted per address. A
-// request it noted already keeps what it has.
+// and browser, and refusals that name nobody are counted per address.
 type noteRequest struct{}
 
 // Handle notes the request and runs the rest of it.
 func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
-	if _, ok := r.Context().Value(visitorKey{}).(visitor); ok {
-		return next(r)
-	}
-
 	ctx := context.WithValue(r.Context(), visitorKey{}, visitorFrom(r))
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())
 	// A request is work of its own, on a db.Concurrent branch. Outside a

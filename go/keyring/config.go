@@ -194,7 +194,11 @@ type SecurityLog struct {
 	RefusalsPer time.Duration
 	// Alerts are the entry types a sign in answers as "was this you?"
 	// alerts, once each, from the account's entries the browser could not
-	// have caused (see [Keyring.PullAlerts]). Empty answers none.
+	// have caused (see [Keyring.PullAlerts]). Empty answers none. Set by default, as in
+	// the PHP package's config: set the fields one at a time
+	// (cfg.SecurityLog.Alerts = ...), since assigning the whole struct,
+	// cfg.SecurityLog = keyring.SecurityLog{...}, leaves this nil and turns
+	// the alerts off.
 	Alerts []string
 }
 
