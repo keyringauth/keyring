@@ -22,6 +22,7 @@ import (
 	"app/database/migrations"
 	"app/factors"
 	"app/models"
+	"app/policies"
 	"app/routes"
 	"app/services"
 )
@@ -41,7 +42,12 @@ func Options() laravel.Options {
 		CreateUsersWith(actions.CreateNewUser{}).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
-		AddCodeFactor(factors.Text())
+		AddCodeFactor(factors.Text()).
+		// A policy only users with certain names notice, who may sign in at
+		// all, and a step of the app's own, as the PHP app has them.
+		Require(policies.Policy).
+		AllowSignInWhen(policies.AllowSignIn).
+		Pipeline(policies.Pipeline)
 
 	return laravel.Options{
 		Env:      Env(),

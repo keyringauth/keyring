@@ -33,6 +33,15 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/enrolled/keys", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "keys"})
 	}).Middleware(keyring.RequireEnrollment[models.User]{PhishingResistant: true})
+	// Routes of the app's own behind the assurance middleware, for the
+	// policy tests: keyring:aal2 and keyring:aal2,device-bound.
+	route.Get("/contract/aal2", reached).Middleware(keyring.RequireAssurance[models.User]{Level: keyring.AAL2})
+	route.Get("/contract/aal2-device-bound", reached).Middleware(keyring.RequireAssurance[models.User]{Level: keyring.AAL2, DeviceBound: true})
+}
+
+// reached answers the routes behind the assurance middleware.
+func reached(*web.Request) *web.Response {
+	return web.JSON(map[string]any{"reached": true})
 }
 
 // signOut answers POST /contract/logout: it signs the browser out with the
