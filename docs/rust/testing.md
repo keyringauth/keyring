@@ -18,11 +18,11 @@ The crate's test helpers, in `laravel_keyring::testing`, are the PHP package's `
 
 ## Setting Up
 
-Add the crate's `testing` feature to your dev-dependencies only, with the same driver feature (`sqlite`, `postgres` or `mysql`) as your regular dependency:
+Add the crate's `testing` feature to your dev-dependencies only. Cargo unifies its features with your regular dependency's, so the driver feature (`sqlite`, `postgres` or `mysql`) doesn't need repeating:
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.1", features = ["testing", "postgres"] }
+laravel-keyring = { version = "0.1", features = ["testing"] }
 ```
 
 Refused checks take at least `timebox` (500 ms). `testing::instant_timebox(&app)` has them answer at once, where the PHP package's `InteractsWithKeyring` does it by itself:

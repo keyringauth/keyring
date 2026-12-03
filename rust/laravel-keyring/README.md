@@ -6,12 +6,12 @@ Keyring for [Laravel for Rust](https://crates.io/crates/laravel-rust): signing i
 
 ## Getting Started
 
-The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, add it from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database, the same driver as laravel-rust's `database-*` feature.
+The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, add it from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on laravel-rust's matching `database-*` feature, so your application doesn't name the driver twice.
 
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
+laravel-rust = "=0.1.6"
 laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
@@ -156,4 +156,4 @@ The crate is published to crates.io by [`.github/workflows/rust-release.yml`](..
    git tag rust/laravel-keyring/v0.1.1 && git push origin rust/laravel-keyring/v0.1.1
    ```
 
-Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository and `rust-release.yml`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.
+Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository, `rust-release.yml` and the environment `crates-io`, which the publish job runs in. Create that environment in the repository's settings and have it allow only tags matching `rust/laravel-keyring/v*`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.
