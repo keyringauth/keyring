@@ -190,6 +190,34 @@ func TestRenamingOneRemovedMeanwhileIsA404(t *testing.T) {
 	}
 }
 
+func TestMakingTheDefaultTheDefaultAgainAfterAnotherTookItLeavesOne(t *testing.T) {
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	app := addApp(t, client, id, appSecret, "sha1")
+	other := addApp(t, client, id, otherSecret, "sha1")
+	if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Update(client.Context(), db.Values{"is_default": true}); err != nil {
+		t.Fatal(err)
+	}
+	b := withApp(t, client, app)
+
+	// The request found the app as the default. A request making the other
+	// one the default lands before this one takes the lock: it has to set
+	// the app's flag itself, not take it as already set.
+	keyring.OnUpdatingForTest(t.Cleanup, func(ctx context.Context) {
+		if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Update(ctx, db.Values{"is_default": false}); err != nil {
+			t.Error(err)
+		}
+		if _, err := db.Table("keyring_authenticators").Where("id", "=", other).Update(ctx, db.Values{"is_default": true}); err != nil {
+			t.Error(err)
+		}
+	})
+	b.PatchJSON("/user/authenticators/"+app, map[string]any{"default": true}).AssertOK()
+
+	if !rowOf2(t, client, app).IsDefault || rowOf2(t, client, other).IsDefault {
+		t.Fatal("the app isn't the only default")
+	}
+}
+
 func TestAFactorKeyringForGoCantCheckFreezesTheAccount(t *testing.T) {
 	client := unchecking(t)
 	client.FreezeSecond()
