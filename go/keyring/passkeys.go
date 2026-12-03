@@ -514,11 +514,10 @@ type passkeyRow struct {
 // one stored count and a slower write can't lower it: the record's count,
 // its backup flags (and whether the key has verified the user, once it
 // does), sign_count, and the backup flags in meta, which the key reports
-// again on every sign in. An answer from inside another page's frame is
-// refused, as the Rust crate's audit has it.
+// again on every sign in.
 func (k *Keyring[U]) checkPasskey(ctx context.Context, passkey authenticator, answer *webauthn.Assertion, kept string) (passkeyCheck, error) {
 	var options webauthn.RequestOptions
-	if answer.FromAnotherPage() || json.Unmarshal([]byte(kept), &options) != nil {
+	if json.Unmarshal([]byte(kept), &options) != nil {
 		return passkeyCheck{}, nil
 	}
 

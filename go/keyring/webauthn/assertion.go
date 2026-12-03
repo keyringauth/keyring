@@ -351,12 +351,16 @@ type RelyingParty struct {
 // it answers, as webauthn-lib's request ceremony does, in its order: a
 // credential the options allow, the user handle the answer names (if it
 // names one) the credential's, client data of type webauthn.get for the
-// options' challenge from one of the origins, the relying party ID's hash,
-// the user present, verified when the options require it, backup flags
-// that agree, a signature by the credential's key with one of the
-// algorithms, backup eligibility unchanged, and a signature count that
-// went up (unless both are zero). It never looks at cross-origin answers,
-// which the caller refuses (FromAnotherPage).
+// options' challenge from one of the origins and from the top page, the
+// relying party ID's hash, the user present, verified when the options
+// require it, backup flags that agree, a signature by the credential's key
+// with one of the algorithms, backup eligibility unchanged, and a
+// signature count that went up (unless both are zero).
+//
+// An answer from inside another page's frame (crossOrigin true, or any
+// topOrigin) is refused, as VerifyRegistration refuses one and as the Rust
+// crate's audit has it, though webauthn-lib with no top origin validator
+// lets a null topOrigin through.
 //
 // A count that didn't go up, on an answer that's right otherwise, is
 // ErrCounter; any other failure ErrInvalid.
@@ -380,7 +384,7 @@ func (rp RelyingParty) VerifyAssertion(a *Assertion, options RequestOptions, cre
 	if !ok || len(challenge) == 0 || subtle.ConstantTimeCompare(challenge, a.clientData.Challenge) != 1 {
 		return ErrInvalid
 	}
-	if !rp.allowsOrigin(a.clientData.Origin) {
+	if !rp.allowsOrigin(a.clientData.Origin) || a.FromAnotherPage() {
 		return ErrInvalid
 	}
 

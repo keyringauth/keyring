@@ -196,6 +196,10 @@ func TestEachCheckRefusesAWrongAnswer(t *testing.T) {
 		"an uppercase scheme":      {data: func(d map[string]any) { d["origin"] = "HTTPS://example.com" }},
 		"an uppercase host":        {data: func(d map[string]any) { d["origin"] = "https://EXAMPLE.com" }},
 		"an origin that isn't one": {data: func(d map[string]any) { d["origin"] = "example.com" }},
+		// Inside another page's frame, which no caller has to remember.
+		"from inside another page": {data: func(d map[string]any) { d["crossOrigin"] = true }},
+		"under another page":       {data: func(d map[string]any) { d["topOrigin"] = "https://evil.example" }},
+		"under a null top page":    {data: func(d map[string]any) { d["topOrigin"] = nil }},
 		"another relying party": {after: func(s *setup) {
 			s.options.RPID = "evil.example"
 		}},
