@@ -177,3 +177,14 @@ type DeviceRevoked[U any] struct {
 	Device   Device
 	Reported bool
 }
+
+// LinkRefused is dispatched when an emailed link was turned away, as the
+// PHP package's event: Link is the name of a signed link's route, such as
+// keyring.devices.report, and Reason is signature (it didn't match) or
+// expired (it did, and the link ran out). User is whose link it was, when
+// the link got far enough to say: a signed link never does.
+type LinkRefused[U any] struct {
+	User   *U
+	Link   string
+	Reason string
+}

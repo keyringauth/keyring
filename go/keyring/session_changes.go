@@ -53,13 +53,23 @@ func (limitSessionChanges[U]) Handle(r *web.Request, next web.Next) *web.Respons
 	if user == nil {
 		return next(r)
 	}
-	k := From[U](r)
 
-	limits, err := k.sessionChangeLimits(r, user)
+	limits, err := From[U](r).sessionChangeLimits(r, user)
 	if err != nil {
 		return web.Fail(err)
 	}
 
+	return throttleRequest(r, next, sessionChangesLimiter, user, limits)
+}
+
+// throttleRequest runs next unless one of limits is full, as Laravel's throttle
+// middleware runs a named limiter with several limits: every limit is
+// checked before any is counted, a full one answers its 429 "Too Many
+// Attempts." with Retry-After and the X-RateLimit headers, after
+// RateLimited says so, which is how the refusal reaches the security log,
+// and a request let through answers with the X-RateLimit headers of the
+// limit with the fewest left. user is whoever is signed in, or nil.
+func throttleRequest[U any](r *web.Request, next web.Next, limiter string, user *U, limits []sessionLimit) *web.Response {
 	for _, limit := range limits {
 		refused, err := tooManyAttempts(r, limit.key, limit.max)
 		if err != nil {
@@ -73,7 +83,7 @@ func (limitSessionChanges[U]) Handle(r *web.Request, next web.Next) *web.Respons
 		if err != nil {
 			return web.Fail(err)
 		}
-		if err := event.Dispatch(r, RateLimited[U]{User: user, Limiter: sessionChangesLimiter, Route: r.Route().Name, RetryAfter: retryAfter}); err != nil {
+		if err := event.Dispatch(r, RateLimited[U]{User: user, Limiter: limiter, Route: r.Route().Name, RetryAfter: retryAfter}); err != nil {
 			return web.Fail(err)
 		}
 
@@ -104,6 +114,48 @@ func (limitSessionChanges[U]) Handle(r *web.Request, next web.Next) *web.Respons
 	}
 
 	return res
+}
+
+// formsLimiter and pagesLimiter are the names of the PHP package's limiters
+// on its form buttons and on the pages emailed links open.
+const (
+	formsLimiter = "keyring"
+	pagesLimiter = "keyring-pages"
+)
+
+// limitForms is the PHP package's keyring limiter, as its keyring.throttle
+// runs it, after the route's other checks: Limits.Forms presses a minute
+// by the signed-in user, or for a guest by the IP address.
+type limitForms[U any] struct{}
+
+func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	k := From[U](r)
+	user := auth.User[U](r)
+	if k.config.Limits.Forms <= 0 {
+		return next(r)
+	}
+
+	by := r.IP()
+	if user != nil {
+		by = accountOf(k.config, user).key()
+	}
+
+	return throttleRequest(r, next, formsLimiter, user, []sessionLimit{{key: throttleKey(formsLimiter, by), max: int64(k.config.Limits.Forms)}})
+}
+
+// limitPages is the PHP package's keyring-pages limiter on the pages
+// emailed links open: Limits.Pages a minute by the IP address. They only
+// show a button, and one person can open several at once, so they don't
+// draw on the presses Forms allows.
+type limitPages[U any] struct{}
+
+func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	k := From[U](r)
+	if k.config.Limits.Pages <= 0 {
+		return next(r)
+	}
+
+	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, r.IP()), max: int64(k.config.Limits.Pages)}})
 }
 
 // sessionChangeLimits are the limits the request counts against, as the

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -318,4 +319,145 @@ func statusRedirect(r *web.Request, status, page, redirect string) *web.Response
 	}
 
 	return web.Redirect(redirect).With("status", status)
+}
+
+// The signed "this wasn't me" link a new device's email carries, as the
+// PHP package's DeviceController::page() and report(). Its GET changes
+// nothing, so a mail scanner that opens it signs nobody out: the page's
+// button posts the link's expires and signature back in the body, to the
+// same path without them, so the request that acts doesn't put the
+// signature in a URL, and access logs, a second time.
+
+// validSignature is the PHP package's "keyring.signed:relative" on the
+// page the link opens: the link's signature, relative to the site, checked
+// in constant time against every application key. One turned away is put
+// on record (LinkRefused) and answered with Laravel's 403 "Invalid
+// signature.".
+type validSignature[U any] struct{}
+
+func (validSignature[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	reason, err := linkRefusal(r, r.URL)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if reason != "" {
+		return linkRefused[U](r, reason)
+	}
+
+	return next(r)
+}
+
+// validPostedSignature is the PHP package's ValidatePostedSignature on the
+// page's button: the expires and signature the body sent, never the URL's,
+// checked as validSignature checks the link, over the same path. A
+// signature left in the URL is refused.
+type validPostedSignature[U any] struct{}
+
+func (validPostedSignature[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	// A body that can't be read sent nothing, and is refused for its
+	// signature like any other.
+	input, _ := r.Bind[map[string]any]()
+	reason, err := postedLinkRefusal(r, r.URL, stringField(input, "expires"), stringField(input, "signature"))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if reason != "" {
+		return linkRefused[U](r, reason)
+	}
+
+	return next(r)
+}
+
+// linkRefused puts a refused link on record, by its route's name, and
+// answers Laravel's 403 for an invalid signature. Whoever is signed in
+// isn't named: a signed link says nothing of whose it was, as in the PHP
+// package.
+func linkRefused[U any](r *web.Request, reason string) *web.Response {
+	if err := event.Dispatch(r, LinkRefused[U]{Link: r.Route().Name, Reason: reason}); err != nil {
+		return web.Fail(err)
+	}
+
+	return web.Fail(&web.Error{Status: http.StatusForbidden, Message: "Invalid signature."})
+}
+
+// reportedDevice is a keyring_devices row with its owner, as the report
+// link finds it.
+type reportedDevice struct {
+	storedDevice
+	AuthenticatableType string `db:"authenticatable_type"`
+	AuthenticatableID   int64  `db:"authenticatable_id"`
+}
+
+// deviceByID returns the device with this ID, whoever's it is and whether
+// or not it was signed out, or nil.
+func deviceByID(ctx context.Context, id string) (*reportedDevice, error) {
+	device, err := db.Table("keyring_devices").
+		Select(append(slices.Clone(storedDeviceColumns), "authenticatable_type", "authenticatable_id")...).
+		Where("id", "=", id).
+		First[reportedDevice](ctx)
+	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &device, nil
+}
+
+// showDeviceReport answers GET /devices/{device}/report, the page the
+// signed link opens, for whoever opens it: the device as people read it,
+// and the path, expires and signature its button posts. It changes
+// nothing. A device that isn't there is a 404.
+func (k *Keyring[U]) showDeviceReport(r *web.Request) *web.Response {
+	device, err := deviceByID(r, r.PathValue("device"))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if device == nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	return k.render(r, "device-report", map[string]any{
+		"device":    device.event().Description(),
+		"url":       r.URL.EscapedPath(),
+		"expires":   r.URL.Query().Get("expires"),
+		"signature": r.URL.Query().Get("signature"),
+	})
+}
+
+// reportDevice answers POST /devices/{device}/report, the page's button:
+// it signs the device out, for device_reported, without anyone signing in
+// (revokeDevice: its sessions end, it stops being trusted, its owner's
+// remember token changes, and DeviceReported is on record), then sends
+// whoever pressed it on to log in with the device-reported status.
+// Pressing it again, once the device is signed out, changes nothing more
+// and answers the same. Whoever is signed in here stays signed in: the
+// link is about the device, not this browser.
+func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
+	device, err := deviceByID(r, r.PathValue("device"))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if device == nil {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	if device.RevokedAt == nil {
+		owner := account{id: device.AuthenticatableID, kind: device.AuthenticatableType, sessionKind: k.config.SessionUserType}
+		// Its owner, when they're still there to load and of Keyring's
+		// user type. Without them the device's sessions still end, and
+		// there's no remember token to change or anyone to tell.
+		var user *U
+		if device.AuthenticatableType == k.config.AuthenticatableType {
+			if user, err = k.users.Find(r, strconv.FormatInt(device.AuthenticatableID, 10)); err != nil {
+				return web.Fail(err)
+			}
+		}
+		if err := k.revokeDevice(r, user, owner, device.storedDevice, true); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	return statusRedirect(r, "device-reported", "login", k.loginURL(r))
 }

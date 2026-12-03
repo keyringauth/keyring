@@ -243,3 +243,6 @@ func OnSignInRecordedForTest(cleanup func(func()), f func(ctx context.Context)) 
 	signInRecorded = f
 	cleanup(func() { signInRecorded = previous })
 }
+
+// ErrNoticeMailForTest is reported when Notifications.Mail gives no email.
+var ErrNoticeMailForTest = errNoticeMail

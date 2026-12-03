@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/mail"
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring/totp"
@@ -95,12 +97,25 @@ type Config struct {
 	// browser is sent there with the enroll-first status. Empty answers the
 	// browser with a 403, and gives JSON a null redirect.
 	EnrollmentURL string
-	Factors       Factors
-	Limits        Limits
-	Sessions      Sessions
-	Devices       Devices
-	SecurityLog   SecurityLog
-	Features      Features
+	// LinkRoot is where the links in Keyring's emails start, such as
+	// https://example.com, as the PHP package's Keyring::linkRootUsing():
+	// each link is signed relative to the site, so the same link opens
+	// wherever it's put. Nil is APP_URL. Never the request's Host header,
+	// which whoever sent the request chose.
+	LinkRoot func(ctx context.Context) string
+	// SupportContact is where users can reach the application about their
+	// account, a page's URL or an email address, as the PHP package's
+	// support_contact. Keyring's security emails end with "if this wasn't
+	// you and you need help, contact us" when it's set. Empty leaves the
+	// line out.
+	SupportContact string
+	Notifications  Notifications
+	Factors        Factors
+	Limits         Limits
+	Sessions       Sessions
+	Devices        Devices
+	SecurityLog    SecurityLog
+	Features       Features
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -121,10 +136,10 @@ type Factors struct {
 	RecoveryCodes int
 }
 
-// Limits are the rate limits on signing in, as the PHP package's
-// keyring.limits, and on signing out everywhere else, as its
-// keyring-session-changes limiter. Register refuses a negative count or
-// duration, and the zeros noted below.
+// Limits are the rate limits on signing in and on security emails, as the
+// PHP package's keyring.limits, and on its routes, as its
+// keyring-session-changes, keyring and keyring-pages limiters. Register
+// refuses a negative count or duration, and the zeros noted below.
 type Limits struct {
 	// PerAccount is how many sign-in attempts an account gets a minute,
 	// from browsers it hasn't signed in from and from those it has, each.
@@ -170,6 +185,41 @@ type Limits struct {
 	// sessions together, thirty, so signing in again and again doesn't buy
 	// more. Zero is no limit.
 	SessionChangesPerUser int
+	// Forms is how many times a minute Keyring's form buttons may be
+	// pressed by one signed-in user, or from one IP address for a guest:
+	// the PHP package's keyring limiter, six. It limits the button of the
+	// "this wasn't me" page so far, and the forms later steps of the port
+	// add. Zero is no limit.
+	Forms int
+	// Pages is how many times a minute one IP address may open the pages
+	// emailed links open, the PHP package's keyring-pages limiter, sixty:
+	// they only show a button, and don't draw on Forms. Zero is no limit.
+	Pages int
+	// Notices is how many security emails of one type an account is sent
+	// every NoticesPer, however often what they're about happens: the PHP
+	// package's limits.notices, five. The security log still has every
+	// entry. Zero is no limit.
+	Notices int
+	// NoticesPer is how long Notices counts over, an hour. Register
+	// refuses less than a second while Notices is on.
+	NoticesPer time.Duration
+}
+
+// Notifications are the settings of the security emails Keyring sends, as
+// the PHP package's Keyring::notifications() and
+// SecurityNotice::toMailUsing() change them. Each is queued once any open
+// database transaction commits, as the PHP package's are: run a queue
+// worker, or the sync queue connection.
+type Notifications struct {
+	// Off lists the types Keyring sends no email for, as the PHP package's
+	// null for a type: "new_device", say. Register refuses a type the PHP
+	// package doesn't have.
+	Off []string
+	// Mail builds the email of every security notice the application's own
+	// way, from its own views say, given the notice. Nil is Keyring's own
+	// (SecurityNotice is a mail.Mailable). Don't set a recipient: Keyring
+	// addresses it to the user.
+	Mail func(ctx context.Context, notice SecurityNotice) mail.Mailable
 }
 
 // Sessions are the session registry's settings, as the PHP package's
@@ -277,6 +327,10 @@ type Devices struct {
 	// proved two factors asked to trust it. Zero trusts none. Register
 	// refuses a negative one.
 	TrustFor time.Duration
+	// ReportLinkFor is how long the "this wasn't me" link in a new device's
+	// email works, seven days, as the PHP package's
+	// devices.report_link_for. Register refuses less than a second.
+	ReportLinkFor time.Duration
 	// Describe names a user agent for people, in place of Keyring's own
 	// "Firefox on Windows": with a real user agent parser, say. Return ""
 	// for one it can't name. Nil uses Keyring's.
@@ -362,6 +416,10 @@ func configFromEnv(env *config.Env) Config {
 			LongestIPLock:         15 * time.Minute,
 			SessionChanges:        6,
 			SessionChangesPerUser: 30,
+			Forms:                 6,
+			Pages:                 60,
+			Notices:               5,
+			NoticesPer:            time.Hour,
 		},
 		Sessions: Sessions{
 			Max:          100,
@@ -380,6 +438,7 @@ func configFromEnv(env *config.Env) Config {
 			CookieLifetime: 400 * 24 * time.Hour,
 			Limit:          50,
 			TrustFor:       30 * 24 * time.Hour,
+			ReportLinkFor:  7 * 24 * time.Hour,
 		},
 		SecurityLog: SecurityLog{
 			ContextKey:  "trace_id",
@@ -434,6 +493,7 @@ func (c Config) check() error {
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
+		"Limits.Forms": c.Limits.Forms, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
@@ -475,6 +535,17 @@ func (c Config) check() error {
 	}
 	if c.SecurityLog.Refusals > 0 && c.SecurityLog.RefusalsPer < time.Second {
 		refuse("SecurityLog.RefusalsPer is %s, which would count no refusals: set how long SecurityLog.Refusals counts over, such as an hour, or set SecurityLog.Refusals to zero for no limit", c.SecurityLog.RefusalsPer)
+	}
+	if c.Limits.Notices > 0 && c.Limits.NoticesPer < time.Second {
+		refuse("Limits.NoticesPer is %s, which would count no notices: set how long Limits.Notices counts over, such as an hour, or set Limits.Notices to zero for no limit", c.Limits.NoticesPer)
+	}
+	if c.Devices.ReportLinkFor < time.Second {
+		refuse("Devices.ReportLinkFor is %s, which would send \"this wasn't me\" links that never work: set how long one works, such as 7 days", c.Devices.ReportLinkFor)
+	}
+	for _, off := range c.Notifications.Off {
+		if !slices.Contains(notificationTypes, off) {
+			refuse("Notifications.Off is %q, but %q isn't a notification Keyring sends: it sends %s", c.Notifications.Off, off, strings.Join(notificationTypes, ", "))
+		}
 	}
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,

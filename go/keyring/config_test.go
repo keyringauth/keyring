@@ -38,6 +38,12 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Factors.TotpWindow wider than one", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 2 }},
 		{"Factors.TotpWindow negative", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = -1 }},
 		{"Factors.RecoveryCodes", "Factors.RecoveryCodes", func(cfg *keyring.Config) { cfg.Factors.RecoveryCodes = 0 }},
+		{"Limits.Forms", "Limits.Forms", func(cfg *keyring.Config) { cfg.Limits.Forms = -1 }},
+		{"Limits.Pages", "Limits.Pages", func(cfg *keyring.Config) { cfg.Limits.Pages = -1 }},
+		{"Limits.Notices", "Limits.Notices", func(cfg *keyring.Config) { cfg.Limits.Notices = -1 }},
+		{"Limits.NoticesPer", "Limits.NoticesPer", func(cfg *keyring.Config) { cfg.Limits.NoticesPer = 500 * time.Millisecond }},
+		{"Devices.ReportLinkFor", "Devices.ReportLinkFor", func(cfg *keyring.Config) { cfg.Devices.ReportLinkFor = 0 }},
+		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](c.change)}})
@@ -56,6 +62,9 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.SecurityLog.Refusals, cfg.SecurityLog.RefusalsPer = 0, 0
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 0, 0
 		cfg.Factors.TotpWindow = 0
+		cfg.Limits.Forms, cfg.Limits.Pages = 0, 0
+		cfg.Limits.Notices, cfg.Limits.NoticesPer = 0, 0
+		cfg.Notifications.Off = []string{"new_device", "already_registered"}
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)

@@ -88,6 +88,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Services(k)
 	app.Migrations(migrations.All...)
 	app.Listeners(k.securityLogListeners()...)
+	// After the security log's, so a notice that can't be sent never keeps
+	// an entry from being written.
+	app.Listeners(laravel.ListenAtDispatch(k.noticedNewDevice))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
@@ -134,6 +137,15 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
 			})
 		})
+
+		// The "this wasn't me" link in a new device's email, for whoever
+		// opens it, signed in or not. The page checks the link's signature,
+		// then draws on the limit for such pages; the button draws on the
+		// forms' limit, then checks the signature its body posts.
+		if k.config.Features.Devices {
+			route.Get("/devices/{device}/report", k.showDeviceReport).Middleware(validSignature[U]{}, limitPages[U]{}).Name("keyring.devices.report")
+			route.Post("/devices/{device}/report", k.reportDevice).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("keyring.devices.report.store")
+		}
 
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")

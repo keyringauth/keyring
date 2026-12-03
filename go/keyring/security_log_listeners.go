@@ -23,7 +23,7 @@ import (
 // device), RememberMeReused and SessionResumed, the email changes, PasswordChanged,
 // PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
 // (RecordOrFail), CloneSuspected, RiskAssessed, the other refusals
-// (EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
+// (EnrollmentRefused, AuthenticatorRemovalRefused,
 // VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
@@ -41,6 +41,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedRevocation),
 		laravel.ListenAtDispatch(k.loggedAccessRefusal),
 		laravel.ListenAtDispatch(k.loggedDeviceRevoke),
+		laravel.ListenAtDispatch(k.loggedLinkRefusal),
 	}
 }
 
@@ -229,6 +230,14 @@ func (k *Keyring[U]) loggedDeviceRevoke(ctx context.Context, e DeviceRevoked[U])
 		kind = "device_reported"
 	}
 	k.Record(ctx, Entry[U]{Type: kind, User: e.User, DeviceID: e.Device.ID, Meta: Meta{{"device", e.Device.Description()}}})
+
+	return nil
+}
+
+// loggedLinkRefusal logs an emailed link turned away as link_refused, a
+// refusal, with the link's name in meta.link and why in meta.reason.
+func (k *Keyring[U]) loggedLinkRefusal(ctx context.Context, e LinkRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "link_refused", User: e.User, Meta: Meta{{"link", e.Link}, {"reason", e.Reason}}}, "", 0)
 
 	return nil
 }

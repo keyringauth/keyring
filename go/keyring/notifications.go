@@ -1,0 +1,347 @@
+package keyring
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+	"go.laravel.com/date"
+	"go.laravel.com/mail"
+	"go.laravel.com/urls"
+	"go.laravel.com/web"
+)
+
+// The security emails: a notice to the user for each event worth telling
+// them about, as the PHP package's SendSecurityNotifications sends them.
+// So far that's a sign in from a new device; each later step of the port
+// adds its own.
+
+// notificationTypes are every notification the PHP package sends, the
+// security notices first, then the emails a flow needs, as its
+// ManagesNotifications::NOTIFICATIONS lists them.
+var notificationTypes = []string{
+	"new_device", "password_changed", "authenticator_added", "authenticator_removed",
+	"second_factor_failed", "recovery_code_used", "recovery_codes_generated", "suspicious_activity",
+	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
+	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
+	"already_registered",
+}
+
+// SecurityNotice is a security email, as the PHP package's SecurityNotice
+// holds it: its Type, such as new_device, and whichever of the rest it has
+// to say. It's a mail.Mailable, Keyring's own email for the notice; give
+// [Notifications.Mail] a function to send the application's own.
+//
+// Device holds what a browser sent, cut to one line of at most 500
+// characters, so escape it wherever you show it.
+type SecurityNotice struct {
+	Type string
+	// When is At as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC, as
+	// the PHP package's toDayDateTimeString() writes it.
+	When string
+	At   time.Time
+	// Device is what the browser of the request it happened in is, such
+	// as "Firefox on Windows", or "" for one Keyring couldn't name.
+	Device string
+	// IP is the request's address as Keyring keeps it, or "".
+	IP string
+	// URL is where the email's button goes, for a notice that has one: the
+	// signed "this wasn't me" link of a new device.
+	URL string
+	// Contact is [Config.SupportContact]: a page's URL or an address.
+	Contact string
+}
+
+// noticeTexts are what each notice says, with the PHP package's wording.
+var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
+	"new_device": {
+		subject:  "New sign-in to your account",
+		intro:    "Your account was just signed in to from a device we haven't seen before.",
+		action:   "This wasn't me",
+		ifNotYou: "If this wasn't you, change your password and check your sign-in methods straight away.",
+	},
+}
+
+// Subject is the email's subject.
+func (n SecurityNotice) Subject() string {
+	return noticeTexts[n.Type].subject
+}
+
+// Intro is what happened, the email's first line.
+func (n SecurityNotice) Intro() string {
+	return noticeTexts[n.Type].intro
+}
+
+// Action is the label of the button to URL, for a notice that has one, or
+// "".
+func (n SecurityNotice) Action() string {
+	return noticeTexts[n.Type].action
+}
+
+// IfNotYou is what to do if it wasn't the user, the email's last word
+// before who to contact.
+func (n SecurityNotice) IfNotYou() string {
+	return noticeTexts[n.Type].ifNotYou
+}
+
+// Build returns Keyring's own email for the notice, as the PHP package's
+// SecurityNotice::toMail() builds its lines: the intro, when, the device
+// and the IP address (those it has), the button when it has one, what to
+// do if it wasn't the user, and who to contact. A plain-text body, its
+// lines a blank line apart, and an HTML one with everything escaped. The
+// PHP package's email wraps the same lines in Laravel's notification
+// layout (a greeting, a sign-off and the button's URL again), which is
+// Laravel's and not Keyring's.
+func (n SecurityNotice) Build() mail.Message {
+	text := []string{n.Intro()}
+	htmlLines := []string{paragraph(n.Intro())}
+
+	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"IP address", n.IP}} {
+		if detail[1] == "" {
+			continue
+		}
+		line := detail[0] + ": " + detail[1]
+		text = append(text, line)
+		htmlLines = append(htmlLines, paragraph(line))
+	}
+
+	if n.URL != "" && n.Action() != "" {
+		text = append(text, n.Action()+": "+n.URL)
+		htmlLines = append(htmlLines, `<p><a href="`+html.EscapeString(n.URL)+`">`+html.EscapeString(n.Action())+`</a></p>`)
+	}
+
+	text = append(text, n.IfNotYou())
+	htmlLines = append(htmlLines, paragraph(n.IfNotYou()))
+
+	if n.Contact != "" {
+		const line = "If this wasn't you and you need help, contact us:"
+		text = append(text, line+" "+n.Contact)
+		if href := contactHref(n.Contact); href != "" {
+			htmlLines = append(htmlLines, "<p>"+html.EscapeString(line)+` <a href="`+html.EscapeString(href)+`">`+html.EscapeString(n.Contact)+"</a></p>")
+		} else {
+			htmlLines = append(htmlLines, paragraph(line+" "+n.Contact))
+		}
+	}
+
+	return mail.Message{
+		Subject: n.Subject(),
+		Text:    strings.Join(text, "\n\n"),
+		HTML:    strings.Join(htmlLines, "\n"),
+	}
+}
+
+// paragraph is text as an HTML paragraph that shows it as it is.
+func paragraph(text string) string {
+	return "<p>" + html.EscapeString(text) + "</p>"
+}
+
+// contactHref is where the support contact links to, as the PHP package's
+// MailText::contact(): an address as mailto:, a web page as it is, and
+// anything else, like a phone number, not at all.
+func contactHref(contact string) string {
+	odd := strings.ContainsFunc(contact, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("<>()", r) })
+	if odd {
+		return ""
+	}
+	if name, domain, ok := strings.Cut(contact, "@"); ok && name != "" && strings.Contains(domain, ".") && !strings.Contains(contact, "://") {
+		return "mailto:" + contact
+	}
+	if strings.HasPrefix(contact, "https://") || strings.HasPrefix(contact, "http://") {
+		return contact
+	}
+
+	return ""
+}
+
+// notify sends the user a security notice of its type, as the PHP
+// package's SendSecurityNotifications::send(): unless the application
+// turned the type off, the user has no address, or they've been sent
+// Limits.Notices of this type in the last Limits.NoticesPer. notice has
+// what's particular to it (its URL); when it happened, the request's
+// device and IP address and the support contact are filled in here.
+//
+// The email is queued, as the PHP package queues its notices once any open
+// transaction commits (Laravel Go's queue waits for the commit itself), so
+// a change that's rolled back is never announced. Nothing here fails what
+// it's about: an email that can't be built or queued, or a count that
+// can't be kept, is reported. The PHP package also leaves out a user whose
+// address isn't verified, where the user type asks for verification, which
+// comes with email verification (step 8 of the port).
+func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice) {
+	if slices.Contains(k.config.Notifications.Off, notice.Type) {
+		return
+	}
+	to := recipientOf(user)
+	if to.Email == "" {
+		return
+	}
+
+	// A few of each type, however often the event comes. The security log
+	// still has every one. A count that can't be kept sends the notice all
+	// the same: missing one is worse than one too many.
+	if limit := k.config.Limits.Notices; limit > 0 {
+		key := noticeKey(notice.Type, accountOf(k.config, user))
+		refused, err := tooManyAttempts(ctx, key, int64(limit))
+		if err != nil {
+			laravel.Report(ctx, err)
+		}
+		if refused {
+			return
+		}
+		if _, err := hit(ctx, key, k.config.Limits.NoticesPer); err != nil {
+			laravel.Report(ctx, err)
+		}
+	}
+
+	at := date.Now(ctx).UTC().Truncate(time.Second)
+	notice.At = at
+	notice.When = at.Format("Mon, Jan 2, 2006 3:04 PM")
+	notice.Device = cleanLine(k.describeDevice(ctx, userAgentOf(ctx)))
+	if ip := visitorOf(ctx).ip; ip != nil {
+		notice.IP = *ip
+	}
+	notice.Contact = k.config.SupportContact
+
+	mailable, err := k.noticeMail(ctx, notice)
+	if err == nil {
+		err = mail.To(to).Queue(ctx, mailable)
+	}
+	if err != nil {
+		laravel.Report(ctx, fmt.Errorf("keyring: the %s notice couldn't be queued: %w", notice.Type, err))
+	}
+}
+
+// noticeMail is the notice's email: the application's own from
+// Notifications.Mail, or Keyring's. One of the application's that panics
+// or gives none is an error.
+func (k *Keyring[U]) noticeMail(ctx context.Context, notice SecurityNotice) (mailable mail.Mailable, err error) {
+	if k.config.Notifications.Mail == nil {
+		return notice, nil
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			mailable, err = nil, fmt.Errorf("%w: it panicked: %v", errNoticeMail, recovered)
+		}
+	}()
+
+	if mailable = k.config.Notifications.Mail(ctx, notice); mailable == nil {
+		return nil, fmt.Errorf("%w: it gave no email for the %s notice", errNoticeMail, notice.Type)
+	}
+
+	return mailable, nil
+}
+
+// errNoticeMail is reported when Notifications.Mail gives no email.
+var errNoticeMail = errors.New("keyring: Notifications.Mail gave no email")
+
+// noticeKey is the cache key the notices of a type sent to an account are
+// counted under, as the PHP package's Throttle::notifying() keys them: the
+// SHA-1 of the type and the account, by its type and ID.
+func noticeKey(kind string, owner account) string {
+	sum := sha1.Sum([]byte(kind + "|" + owner.kind + ":" + strconv.FormatInt(owner.id, 10)))
+
+	return "keyring-notice:" + hex.EncodeToString(sum[:])
+}
+
+// recipientOf is where the user's email goes: the user's own MailAddress
+// when the type has one (mail.Recipient), as a Laravel model's
+// routeNotificationForMail() would say, or else their Email.
+func recipientOf[U any](user *U) mail.Address {
+	if recipient, ok := any(user).(mail.Recipient); ok {
+		return recipient.MailAddress()
+	}
+
+	return mail.Address{Email: emailOf(user)}
+}
+
+// userAgentOf is the user agent of the request ctx is about, as it was
+// sent, or as Keyring keeps it when ctx isn't the request itself.
+func userAgentOf(ctx context.Context) string {
+	if r, ok := ctx.(*web.Request); ok {
+		return r.Header.Get("User-Agent")
+	}
+	if agent := visitorOf(ctx).userAgent; agent != nil {
+		return *agent
+	}
+
+	return ""
+}
+
+// cleanLine is a value as one capped line, whatever the application does
+// with it, as the PHP package's SendSecurityNotifications::clean():
+// Str::squish(Str::limit(mb_scrub($value), 500)), which cuts it to 500
+// columns with "..." after, then trims it and makes each run of
+// whitespace one space.
+func cleanLine(value string) string {
+	value = scrubbed(value)
+	if cut := limited(value, 500); cut != value {
+		value = cut + "..."
+	}
+
+	return strings.Join(strings.FieldsFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || r == 'ㅤ' || r == 'ᅠ'
+	}), " ")
+}
+
+// linkRoot is where the links in Keyring's emails start, without a
+// trailing slash: Config.LinkRoot's answer, or APP_URL.
+func (k *Keyring[U]) linkRoot(ctx context.Context) string {
+	root := ""
+	if k.config.LinkRoot != nil {
+		root = k.config.LinkRoot(ctx)
+	} else {
+		root = config.From(ctx).App.URL
+	}
+
+	return strings.TrimRight(root, "/")
+}
+
+// reportLink is the signed "this wasn't me" link to a device, as the PHP
+// package's Device::revokeUrl(): the report page's path, by its route's
+// name wherever the application placed Keyring's routes, signed relative
+// to the site, good for Devices.ReportLinkFor, after the link root.
+func (k *Keyring[U]) reportLink(ctx context.Context, device string) (string, error) {
+	path := k.config.Prefix + "/devices/" + url.PathEscape(device) + "/report"
+	if routed, err := urls.Route(ctx, "keyring.devices.report", "device", device); err == nil {
+		if parsed, err := url.Parse(routed); err == nil {
+			path = parsed.EscapedPath()
+		}
+	}
+
+	signed, err := signLink(ctx, path, date.Now(ctx).Add(k.config.Devices.ReportLinkFor))
+	if err != nil {
+		return "", err
+	}
+
+	return k.linkRoot(ctx) + signed, nil
+}
+
+// noticedNewDevice emails the user about a sign in from a browser the
+// account hadn't used, with the "this wasn't me" link that signs that
+// device out, as the PHP package's SendSecurityNotifications::newDevice().
+// A link that can't be signed (no APP_KEY) is reported, and the notice
+// goes without it.
+func (k *Keyring[U]) noticedNewDevice(ctx context.Context, e NewDeviceSignedIn[U]) error {
+	notice := SecurityNotice{Type: "new_device"}
+	link, err := k.reportLink(ctx, e.DeviceID)
+	if err != nil {
+		laravel.Report(ctx, err)
+	} else {
+		notice.URL = link
+	}
+	k.notify(ctx, e.User, notice)
+
+	return nil
+}

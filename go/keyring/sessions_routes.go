@@ -271,6 +271,7 @@ func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error
 // statusMessages are the messages for the statuses Keyring answers with,
 // as the PHP package's lang/en/status.php has them.
 var statusMessages = map[string]string{
+	"device-reported":  "We've signed that device out. We recommend changing your password now.",
 	"device-revoked":   "That device has been signed out.",
 	"session-revoked":  "That session has been signed out.",
 	"sessions-revoked": "You've been signed out everywhere else.",
