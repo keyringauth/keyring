@@ -105,7 +105,8 @@ import (
 //     load and save, or a middleware change a package could run after the
 //     application's, would let Keyring cover it, and stand in for the store
 //     wrapping and the cookies taken off below. A default cache store that's
-//     one process's alone isn't warned about either.
+//     one process's alone, the memory store, is warned about once a process
+//     (warnOfPerProcessCache), as the PHP package warns of an array store.
 
 // How long a replaced ID is remembered (REMEMBER_FOR), how long after the
 // request that replaced it answered a request sent with it still counts as
