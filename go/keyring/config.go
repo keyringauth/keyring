@@ -43,7 +43,8 @@ type Config struct {
 	// for guests is sent. KEYRING_HOME sets it without code.
 	Home string
 	// Username is the field the login form sends the username in, and the
-	// field a refused sign in puts its message on.
+	// field a refused sign in puts its message on. Register refuses an
+	// empty one.
 	Username string
 	// Guard is the guard name each session's record keeps, as the PHP
 	// package keeps it. Laravel Go has one session guard, so it only names
@@ -510,6 +511,9 @@ func (c Config) check() error {
 		problems = append(problems, fmt.Sprintf(format, args...))
 	}
 
+	if strings.TrimSpace(c.Username) == "" {
+		refuse("Username is %q, which would refuse every sign in for a field with no name: set the field the login form sends the username in, such as \"email\"", c.Username)
+	}
 	if c.Limits.PerAccount <= 0 {
 		refuse("Limits.PerAccount is %d, which would refuse every sign in: set how many attempts an account gets a minute, such as 5", c.Limits.PerAccount)
 	}

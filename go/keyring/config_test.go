@@ -17,6 +17,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		change        func(cfg *keyring.Config)
 	}{
 		{"Limits.PerAccount", "Limits.PerAccount", func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 }},
+		{"Username", "Username", func(cfg *keyring.Config) { cfg.Username = "" }},
+		{"Username of spaces", "Username", func(cfg *keyring.Config) { cfg.Username = " " }},
 		{"Limits.Consecutive", "Limits.Consecutive", func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 }},
 		{"Limits.SessionChanges", "Limits.SessionChanges", func(cfg *keyring.Config) { cfg.Limits.SessionChanges = -1 }},
 		{"Limits.SessionChangesPerUser", "Limits.SessionChangesPerUser", func(cfg *keyring.Config) { cfg.Limits.SessionChangesPerUser = -1 }},
