@@ -84,6 +84,28 @@ function chooseNewPassword(string $current = 'password', string $new = 'a much l
     ])->assertOk();
 }
 
+// Otherwise each page sends them to the other: the enrollment page is held,
+// and the change-password page asks for a second factor first.
+it('lets a held user with no second factor reach the change-password page behind keyring.enrolled', function () {
+    Route::middleware(['web', 'auth', 'keyring.enrolled'])->group(function () {
+        Route::get('/account/password', fn () => 'choose a new password');
+        Route::get('/account/security', fn () => 'add a second factor');
+    });
+
+    config(['keyring.password_change_url' => '/account/password', 'keyring.enrollment_url' => '/account/security']);
+
+    signInWithPassword();
+    Keyring::requirePasswordChange($this->user);
+
+    $this->get('/account/security')->assertRedirect('/account/password');
+    $this->get('/account/password')->assertOk()->assertSee('choose a new password');
+
+    // Once they've chosen one, the page asks for a second factor again.
+    chooseNewPassword();
+
+    $this->get('/account/password')->assertRedirect('/account/security');
+});
+
 it('holds a user on the change-password page until they choose a new password', function () {
     Event::fake([PasswordChangeRequired::class]);
     signInWithPassword();

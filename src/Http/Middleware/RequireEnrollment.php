@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace Keyring\Http\Middleware;
 
 use Closure;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Uri;
+use Keyring\Changes\PasswordHolds;
 use Keyring\Impersonation\Impersonation;
 use Keyring\KeyringManager;
 use Keyring\Login\Requirement;
@@ -23,6 +25,8 @@ use Symfony\Component\HttpFoundation\Response;
  * isn't a factor. Users who haven't are sent to keyring.enrollment_url. Guests
  * are let through, so it can sit in the web group and leave them to auth.
  * So is a browser impersonating someone: it can't add anything for them.
+ * And so is keyring.password_change_url while the user has to choose a new
+ * password, as that keeps them off every other page, this one's included.
  */
 class RequireEnrollment
 {
@@ -37,6 +41,7 @@ class RequireEnrollment
     public function __construct(
         protected KeyringManager $keyring,
         protected StepUp $stepUp,
+        protected PasswordHolds $holds,
     ) {}
 
     public function handle(Request $request, Closure $next, string $level = 'aal2', string ...$also): Response
@@ -46,7 +51,7 @@ class RequireEnrollment
 
         $user = $this->keyring->guard()->user();
 
-        if (! $user instanceof Model || $this->isExcepted($request, $url) || app(Impersonation::class)->active($request) || $this->keyring->for($user)->withoutFallbacks()->canMeet($requirement)) {
+        if (! $user instanceof Model || $this->isExcepted($request, $url) || $this->changesHeldPassword($request, $user) || app(Impersonation::class)->active($request) || $this->keyring->for($user)->withoutFallbacks()->canMeet($requirement)) {
             return $next($request);
         }
 
@@ -82,6 +87,21 @@ class RequireEnrollment
     {
         return $request->routeIs(...$this->except, ...$this->appExcepted())
             || ($url !== null && $request->is(Uri::of($url)->path()));
+    }
+
+    /**
+     * Whether this is keyring.password_change_url and the user has to choose
+     * a new password. The hold sends every other page there, the enrollment
+     * page included, so sending them on to that would go round in a loop.
+     */
+    protected function changesHeldPassword(Request $request, Authenticatable&Model $user): bool
+    {
+        $url = config('keyring.password_change_url');
+
+        return $url !== null
+            && $request->hasSession()
+            && $request->is(Uri::of($url)->path())
+            && $this->holds->holdsSession($user);
     }
 
     /**
