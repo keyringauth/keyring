@@ -146,6 +146,21 @@ impl Idle {
         }
     }
 
+    /// As the application's config has them, or the defaults without one.
+    pub fn configured() -> Self {
+        let config = laravel::context::Context::current()
+            .is_some()
+            .then(laravel::config);
+
+        config
+            .as_ref()
+            .and_then(|config| config.get::<crate::config::KeyringConfig>())
+            .map_or_else(
+                || Self::of(&crate::config::KeyringConfig::default()),
+                Self::of,
+            )
+    }
+
     /// The same limit for both.
     #[cfg(test)]
     pub fn flat(seconds: i64) -> Self {
@@ -1464,12 +1479,13 @@ pub(crate) async fn reregister_quietly(
 
     let id = &record.id;
     let registry = registry::current()?;
+    let idle = Idle::configured();
     let moved = holding(account, || async {
         match &registry {
             Registry::Database(database) => {
                 holding_user_row(
                     account,
-                    database.move_to(id, &new, now, Some((ip, user_agent))),
+                    database.move_to(id, &new, now, Some((ip, user_agent)), idle),
                 )
                 .await
             }
@@ -1478,6 +1494,7 @@ pub(crate) async fn reregister_quietly(
                     id: new.clone(),
                     ip: ip.map(str::to_owned),
                     user_agent: user_agent.map(str::to_owned),
+                    last_activity_at: used_at(&successor, now, idle),
                     ..successor
                 })
                 .await
@@ -1571,14 +1588,16 @@ async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
 /// [`swap`] without the owner's lock, which its caller holds.
 async fn move_record(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
     let new = new_id();
+    let idle = Idle::configured();
 
     let moved = match registry::current()? {
         Registry::Database(database) => {
-            holding_user_row(account, database.move_to(id, &new, now, None)).await?
+            holding_user_row(account, database.move_to(id, &new, now, None, idle)).await?
         }
         Registry::Other(other) => {
             replace_with(other.as_ref(), id, now, true, |successor| Record {
                 id: new.clone(),
+                last_activity_at: used_at(&successor, now, idle),
                 ..successor
             })
             .await?
@@ -1604,6 +1623,19 @@ async fn move_record(account: &Account, id: &str, now: i64) -> laravel::Result<M
     }
 
     Ok(Moved::Contested(None))
+}
+
+/// When a record a request moves to a new one was last used, as the PHP
+/// package's `swapRecord()` has it: now, as the request is using it, so
+/// the request's use isn't noted on the old record alone, which the move
+/// revokes. Not one that had idled out, which a route outside the session
+/// middleware can still move: that would bring it back.
+fn used_at(record: &Record, now: i64, idle: Idle) -> i64 {
+    if record.idled_out(now, idle) {
+        record.last_activity_at
+    } else {
+        now
+    }
 }
 
 /// Carry a remembered session on to a new record, as the PHP package's
@@ -1944,6 +1976,45 @@ mod tests {
         db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
             .scalar::<String>()
             .await
+    }
+
+    // The request moving it is using it, and the use it notes goes on the
+    // record it's on, which the move revokes.
+    #[laravel::test(app = app)]
+    async fn a_moved_record_counts_as_used_now(_app: Application) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+
+        let later = now + 119 * 60;
+        let moved = swap(&owner(), &id, later).await?;
+        let new = find(&moved.new_record().expect("moved"))
+            .await?
+            .expect("the record");
+
+        assert_eq!(new.last_activity_at, later);
+
+        Ok(())
+    }
+
+    // A route outside the session middleware never checks the idle limit,
+    // so moving the session there mustn't bring one that idled out back.
+    #[laravel::test(app = app)]
+    async fn a_moved_record_that_had_idled_out_keeps_its_last_use(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+
+        let later = now + 121 * 60;
+        let moved = swap(&owner(), &id, later).await?;
+        let new = find(&moved.new_record().expect("moved"))
+            .await?
+            .expect("the record");
+
+        assert_eq!(new.last_activity_at, now);
+        assert!(new.idled_out(later, Idle::configured()));
+
+        Ok(())
     }
 
     #[laravel::test(app = app)]
@@ -2953,5 +3024,10 @@ mod tests {
         assert!(!remembered.idled_out(161, idle));
         assert!(remembered.idled_out(701, idle));
         assert_eq!(record.origin(), record.id);
+
+        // Moved, as a registry other than the database's moves it, it
+        // counts as used then, unless it had idled out.
+        assert_eq!(used_at(&record, 160, Idle::flat(60)), 160);
+        assert_eq!(used_at(&record, 161, Idle::flat(60)), 100);
     }
 }
