@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	laravel "go.laravel.com"
@@ -46,11 +47,102 @@ const ssoBodyLimit = 1 << 20
 // made once: 5 seconds to connect, and nothing of the application's own
 // client's (its proxy, certificates or transport).
 var ssoTransport = sync.OnceValue(func() *http.Transport {
+	return newSSOTransport(false, http.ProxyFromEnvironment)
+})
+
+// ssoPublicTransport is ssoTransport for an endpoint that was only let
+// through because it's on the public internet (oidc's mayFetch), which
+// refuses to connect anywhere else. hosts.IsInward looked the name up
+// once, and the connection looks it up again, so a name whose answer
+// changes in between (DNS rebinding) would otherwise reach the server's
+// own services with the client secret. Its connections are its own, so
+// none made without the check is reused for a request that needs it.
+var ssoPublicTransport = sync.OnceValue(func() *http.Transport {
+	return newSSOTransport(true, http.ProxyFromEnvironment)
+})
+
+// errSSOInward is a connection to a provider's endpoint refused because
+// the address its name resolved to isn't on the public internet.
+var errSSOInward = errors.New("keyring: the identity provider's endpoint resolved to a private or local address")
+
+// newSSOTransport is a transport to providers, through the proxy proxyFor
+// names for a request (the environment's), that with publicOnly connects
+// only to public addresses (refuseInward). A connection to a proxy is the
+// application's own, and isn't checked: the proxy looks the name up.
+func newSSOTransport(publicOnly bool, proxyFor func(*http.Request) (*url.URL, error)) *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	transport.Proxy = proxyFor
+	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
+	transport.DialContext = dialer.DialContext
+	if !publicOnly {
+		return transport
+	}
+
+	var proxies sync.Map
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		if proxyFor == nil {
+			return nil, nil
+		}
+		proxy, err := proxyFor(req)
+		if proxy != nil {
+			proxies.Store(proxyAddress(proxy), true)
+		}
+
+		return proxy, err
+	}
+	checked := &net.Dialer{Timeout: dialer.Timeout, KeepAlive: dialer.KeepAlive, Control: refuseInward}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if _, proxy := proxies.Load(address); proxy {
+			return dialer.DialContext(ctx, network, address)
+		}
+
+		return checked.DialContext(ctx, network, address)
+	}
 
 	return transport
-})
+}
+
+// refuseInward is a net.Dialer's Control, which refuses to connect to an
+// address hosts.IsPublic doesn't take: it's called with the address the
+// name resolved to, just before the connection is made.
+func refuseInward(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil || !hosts.IsPublic(host) {
+		return errSSOInward
+	}
+
+	return nil
+}
+
+// proxyAddress is the host and port a proxy's URL connects to, with its
+// scheme's port when it names none, as the transport dials it.
+func proxyAddress(proxy *url.URL) string {
+	if proxy.Port() != "" {
+		return net.JoinHostPort(proxy.Hostname(), proxy.Port())
+	}
+	port := map[string]string{"http": "80", "https": "443", "socks5": "1080", "socks5h": "1080"}[proxy.Scheme]
+
+	return net.JoinHostPort(proxy.Hostname(), port)
+}
+
+// ssoPublicOnlyKey marks a context whose requests to a provider go over
+// ssoPublicTransport.
+type ssoPublicOnlyKey struct{}
+
+// ssoPublicOnly is the context with its requests to a provider made only
+// to public addresses.
+func ssoPublicOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ssoPublicOnlyKey{}, true)
+}
+
+// ssoTransportFor is the transport a request in the context goes over.
+func ssoTransportFor(ctx context.Context) *http.Transport {
+	if publicOnly, _ := ctx.Value(ssoPublicOnlyKey{}).(bool); publicOnly {
+		return ssoPublicTransport()
+	}
+
+	return ssoTransport()
+}
 
 // ssoRequest is a request to a provider, as the PHP package's
 // Metadata::http() makes one: briefly, asking for JSON, and only the URL
@@ -115,7 +207,8 @@ var errSSOBodyTooLarge = errors.New("keyring: the identity provider answered wit
 
 // ssoOnly sends the request Keyring wrote, which is in the context, in
 // place of the one the application's client made of it, over
-// ssoTransport. It never follows a redirect.
+// ssoTransport, or ssoPublicTransport when its context is ssoPublicOnly. It
+// never follows a redirect.
 type ssoOnly struct{}
 
 func (ssoOnly) RoundTrip(made *http.Request) (*http.Response, error) {
@@ -138,7 +231,7 @@ func (ssoOnly) RoundTrip(made *http.Request) (*http.Response, error) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 
-	res, err := ssoTransport().RoundTrip(req)
+	res, err := ssoTransportFor(made.Context()).RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}

@@ -215,7 +215,8 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **A driver of your own** implements `IdentityProvider` and is registered with `SSO.Extend`. Its identity is held to the provider and request Keyring knows, and refused without an issuer or subject, where the PHP package takes what its driver says.
 - **ID tokens** are checked by Keyring's own `jose` package, and where a provider's URLs point by its own `hosts` package, each ported from the PHP package. Go's `crypto/rsa` refuses an RSA exponent over 2³¹−1, which OpenSSL takes. No provider publishes one.
 - **`::ffff:0:0/96` is inward**, and a URL with no host is never the same host as anything, as the Rust crate's fixes.
-- **`SSO.ResolveHosts`** stands in for `HostResolver::fake()`. Nil asks DNS. A name can resolve differently when the HTTP client asks again, as in the PHP package.
+- **`SSO.ResolveHosts`** stands in for `HostResolver::fake()`. Nil asks DNS.
+- **DNS rebinding is refused.** A token endpoint or key set let through only for being on the public internet is connected to only at a public address, so a name that resolves somewhere private by the time it's connected to is refused. The PHP package resolves the name again and connects. `PrivateEndpoints`, the issuer's own host and port, and an issuer on this machine skip it, as they skip the address check.
 - **Linking refuses an account any row already has**, before inserting, where the PHP package inserts and turns the unique violation away the same.
 - **`Factors.SingleSignOn` starts off**, as it needs a provider.
 - **An `amr` given as an object** is read in key order. It counts toward nothing.

@@ -434,6 +434,20 @@ func (p *oidc) mayFetch(ctx context.Context, endpoint string) bool {
 		!hosts.IsInward(endpoint, p.resolver(ctx))
 }
 
+// fetching is the context to send Keyring's own request to the endpoint
+// in: one mayFetch only let through because it's on the public internet
+// connects only to a public address (ssoPublicOnly), so a name that
+// resolves elsewhere by the time it's connected to (DNS rebinding) is
+// refused. One allowed for any other reason mayFetch has connects
+// anywhere, as before.
+func (p *oidc) fetching(ctx context.Context, endpoint string) context.Context {
+	if p.config.PrivateEndpoints || hosts.IsLocal(p.issuer) || hosts.SameHost(endpoint, p.issuer) {
+		return ctx
+	}
+
+	return ssoPublicOnly(ctx)
+}
+
 // resolver looks each host up once for the provider, as the PHP package's
 // HostResolver keeps what it resolved.
 func (p *oidc) resolver(ctx context.Context) func(host string) []string {
@@ -601,7 +615,7 @@ func (p *oidc) Identify(ctx context.Context, request AuthorizationRequest, query
 	if err != nil {
 		return nil, err
 	}
-	tokens, err := p.exchange(ctx, request, code, endpoint, method)
+	tokens, err := p.exchange(p.fetching(ctx, endpoint), request, code, endpoint, method)
 	if err != nil {
 		return nil, err
 	}
@@ -863,7 +877,7 @@ func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, e
 	if err != nil {
 		return false, err
 	}
-	keys, err := p.sso.keys(ctx, endpoint)
+	keys, err := p.sso.keys(p.fetching(ctx, endpoint), endpoint)
 	if err != nil {
 		return false, err
 	}
@@ -877,7 +891,7 @@ func (p *oidc) signedByProvider(ctx context.Context, token *jose.Token) (bool, e
 		return false, nil
 	}
 
-	keys, err = p.sso.refreshKeys(ctx, endpoint)
+	keys, err = p.sso.refreshKeys(p.fetching(ctx, endpoint), endpoint)
 	if err != nil || keys == nil {
 		return false, err
 	}

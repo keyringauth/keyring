@@ -313,7 +313,7 @@ A [headless frontend](headless.md) can offer providers as with the PHP package: 
 
 The PHP package's [notes](../sso.md#security-notes) hold: `PrivateEndpoints` is only for an issuer you run or trust, keep `SESSION_SAME_SITE` at `lax`, `Reauthenticate` behind a broker only means something when users type their credentials at the broker, Google and Microsoft sign with RS256, and Keyring's session carries on after the provider's ends.
 
-Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine, never follows a redirect, and gives up after 5 seconds connecting and 10 in all. It only takes a `2xx` answer, reads at most 1 MiB of one, and sends a provider only what it writes itself: the headers, tokens, query, retries and transport your application gives its HTTP client in `laravel.Options.HTTP` stay behind. Its requests still go through that client, so `httpclienttest` fakes answer them, and its `BeforeSending` and `AfterResponse` hooks and its log see them. Host names are resolved through the system's resolver, and a name the HTTP client then resolves again can still answer differently, as in the PHP package.
+Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine, never follows a redirect, and gives up after 5 seconds connecting and 10 in all. It only takes a `2xx` answer, reads at most 1 MiB of one, and sends a provider only what it writes itself: the headers, tokens, query, retries and transport your application gives its HTTP client in `laravel.Options.HTTP` stay behind. Its requests still go through that client, so `httpclienttest` fakes answer them, and its `BeforeSending` and `AfterResponse` hooks and its log see them. Host names are resolved through the system's resolver. A token endpoint or key set let through only because its name resolved to a public address is connected to only at a public address, so a name that resolves somewhere private or local by the time Keyring connects (DNS rebinding) is refused, where the PHP package resolves it again and connects. One on the issuer's own host and port, one allowed by `PrivateEndpoints`, and any endpoint of an issuer on this machine connect wherever their names resolve, and a request through a proxy (`HTTPS_PROXY`) leaves the name to the proxy.
 
 ## Custom Drivers
 
@@ -347,7 +347,7 @@ Keyring for Go doesn't export the pieces its own drivers are built on, the PHP p
 Two leaf packages do what Keyring's drivers do, for drivers that need it:
 
 - `github.com/keyringphp/keyring/go/keyring/jose` checks an ID token as Keyring does (`jose.Parse`, then the token's `SignedBy` against a provider's key).
-- `github.com/keyringphp/keyring/go/keyring/hosts` makes Keyring's address checks: `hosts.IsSecure`, `IsLocal`, `SameHost` and `IsInward`, for requests your driver makes itself.
+- `github.com/keyringphp/keyring/go/keyring/hosts` makes Keyring's address checks: `hosts.IsSecure`, `IsLocal`, `SameHost`, `IsInward` and `IsPublic`, for requests your driver makes itself. `IsInward` looks a name up once, so give your client's `net.Dialer` a `Control` that refuses an address `IsPublic` doesn't take, as Keyring's own requests do, or a name that resolves elsewhere when it's connected to gets through.
 
 See [Differences From PHP](differences.md#single-sign-on).
 

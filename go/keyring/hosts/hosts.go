@@ -93,10 +93,13 @@ var (
 // entry only for IPv6, or a search domain), and a single-label name is
 // never a provider on the internet.
 //
-// This can't stop DNS rebinding. The HTTP client resolves the name again
-// for itself, so a name whose answer changes between the two lookups can
-// still reach an inward address. It holds against a provider's discovery
-// document naming such an address, or a name that always resolves to one.
+// This alone can't stop DNS rebinding. The HTTP client resolves the name
+// again for itself, so a name whose answer changes between the two lookups
+// can still reach an inward address. It holds against a provider's
+// discovery document naming such an address, or a name that always
+// resolves to one. Keyring's own requests to an endpoint this let through
+// also check the address they connect to with IsPublic; a request of your
+// own needs a net.Dialer Control that does the same.
 func IsInward(url string, resolve Resolver) bool {
 	name := host(url)
 
