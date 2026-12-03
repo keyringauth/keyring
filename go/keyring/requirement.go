@@ -457,12 +457,28 @@ func metaValue(meta *string, key string) any {
 	return decoded[key]
 }
 
+// provableNow is what verifying the authenticator would prove, as far as
+// the account can count on it yet, as the PHP package's
+// UserKeyring::provableNow() and the Rust crate's provable_now: one that
+// isn't established is a factor and nothing more, never phishing
+// resistant, device bound or attested.
+func (a authenticator) provableNow(ctx context.Context, cfg Config, now int64) verification {
+	v := a.wouldProve(now)
+	if !a.isEstablished(ctx, cfg.EstablishedAfter) {
+		v.PhishingResistant, v.DeviceBound, v.Attested = false, false, false
+	}
+
+	return v
+}
+
 // reachable is the requirement brought down to what the user's
 // authenticators can meet, as the PHP package's UserKeyring::reachable():
 // recovery codes don't count, as they stand in for a factor that's lost,
 // nor does a factor the account hasn't had long enough to count on, unless
 // it was added with the password typed for it while the account had no
-// other second factor it counts on.
+// other second factor it counts on, and then only as a factor
+// (provableNow): a new key doesn't raise what's asked to phishing
+// resistance it alone could meet.
 func reachable(ctx context.Context, cfg Config, required requirement, authenticators []authenticator) requirement {
 	var keyring []authenticator
 	for _, a := range authenticators {
@@ -488,7 +504,7 @@ func reachable(ctx context.Context, cfg Config, required requirement, authentica
 	var provable []verification
 	for _, a := range keyring {
 		if a.isEstablished(ctx, cfg.EstablishedAfter) || vouched && !a.addedWithoutPassword() {
-			provable = append(provable, a.wouldProve(now))
+			provable = append(provable, a.provableNow(ctx, cfg, now))
 		}
 	}
 

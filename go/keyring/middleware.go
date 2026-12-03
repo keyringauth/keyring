@@ -341,23 +341,30 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 
 // keepOut signs out someone Keyring no longer lets sign in, as the PHP
 // package's AuthenticateSession::keepOut(). The first request that's
-// refused ends every session the account has, with its "remember me"
-// cookies and trusted devices (signOutEverywhere), and says how many with
-// SessionsRevoked: one that stayed away while the account was kept out
-// would otherwise work again the moment it's let back. After that there
-// are none left, so the account's other browsers are only signed out
-// themselves as each finds out. This browser is signed out whatever
-// happens to the rest.
+// refused while the account has any open session record, idled out or
+// not, as the PHP package's registry()->forUser() finds them, ends every
+// one of them, with its "remember me" cookies and trusted devices
+// (signOutEverywhere), and says how many with SessionsRevoked: one that
+// stayed away while the account was kept out would otherwise work again
+// the moment it's let back, and one that idled out still could through
+// "remember me" until it expires. After that there are none left, so the
+// account's other browsers are only signed out themselves as each finds
+// out. This browser is signed out whatever happens to the rest, and the
+// session its "remember me" cookie would carry on ends with it, as the PHP
+// package's signOut() for not_allowed (endRemembered).
 func (k *Keyring[U]) keepOut(r *web.Request, user *U) *web.Response {
 	owner := accountOf(k.config, user)
-	active, err := activeSessions(r, owner, unixNow(r), idleOf(k.config))
-	if err == nil && len(active) > 0 {
+	open, err := openSessions(r, owner, unixNow(r))
+	if err == nil && len(open) > 0 {
 		var count int
 		count, err = k.signOutEverywhere(r, user, "", reasonNotAllowed)
 		if err == nil {
 			err = event.Dispatch(r, SessionsRevoked[U]{User: user, Count: count})
 		}
 	}
+	// Whatever happened to the rest, the session "remember me" would carry
+	// on ends.
+	err = errors.Join(err, k.endRemembered(r, owner, reasonNotAllowed))
 	if err != nil {
 		if signedOut := k.signOutThisBrowser(r, reasonNotAllowed); signedOut != nil {
 			err = errors.Join(err, signedOut)
@@ -367,6 +374,24 @@ func (k *Keyring[U]) keepOut(r *web.Request, user *U) *web.Response {
 	}
 
 	return k.signedOutBy(r, reasonNotAllowed)
+}
+
+// endRemembered ends the session the browser's "remember me" cookie would
+// carry on, for reason, as the PHP package's AuthenticateSession::signOut()
+// does for not_allowed with Sessions::endLatest(), and the Rust crate's
+// kept_out: otherwise the same cookies would sign the account in again the
+// moment it's let back. Only when the cookie's record is the owner's: the
+// cookie is the browser's to send, and may name someone else's. It's kept
+// apart from signedOutBy, which every other reason goes through and which
+// leaves the remembered session alone.
+func (k *Keyring[U]) endRemembered(r *web.Request, owner account, reason endReason) error {
+	remembered, err := k.rememberedRecord(r)
+	if err != nil || remembered == nil || !remembered.belongsTo(owner) {
+		return err
+	}
+	_, err = endLatest(r, owner, remembered.ID, reason, unixNow(r))
+
+	return err
 }
 
 // endedBeforeGuard is the SessionEnded to say for a session auth.Session

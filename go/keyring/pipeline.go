@@ -388,32 +388,59 @@ func stepName[U any](step Step[U]) string {
 //		return steps.After(keyring.StepResolveDevice, RefuseGuestNetwork{})
 //	})
 //
-// A change Keyring refuses stops Register with the reason.
+// A change Keyring refuses stops Register with the reason. The pipeline is
+// built as Keyring registers, so Pipeline panics after Register: a change
+// then would never run.
 func (k *Keyring[U]) Pipeline(change func(steps Steps[U]) Steps[U]) *Keyring[U] {
+	if k.registered {
+		panic("keyring: Pipeline was called after Register: change the pipeline before the application boots")
+	}
 	k.pipelineChanges = append(k.pipelineChanges, change)
 
 	return k
 }
 
 // StepNames is the steps' names, in order, as the PHP package's
-// Keyring::steps().
+// Keyring::steps(): as Register built them, or before it, as the changes
+// so far make them.
 func (k *Keyring[U]) StepNames() []string {
-	return k.steps.Names()
+	return k.currentSteps().Names()
 }
 
 // DangerouslyChangedSteps is the steps the application took out with
 // DangerouslyReplace or DangerouslyRemove, as the PHP package's
-// Keyring::dangerouslyChangedSteps(), for a test to acknowledge.
+// Keyring::dangerouslyChangedSteps(), for a test to acknowledge: as
+// Register built them, or before it, as the changes so far make them.
 func (k *Keyring[U]) DangerouslyChangedSteps() []string {
-	return k.steps.DangerouslyChanged()
+	return k.currentSteps().DangerouslyChanged()
+}
+
+// currentSteps are the steps Register built, or before it the steps the
+// changes so far make, as the PHP package works them out when asked.
+func (k *Keyring[U]) currentSteps() Steps[U] {
+	if k.registered {
+		return k.steps
+	}
+	steps, _ := k.buildSteps()
+
+	return steps
 }
 
 // buildSteps is the pipeline as the application changed it, or the
-// changes refused.
+// changes refused. A change that returns steps without one of Keyring's
+// mandatory steps, other than one it dangerously changed, as a Steps[U]{}
+// of its own would, is refused too: every verification would otherwise
+// be refused at the final gate, or go without the check.
 func (k *Keyring[U]) buildSteps() (Steps[U], error) {
 	steps := defaultSteps[U]()
 	for _, change := range k.pipelineChanges {
 		steps = change(steps)
+	}
+	names := steps.Names()
+	for _, name := range mandatorySteps {
+		if !slices.Contains(names, name) && !slices.Contains(steps.dangerous, name) {
+			steps.refused = append(steps.refused, fmt.Sprintf("Step [%s] is missing: change the steps the pipeline gives you and return them, rather than steps of your own.", name))
+		}
 	}
 	if len(steps.refused) > 0 {
 		return steps, fmt.Errorf("keyring: the pipeline can't be changed so: %s", strings.Join(steps.refused, " "))

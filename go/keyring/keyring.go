@@ -40,6 +40,9 @@ type Keyring[U any] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
+	// registered is whether Register has run: the pipeline is built then,
+	// and can't be changed after.
+	registered bool
 	// creator is the application's registration.
 	creator CreatesNewUsers[U]
 	// resetter and updater are the application's password reset and
@@ -116,7 +119,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), refused); err != nil {
 		return err
 	}
-	k.steps = steps
+	k.steps, k.registered = steps, true
 	warnDangerouslyChanged(steps.dangerous)
 	if cfg.Factors.Passkeys {
 		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)

@@ -318,3 +318,67 @@ func TestNoDowngradeWaitsForTheKeyToBeEstablished(t *testing.T) {
 	passwordStep(t, b, "taylor@example.test")
 	answer(b, "totp", code(client, 0)).AssertOK()
 }
+
+// requiring is Keyring with a policy that asks every sign in for required.
+func requiring(required keyring.Requirement, configure ...func(cfg *keyring.Config)) *keyring.Keyring[user] {
+	return quick(configure...).Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement { return required })
+}
+
+func TestANewKeyCountsAsAFactorAloneForWhatASignInCanReach(t *testing.T) {
+	for name, required := range map[string]keyring.Requirement{
+		"phishing resistant": keyring.AAL2.Requirement().PhishingResistant().IfEnrolled(),
+		"device bound":       keyring.AAL2.Requirement().DeviceBound().IfEnrolled(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newApp(t, requiring(required))
+			client.FreezeSecond()
+			// The app and a key that can't leave its device, both added a
+			// moment ago with the password typed for them: either is asked
+			// for, as a factor, and the key raises nothing until it's
+			// established, as the PHP package's provableNow().
+			id, _ := userWithApp(t, client, "taylor@example.test")
+			newPasskey(t).add(t, client, id, nil)
+			b := browser(client, "Browser 1")
+
+			passwordStep(t, b, "taylor@example.test")
+			answer(b, "totp", code(client, 0)).AssertOK()
+		})
+	}
+}
+
+func TestAnEstablishedKeyStillRaisesWhatASignInCanReach(t *testing.T) {
+	client := newApp(t, requiring(keyring.AAL2.Requirement().PhishingResistant().IfEnrolled()))
+	client.FreezeSecond()
+	id, app := userWithApp(t, client, "taylor@example.test")
+	backdate(t, client, app, 30)
+	backdate(t, client, newPasskey(t).add(t, client, id, nil), 30)
+	b := browser(client, "Browser 1")
+
+	passwordStep(t, b, "taylor@example.test")
+	answer(b, "totp", code(client, 0)).AssertUnprocessable()
+}
+
+func TestAFreshVerificationCountsANewKeyAsAFactorAlone(t *testing.T) {
+	strict := false
+	client := steppingUp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
+		if strict {
+			return keyring.AAL2.Requirement().PhishingResistant()
+		}
+
+		return keyring.AAL2.Requirement().IfEnrolled()
+	}))
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+	answer(b, "totp", code(client, 0)).AssertOK()
+	newPasskey(t).add(t, client, id, nil)
+	client.Travel(stale)
+	strict = true
+
+	// A fresh verification asks the policy as reachable, so the key added
+	// a moment ago doesn't raise it to phishing resistance.
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+	confirmWith(b, "password", password).AssertStatus(202)
+	confirmWith(b, "totp", code(client, 0)).AssertOK()
+	b.PostJSON("/change", map[string]any{}).AssertNoContent()
+}

@@ -726,14 +726,23 @@ func touchSession(ctx context.Context, id string, now int64) error {
 	return err
 }
 
-// activeSessions are the owner's records that can still be carried on,
-// most recently active first. One that has idled out is over, though its
-// record only says so once something comes across it.
-func activeSessions(ctx context.Context, owner account, now int64, idle idleLimits) ([]sessionRecord, error) {
-	records, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
+// openSessions are the owner's records that haven't ended, moved on or
+// expired, most recently active first, as the PHP package's
+// SessionRegistry::forUser(): one that has idled out is among them, as its
+// record doesn't say so until something comes across it.
+func openSessions(ctx context.Context, owner account, now int64) ([]sessionRecord, error) {
+	return db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
 		where user_type = ? and user_id = ? and revoked_at is null and replaced_by is null and expires_at > ?
 		order by last_activity_at desc`,
 		owner.sessionKind, owner.sessionUserID(), now)
+}
+
+// activeSessions are the owner's records that can still be carried on,
+// most recently active first: the open ones (openSessions) that haven't
+// idled out. One that has is over, though its record only says so once
+// something comes across it.
+func activeSessions(ctx context.Context, owner account, now int64, idle idleLimits) ([]sessionRecord, error) {
+	records, err := openSessions(ctx, owner, now)
 	if err != nil {
 		return nil, err
 	}

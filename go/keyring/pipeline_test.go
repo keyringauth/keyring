@@ -175,6 +175,10 @@ func TestChangesKeyringRefusesStopTheApplicationBooting(t *testing.T) {
 			},
 			says: "Step [Early] can't run before VerifyFactor or after CompleteAttempt: the application's own steps run between them.",
 		},
+		"steps of its own": {
+			change: func(keyring.Steps[user]) keyring.Steps[user] { return keyring.Steps[user]{} },
+			says:   "Step [EnsureNotThrottled] is missing: change the steps the pipeline gives you and return them, rather than steps of your own.",
+		},
 		"a step after completing": {
 			change: func(s keyring.Steps[user]) keyring.Steps[user] {
 				return s.After(keyring.StepCompleteAttempt, stepFunc{name: "Late"})
@@ -189,6 +193,32 @@ func TestChangesKeyringRefusesStopTheApplicationBooting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheStepsAreKnownBeforeKeyringIsRegistered(t *testing.T) {
+	k := piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
+		return steps.After(keyring.StepResolveDevice, stepFunc{name: "Mine"}).DangerouslyRemove(keyring.StepAssessRisk)
+	})
+
+	want := []string{"EnsureNotThrottled", "VerifyFactor", "ResolveDevice", "Mine", "EnsureNotRiskLocked", "DetermineRequirement", "CompleteAttempt"}
+	if got := k.StepNames(); !slices.Equal(got, want) {
+		t.Errorf("the steps are %v, want %v", got, want)
+	}
+	if got := k.DangerouslyChangedSteps(); !slices.Equal(got, []string{"AssessRisk"}) {
+		t.Errorf("the steps dangerously changed are %v", got)
+	}
+}
+
+func TestChangingThePipelineAfterRegisterPanics(t *testing.T) {
+	k := quick()
+	newApp(t, k)
+
+	defer func() {
+		if recover() == nil {
+			t.Error("a change after Register was taken, and would never run")
+		}
+	}()
+	k.Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] { return steps })
 }
 
 func TestDangerousChangesAreListedAndWarnedOfAsKeyringBoots(t *testing.T) {

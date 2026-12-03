@@ -135,9 +135,10 @@ func (k *Keyring[U]) addressVerified(user *U) bool {
 // is, by every way in: a password, a passkey alone, an answer at the
 // challenge for a sign in that was waiting, and "remember me". A browser
 // already signed in is signed out on its next request, and the first
-// request it refuses ends every session the account has, with their
-// "remember me" cookies and trusted devices, so one that stayed away
-// meanwhile doesn't work again the moment the account is let back.
+// request it refuses ends every session the account has that hasn't
+// expired, idled out or not, with their "remember me" cookies and trusted
+// devices, so one that stayed away meanwhile doesn't work again the moment
+// the account is let back.
 //
 // It's asked on every signed-in request, so answer from the user you're
 // given rather than with a query.
@@ -153,14 +154,15 @@ func (k *Keyring[U]) AllowSignInWhen(allowed func(ctx context.Context, user *U) 
 // their address is verified, or this browser followed their verification
 // link. There, a password that worked straight away would tell whoever
 // just registered an address that it was free. Outside a request, give a
-// nil r: a link followed then counts for nothing.
+// nil r: a link followed then counts for nothing, as it does for a request
+// without a session.
 func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
 	return k.allowsSignIn(r, user)
 }
 
 // allowsSignIn is AllowsSignIn.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
-	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !k.followedLinkFor(r, user)) {
+	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !r.HasSession() || !k.followedLinkFor(r, user)) {
 		return false
 	}
 	if k.signInGate == nil {

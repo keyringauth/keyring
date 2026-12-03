@@ -3,11 +3,15 @@ package keyring_test
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring"
 )
@@ -186,4 +190,101 @@ func TestEveryoneElseSignsIn(t *testing.T) {
 
 	b := signedInBrowser(t, client, "Browser 1")
 	b.GetJSON("/user/sessions").AssertOK()
+}
+
+func TestAKeptOutAccountsIdleSessionsStillEndEverywhere(t *testing.T) {
+	client := newApp(t, gated(withDevices))
+	id := createUser(t, client, "taylor@example.test")
+	rememberUser(t, client, id)
+	held := heldAfter(rememberMe(t, browser(client, "Laptop")))
+	signedInBrowser(t, client, "Phone")
+	token := rememberTokenOf(t, client, "taylor@example.test")
+
+	// Past Sessions.RememberIdle, within Sessions.Absolute: both sessions
+	// have idled out, but their records are still open, and "remember me"
+	// could carry the laptop's on once the account is let back.
+	ban(t, client)
+	client.Travel(15 * 24 * time.Hour)
+	trustEveryDevice(t, client)
+
+	assertSignedOut(t, lostSession(t, client, held, "Laptop").GetJSON("/user/sessions"))
+	if open := openRecords(t, client); len(open) != 0 {
+		t.Errorf("records %v are still open", open)
+	}
+	for _, row := range sessionRows(t, client) {
+		if reason := endReasonOf(t, client, row.ID); reason != "not_allowed" {
+			t.Errorf("record %s ended as %q", row.ID, reason)
+		}
+	}
+	if trusted := trustedDevices(t, client); len(trusted) != 0 {
+		t.Errorf("devices %v are still trusted", trusted)
+	}
+	if rememberTokenOf(t, client, "taylor@example.test") == token {
+		t.Error("the remember token is the one the laptop's cookie carries")
+	}
+	if revoked := loggedOf(t, client, "sessions_revoked"); len(revoked) != 1 || *revoked[0].Meta != `{"count":2}` {
+		t.Errorf("logged %+v", revoked)
+	}
+}
+
+func TestARememberedBrowserKeptOutEndsItsRememberedSessionWhenTheRestCantEnd(t *testing.T) {
+	client := newApp(t, gated())
+	id := createUser(t, client, "taylor@example.test")
+	rememberUser(t, client, id)
+	held := heldAfter(rememberMe(t, browser(client, "Laptop")))
+	signedInBrowser(t, client, "Phone")
+	laptop, phone := recordOn(t, client, "Laptop"), recordOn(t, client, "Phone")
+	refuseEnding(t, client, "old.id = '"+phone+"' and new.revoked_at is not null")
+
+	ban(t, client)
+
+	// Signing out everywhere fails (on PostgreSQL it rolls back whole), but
+	// the session the laptop's "remember me" would carry on ends all the
+	// same, as the PHP package's signOut() ends it for not_allowed.
+	b := lostSession(t, client, held, "Laptop")
+	b.GetJSON("/user/sessions").AssertStatus(500)
+	if reason := endReasonOf(t, client, laptop); reason != "not_allowed" {
+		t.Errorf("the remembered record ended as %q", reason)
+	}
+	if open := openRecords(t, client); !slices.Equal(open, []string{phone}) {
+		t.Errorf("records %v are open, want the phone's alone", open)
+	}
+}
+
+func TestAllowsSignInAnswersARequestWithoutASession(t *testing.T) {
+	var unverified, banned, allowed bool
+	client := newApp(t, registering(registrar{}).AllowSignInWhen(notBanned), apiRoutes(func(route *routing.Router) {
+		route.Get("/allowed", func(r *web.Request) *web.Response {
+			k := keyring.From[user](r)
+			find := func(email string) *user {
+				found, err := auth.ModelUsers[user]{}.FindForLogin(r, email)
+				if err != nil || found == nil {
+					t.Fatalf("%s isn't there: %v", email, err)
+				}
+
+				return found
+			}
+			unverified = k.AllowsSignIn(r, find("ada@example.test"))
+			banned = k.AllowsSignIn(r, find("banned@example.test"))
+			allowed = k.AllowsSignIn(r, find("taylor@example.test"))
+
+			return web.NoContent()
+		})
+	}))
+	unverifiedUser(t, client, "ada@example.test")
+	createUser(t, client, "banned@example.test")
+	rename(t, client, "banned@example.test", "Banned")
+	createUser(t, client, "taylor@example.test")
+
+	// The API group starts no session, so no link was followed in it.
+	browser(client, "Browser 1").GetJSON("/api/allowed").AssertNoContent()
+	if unverified {
+		t.Error("an unverified address may sign in where registration hides who has an account")
+	}
+	if banned {
+		t.Error("an account the application keeps out may sign in")
+	}
+	if !allowed {
+		t.Error("a verified account the application lets in may not sign in")
+	}
 }
