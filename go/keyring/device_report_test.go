@@ -361,7 +361,7 @@ func TestALinkToADeviceThatIsntThereIsA404(t *testing.T) {
 func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 	client, _, _, link := reported(t, func(cfg *keyring.Config) {
 		cfg.Limits.Pages = 2
-		cfg.Limits.Forms = 1
+		cfg.Limits.GuestForms = 1
 	})
 	path, expires, signature := parts(t, link)
 	stranger := browser(client, "Phone")
@@ -389,6 +389,27 @@ func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 	someone := browser(client, "Browser 2")
 	signIn(someone, "other@example.test", password).AssertOK()
 	press(someone, path, expires, signature).AssertOK()
+}
+
+func TestTheButtonsLimitForAGuestIsItsOwn(t *testing.T) {
+	client, _, _, link := reported(t, func(cfg *keyring.Config) {
+		cfg.Limits.Forms = 1
+		cfg.Limits.GuestForms = 0
+	})
+	path, expires, _ := parts(t, link)
+
+	// No limit for a guest, whatever a signed-in user's is.
+	stranger := browser(client, "Phone")
+	for range 3 {
+		press(stranger, path, expires, strings.Repeat("0", 64)).AssertForbidden()
+	}
+
+	// A signed-in user still has theirs.
+	createUser(t, client, "other@example.test")
+	someone := browser(client, "Browser 2")
+	signIn(someone, "other@example.test", password).AssertOK()
+	press(someone, path, expires, strings.Repeat("0", 64)).AssertForbidden()
+	press(someone, path, expires, strings.Repeat("0", 64)).AssertStatus(429)
 }
 
 func TestWithDevicesOffTheLinkHasNoRoutes(t *testing.T) {

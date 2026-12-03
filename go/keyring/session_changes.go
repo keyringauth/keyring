@@ -125,22 +125,23 @@ const (
 
 // limitForms is the PHP package's keyring limiter, as its keyring.throttle
 // runs it, after the route's other checks: Limits.Forms presses a minute
-// by the signed-in user, or for a guest by the IP address.
+// by the signed-in user, or Limits.GuestForms for a guest by the IP
+// address.
 type limitForms[U any] struct{}
 
 func (limitForms[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
-	if k.config.Limits.Forms <= 0 {
+
+	limit, by := k.config.Limits.GuestForms, r.IP()
+	if user != nil {
+		limit, by = k.config.Limits.Forms, accountOf(k.config, user).key()
+	}
+	if limit <= 0 {
 		return next(r)
 	}
 
-	by := r.IP()
-	if user != nil {
-		by = accountOf(k.config, user).key()
-	}
-
-	return throttleRequest(r, next, formsLimiter, user, []sessionLimit{{key: throttleKey(formsLimiter, by), max: int64(k.config.Limits.Forms)}})
+	return throttleRequest(r, next, formsLimiter, user, []sessionLimit{{key: throttleKey(formsLimiter, by), max: int64(limit)}})
 }
 
 // limitPages is the PHP package's keyring-pages limiter on the pages

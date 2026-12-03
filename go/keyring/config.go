@@ -187,11 +187,16 @@ type Limits struct {
 	// more. Zero is no limit.
 	SessionChangesPerUser int
 	// Forms is how many times a minute Keyring's form buttons may be
-	// pressed by one signed-in user, or from one IP address for a guest:
-	// the PHP package's keyring limiter, six. It limits the button of the
-	// "this wasn't me" page so far, and the forms later steps of the port
-	// add. Zero is no limit.
+	// pressed by one signed-in user: the PHP package's keyring limiter,
+	// six. It limits the button of the "this wasn't me" page so far, and
+	// the forms later steps of the port add. Zero is no limit.
 	Forms int
+	// GuestForms is the same from one IP address while signed out (the
+	// "this wasn't me" button, and registering, asking for a reset link
+	// and resetting once the port has them): the other half of the keyring
+	// limiter, six, as the Rust crate's limits.guest_forms. Zero is no
+	// limit.
+	GuestForms int
 	// Pages is how many times a minute one IP address may open the pages
 	// emailed links open, the PHP package's keyring-pages limiter, sixty:
 	// they only show a button, and don't draw on Forms. Zero is no limit.
@@ -434,6 +439,7 @@ func configFromEnv(env *config.Env) Config {
 			SessionChanges:        6,
 			SessionChangesPerUser: 30,
 			Forms:                 6,
+			GuestForms:            6,
 			Pages:                 60,
 			Notices:               5,
 			NoticesPer:            time.Hour,
@@ -511,7 +517,7 @@ func (c Config) check() error {
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
-		"Limits.Forms": c.Limits.Forms, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
+		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
