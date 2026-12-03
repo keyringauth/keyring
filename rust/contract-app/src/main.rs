@@ -148,9 +148,10 @@ fn main() -> ExitCode {
             // Where `RequireEnrollment` sends a user who still has to add a
             // second factor, as in the PHP app.
             keyring.enrollment_url = Some("/settings/security".to_owned());
-            // Emailed codes as a step at sign in, as the PHP app registers
-            // `EmailCode::asExtraStep()`.
-            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
+            // Emailed codes as a step at sign in, with the sign-in link, as
+            // the PHP app registers `EmailCode::asExtraStep()->withLink()`.
+            keyring.email_codes =
+                Some(laravel_keyring::config::EmailCodes::as_extra_step().with_link());
             // Locations from Cloudflare's headers, which only the risk tests
             // send, as the PHP app's locator.
             keyring.devices.locator = Some(std::sync::Arc::new(

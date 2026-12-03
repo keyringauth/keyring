@@ -155,7 +155,7 @@ class ContractServiceProvider extends ServiceProvider
         // which only a user who adds one ever sees. And `partner`, a primary
         // factor of the app's own that signs in whoever a partner's one-time
         // token names (Workbench\App\Factors\Partner).
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep(), SingleSignOn::class, TextMessage::class, Partner::class]);
+        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
         Keyring::createUsersUsing(CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
