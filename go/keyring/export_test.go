@@ -212,31 +212,6 @@ func OnSpendingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { spending = previous })
 }
 
-// RequireForTest makes the policy every sign in is asked from now on, until
-// the test ends: an assurance level's requirement, brought down to what the
-// user can prove when ifEnrolled.
-func RequireForTest(cleanup func(func()), level int, ifEnrolled bool) {
-	previous := policy
-	policy = func(context.Context) requirement {
-		if ifEnrolled {
-			return forLevel(level).ifEnrolled()
-		}
-
-		return forLevel(level)
-	}
-	cleanup(func() { policy = previous })
-}
-
-// RequireIncludingForTest makes the policy every sign in is asked from now
-// on, until the test ends, an assurance level's requirement that asks for
-// these categories too (knowledge, possession or inherence), as a PHP
-// policy's ->including() does.
-func RequireIncludingForTest(cleanup func(func()), level int, categories ...string) {
-	previous := policy
-	policy = func(context.Context) requirement { return forLevel(level).including(categories...) }
-	cleanup(func() { policy = previous })
-}
-
 // RevokeDeviceForTest signs the device out as signing it out from the
 // devices list does, or as the "this wasn't me" link does when reported.
 // user is its owner, or nil for an owner who can't be loaded any more,

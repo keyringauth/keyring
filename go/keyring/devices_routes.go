@@ -22,14 +22,16 @@ import (
 // PHP package's DeviceController, with Features.Devices on: the devices
 // list, signing one device out, and signing out every other session.
 
-// Device is one of an account's devices, as an event names it: its ID, its
-// browser's name for people (nil for one Keyring couldn't name) and where
-// it was, as the PHP package keeps it in keyring_devices.location (nil
-// for nowhere known).
+// Device is one of an account's devices, as an event and a policy name
+// it: its ID, its browser's name for people (nil for one Keyring couldn't
+// name), where it was, as the PHP package keeps it in
+// keyring_devices.location (nil for nowhere known), and until when the
+// user trusts it (nil for not at all).
 type Device struct {
-	ID       string
-	Name     *string
-	Location map[string]any
+	ID           string
+	Name         *string
+	Location     map[string]any
+	TrustedUntil *time.Time
 }
 
 // Description is the device as people read it, such as "Firefox on
@@ -104,7 +106,7 @@ func (d storedDevice) location() json.RawMessage {
 
 // event is the device as an event names it.
 func (d storedDevice) event() Device {
-	device := Device{ID: d.ID, Name: d.Name}
+	device := Device{ID: d.ID, Name: d.Name, TrustedUntil: d.TrustedUntil}
 	if raw := d.location(); raw != nil {
 		var location map[string]any
 		if json.Unmarshal(raw, &location) == nil {

@@ -3,13 +3,10 @@ package keyring
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"slices"
-	"strings"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/event"
 	"go.laravel.com/hash"
 	"go.laravel.com/validation"
@@ -408,6 +405,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	}
 	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, shown, known, cleared)
 
+	// Whether a step of the pipeline refused a right answer: refused as a
+	// wrong one, without saying the factor failed.
+	stepRefused := false
 	check := func() (bool, error) {
 		// Inside the limits, as the PHP package validates in its pipeline:
 		// an answer that doesn't validate is counted, but not as a failure
@@ -438,23 +438,26 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 			confirming.Device.Trust = true
 		}
 
-		// One Keyring can't check would be skipped, letting less through,
-		// so the attempt is refused instead, as the PHP package's
-		// DetermineRequirement refuses it.
-		if factors := unregistered(authenticators); len(factors) > 0 {
-			laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(user), strings.Join(factors, ", ")))
-
-			return false, unavailable(errorKeyOf(factor))
-		}
-
-		// The policy is asked again on every answer at sign in, as the
-		// PHP package's DetermineRequirement runs after each factor, so a
+		// The pipeline's steps run for every answer, a confirm's too. The
+		// policy is asked again on every answer at sign in, as the PHP
+		// package's DetermineRequirement runs after each factor, so a
 		// requirement that changed since the password is the one met. A
-		// confirm keeps the requirement it was started with.
-		if confirming.Purpose == purposeLogin {
-			required := requirementFor(r, k.config, authenticators)
-			confirming.Requirement = &required
+		// confirm keeps the requirement it was started with. One Keyring
+		// can't check would be skipped, letting less through, so the
+		// attempt is refused instead.
+		seen, err := attemptFrom(r, *confirming, owner)
+		if err != nil {
+			return false, err
 		}
+		steps := &StepContext[U]{User: user, Factor: factor, Attempt: seen, errorKey: errorKeyOf(factor), owner: owner}
+		required, err := k.runSteps(r, steps, authenticators, confirming.Requirement)
+		if err != nil || required == nil {
+			stepRefused = err == nil
+
+			return false, err
+		}
+		steps.Attempt.noteOn(confirming)
+		confirming.Requirement = required
 
 		return true, nil
 	}
@@ -463,6 +466,11 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		failure.AuthenticatorID = shown.ID
 	}
 	onFailed := func(bool, *int64) error {
+		// The answer was right: a step refused it.
+		if stepRefused {
+			return nil
+		}
+
 		// A passkey whose count didn't go up is said once the failure is
 		// counted, before it, as at sign in.
 		var said error

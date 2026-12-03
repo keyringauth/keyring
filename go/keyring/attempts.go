@@ -81,8 +81,8 @@ type attempt struct {
 }
 
 // attemptDevice is the browser's device as the steps after the first
-// factor found it. Which device it is (ID, Resolved) is for the policy and
-// the risk signals, which come with steps 10 and 11 of the port.
+// factor found it (StepResolveDevice): which device it is (ID, Resolved),
+// for the policy, and the risk signals that come with step 11 of the port.
 type attemptDevice struct {
 	ID       *string `json:"id"`
 	Resolved bool    `json:"resolved"`

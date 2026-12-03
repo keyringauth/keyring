@@ -164,6 +164,10 @@ const (
 	reasonReused              endReason = "reused"
 	reasonPasswordChanged     endReason = "password_changed"
 	reasonPasswordReset       endReason = "password_reset"
+	// reasonNotAllowed is an account the application no longer lets sign
+	// in (AllowSignInWhen), or whose address isn't verified where that
+	// keeps it out.
+	reasonNotAllowed endReason = "not_allowed"
 
 	// reasonReplaced is no reason a record ends for: ended gives it for a
 	// record "remember me" carried on from, which ends as reused.

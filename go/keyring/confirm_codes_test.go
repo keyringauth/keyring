@@ -307,7 +307,14 @@ func TestWithoutACapASecondFactorsFailuresInARowArentCounted(t *testing.T) {
 }
 
 func TestAConfirmKeepsTheRequirementItStartedWith(t *testing.T) {
-	client := steppingUp(t, quick())
+	strict := false
+	client := steppingUp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
+		if strict {
+			return keyring.AAL3.Requirement()
+		}
+
+		return keyring.AAL2.Requirement().IfEnrolled()
+	}))
 	userWithApp(t, client, "taylor@example.test")
 	b := atAAL2WithApp(t, client, "Browser 1")
 	client.Travel(stale)
@@ -315,7 +322,7 @@ func TestAConfirmKeepsTheRequirementItStartedWith(t *testing.T) {
 
 	// Unlike a sign in, a confirm isn't asked the policy again: it was
 	// started with what the change needs.
-	keyring.RequireForTest(t.Cleanup, 3, false)
+	strict = true
 
 	confirmWith(b, "totp", code(client, 0)).AssertStatus(202)
 	confirmWith(b, "password", password).AssertOK().AssertJSONPath("status", "authenticated")

@@ -183,7 +183,10 @@ func (k *Keyring[U]) unlessFresh(r *web.Request, user *U, since int64) (*web.Res
 	if err != nil {
 		return nil, err
 	}
-	required := k.freshRequirement(r, authenticators, 0)
+	required, err := k.freshRequirement(r, user, authenticators, 0)
+	if err != nil {
+		return nil, err
+	}
 
 	counted, err := k.provedBy(r, user)
 	if err != nil {
@@ -318,18 +321,40 @@ func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator,
 // level's requirement too. A recovery code stands in for a lost factor
 // beside another one, never as the whole of it.
 //
-// The PHP package asks the policy twice, about this browser and about one
-// nothing is known of, and takes the stricter. Keyring for Go's policy
-// doesn't look at the browser yet (policies are step 10 of the port), so
-// it's asked once. Every factor it has can be proved recently; a single
-// sign-on link whose sign ins are never fresh (step 12) will be left out.
-func (k *Keyring[U]) freshRequirement(ctx context.Context, authenticators []authenticator, level int) requirement {
+// The policy is asked twice: about this browser as a sign in would find
+// it, and about one nothing is known of. The stricter answer stands, so a
+// policy that asks more of a new device is heard here, and one that asks
+// less of a trusted device gets no discount. Each is brought down to what
+// the account can prove, as if it said IfEnrolled. Every factor Keyring
+// for Go has can be proved recently; a single sign-on link whose sign ins
+// are never fresh (step 12) will be left out.
+func (k *Keyring[U]) freshRequirement(r *web.Request, user *U, authenticators []authenticator, level int) (requirement, error) {
+	here := unknownAttempt()
+	device, err := k.deviceOf(r, accountOf(k.config, user))
+	if err != nil {
+		return requirement{}, err
+	}
+	here.ResolveDevice(device)
+
+	return freshWith(r, k.config, authenticators, level, k.ask(r, user, here), k.ask(r, user, unknownAttempt())), nil
+}
+
+// freshWith is what a fresh verification asks of an account with these
+// authenticators, given what the policy answered (the default policy when
+// it answered nothing), with a level's requirement too when level is set.
+func freshWith(ctx context.Context, cfg Config, authenticators []authenticator, level int, asked ...requirement) requirement {
+	if len(asked) == 0 {
+		asked = []requirement{aal2().ifEnrolled()}
+	}
 	keyring := withoutFallbacks(authenticators)
-	policy := requirementFor(ctx, k.config, authenticators)
+	policy := applyPolicy(ctx, cfg, asked[0], authenticators, true)
+	for _, other := range asked[1:] {
+		policy = policy.atLeast(applyPolicy(ctx, cfg, other, authenticators, true))
+	}
 
 	// Together they must still be something the account can prove, or it
 	// could never add anything again.
-	required := reachable(ctx, k.config, policy.atLeast(strongest(ctx, k.config, keyring, policy)), keyring)
+	required := reachable(ctx, cfg, policy.atLeast(strongest(ctx, cfg, keyring, policy)), keyring)
 
 	if slices.ContainsFunc(keyring, func(a authenticator) bool { return slices.Contains(a.baseCategories(), possession) }) {
 		required = required.atLeast(aal1().including(possession))

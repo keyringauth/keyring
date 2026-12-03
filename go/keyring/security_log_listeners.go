@@ -19,8 +19,7 @@ import (
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
 // them: the email changes, ProtectionBypassed (RecordOrFail),
-// RiskAssessed, VerificationRefused (through RecordRefusal) and
-// ImpersonationEnded.
+// RiskAssessed and ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
@@ -49,6 +48,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedRecoveryCodes),
 		laravel.ListenAtDispatch(k.loggedEnrollmentRefusal),
 		laravel.ListenAtDispatch(k.loggedRemovalRefusal),
+		laravel.ListenAtDispatch(k.loggedVerificationRefusal),
 	}
 }
 
@@ -73,6 +73,15 @@ func (k *Keyring[U]) loggedRecoveryCodes(ctx context.Context, e RecoveryCodesGen
 // as a refusal.
 func (k *Keyring[U]) loggedEnrollmentRefusal(ctx context.Context, e EnrollmentRefused[U]) error {
 	k.RecordRefusal(ctx, Entry[U]{Type: "enrollment_refused", User: e.User, Factor: e.Factor, Meta: Meta{{"reason", e.Reason}}}, "", 0)
+
+	return nil
+}
+
+// loggedVerificationRefusal logs a verification the pipeline's final gate
+// refused as verification_refused, under the factor, with the steps whose
+// checks weren't made in meta.skipped, capped as a refusal.
+func (k *Keyring[U]) loggedVerificationRefusal(ctx context.Context, e VerificationRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "verification_refused", User: e.User, Factor: e.Factor, Meta: Meta{{"skipped", e.Skipped}}}, "", 0)
 
 	return nil
 }

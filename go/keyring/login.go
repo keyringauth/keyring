@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -213,6 +212,9 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 	}
 
 	var result signInResult[U]
+	// Whether a step of the pipeline refused a right password: refused as
+	// a wrong one, without saying the factor failed.
+	stepRefused := false
 	check := func() (bool, error) {
 		hashed := ""
 		if identified != nil {
@@ -238,21 +240,28 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			return false, err
 		}
 
-		// One Keyring can't check would be skipped, letting the password
-		// alone through, so the sign in is refused instead, as the PHP
-		// package's DetermineRequirement refuses it.
-		if factors := unregistered(authenticators); len(factors) > 0 {
-			laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(identified), strings.Join(factors, ", ")))
+		// The pipeline's steps, which note the device, ask the policy
+		// (and refuse an account with a factor Keyring can't check, which
+		// would be skipped, letting the password alone through) and run
+		// the application's own.
+		proved := []verification{proof}
+		steps := &StepContext[U]{
+			User: identified, Factor: factor, Identifying: true,
+			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(proof)}},
+			errorKey: k.config.Username, owner: *owner,
+		}
+		required, err := k.runSteps(r, steps, authenticators, nil)
+		if err != nil || required == nil {
+			stepRefused = err == nil
 
-			return false, unavailable(k.config.Username)
+			return false, err
 		}
 
-		proved := []verification{proof}
-		required := requirementFor(r, k.config, authenticators)
 		if required.isMetBy(proved) {
 			result.user, result.proved = identified, proved
 		} else {
-			pending := startAttempt(r, k.config, identified, proved, required, asked)
+			pending := startAttempt(r, k.config, identified, proved, *required, asked)
+			steps.Attempt.noteOn(&pending)
 			result.pending = &pending
 		}
 
@@ -263,6 +272,10 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 		// checked, as a lockout.
 		if refused {
 			return event.Dispatch(r, Lockout{Factor: factor, RetryAfter: retryAfter})
+		}
+		// The password was right: a step refused it.
+		if stepRefused {
+			return nil
 		}
 
 		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: factor, Username: username, Purpose: purposeLogin})

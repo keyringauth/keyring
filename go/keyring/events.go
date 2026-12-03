@@ -387,3 +387,16 @@ type AuthenticatorRemovalRefused[U any] struct {
 	Name   string
 	Reason string
 }
+
+// VerificationRefused is dispatched when a sign in or a confirm had
+// everything it needed and was still refused, because checks that have to
+// be made for every verification weren't: the pipeline was rearranged so a
+// request got past them ([Keyring.Pipeline]), as the PHP package's event.
+// Skipped names the steps whose checks weren't made. The security log has
+// it as verification_refused, critical, capped as a refusal.
+type VerificationRefused[U any] struct {
+	User    *U
+	Purpose string
+	Factor  string
+	Skipped []string
+}

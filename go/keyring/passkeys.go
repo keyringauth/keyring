@@ -17,7 +17,6 @@ import (
 	"strings"
 	"time"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -336,6 +335,9 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 	cloned := false
 
 	var result signInResult[U]
+	// Whether a step of the pipeline refused a right answer: refused as a
+	// wrong one, without saying the factor failed.
+	stepRefused := false
 	check := func() (bool, error) {
 		if err := requiredCredential(input); err != nil {
 			return false, err
@@ -377,20 +379,27 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		if err != nil {
 			return false, err
 		}
-		// One Keyring can't check would be skipped, so the sign in is
-		// refused instead, as after a password.
-		if factors := unregistered(authenticators); len(factors) > 0 {
-			laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(user), strings.Join(factors, ", ")))
 
-			return false, unavailable("credential")
+		// The pipeline's steps, as after a password: one Keyring can't
+		// check would be skipped, so the sign in is refused instead.
+		proved := []verification{*checked.proof}
+		steps := &StepContext[U]{
+			User: user, Factor: factor, Identifying: true,
+			Attempt:  Attempt{Purpose: purposeLogin, Remember: asked.remember, Verifications: []Verification{verificationOf(*checked.proof)}},
+			errorKey: "credential", owner: owner,
+		}
+		required, err := k.runSteps(r, steps, authenticators, nil)
+		if err != nil || required == nil {
+			stepRefused = err == nil
+
+			return false, err
 		}
 
-		proved := []verification{*checked.proof}
-		required := requirementFor(r, k.config, authenticators)
 		if required.isMetBy(proved) {
 			result.user, result.proved = user, proved
 		} else {
-			pending := startAttempt(r, k.config, user, proved, required, asked)
+			pending := startAttempt(r, k.config, user, proved, *required, asked)
+			steps.Attempt.noteOn(&pending)
 			result.pending = &pending
 		}
 
@@ -399,6 +408,10 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 	onFailed := func(refused bool, retryAfter *int64) error {
 		if refused {
 			return event.Dispatch(r, Lockout{Factor: factor, RetryAfter: retryAfter})
+		}
+		// The passkey was right: a step refused it.
+		if stepRefused {
+			return nil
 		}
 
 		// Said once the failure is counted, as the Rust crate's audit has

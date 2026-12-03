@@ -169,9 +169,10 @@ func (k *Keyring[U]) rememberedRecord(r *web.Request) (*sessionRecord, error) {
 // the one that used it join the session that one resumed, within
 // Sessions.RememberGrace and from the same browser.
 //
-// The PHP package first refuses an account a risk lock holds, which comes
-// with risk (step 11 of the port), and one the application no longer lets
-// sign in (allowSignInWhen, step 10), which every signed-in request checks.
+// An account the application no longer lets sign in (AllowSignInWhen) is
+// signed out before this is reached (keepOut), as in the PHP package. The
+// PHP package also refuses an account a risk lock holds, which comes with
+// risk (step 11 of the port).
 func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 	owner := accountOf(k.config, user)
 

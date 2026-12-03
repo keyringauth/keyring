@@ -121,20 +121,20 @@ func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
 
 	// A password alone is what a password-only account gives, never a
 	// recovery code.
-	alone := k.freshRequirement(ctx, []authenticator{password}, 0)
+	alone := freshWith(ctx, k.config, []authenticator{password}, 0)
 	if alone.Factors != 1 || len(alone.Categories) != 0 || alone.AcceptsRecoveryCodes || !alone.Fresh {
 		t.Errorf("for a password alone a fresh verification asks %+v", alone)
 	}
 
 	// Both factors for a user with two, a recovery code taken for the app.
-	both := k.freshRequirement(ctx, []authenticator{password, totp, recovery}, 0)
+	both := freshWith(ctx, k.config, []authenticator{password, totp, recovery}, 0)
 	if both.Factors != 2 || !slices.Equal(both.Categories, []string{possession}) || !both.AcceptsRecoveryCodes || !both.Fresh {
 		t.Errorf("for a password and an app a fresh verification asks %+v", both)
 	}
 
 	// An app alone, without a password: something the user has, never the
 	// codes alone.
-	app := k.freshRequirement(ctx, []authenticator{totp, recovery}, 0)
+	app := freshWith(ctx, k.config, []authenticator{totp, recovery}, 0)
 	if app.Factors != 1 || !slices.Equal(app.Categories, []string{possession}) || app.AcceptsRecoveryCodes {
 		t.Errorf("for an app alone a fresh verification asks %+v", app)
 	}
@@ -144,7 +144,7 @@ func TestAFreshVerificationAsksForTheBestTheAccountCanGive(t *testing.T) {
 	}
 
 	// With a level, its requirement too.
-	if leveled := k.freshRequirement(ctx, []authenticator{password, totp}, 2); leveled.Factors != 2 {
+	if leveled := freshWith(ctx, k.config, []authenticator{password, totp}, 2); leveled.Factors != 2 {
 		t.Errorf("at AAL2 a fresh verification asks %+v", leveled)
 	}
 }
@@ -245,7 +245,7 @@ func TestAFreshVerificationAsksForSomethingTheUserHasWhenTheyHaveIt(t *testing.T
 	meta := `{"added_without_password":true}`
 	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &added, Meta: &meta}
 
-	required := k.freshRequirement(ctx, []authenticator{password, totp}, 0)
+	required := freshWith(ctx, k.config, []authenticator{password, totp}, 0)
 	if !slices.Contains(required.Categories, possession) {
 		t.Errorf("for a password and a new app a fresh verification asks %+v, want something the user has", required)
 	}

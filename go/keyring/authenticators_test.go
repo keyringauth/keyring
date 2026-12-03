@@ -57,6 +57,14 @@ func managingWith(t testing.TB, options []laraveltest.Option, configure ...func(
 	// short: one of its own checks it.
 	k := quick(append([]func(cfg *keyring.Config){managingAuthenticators, func(cfg *keyring.Config) { cfg.Limits.Forms = 0 }}, configure...)...)
 
+	return managingUnder(t, k, options)
+}
+
+// managingUnder is managingWith with the Keyring given, which should
+// manage sign-in methods.
+func managingUnder(t testing.TB, k *keyring.Keyring[user], options []laraveltest.Option) *laraveltest.Client {
+	t.Helper()
+
 	return newApp(t, k, append(options, webRoutes(func(route *routing.Router) {
 		route.Post("/sign-in-with-password", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")

@@ -55,6 +55,16 @@ type Keyring[U any] struct {
 	// codeFactors are the application's own code factors
 	// (AddCodeFactor).
 	codeFactors []CodeFactor[U]
+	// policy is what users must prove to sign in, as the application
+	// decides it (Require), or nil for the PHP package's default.
+	policy func(ctx context.Context, user *U, attempt Attempt) Requirement
+	// signInGate is who may sign in at all, as the application decides it
+	// (AllowSignInWhen), or nil for everyone.
+	signInGate func(ctx context.Context, user *U) bool
+	// pipelineChanges are the application's changes to the steps
+	// (Pipeline), and steps the steps they made, as Register left them.
+	pipelineChanges []func(steps Steps[U]) Steps[U]
+	steps           Steps[U]
 }
 
 // New returns the package. Each configure function changes the settings
@@ -102,9 +112,12 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, factor := range k.codeFactors {
 		cfg.codeFactors = append(cfg.codeFactors, factor.settings())
 	}
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors)); err != nil {
+	steps, refused := k.buildSteps()
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), refused); err != nil {
 		return err
 	}
+	k.steps = steps
+	warnDangerouslyChanged(steps.dangerous)
 	if cfg.Factors.Passkeys {
 		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)
 		if err != nil {

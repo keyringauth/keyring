@@ -886,7 +886,7 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		// As the PHP package asks it, about a sign in Keyring knows
 		// nothing of: what's left has to start a sign in, and meet a
 		// policy that isn't only for those who have what it asks.
-		asked := policy(ctx)
+		asked := k.ask(ctx, user, unknownAttempt())
 		if !canSignIn(left) || !asked.IfEnrolled && !asked.isMetBy(proofsOf(ctx, left)) {
 			outcome = keptLast
 

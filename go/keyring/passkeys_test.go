@@ -669,10 +669,11 @@ func TestThePerIPLimitRefusesAPasskeyAloneBeforeItsOptionsAreTaken(t *testing.T)
 // as after a password: on a new session ID, with the attempt saved, and
 // remember me and trust asked for with the passkey kept for the end.
 func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
-	client := newApp(t, quick(withDevices))
-	client.FreezeSecond()
 	// A password and a passkey, which a passkey alone doesn't meet.
-	keyring.RequireIncludingForTest(t.Cleanup, 2, "knowledge")
+	client := newApp(t, quick(withDevices).Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
+		return keyring.AAL2.Requirement().Including(keyring.Knowledge)
+	}))
+	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
 	row := key.add(t, client, id, nil)

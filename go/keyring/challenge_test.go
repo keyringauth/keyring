@@ -1059,7 +1059,10 @@ func TestASignInWhoseSecondFactorWentMeanwhileHasToStartAgain(t *testing.T) {
 }
 
 func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
-	client := newApp(t, quick())
+	level := keyring.AAL2
+	client := newApp(t, quick().Require(func(context.Context, *user, keyring.Attempt) keyring.Requirement {
+		return level.Requirement()
+	}))
 	client.FreezeSecond()
 	userWithApp(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
@@ -1067,7 +1070,7 @@ func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
 
 	// The policy asks for more since the password: the app's code is no
 	// longer enough, as the PHP package asks it again on every answer.
-	keyring.RequireForTest(t.Cleanup, 3, false)
+	level = keyring.AAL3
 
 	answer(b, "totp", code(client, 0)).AssertStatus(202).
 		AssertJSONPath("status", "challenge").

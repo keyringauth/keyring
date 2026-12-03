@@ -130,14 +130,47 @@ func (k *Keyring[U]) addressVerified(user *U) bool {
 	return !k.config.Features.EmailVerification || emailVerified(user)
 }
 
-// allowsSignIn reports whether the user may be signed in, as far as their
-// address goes, as the PHP package's Keyring::allowsSignIn(): where
-// registration hides who has an account, a user whose address isn't
-// verified only from the browser that followed their verification link.
-// The application's own say (allowSignInWhen) comes with step 10 of the
-// port.
+// AllowSignInWhen decides who may sign in at all, as the PHP package's
+// allowSignInWhen(). Someone it turns away is answered as a wrong password
+// is, by every way in: a password, a passkey alone, an answer at the
+// challenge for a sign in that was waiting, and "remember me". A browser
+// already signed in is signed out on its next request, and the first
+// request it refuses ends every session the account has, with their
+// "remember me" cookies and trusted devices, so one that stayed away
+// meanwhile doesn't work again the moment the account is let back.
+//
+// It's asked on every signed-in request, so answer from the user you're
+// given rather than with a query.
+func (k *Keyring[U]) AllowSignInWhen(allowed func(ctx context.Context, user *U) bool) *Keyring[U] {
+	k.signInGate = allowed
+
+	return k
+}
+
+// AllowsSignIn reports whether the user may be signed in, as the PHP
+// package's Keyring::allowsSignIn(): the application lets them
+// (AllowSignInWhen), and, where registration hides who has an account,
+// their address is verified, or this browser followed their verification
+// link. There, a password that worked straight away would tell whoever
+// just registered an address that it was free. Outside a request, give a
+// nil r: a link followed then counts for nothing.
+func (k *Keyring[U]) AllowsSignIn(r *web.Request, user *U) bool {
+	return k.allowsSignIn(r, user)
+}
+
+// allowsSignIn is AllowsSignIn.
 func (k *Keyring[U]) allowsSignIn(r *web.Request, user *U) bool {
-	return !k.config.hidesRegisteredAddresses() || k.addressVerified(user) || k.followedLinkFor(r, user)
+	if k.config.hidesRegisteredAddresses() && !k.addressVerified(user) && (r == nil || !k.followedLinkFor(r, user)) {
+		return false
+	}
+	if k.signInGate == nil {
+		return true
+	}
+	if r == nil {
+		return k.signInGate(context.Background(), user)
+	}
+
+	return k.signInGate(r, user)
 }
 
 // followedLinkFor reports whether this browser followed the link sent to

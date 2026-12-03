@@ -499,25 +499,6 @@ func reachable(ctx context.Context, cfg Config, required requirement, authentica
 	return required.limitedTo(provable)
 }
 
-// policy is what Keyring asks of every sign in before it's brought down to
-// what the user can prove: Requirement::aal2()->ifEnrolled(), the PHP
-// package's default. A variable so a test can change it mid-attempt, until
-// an application's own policy comes with step 10 of the port.
-var policy = func(context.Context) requirement { return aal2().ifEnrolled() }
-
-// requirementFor is what a sign in by the user has to meet: the default
-// policy, a second factor once the user has one (Requirement::aal2()
-// ->ifEnrolled()), brought down to what they can prove. A policy of the
-// application's own comes with step 10 of the port.
-func requirementFor(ctx context.Context, cfg Config, authenticators []authenticator) requirement {
-	required := policy(ctx)
-	if required.IfEnrolled {
-		return reachable(ctx, cfg, required, authenticators)
-	}
-
-	return required
-}
-
 // forLevel is the requirement an assurance level is defined by, as the PHP
 // package's Requirement::for(): AAL1 for none or 1.
 func forLevel(level int) requirement {

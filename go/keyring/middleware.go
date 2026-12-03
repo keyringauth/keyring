@@ -249,6 +249,15 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return res
 	}
 
+	// Someone Keyring no longer lets sign in (AllowSignInWhen, or an
+	// address that isn't verified where that keeps them out) isn't left
+	// signed in, whatever kept them so: a session, a "remember me" cookie,
+	// or a sign in the application started, as the PHP package's
+	// keepOut(). Before "remember me" resumes anything.
+	if !k.allowsSignIn(r, user) {
+		return k.keepOut(r, user)
+	}
+
 	id := recordOf(r)
 	if id == "" {
 		// A signed-in session with no record that was moved to a new ID
@@ -326,6 +335,36 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 	}
 
 	return k.carryOn(r, next)
+}
+
+// keepOut signs out someone Keyring no longer lets sign in, as the PHP
+// package's AuthenticateSession::keepOut(). The first request that's
+// refused ends every session the account has, with its "remember me"
+// cookies and trusted devices (signOutEverywhere), and says how many with
+// SessionsRevoked: one that stayed away while the account was kept out
+// would otherwise work again the moment it's let back. After that there
+// are none left, so the account's other browsers are only signed out
+// themselves as each finds out. This browser is signed out whatever
+// happens to the rest.
+func (k *Keyring[U]) keepOut(r *web.Request, user *U) *web.Response {
+	owner := accountOf(k.config, user)
+	active, err := activeSessions(r, owner, unixNow(r), idleOf(k.config))
+	if err == nil && len(active) > 0 {
+		var count int
+		count, err = k.signOutEverywhere(r, user, "", reasonNotAllowed)
+		if err == nil {
+			err = event.Dispatch(r, SessionsRevoked[U]{User: user, Count: count})
+		}
+	}
+	if err != nil {
+		if signedOut := k.signOutThisBrowser(r, reasonNotAllowed); signedOut != nil {
+			err = errors.Join(err, signedOut)
+		}
+
+		return web.Fail(err)
+	}
+
+	return k.signedOutBy(r, reasonNotAllowed)
 }
 
 // endedBeforeGuard is the SessionEnded to say for a session auth.Session
