@@ -4,6 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
+
 	"github.com/keyringphp/keyring/go/keyring"
 )
 
@@ -69,4 +73,87 @@ func TestZeroIsNoLimitOnSessionChanges(t *testing.T) {
 	for range 8 {
 		b.DeleteJSON("/user/sessions").AssertOK().AssertHeaderMissing("X-RateLimit-Limit")
 	}
+}
+
+// endAllRecords ends every record, as signing out everywhere from another
+// process would, without the browsers knowing.
+func endAllRecords(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+
+	if _, err := db.Table("keyring_sessions").Update(client.Context(), db.Values{"revoked_at": client.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestsOnEndedRecordsShareOneCountForTheUser(t *testing.T) {
+	// With auth.Session rather than AuthenticateSession, nothing signs a
+	// browser out when its record ends, so its requests reach the limiter.
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Middleware, cfg.ChangesMiddleware = false, nil
+		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 2, 10
+	}), webGroup(auth.Session[user]{}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	first := signedInBrowser(t, client, "Browser 1")
+	second := signedInBrowser(t, client, "Browser 2")
+	endAllRecords(t, client)
+
+	for range 2 {
+		if res := first.DeleteJSON("/user/sessions"); res.Status == 429 {
+			t.Fatal("the first browser was refused within its two")
+		}
+	}
+
+	// Each ended record doesn't get two of its own: they share the user's
+	// count for ended records, so they can't spend the owner's.
+	second.DeleteJSON("/user/sessions").AssertStatus(429).AssertHeader("X-RateLimit-Limit", "2")
+}
+
+func TestEachUserHasTheirOwnCountForEndedRecords(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Middleware, cfg.ChangesMiddleware = false, nil
+		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 1, 10
+	}), webGroup(auth.Session[user]{}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	createUser(t, client, "abigail@example.test")
+	taylor := signedInBrowser(t, client, "Browser 1")
+	abigail := browser(client, "Browser 2")
+	signIn(abigail, "abigail@example.test", password).AssertOK()
+	endAllRecords(t, client)
+
+	if res := taylor.DeleteJSON("/user/sessions"); res.Status == 429 {
+		t.Fatal("taylor was refused within their one")
+	}
+	taylor.DeleteJSON("/user/sessions").AssertStatus(429)
+
+	// Another user's requests count under a key of their own.
+	if res := abigail.DeleteJSON("/user/sessions"); res.Status == 429 {
+		t.Error("abigail was refused for taylor's requests")
+	}
+}
+
+func TestARefusedRequestCountsAgainstNoLimit(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 2, 3
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	first := signedInBrowser(t, client, "Browser 1")
+	first.DeleteJSON("/user/sessions").AssertOK()
+	first.DeleteJSON("/user/sessions").AssertOK()
+
+	client.Travel(30 * time.Second)
+	second := signedInBrowser(t, client, "Browser 2")
+	second.DeleteJSON("/user/sessions").AssertOK()
+
+	// The user's three are spent: refused, the second session's own count
+	// stays at one.
+	second.DeleteJSON("/user/sessions").AssertStatus(429).AssertHeader("X-RateLimit-Limit", "3")
+
+	// Once the user's minute is up, the second session still has one of
+	// its two, its own minute having started later. Counted on the refusal
+	// too, it would have none.
+	client.Travel(31 * time.Second)
+	second.DeleteJSON("/user/sessions").AssertOK().AssertHeader("X-RateLimit-Limit", "2").AssertHeader("X-RateLimit-Remaining", "0")
 }
