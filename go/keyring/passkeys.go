@@ -111,9 +111,10 @@ func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) 
 
 // hostToASCII turns a domain into its ASCII form as the WHATWG URL
 // Standard's domain to ASCII does, which PHP's Uri\WhatWg\Url follows for
-// getAsciiHost(): UTS #46 processing, not transitional, with the bidi and
-// joiner rules, but without STD3's ASCII rules, the hyphen checks or DNS
-// lengths.
+// getAsciiHost(): UTS #46 processing, not transitional, with the URL
+// Standard's bidi and joiner rules, but without STD3's ASCII rules, the
+// hyphen checks or DNS lengths. The lexbor PHP 8.5 ships skips the bidi
+// and joiner rules, so PHP takes some hosts that are refused here.
 var hostToASCII = idna.New(
 	idna.MapForLookup(),
 	idna.BidiRule(),
@@ -126,10 +127,11 @@ var hostToASCII = idna.New(
 // asciiHost is a URL's host as PHP's getAsciiHost() gives it: a domain in
 // its ASCII (punycode) form, lowercase, which is what a browser sends in
 // an answer's origin and hashes as the relying party ID, and an IP address
-// as it is. False for a domain that has no ASCII form.
+// lowercased. False for a domain that has no ASCII form.
 func asciiHost(host string) (string, bool) {
 	if net.ParseIP(host) != nil {
-		return host, true
+		// Lowercase, as NormalizeOrigin writes an origin's host.
+		return strings.ToLower(host), true
 	}
 	ascii, err := hostToASCII.ToASCII(host)
 	if err != nil || ascii == "" {
@@ -485,6 +487,12 @@ func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion)
 	user, err := k.users.Find(r, strconv.FormatInt(rows[0].AuthenticatableID, 10))
 	if err != nil || user == nil {
 		return nil, nil, err
+	}
+	// Someone who may not be signed in here, as the PHP package's
+	// VerifyFactor finds nobody for them: an address registered but not
+	// verified, from a browser that didn't follow its link.
+	if !k.allowsSignIn(r, user) {
+		return nil, nil, nil
 	}
 
 	found := rows[0].authenticator

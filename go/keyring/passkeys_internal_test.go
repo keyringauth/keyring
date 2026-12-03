@@ -94,7 +94,7 @@ func TestUnicodeHostsAreTakenInTheirASCIIForm(t *testing.T) {
 	if _, err := relyingPartyOf(cfg, "http://localhost"); err == nil {
 		t.Error("a host with no ASCII form was taken")
 	}
-	for host, want := range map[string]string{"localhost": "localhost", "127.0.0.1": "127.0.0.1", "::1": "::1", "例え.テスト": "xn--r8jz45g.xn--zckzah", "a_b.example": "a_b.example"} {
+	for host, want := range map[string]string{"localhost": "localhost", "127.0.0.1": "127.0.0.1", "::1": "::1", "2001:DB8::1": "2001:db8::1", "例え.テスト": "xn--r8jz45g.xn--zckzah", "a_b.example": "a_b.example"} {
 		if got, ok := asciiHost(host); !ok || got != want {
 			t.Errorf("%s is %q, %v", host, got, ok)
 		}
