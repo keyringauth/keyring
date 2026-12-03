@@ -366,7 +366,7 @@ What changes from the rest of this guide:
 
 | Symptom | Likely Cause |
 |---|---|
-| A request answers a redirect or HTML where you expected JSON | `Accept` or `X-Requested-With` wasn't passed on. |
+| A request answers a redirect or HTML where you expected JSON | Neither `Accept` nor `X-Requested-With` reached Laravel. Either one is enough. |
 | Signing in works, but the next page is signed out | The proxy followed a redirect, or dropped a `Set-Cookie`, so the browser kept the session ID the sign in replaced. |
 | A passkey sign in fails with a `422` just after signing in or out | The same: the browser holds a replaced session ID, so the passkey options weren't kept. |
 | Every `POST` answers `419` | `Cookie`, `X-XSRF-TOKEN` and `Sec-Fetch-Site` weren't passed on, the `XSRF-TOKEN` cookie never reached the browser, or `SESSION_DOMAIN` names Laravel's host. |
