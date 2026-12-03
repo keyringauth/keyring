@@ -951,8 +951,9 @@ var revokingLatest = func(context.Context) {}
 // revoke() holds the row, none of Keyring's moves, nor the PHP side's, can
 // land between finding the latest record and ending it. One that moved
 // anyway, from a process whose cache doesn't share the lock, is followed:
-// ending it changes nothing once it has moved, so the latest is looked for
-// again. A record that isn't the owner's is never ended.
+// only a record that's still open and hasn't moved on is ended, so the
+// latest is looked for again. A record that isn't the owner's is never
+// ended.
 func revokeSession(ctx context.Context, owner account, id string, reason endReason, now int64) (bool, error) {
 	revoked := false
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
@@ -969,7 +970,7 @@ func revokeSession(ctx context.Context, owner account, id string, reason endReas
 
 				revokingLatest(ctx)
 
-				done, err := endRecord(ctx, latest.ID, reason, now)
+				done, err := endOpen(ctx, latest.ID, reason, now)
 				if err != nil {
 					return err
 				}
@@ -981,7 +982,7 @@ func revokeSession(ctx context.Context, owner account, id string, reason endReas
 				}
 			}
 
-			return nil
+			return fmt.Errorf("keyring: the session still moved on after ending it %d times over", rounds)
 		})
 	})
 

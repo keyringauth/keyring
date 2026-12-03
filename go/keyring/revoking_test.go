@@ -629,3 +629,55 @@ func TestSigningOutEverywhereElseEndsTrustWithDevicesOffToo(t *testing.T) {
 		t.Errorf("a device is still trusted (%v)", err)
 	}
 }
+
+// carriedOn are the IDs of the records still in use: neither ended nor
+// moved on.
+func carriedOn(t testing.TB, client *laraveltest.Client) []string {
+	t.Helper()
+
+	ids, err := db.Table("keyring_sessions").WhereNull("revoked_at").WhereNull("replaced_by").OrderBy("id").Pluck[string](client.Context(), "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ids
+}
+
+func TestEndingASessionFollowsARecordThatWasResumedWhileItLooked(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	first := signedInBrowser(t, client, "Browser 1")
+	second := signedInBrowser(t, client, "Browser 2")
+	theirs := ownHandle(t, second)
+	record := recordOn(t, client, "Browser 2")
+
+	// "Remember me" carries the session on to a new record between finding
+	// where it is and ending it: the old record names the new one, but
+	// isn't ended, as the PHP package's resume() leaves it.
+	var resumed atomic.Bool
+	keyring.OnRevokingLatestForTest(t.Cleanup, func(ctx context.Context) {
+		if resumed.Swap(true) {
+			return
+		}
+		now := time.Now().Unix()
+		if _, err := db.Exec(ctx, "update keyring_sessions set replaced_by = 'resumed', replaced_at = ? where id = ?", now, record); err != nil {
+			t.Error(err)
+		}
+		if _, err := db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id, assurance,
+				ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered)
+			select 'resumed', coalesce(origin, id), user_id, user_type, guard, device_id, 0, ip, user_agent,
+				authenticated_at, last_activity_at, expires_at, true from keyring_sessions where id = ?`, record); err != nil {
+			t.Error(err)
+		}
+	})
+
+	first.DeleteJSON("/user/sessions/" + theirs).AssertOK()
+
+	// The record it was carried on to ended, rather than the one it left.
+	if reason := endReasonOf(t, client, "resumed"); reason != "revoked" {
+		t.Errorf("the record it was carried on to ended for %q, want revoked", reason)
+	}
+	if open := carriedOn(t, client); len(open) != 1 || open[0] != recordOn(t, client, "Browser 1") {
+		t.Errorf("the records in use are %v, want the first browser's alone", open)
+	}
+}
