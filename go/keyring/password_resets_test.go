@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -405,6 +406,16 @@ func TestAResetActionThatFailsAfterSavingStillSignsEverySessionOut(t *testing.T)
 
 	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
 
+	// On PostgreSQL the write rolls back with the transaction that holds
+	// the user's row, so nothing changed and nobody is signed out. SQLite
+	// has no row lock, and the write stands.
+	if db.From(client.Context()).Dialect() == db.Postgres {
+		if matchesStored(t, client, fresh) || !signedIn(t, earlier) || len(resetRows(t, client)) != 1 {
+			t.Error("a reset that rolled back still changed something")
+		}
+
+		return
+	}
 	if !matchesStored(t, client, fresh) {
 		t.Fatal("the action didn't save")
 	}
@@ -550,7 +561,9 @@ func TestAResetIsRefusedOnceTheAccountsAddressHasChanged(t *testing.T) {
 		cfg.Features.Registration = true
 		cfg.Features.EmailVerification = true
 	}).CreateUsersWith(registrar{}).FindUsersWith(addressChangingUsers{}))
-	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}, keyring.PasswordReset[user]{}))
+	// PasswordReset's listeners run, verifiedByReset among them, so the
+	// address staying unverified says something.
+	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
 	createUser(t, client, "taylor@example.test")
 	before := passwordHash(t, client, "taylor@example.test")
 	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
@@ -566,10 +579,104 @@ func TestAResetIsRefusedOnceTheAccountsAddressHasChanged(t *testing.T) {
 		t.Error("the address the link never went to is verified")
 	}
 	events.AssertNotDispatched[keyring.Verified[user]]()
-	events.AssertNotDispatched[keyring.PasswordReset[user]]()
+	if reset := loggedOf(t, client, "password_reset"); len(reset) != 0 {
+		t.Errorf("the log has %+v, want no reset", reset)
+	}
 	if refused := loggedOf(t, client, "link_refused"); len(refused) != 1 {
 		t.Errorf("the log has %+v, want the refused link", refused)
 	}
+}
+
+// hidingRegistrations has registration hide who has an account, with
+// addresses verified.
+func hidingRegistrations(cfg *keyring.Config) {
+	cfg.Features.Registration = true
+	cfg.Features.EmailVerification = true
+}
+
+// movingAddress moves the address taylor@example.test to
+// elsewhere@example.test, unverified.
+func movingAddress(ctx context.Context) error {
+	_, err := db.Table("users").Where("email", "=", "taylor@example.test").
+		Update(ctx, db.Values{"email": "elsewhere@example.test", "email_verified_at": nil})
+
+	return err
+}
+
+// A reset whose address changes once it's under way, too late to refuse
+// it, still sets the password, uses the link up and signs everyone out,
+// but proves nothing about the address the account has now: where
+// registration hides who has an account, it isn't verified.
+func TestAResetWhoseActionChangesTheAddressDoesntVerifyIt(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{before: func(ctx context.Context) {
+		if err := movingAddress(ctx); err != nil {
+			panic(err)
+		}
+	}}, hidingRegistrations).CreateUsersWith(registrar{}))
+	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
+	browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK()
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertOK()
+
+	if !hash.Check(fresh, passwordHash(t, client, "elsewhere@example.test")) {
+		t.Error("the password didn't change")
+	}
+	if verifiedAt(t, client, "elsewhere@example.test") != nil {
+		t.Error("the address the link never went to is verified")
+	}
+	events.AssertNotDispatched[keyring.Verified[user]]()
+	if rows := resetRows(t, client); len(rows) != 0 {
+		t.Error("the link outlived the password it set")
+	}
+	if reset := loggedOf(t, client, "password_reset"); len(reset) != 1 {
+		t.Errorf("the log has %+v, want the reset", reset)
+	}
+}
+
+// listeningFirst is a package whose listener runs ahead of Keyring's, as
+// a package registered before it.
+type listeningFirst struct {
+	listener laravel.Listener
+}
+
+func (p listeningFirst) Register(app *laravel.Registrar) error {
+	app.Listeners(p.listener)
+
+	return nil
+}
+
+func TestAResetWhoseAddressAListenerAheadChangesDoesntVerifyIt(t *testing.T) {
+	ahead := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		first := listeningFirst{laravel.ListenAtDispatch(func(ctx context.Context, _ keyring.PasswordReset[user]) error {
+			return movingAddress(ctx)
+		})}
+		options.Packages = append([]laravel.Package{first}, options.Packages...)
+	})
+	client := newApp(t, passwords(passwordAction{}, hidingRegistrations).CreateUsersWith(registrar{}), ahead)
+	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
+	browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK()
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertOK()
+
+	if verifiedAt(t, client, "elsewhere@example.test") != nil {
+		t.Error("the address the link never went to is verified")
+	}
+	events.AssertNotDispatched[keyring.Verified[user]]()
+}
+
+// A read back that fails after the action failed too is reported, as
+// PHP's rescue() reports it, the action's failure being the one returned.
+func TestAResetsFailedReadBackAfterAFailedActionIsReported(t *testing.T) {
+	armed := &atomic.Bool{}
+	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed"), after: func(context.Context) { armed.Store(true) }}).
+		FindUsersWith(unreadableUsers{armed: armed}))
+	createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500).
+		AssertReportedWhere(func(err error) bool { return err.Error() == "the database went away" })
 }
 
 // A password saved and then not read back counts as saved once the action

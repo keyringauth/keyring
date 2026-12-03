@@ -370,7 +370,8 @@ type Notifications struct {
 	// Keyring's own (AccountEmail is a mail.Mailable). Don't set a
 	// recipient: Keyring addresses it. These aren't queued, as the PHP
 	// package's Laravel doesn't queue them: they're sent with the mailer
-	// after the answer, so no link or reset token is kept in the jobs table.
+	// off the request's goroutine (r.Background), never waited on for the
+	// answer, so no link or reset token is kept in the jobs table.
 	AccountMail func(ctx context.Context, email AccountEmail) mail.Mailable
 }
 
@@ -572,8 +573,10 @@ type Features struct {
 	// application's [ResetsUserPasswords], given with
 	// [Keyring.ResetPasswordsWith]. The links are kept in Laravel's
 	// password_reset_tokens table, which a new Laravel application has,
-	// so one either side sends works on the other. Off, as the Rust crate
-	// starts it, where the PHP package's config turns it on.
+	// so one either side sends works on the other. Keyring's migrations
+	// create the table where it's missing (a Laravel Go application), in
+	// Laravel's schema. Off, as the Rust crate starts it, where the PHP
+	// package's config turns it on.
 	ResetPasswords bool
 	// UpdatePasswords is PUT /user/password, through the application's
 	// [UpdatesUserPasswords], given with [Keyring.UpdatePasswordsWith].

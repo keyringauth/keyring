@@ -179,18 +179,61 @@ func (k *Keyring[U]) verifyOnSignIn(r *web.Request, user *U) error {
 // address too, so finishing one proves it as the verification link does.
 // Without it, the owner of an address someone else registered could reset
 // its password and still not sign in.
+//
+// Only the address the link went to is verified, and only while the
+// account still has it: the user is read again under the lock on their
+// sessions and row (holdingUserRow), so an address the reset's action, a
+// listener ahead of this one, or an email change that locks the row
+// changed in the meantime stays as it is. A change that doesn't lock the
+// row could still land between the read and the verification.
 func (k *Keyring[U]) verifiedByReset(ctx context.Context, e PasswordReset[U]) error {
-	if !k.config.hidesRegisteredAddresses() || emailVerified(e.User) {
+	if !k.config.hidesRegisteredAddresses() || e.User == nil {
 		return nil
 	}
+	proven := e.proven
+	if proven == "" {
+		proven = emailOf(e.User)
+	}
 
-	return k.markVerified(ctx, e.User)
+	owner := accountOf(k.config, e.User)
+	var verified *U
+	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			stored, err := k.findUser(ctx, owner.id)
+			if err != nil || stored == nil || emailOf(stored) != proven || emailVerified(stored) {
+				return err
+			}
+			if err := k.recordVerified(ctx, stored); err != nil {
+				return err
+			}
+			verified = stored
+
+			return nil
+		})
+	})
+	if err != nil || verified == nil {
+		return err
+	}
+	if emailOf(e.User) == proven && !emailVerified(e.User) {
+		setEmailVerified(e.User, date.Now(ctx).UTC().Truncate(time.Second))
+	}
+
+	return event.Dispatch(ctx, Verified[U]{User: verified})
 }
 
 // markVerified records that the user verified their address, through the
 // application's auth.EmailVerifier (Register checks there is one), and says
 // so with Verified, as Laravel's markEmailAsVerified() and its event.
 func (k *Keyring[U]) markVerified(ctx context.Context, user *U) error {
+	if err := k.recordVerified(ctx, user); err != nil {
+		return err
+	}
+
+	return event.Dispatch(ctx, Verified[U]{User: user})
+}
+
+// recordVerified is markVerified without the event.
+func (k *Keyring[U]) recordVerified(ctx context.Context, user *U) error {
 	verifier, ok := k.users.(auth.EmailVerifier[U])
 	if !ok {
 		return fmt.Errorf("%w: %T has no MarkEmailAsVerified", errNoEmailVerifier, k.users)
@@ -202,7 +245,7 @@ func (k *Keyring[U]) markVerified(ctx context.Context, user *U) error {
 		setEmailVerified(user, date.Now(ctx).UTC().Truncate(time.Second))
 	}
 
-	return event.Dispatch(ctx, Verified[U]{User: user})
+	return nil
 }
 
 // errNoEmailVerifier is returned when the users Keyring finds can't record
@@ -381,7 +424,8 @@ func (k *Keyring[U]) sendVerification(r *web.Request) *web.Response {
 		return web.Fail(throttledOn(r, k.config.Email, countdownMessage(*wait)))
 	}
 
-	// Sent after the answer, as the other account emails are.
+	// Sent off the request's goroutine, never waited on for the answer, as
+	// the other account emails are.
 	k.sendVerificationLater(r, user)
 
 	return statusAnswer(r, "verification-link-sent")

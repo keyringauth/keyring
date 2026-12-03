@@ -630,6 +630,53 @@ func TestAnActionWhoseCreatePanicsIsReportedAndAnsweredTheSame(t *testing.T) {
 	}
 }
 
+func TestAnOpenActionWhoseCreatePanicsIsReportedWithItsStack(t *testing.T) {
+	panicking := registrar{create: func(context.Context, map[string]any) (*user, error) {
+		panic("the users table is on fire")
+	}}
+	client := newApp(t, registering(panicking, revealing))
+
+	browser(client, "Browser 1").PostJSON("/register", registration("ada@example.test")).AssertInternalServerError().
+		AssertReportedWhere(func(err error) bool {
+			return errors.Is(err, keyring.ErrCreatePanickedForTest) && strings.Contains(err.Error(), "runtime/debug.Stack")
+		})
+}
+
+// failingUsers find nobody by their login: FindForLogin fails, or panics.
+type failingUsers struct {
+	auth.ModelUsers[user]
+	panics bool
+}
+
+var errUsersFailed = errors.New("the users are unreachable")
+
+func (u failingUsers) FindForLogin(context.Context, string) (*user, error) {
+	if u.panics {
+		panic("the users are on fire")
+	}
+
+	return nil, errUsersFailed
+}
+
+func TestATakenAddressWhoseHolderCantBeFoundIsReportedAndAnsweredTheSame(t *testing.T) {
+	taken := takenRegistrar{taken: func(context.Context, string) (bool, error) { return true, nil }}
+
+	for _, users := range []failingUsers{{}, {panics: true}} {
+		client := newApp(t, registering(registrar{}).CreateUsersWith(taken).FindUsersWith(users))
+		fake := mailtest.New(client)
+
+		browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK().
+			AssertJSONPath("status", "registration-received")
+
+		if users.panics {
+			client.AssertReported(keyring.ErrHolderPanickedForTest)
+		} else {
+			client.AssertReported(errUsersFailed)
+		}
+		fake.AssertNothingSent()
+	}
+}
+
 func TestALabelOfSeveralWordsIsLaravelsInTheTakenMessage(t *testing.T) {
 	client := newApp(t, registering(registrar{}, revealing, func(cfg *keyring.Config) { cfg.Email = "email_address" }).
 		CreateUsersWith(takenRegistrar{

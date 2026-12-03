@@ -233,7 +233,17 @@ func columnText[U any](user *U, column string) (string, bool) {
 		if field.Column != column {
 			continue
 		}
-		value := reflect.ValueOf(user).Elem().FieldByIndex(field.Index)
+		// Through an embedded pointer that's nil, the field has no value:
+		// as a nil *string, it's there and empty.
+		value, err := reflect.ValueOf(user).Elem().FieldByIndexErr(field.Index)
+		if err != nil {
+			kind := reflect.TypeFor[U]().FieldByIndex(field.Index).Type
+			if kind.Kind() == reflect.Pointer {
+				kind = kind.Elem()
+			}
+
+			return "", kind.Kind() == reflect.String
+		}
 		switch {
 		case value.Kind() == reflect.String:
 			return value.String(), true

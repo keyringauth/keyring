@@ -287,6 +287,38 @@ func TestASignInKeptToTheSessionLimitWaitsForThePHPSidesRowLock(t *testing.T) {
 	}
 }
 
+// The PHP side's email change holds the user's row: a reset waits for it,
+// then finds the address the link went to gone, and is refused rather
+// than proving the new one.
+func TestAResetWaitsForThePHPSidesEmailChangeAndIsRefused(t *testing.T) {
+	client, php := sharedApp(t, passwords(passwordAction{}))
+	id := createUser(t, client, "taylor@example.test")
+	before := passwordHash(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	php.holdUser(id)
+	php.exec("update users set email = 'elsewhere@example.test' where id = $1", id)
+
+	var status int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		status = browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).Status
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the reset didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if status != 422 {
+		t.Errorf("the reset answered %d, want 422", status)
+	}
+	if passwordHash(t, client, "elsewhere@example.test") != before {
+		t.Error("the password changed")
+	}
+}
+
 func TestAChangeFailsRatherThanGoingOnWithoutTheUsersRow(t *testing.T) {
 	client, php := sharedApp(t, quick())
 	keyring.WaitForUserRowForTest(t.Cleanup, time.Second)

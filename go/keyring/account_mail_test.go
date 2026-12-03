@@ -17,8 +17,9 @@ import (
 )
 
 // The account emails (the verification link, the note to a taken address
-// and the reset link) are sent with the mailer after the answer, as the
-// PHP package's Laravel sends VerifyEmail, ResetPassword and
+// and the reset link) are sent with the mailer off the request's
+// goroutine (r.Background), never waited on for the answer, as the PHP
+// package's Laravel sends VerifyEmail, ResetPassword and
 // AlreadyRegistered, none of them queued: a queued one would keep its link
 // in the jobs table, and in failed_jobs when sending fails.
 

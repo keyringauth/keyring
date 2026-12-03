@@ -318,6 +318,10 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 				now := storedNow(ctx)
 				if err := datePassword(ctx, owner, &now); failed == nil {
 					failed = err
+				} else if err != nil {
+					// The action's failure is the one returned, as PHP's
+					// rescue() reports this one.
+					laravel.Report(ctx, err)
 				}
 			}
 
@@ -343,6 +347,8 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 
 	if written == nil {
 		written = unreadable
+	} else if unreadable != nil {
+		laravel.Report(r, unreadable)
 	}
 	if written != nil {
 		// An action that saved and then failed, as something run after its

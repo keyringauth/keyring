@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"runtime/debug"
 	"strings"
 
 	"go.laravel.com/db"
@@ -112,9 +113,10 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	// Mailed the verification link after the answer, counted with what the
-	// address is sent if a new one is asked for, as the PHP package's
-	// Registered listener mails it.
+	// Mailed the verification link off the request's goroutine, never
+	// waited on for the answer, counted with what the address is sent if a
+	// new one is asked for, as the PHP package's Registered listener mails
+	// it.
 	if k.config.Features.EmailVerification {
 		if _, err := k.notifying(r, "registration", "mail:"+normalizeUsername(emailOf(user))); err != nil {
 			return web.Fail(err)
@@ -147,13 +149,16 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 
 // registerQuietly registers without giving away whether the address had an
 // account. The caller answers the same way whatever happened here. Every
-// email goes out after the answer, and each path makes one password hash,
-// the slowest thing either does.
+// email goes out off the request's goroutine (r.Background), never waited
+// on for the answer, and each path makes one password hash, the slowest
+// thing either does.
 //
 // Anything the action's Create fails with or panics with, or looking for
-// the address, is reported and answered like the rest, with nothing sent.
-// A validation error is the action refusing the form on purpose, and is
-// returned.
+// the address or its holder (the users' FindForLogin, for an action that
+// says itself which addresses are taken) fails or panics with, or the
+// taken address's hash, is reported and answered like the rest, with
+// nothing sent. A validation error is the action refusing the form on
+// purpose, and is returned.
 func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 	input, err := k.validateRegistration(r)
 	if err != nil {
@@ -173,9 +178,10 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 
 	if user != nil {
 		// The verification link, which would show in how long a free
-		// address takes to answer, goes after it, on a goroutine of its
-		// own: run before the handler returns, it would hold up the next
-		// request on the same connection, which would show it as well.
+		// address takes to answer, goes on a goroutine of its own, never
+		// waited on for the answer: run before the handler returns, it
+		// would hold up the next request on the same connection, which
+		// would show it as well.
 		r.Background(func(ctx context.Context) error {
 			// Counted with what the address is sent if it's tried again.
 			_, counted := k.notifying(ctx, "registration", "mail:"+email)
@@ -188,12 +194,16 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 
 	// As much work as creating the account: the hash of its password.
 	if _, err := hash.Make(r, str.Random(32)); err != nil {
-		return err
+		r.Report(err)
+
+		return nil
 	}
 
-	holder, err := k.holderOf(r, email)
+	holder, err := k.holderRecovering(r, email)
 	if err != nil {
-		return err
+		r.Report(err)
+
+		return nil
 	}
 	r.Background(func(ctx context.Context) error { return k.tellTaken(ctx, email, holder) })
 
@@ -279,7 +289,7 @@ func (k *Keyring[U]) registeredAddress(r *web.Request, input map[string]any) str
 // that's taken. A unique violation for an address still free is some
 // other index's, and returned, as the PHP package looks again. A panic in
 // the action's Create is returned as an error, its transaction rolled
-// back.
+// back, with the panic's stack in the error.
 func (k *Keyring[U]) createIfFree(ctx context.Context, input map[string]any, email string) (*U, error) {
 	taken, err := k.addressTaken(ctx, email)
 	if err != nil || taken {
@@ -292,7 +302,7 @@ func (k *Keyring[U]) createIfFree(ctx context.Context, input map[string]any, ema
 	err = db.Transaction(ctx, func(ctx context.Context) (err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("%w: %v", errCreatePanicked, recovered)
+				err = fmt.Errorf("%w: %v\n%s", errCreatePanicked, recovered, debug.Stack())
 			}
 		}()
 		user, err = k.creator.Create(ctx, input)
@@ -342,6 +352,23 @@ func (k *Keyring[U]) addressTaken(ctx context.Context, email string) (bool, erro
 	return model.Query[U]().Where(k.config.Email, "=", email).Exists(ctx)
 }
 
+// holderRecovering is holderOf, with a panic in the users' FindForLogin
+// returned as an error, with its stack, so a hidden registration answers
+// a taken address like any other.
+func (k *Keyring[U]) holderRecovering(ctx context.Context, email string) (holder *U, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			holder, err = nil, fmt.Errorf("%w: %v\n%s", errHolderPanicked, recovered, debug.Stack())
+		}
+	}()
+
+	return k.holderOf(ctx, email)
+}
+
+// errHolderPanicked is returned when finding the account holding a taken
+// address panicked.
+var errHolderPanicked = errors.New("keyring: finding the account holding a taken address panicked")
+
 // holderOf is the account holding the address, or nil: the row with it in
 // the user model's table, in the Config.Email column, as the PHP package's
 // pending() finds it, or what the users' FindForLogin finds with it, for
@@ -366,7 +393,7 @@ func (k *Keyring[U]) holderOf(ctx context.Context, email string) (*U, error) {
 	return &user, nil
 }
 
-// tellTaken mails a taken address, after the answer: another verification
+// tellTaken mails a taken address, from r.Background: another verification
 // link to an account that's still waiting for one, and otherwise that
 // someone tried to register with it. Counted per address like any notice,
 // so the form can't be used to mail one without end.

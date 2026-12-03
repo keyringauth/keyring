@@ -308,3 +308,7 @@ func PasswordEstablishedForTest[U any](ctx context.Context, k *Keyring[U], id in
 // ErrCreatePanickedForTest is what a panic in the application's Create is
 // reported as.
 var ErrCreatePanickedForTest = errCreatePanicked
+
+// ErrHolderPanickedForTest is what a panic finding the account holding a
+// taken address is reported as.
+var ErrHolderPanickedForTest = errHolderPanicked

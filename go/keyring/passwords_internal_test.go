@@ -315,3 +315,26 @@ func TestABreachCheckFitsItsWaitToTheDeadline(t *testing.T) {
 		t.Errorf("past the deadline it waits %s, want a moment, not forever", got)
 	}
 }
+
+// Profile is embedded by pointer in embeddingUser, as a model can embed
+// columns it shares with others.
+type Profile struct {
+	Username string
+}
+
+type embeddingUser struct {
+	ID int64
+	*Profile
+}
+
+func TestAColumnThroughANilEmbeddedPointerIsThereAndEmpty(t *testing.T) {
+	text, ok := columnText(&embeddingUser{ID: 1}, "username")
+	if text != "" || !ok {
+		t.Errorf("columnText = %q, %v, want \"\", true", text, ok)
+	}
+
+	text, ok = columnText(&embeddingUser{ID: 1, Profile: &Profile{Username: "ada"}}, "username")
+	if text != "ada" || !ok {
+		t.Errorf("columnText = %q, %v, want \"ada\", true", text, ok)
+	}
+}

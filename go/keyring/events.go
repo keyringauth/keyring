@@ -259,10 +259,10 @@ type LinkRefused[U any] struct {
 
 // Registered is dispatched once a user registered, as Laravel's event,
 // which Laravel Go's auth doesn't have. Where registration hides who has
-// an account it's dispatched after the answer, with the verification link,
-// on a goroutine of its own (r.Background), so how long a free address
-// took doesn't show, in the answer or in the next request on the same
-// connection. Its listeners get a context without the request's
+// an account it's dispatched with the verification link, on a goroutine
+// of its own (r.Background) that the answer never waits on, so how long a
+// free address took doesn't show, in the answer or in the next request on
+// the same connection. Its listeners get a context without the request's
 // cancellation, and what they fail with is reported.
 type Registered[U any] struct {
 	User *U
@@ -291,9 +291,16 @@ type PasswordChanged[U any] struct {
 // cleared. The security log has it as password_reset, and the user is
 // told by email, at the address the link went to, verified or not. Where
 // registration hides who has an account, it verifies the address, as the
-// link went there.
+// link went there, while the account still has it: an address that
+// changed during the reset, the application's action or a listener ahead
+// of Keyring's changing it, isn't verified. One dispatched by the
+// application counts the user's address as the one the link went to.
 type PasswordReset[U any] struct {
 	User *U
+
+	// proven is the address the link went to, as the account had it when
+	// the reset was accepted.
+	proven string
 }
 
 // PasswordChangeRequired is dispatched when a user is held until they
