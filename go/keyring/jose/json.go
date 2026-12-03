@@ -80,13 +80,19 @@ func phpReadable(data []byte, deepest int) bool {
 }
 
 // endOfString is where the string starting at from ends, at its closing
-// quote, and false when it escapes a lone surrogate.
+// quote, and false when it escapes a lone surrogate or never ends.
 func endOfString(data []byte, from int) (int, bool) {
 	for i := from; i < len(data); i++ {
 		switch data[i] {
 		case '"':
 			return i, true
 		case '\\':
+			// A backslash that ends the data escapes nothing and leaves the
+			// string open: valid JSON never has one, but this doesn't read
+			// past the end of what isn't.
+			if i+1 >= len(data) {
+				return 0, false
+			}
 			if data[i+1] != 'u' {
 				i++
 
