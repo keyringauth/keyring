@@ -1151,6 +1151,22 @@ describe('the account\'s device cookies in someone else\'s hands', function () {
         Hash::shouldHaveReceived('check')->times(3);
     });
 
+    // A known browser's failures under a name are counted apart from
+    // everyone else's, in a key a typed name can't spell.
+    it('keeps a name\'s count from its known browsers apart from a name typed to look like it', function () {
+        config(['keyring.limits.consecutive_elsewhere' => null]);
+        $cookie = deviceCookieFor('taylor@example.com');
+
+        foreach (range(1, 3) as $guess) {
+            $this->postJson('/login', ['email' => 'taylor@example.com|known', 'password' => 'nope'])->assertStatus(422);
+        }
+
+        $this->withCredentials()->withCookie('known_device', $cookie)
+            ->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'nope'])
+            ->assertStatus(422)
+            ->assertJsonPath('errors.email.0', __('auth.failed'));
+    });
+
     it('still keeps part of the allowance for the known browsers', function () {
         config(['keyring.limits.consecutive_elsewhere' => 2]);
         $cookie = deviceCookieFor('taylor@example.com');
