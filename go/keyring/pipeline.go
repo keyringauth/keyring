@@ -126,7 +126,9 @@ type StepContext[U any] struct {
 	// verifications. A step that runs its own risk check sets its Risk and
 	// StepUp here, before StepDetermineRequirement (see
 	// [Keyring.AssessmentOf]): both are kept with a sign in that goes on to
-	// the challenge page, so its answers see them too.
+	// the challenge page, so its answers see them too. As Keyring's own
+	// StepAssessRisk, it should run only when Purpose is [PurposeLogin] and
+	// Risk is still nil, or it runs again on every answer and on confirms.
 	Attempt Attempt
 	// Requirement is what the user must prove, once
 	// StepDetermineRequirement has run: a sign in's from the policy, a

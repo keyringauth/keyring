@@ -387,8 +387,12 @@ func (k *Keyring[U]) NewAssessment(r *web.Request, user *U, checkpoint Checkpoin
 // pipeline step's context: the attempt, with the browser's device as
 // StepResolveDevice (or the step in its place) left it, as the PHP
 // package's AssessRisk builds its assessment. For a step that replaces
-// StepAssessRisk: run [Keyring.Assess] on it, then [Keyring.Enforce], and
-// set the attempt's Risk and StepUp, failing the step for Deny.
+// StepAssessRisk, only when c.Attempt.Purpose is [PurposeLogin] and
+// c.Attempt.Risk is nil, as Keyring's own step runs: run [Keyring.Assess]
+// on it, then [Keyring.Enforce], and set the attempt's Risk and StepUp,
+// failing the step for Deny. Without that check the signals run, and their
+// answer is carried out, again for every answer at the challenge page and
+// for every confirm.
 func (k *Keyring[U]) AssessmentOf(r *web.Request, c *StepContext[U]) *Assessment {
 	a := k.NewAssessment(r, c.User, CheckpointLogin)
 	seen := c.Attempt

@@ -67,6 +67,16 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // signs out a session whose level it signed in at has run out, for idle or
 // expired.
 //
+// With signals that run at [CheckpointRequest] ([Keyring.RiskSignals]),
+// each signed-in request is assessed too, and the answer carried out: one
+// that reauthenticates, denies or signs out everywhere signs this browser
+// out as risk (with the session its "remember me" would carry on), and a
+// step-up forgets what the session proved and moves it to a new record
+// with the address and browser it has now, or signs it out as risk where
+// [Sessions.EndOnLapse] ends a session with its level. A risk lock signs
+// out a browser "remember me" would bring back, as risk, since the cookie
+// signs in with nothing proved.
+//
 // A browser auth.Session's remember cookie signed back in is carried on
 // by "remember me" (remember.go): the session Keyring's own cookie names
 // comes back on a new record, or the browser is signed out. A record
