@@ -19,12 +19,12 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | Which features are on | `Config.Features` | [Adding Features](quick-start.md#adding-features) |
 | Any number, lifetime or limit | `keyring.Config` | [Configuration](configuration.md) |
 | How users sign in | `Config.Factors` (`EmailCodes`, `Passkeys`, `SingleSignOn` and the TOTP settings), `Config.WebAuthn`, and `Keyring.AddCodeFactor` | [Factors](factors.md) |
-| Primary factors of your own | <!-- TODO(go): fill in once primary factors lands --> | [Factors](factors.md) |
+| Primary factors of your own | `Keyring.AddPrimaryFactor`, with your own `IdentifiesUsers` | [Primary Factors](factors.md#primary-factors) |
 | What they must prove | `Keyring.Require` | [Policies](policies.md) |
 | The steps a verification runs | `Keyring.Pipeline` | [The Verification Pipeline](sign-in-flow.md#the-verification-pipeline) |
 | Signing in with Google, Microsoft, GitHub or OpenID Connect | `Config.Factors.SingleSignOn` and `Config.SSO.Providers` | [Single Sign-On](sso.md) |
 | An identity provider Keyring has no driver for, or a change to one it has | `Config.SSO.Extend`, your own `IdentityProvider` | [Custom Drivers](sso.md#custom-drivers) |
-| Signing in from a route of your own | <!-- TODO(go): fill in once own sign-in lands --> | [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself) |
+| Signing in from a route of your own | `Keyring.Attempt`, `Keyring.AttemptSSO` and `Keyring.SignInAs` | [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself) |
 | How a user is found | Your `auth.Users` given to `Keyring.FindUsersWith`, and its `FindForLogin` | [Finding the User](sign-in-flow.md#finding-the-user) |
 | The field users sign in with, and the one holding their address | `Config.Username` and `Config.Email` | [Guard and Users](configuration.md#guard-and-users) |
 | Creating users, resetting and changing passwords, changing the address | Your `CreatesNewUsers`, `ResetsUserPasswords`, `UpdatesUserPasswords` and `ValidatesEmailChanges`, given with `CreateUsersWith`, `ResetPasswordsWith`, `UpdatePasswordsWith` and `ValidateEmailChangesWith` | [Protected Changes](protected-changes.md) |

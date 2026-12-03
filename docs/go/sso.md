@@ -219,16 +219,89 @@ func signedUpWithGoogle(r *web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
 	}
 
-	// Create the user, link the account and sign them in: see below.
-	return createAndSignIn(r, identity)
+	// Sign in someone who signed up already, or create the user, link the
+	// account and sign them in: see below.
+	return signUpOrSignIn(r, identity)
 }
 ```
 
-`appURL` is your `APP_URL`, and `createAndSignIn` is yours. The callback's request is spent whether or not the rest succeeds. `SSOStart` takes `Data`, which comes back on `identity.Request.Data` and stays on the server, such as "remember me", `MaxAge` and `LoginHint`.
+`appURL` is your `APP_URL`. The callback's request is spent whether or not the rest succeeds. `SSOStart` takes `Data`, which comes back on `identity.Request.Data` and stays on the server, such as "remember me", `MaxAge` and `LoginHint`.
 
-The rest of the PHP example links the provider's account to the new user, and signs them in, or signs in whoever linked it already, through Keyring's pipeline.
+`k.LinkedSSO(ctx, identity)` is the ID of the sign-in method the provider's account is linked as, whoever it belongs to, or `""`, as `SingleSignOn::linked()`. `k.AttemptSSO(r, identity, remember)` signs in whoever linked it, through Keyring's pipeline, as `Keyring::attempt()` with the identity on the request. `k.LinkNewAccount(ctx, &user, identity)` links the provider's account to a user you just created with it, as the PHP example creates the row: stored under the issuer and subject, so Keyring's own button signs them in, with no `AuthenticatorAdded`, and its ID returned. It refuses a user who already has any sign-in method, a password included, and an account someone already linked. `k.SignInAs(r, &user, []keyring.Proved{keyring.ProvedAuthenticator(link)}, remember)` signs in the new account with what creating it proved, as `SignIn::as()`. The rest of the PHP example translates like this:
 
-<!-- TODO(go): fill in once own sign-in lands -->
+```go
+func signUpOrSignIn(r *web.Request, identity *keyring.Identity) *web.Response {
+	k := keyring.From[models.User](r)
+
+	// Someone who already signed up: an ordinary sign in. A refusal goes to
+	// the login page, as Keyring's own callback sends it: back would be
+	// Google.
+	linked, err := k.LinkedSSO(r, identity)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if linked != "" {
+		res, err := k.AttemptSSO(r, identity, false)
+
+		return toLogin(r, res, err)
+	}
+
+	// Google only vouches for who owns a Gmail address, or one in a Google
+	// Workspace domain (the "hd" claim). Any other address was verified
+	// once, when the Google account was made, and may have changed hands
+	// since.
+	hd, _ := identity.Claims["hd"].(string)
+	email := ""
+	if identity.Email != nil {
+		email = strings.ToLower(strings.TrimSpace(*identity.Email))
+	}
+	if !identity.EmailVerified || email == "" || (!strings.HasSuffix(email, "@gmail.com") && hd == "") {
+		return web.Redirect("/register").WithError("email", "Sign up with your email address, then link Google from your settings.")
+	}
+
+	taken, err := addressTaken(r, email)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if taken {
+		return web.Redirect("/register").WithError("email", "Sign up with your email address, then link Google from your settings.")
+	}
+
+	// Your own: a user with this address, verified, and no password.
+	user, err := createUserWithoutPassword(r, identity, email)
+	if err != nil {
+		return web.Fail(err)
+	}
+	link, err := k.LinkNewAccount(r, user, identity)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	// The account didn't exist until this request, so this sign in counts
+	// as fresh: long enough to choose a password or add a passkey.
+	if _, err := k.SignInAs(r, user, []keyring.Proved{keyring.ProvedAuthenticator(link)}, false); err != nil {
+		return toLogin(r, nil, err)
+	}
+
+	return web.Redirect("/settings/security")
+}
+
+// toLogin is a sign in's answer, or the refusal Keyring gave, as the PHP
+// example catches its ValidationException: to the login page with the
+// errors, or the 422 for JSON.
+func toLogin(r *web.Request, res *web.Response, err error) *web.Response {
+	if invalid, ok := errors.AsType[*web.InputError](err); ok && !r.ExpectsJSON() {
+		return web.Redirect("/login").WithErrors(invalid)
+	}
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return res
+}
+```
+
+`addressTaken` and `createUserWithoutPassword` are yours. Put both routes behind `keyring.Guest` and `keyring.BlockSession`, as Keyring's own are.
 
 The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold: Google only vouches for a Gmail address or one in a Workspace domain (the `hd` claim, in `identity.Claims`), check the address as registration does, counting `k.AddressReserved(ctx, address, nil)` too, and put a rate limit on the callback, as each call may create an account.
 

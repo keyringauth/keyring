@@ -72,11 +72,30 @@ A passkey signs in without a username, in two requests, as in the PHP package. `
 
 ## Starting a Sign In Yourself
 
-The PHP package routes `POST /login/{factor}` for any factor that starts a sign in, and its `Keyring::attempt()` signs in from a route of your own, such as a callback from a partner service, through the same [pipeline](#the-verification-pipeline) as the login form. Keyring for Go routes only `/login/passkey` so far.
+`POST /login/{factor}` starts a sign in with any factor that supports it: the password, a passkey, and [primary factors of your own](factors.md#primary-factors). When a proof arrives somewhere else, such as a callback from your own partner service, call `Keyring.Attempt` from your route, as `Keyring::attempt()`:
 
-<!-- TODO(go): fill in once own sign-in lands -->
+```go
+route.Post("/partner/callback", func(r *web.Request) *web.Response {
+	res, err := keyring.From[models.User](r).Attempt(r, "partner")
+	if err != nil {
+		return web.Fail(err)
+	}
 
-Keep your own routes away from `/auth/{provider}/...`, which [single sign-on](sso.md) uses.
+	return res
+}).Middleware(keyring.Guest[models.User]{}, keyring.BlockSession{})
+```
+
+It runs the same [pipeline](#the-verification-pipeline) as the login form, and answers as that route would: signed in, or on to the challenge (a `202` for JSON, a redirect to the challenge page for a browser). A refusal is the error, which `web.Fail` answers as Keyring's routes do: a `422` on the factor's field (the username for the password, `credential` for a passkey, a primary factor's first `IdentifiedBy` field), or a `429` for a lockout. `"password"` and `"passkey"` read what the request sent, as `POST /login` and `POST /login/passkey` do. A factor the application doesn't have, or that can't start a sign in, is a `404`. `Keyring.AttemptSSO(r, identity, remember)` signs in whoever linked an identity provider's account (see [Single Sign-On](sso.md#signing-up-with-a-provider)).
+
+Put the route behind `keyring.Guest` and `keyring.BlockSession`, as Keyring's own are. A browser someone is already signed in on is sent on as `Guest` sends it, where the PHP package signs the new user in over them. A sign in half done in the browser is forgotten before the new one starts. Keep your own routes away from `/auth/{provider}/...`, which [single sign-on](sso.md) uses.
+
+`Keyring.SignInAs` signs in a user who just proved something outside the pipeline, as `SignIn::as()`: an account you've just created, with what creating it proved. Neither the policy nor risk runs, so never use it for an existing account.
+
+```go
+alerts, err := k.SignInAs(r, &user, []keyring.Proved{keyring.ProvedPassword()}, remember)
+```
+
+`ProvedPassword()` is the user's password, and `ProvedAuthenticator(id)` one of their sign-in methods by its ID, such as the link `LinkNewAccount` returns. Each counts as proved now, so as a fresh verification. Anything that isn't one of the user's own sign-in methods, or is of a factor the application doesn't have, is an error and signs nobody in. A user who may not sign in is refused as a wrong password, and leaves whoever was signed in on the browser signed in. It returns the "was this you?" alerts, which it also flashes as `keyring.alerts`.
 
 ## The Challenge Page
 
@@ -329,7 +348,8 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | `GET` | `/login` | `login` | The login page. |
 | `POST` | `/login` | `login.store` | Sign in with a password. |
 | `GET` | `/login/passkey/options` | `keyring.login.options` | Options for a sign in without a username. |
-| `POST` | `/login/passkey` | `keyring.login.factor` | Sign in with a passkey. |
+| `GET` | `/login/{factor}/options` | | Options for a sign in with a [primary factor of your own](factors.md#primary-factors) that gives some (`DiscoversUsers`). |
+| `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with a passkey, or a primary factor of your own. |
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends the user to an identity provider. See [Single Sign-On](sso.md). |
 | `GET` | `/auth/{provider}/callback` | `keyring.sso.callback` | Where the provider sends the user back. |
 | `GET` | `/confirm/sso/redirect` | `keyring.sso.confirm` | Sends a signed-in user to the provider for a [step-up](sso.md#step-up). |
@@ -340,7 +360,7 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |
 
-The PHP package's `/login/{factor}/options` and `/login/{factor}` for any primary factor aren't routed yet. See [Starting a Sign In Yourself](#starting-a-sign-in-yourself).
+`GET /login/{factor}/options` is routed for each primary factor of your own that gives options, under `Limits.LoginOptions` as the passkey's are, and is a `404` when the factor has nothing to give. Any other factor's is a `404`.
 
 The registration routes exist only when `Features.Registration` is on, and `POST /register` is limited to `Limits.GuestForms` (six a minute per address). The routes that spend session state take the session lock (`keyring.BlockSession`), as `->block()` does in the PHP package, so parallel requests wait their turn: 10 seconds to hold and 10 to wait. A request that waits the full 10 seconds gets a `500`, not a `423`.
 

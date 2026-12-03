@@ -14,6 +14,7 @@
 - [Writing a Code Factor](#writing-a-code-factor)
     - [Collecting Details at Enrollment](#collecting-details-at-enrollment)
 - [Writing Any Other Factor](#writing-any-other-factor)
+    - [Primary Factors](#primary-factors)
     - [Optional Contracts](#optional-contracts)
 - [Showing a Factor in the Frontend](#showing-a-factor-in-the-frontend)
 - [Using Your Own Authenticator Model](#using-your-own-authenticator-model)
@@ -25,7 +26,7 @@
 
 A **factor** is one way a user proves who they are, such as a password, an authenticator app or a passkey. Each user's copy of a factor is an **authenticator**, a row in `keyring_authenticators`, the PHP package's table. A factor's **key**, such as `totp` or `passkey`, appears in URLs like `/login/challenge/totp`. Keys are lowercase letters, digits and dashes.
 
-The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other. Keyring for Go doesn't have every factor yet: security keys and any factor of your own other than a code factor aren't there. A user with one of those, added on the PHP side, is refused at sign in rather than let past it. See [Differences From PHP](differences.md#not-available-yet).
+The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other. Keyring for Go doesn't have every factor yet: security keys, and second factors of your own other than code factors, aren't there. A user with one of those, added on the PHP side, is refused at sign in rather than let past it. See [Differences From PHP](differences.md#not-available-yet).
 
 ## Registering Factors
 
@@ -233,9 +234,55 @@ A sender that also implements `keyring.MakesCodeAuthenticators[U]` collects some
 
 ## Writing Any Other Factor
 
-The PHP package lets you write any second factor of your own, and any factor that starts a sign in. Keyring for Go has neither yet: a code factor is the only kind of your own.
+The PHP package lets you write any second factor of your own, and any factor that starts a sign in. Keyring for Go has the second kind, as primary factors: a code factor is the only second factor of your own so far.
 
-<!-- TODO(go): fill in once primary factors lands -->
+### Primary Factors
+
+A primary factor starts a sign in by finding the user itself, such as a partner service's callback whose one-time token names the account. It's a `keyring.PrimaryFactor[U]`, given something that implements `keyring.IdentifiesUsers[U]`, to `Keyring.AddPrimaryFactor`. This is the contract app's [`partner` factor](../../go/contract-app/factors/partner.go), which signs in whoever a one-time token names:
+
+```go
+type Partners struct{}
+
+// Identify is whoever the token names, once: it's spent as it's read.
+func (Partners) Identify(r *web.Request, input map[string]any) (*keyring.Identified[models.User], error) {
+	token, _ := input["token"].(string)
+	id, ok, err := cache.Pull[int64](r, "partner:"+token)
+	if err != nil || !ok {
+		return nil, err
+	}
+	user, err := db.Table("users").Where("id", "=", id).First[models.User](r)
+	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return &keyring.Identified[models.User]{User: &user}, nil
+}
+
+// Verify passes: the proof is who Identify found.
+func (Partners) Verify(*web.Request, *models.User, keyring.PrimaryAuthenticator, map[string]any) (bool, error) {
+	return true, nil
+}
+
+k := keyring.New[models.User]().AddPrimaryFactor(keyring.PrimaryFactor[models.User]{
+	Key: "partner", DefaultName: "Partner", Identifies: Partners{},
+	Categories: []string{keyring.Knowledge}, IdentifiedBy: []string{"token"},
+})
+```
+
+It signs in at `POST /login/{key}`, and with `Keyring.Attempt(r, key)` from a route of your own (see [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself)). `Identify` finds the user from what the request sent, and the row of the factor's own the request is aimed at with `Identified.AuthenticatorID` (or `""` for none). Take the same time whether or not someone is found. `Verify` then checks the proof against that row, given as a `PrimaryAuthenticator` with its secret decrypted, and answers whether it holds. Use up anything single use there, so two requests with the same proof can't both pass.
+
+The factor may also implement:
+
+- `keyring.ValidatesSignIns`: `Validate` checks the fields a sign in sent, refusing them with a `*web.InputError`. Keyring calls it before anything else, the rate limits included, so a missing field is answered alike whether or not the account is refused without saying so. Keyring doesn't validate the fields itself.
+- `keyring.DiscoversUsers`: `LoginOptions` gives the browser what it needs to start a sign in without a username, under `options` at `GET /login/{key}/options`, limited as the passkey's options are. Nil answers `404`.
+- `keyring.Stalls`: `Stall` spends the time `Verify` would, when Keyring turns away whoever `Identify` found without looking at their proof (someone `AllowSignInWhen` keeps out, a row that isn't theirs) or a rate limit refuses without saying so.
+
+`Categories` says what its proofs prove, and `PhishingResistant` and `DeviceBound` whether they're bound to the site's origin and to a device, once for the factor. `IdentifiedBy` lists the fields that name the user: a refused sign in is reported on the first, or on `code` with none. With `Config.Username` among them, its sign ins count under the typed name's and the account's limits, as the password's do (`LockAfter` and `ClearAccount` included); otherwise under the address's alone.
+
+Each goes through what the password and passkeys go through: the pipeline with your steps, risk, the policy and the challenge, with the same events and log entries. Its proof is who it found, so it only ever starts a sign in: the challenge and confirm pages never ask for it, and users don't add it themselves. A row of a factor that proves `Possession` counts as a second factor the account has, which the challenge can't ask for, so give such rows only to accounts with another second factor. `Register` refuses a key that isn't lowercase letters, digits and dashes, that's one of Keyring's own or a code factor's (in any application in the process), or that's given twice, and a factor with no `Identifies`, `DefaultName` or category.
 
 ### Optional Contracts
 
@@ -243,8 +290,8 @@ The PHP package's contracts, and what Keyring for Go has of them:
 
 | PHP | Go |
 |---|---|
-| `PrimaryFactor` | Not yet. See above. |
-| `DiscoverableFactor` | Not yet. Passkeys are the only factor at `GET /login/{factor}/options`. |
+| `PrimaryFactor` | `keyring.PrimaryFactor[U]`, given something that implements `keyring.IdentifiesUsers[U]`, to `Keyring.AddPrimaryFactor`. See [Primary Factors](#primary-factors). |
+| `DiscoverableFactor` | `keyring.DiscoversUsers`, served at `GET /login/{factor}/options`. |
 | `Enrollable` | Code factors and Keyring's own factors only. |
 | `SendsCodes` | `keyring.SendsCodes[U]`, given as a `CodeFactor`'s `Sender`. |
 

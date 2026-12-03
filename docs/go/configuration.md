@@ -299,7 +299,7 @@ There's no `security_log.channel`, `security_log.unlisted`, `security_log.keep_f
 | `Limits.LongestLock`, `LongestIPLock` | One day, 15 minutes | The longest a doubling lock lasts, for an account and for an address. |
 | `Limits.LockAfter` | 0 | Locks in a day after which an account is held as if its failures in a row were used up. Zero never does. |
 | `Limits.RememberNamesFor` | 30 days | How long the failures under a name as it was typed are kept. |
-| `Limits.LoginOptions` | 60 | The `keyring-login-options` limiter: passkey options a minute from an address. |
+| `Limits.LoginOptions` | 60 | The `keyring-login-options` limiter: passkey options, a primary factor's of your own and single sign-on redirects a minute from an address. |
 | `Limits.SessionChanges`, `SessionChangesPerUser` | 6, 30 | The `keyring-session-changes` limiter: a minute from one session, and from all the user's together. |
 | `Limits.Codes`, `CodesPer` | 3, ten minutes | How many codes an account is sent for one factor in each of three buckets. |
 | `Limits.Notices`, `NoticesPer` | 5, one hour | How many security emails of one kind an account gets. |
@@ -318,7 +318,8 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | PHP | Go |
 |---|---|
 | `Keyring::factors([...])` | `Factors` and `WebAuthn` in the config. See [Factors](factors.md). |
-| `Keyring::extend($key, $resolver)` | `AddCodeFactor()` for a code factor. See [Factors](factors.md#writing-a-code-factor). |
+| `Keyring::extend($key, $resolver)` | `AddCodeFactor()` for a code factor, `AddPrimaryFactor()` for a primary factor. See [Factors](factors.md#writing-a-code-factor) and [Primary Factors](factors.md#primary-factors). |
+| `Keyring::attempt($request, $factor)`, `SignIn::as()` | `Attempt()`, `AttemptSSO()` and `SignInAs()`. See [Starting a Sign In Yourself](sign-in-flow.md#starting-a-sign-in-yourself). |
 | `Keyring::require($requirement)` | `Require()`, a function returning a `Requirement`. See [Policies](policies.md). |
 | `Keyring::pipeline($callback)` | `Pipeline()`. See [The Verification Pipeline](sign-in-flow.md#the-verification-pipeline). |
 | `Keyring::respondWith(...)` | Not available. See [Responses](sign-in-flow.md#responses). |
@@ -332,7 +333,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()` | `AllowSignInWhen()` and `AllowEnrollmentWhen()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |
-| `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()` and `CompleteSSO()`. |
+| `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()`, `CompleteSSO()`, `LinkedSSO()` and `LinkNewAccount()`. |
 | `Keyring::recordIpsUsing()` | Not available yet. |
 | `Keyring::describeDevicesUsing()` | `Devices.Describe` in the config. |
 | `Keyring::findUsersUsing()` | `FindUsersWith()`. |
@@ -347,8 +348,6 @@ Not ported yet, and on their own pages once they are:
 
 | PHP | Go |
 |---|---|
-| `Keyring::attempt($request, $factor)` | <!-- TODO(go): fill in once own sign-in lands --> |
-| `Keyring::extend()` for a primary factor | <!-- TODO(go): fill in once primary factors lands --> |
 | `Keyring::allowImpersonationWhen()`, `impersonate()`, `stopImpersonating()` | <!-- TODO(go): fill in once impersonation lands --> |
 These answer questions about your setup:
 

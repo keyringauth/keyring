@@ -42,8 +42,6 @@ The Go port follows the PHP package wherever the two can agree, and the [Rust cr
 These are being added now:
 
 - **Impersonation.** Signing in as another user, its routes and its middleware.
-- **Signing in from your own routes.** The PHP package's `Keyring::attempt()` and `SignIn::as()`.
-- **Primary factors of your own.** Only `POST /login/passkey` and its options are routed, not the PHP package's `POST /login/{factor}` for any primary factor.
 - **Console commands.** `keyring:prune`, `keyring:sweep`, `keyring:sign-out`, `keyring:install` and `keyring:import`. Until they land, nothing prunes old rows or sweeps ended sessions, and lifted password holds and `keyring_sign_in_changes` rows are kept.
 - **The starter kit.** A React and Inertia application in `go/starter-kit`.
 
@@ -147,9 +145,16 @@ A 404 for someone else's device or authenticator says `Not Found`, not the PHP p
 
 ### Factors of Your Own
 
-Code factors of your own are there (see [Code Factors](#code-factors)). Primary factors of your own aren't yet.
+Code factors and primary factors of your own are there (see [Code Factors](#code-factors)). Any other second factor of your own isn't yet.
 
-<!-- TODO(go): fill in once primary factors lands -->
+- **A primary factor is a struct**, `PrimaryFactor[U]`, given to `Keyring.AddPrimaryFactor`, finding its user with an `IdentifiesUsers[U]` (`Identify` and `Verify`), which may also implement `ValidatesSignIns`, `DiscoversUsers` and `Stalls`.
+- **It says what it proves once**, for the factor (`Categories`, `PhishingResistant`, `DeviceBound`), where a PHP factor's `categories()`, `phishingResistant()` and `deviceBound()` can vary with the authenticator. What a session proved with one counts for the categories recorded then, as in the PHP package.
+- **It only starts a sign in.** It never answers the challenge or confirm pages, and users don't enroll it: the PHP package's `answersChallenges()`, `enrollable()`, `onePerUser()`, `priority()` and `errorKey()` aren't ported. A refusal is reported on the first of `IdentifiedBy`, or on `code`.
+- **There's no `attested()`, `present()`, `limits()` or `authenticators()`** (virtual authenticators) to override. It counts under the configured limits: the address's alone, or the typed name's and the account's when `IdentifiedBy` includes `Config.Username`.
+- **`Verify` answers whether the proof holds** rather than with a `Verification`, and gets the row as a `PrimaryAuthenticator`, its secret decrypted.
+- **Keyring doesn't validate its fields** (`identificationRules()`, `rules()`): the factor does, in `Validate`, refusing with a `*web.InputError`. Keyring calls it before the limits, so a missing field is answered alike whether or not the account is refused without saying so.
+- **A row that isn't the user's confirmed authenticator of the factor**, named by `Identified.AuthenticatorID`, is taken as nobody found, after `Stall`.
+- **A primary factor's key is the process's**, as the Rust crate's: `Register` refuses a code factor of another application in the process with the same key, and the other way round.
 
 ### Code Factors
 
@@ -213,9 +218,11 @@ Code factors of your own are there (see [Code Factors](#code-factors)). Primary 
 
 ### Signing In From Your Own Routes
 
-`Keyring.StartSSO` and `Keyring.CompleteSSO` are there for routes of your own that sign in with a provider. Signing someone in from them isn't yet.
-
-<!-- TODO(go): fill in once own sign-in lands -->
+- **`Keyring.Attempt` takes a factor's key**, and **`Keyring.AttemptSSO`** the identity and "remember me", where the PHP package's `Keyring::attempt()` reads them from the request. With `Factors.SingleSignOn` off, `AttemptSSO` is a `404`. A refusal is the error, for `web.Fail`, where the PHP package throws a `ValidationException`.
+- **A browser someone is signed in on is sent on** by `Attempt` and `AttemptSSO`, as `Guest` sends it, where the PHP package signs the new user in over them.
+- **`SignInAs` takes `ProvedPassword()` or `ProvedAuthenticator(id)`**, one of the user's own sign-in methods of a factor the application has, where `SignIn::as()` takes any `Verification`.
+- **`LinkedSSO` and `LinkNewAccount`** are the Rust crate's: `SingleSignOn::linked()`, and the PHP example's creating the row. `LinkNewAccount` refuses an account with any sign-in method, a password included, and dispatches nothing, as the PHP example, where the Rust crate's dispatches `AuthenticatorAdded`.
+- **Keyring's limiters aren't yours to put on a route**, so there's no `keyring-login-options` for your own callback. Put a rate limit of your own on it.
 
 ### Pages and Responses
 
