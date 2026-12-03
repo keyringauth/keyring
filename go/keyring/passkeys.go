@@ -344,7 +344,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 		// it, and before the failure, as the PHP package dispatches it from
 		// the check.
 		var said error
-		failure := FactorFailed[U]{User: identified, Factor: factor, Purpose: purposeLogin}
+		failure := FactorFailed[U]{User: identified, Factor: factor, Purpose: purposeLogin, Identifying: true}
 		if passkey != nil {
 			failure.AuthenticatorID = passkey.ID
 			if cloned {

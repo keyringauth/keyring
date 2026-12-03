@@ -151,13 +151,19 @@ func factorsOf(factors []string) []string {
 // stolen password, so a failure at the challenge after the first step
 // passed is logged as second_factor_failed too, an alert for the user, as
 // the PHP package does when the event's attempt is past its first factor.
-// A passkey alone that
-// fails (step 7) is a refusal on its account, as the Rust crate's audit
-// found: anyone with a credential's ID could otherwise write that account a
-// row a request.
+// A passkey alone that fails is a refusal on its account, counted against
+// SecurityLog.Refusals there, as the Rust crate's audit found: only the
+// address's limit bounds how often one is tried, so anyone with a
+// credential's ID could otherwise write that account a row a request. The
+// PHP package writes every one.
 func (k *Keyring[U]) loggedFailure(ctx context.Context, e FactorFailed[U]) error {
 	if e.User == nil {
 		k.RecordRefusal(ctx, Entry[U]{Type: "factor_failed", Factor: e.Factor}, "", 0)
+
+		return nil
+	}
+	if e.Identifying && e.Factor == "passkey" {
+		k.RecordRefusal(ctx, Entry[U]{Type: "factor_failed", User: e.User, Factor: e.Factor}, "", 0)
 
 		return nil
 	}

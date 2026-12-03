@@ -31,6 +31,10 @@ type FactorVerified[U any] struct {
 // step had passed already: the password, or another proof of the same kind
 // (something the user knows). It's empty for a first step that failed, and
 // outside a sign in, as the PHP package's firstFactor().
+//
+// Identifying is whether the proof named its own account, as a passkey
+// alone does, so nothing was proved before it: whoever sent it needs only
+// a credential's ID, not the account's name or password.
 type FactorFailed[U any] struct {
 	User            *U
 	Factor          string
@@ -38,6 +42,7 @@ type FactorFailed[U any] struct {
 	Purpose         string
 	AuthenticatorID string
 	FirstFactor     string
+	Identifying     bool
 }
 
 // AfterFirstFactor reports whether this was a later step of a sign in
