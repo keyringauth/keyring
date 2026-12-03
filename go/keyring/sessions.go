@@ -719,14 +719,16 @@ func activeSessions(ctx context.Context, owner account, now int64, idle idleLimi
 }
 
 // endOnDevices ends the owner's open sessions on the devices given, for
-// reason, holding the user's row as the PHP package's revokeDevice() does.
-func endOnDevices(ctx context.Context, owner account, devices []string, reason endReason, now int64) error {
+// reason, holding the user's row as the PHP package's revokeDevice() does,
+// and says whether it ended any.
+func endOnDevices(ctx context.Context, owner account, devices []string, reason endReason, now int64) (bool, error) {
 	if len(devices) == 0 {
-		return nil
+		return false, nil
 	}
 
-	return holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+	endedAny := false
+	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
 				return db.Table("keyring_sessions").
 					Where("user_id", "=", owner.sessionUserID()).
@@ -737,7 +739,12 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 					Pluck[string](ctx, "id")
 			}, reason, now, ended)
 		})
+		endedAny = err == nil && len(*ended) > 0
+
+		return err
 	})
+
+	return endedAny && err == nil, err
 }
 
 // endedRecord is a record a call ended, for its announcement.

@@ -480,6 +480,9 @@ func TestPressingItAgainEndsTheSessionsAPressThatFailedLeftOpen(t *testing.T) {
 	if revokedAt(t, client, device) == nil || len(carriedOn(t, client)) != 1 {
 		t.Fatal("the failed press didn't leave the device marked with its session open")
 	}
+	if got := len(loggedOf(t, client, "device_reported")); got != 0 {
+		t.Fatalf("the failed press logged %d reports", got)
+	}
 
 	press(browser(client, "Phone"), path, expires, signature).AssertOK().AssertJSONPath("status", "device-reported")
 	if open := carriedOn(t, client); len(open) != 0 {
@@ -490,5 +493,14 @@ func TestPressingItAgainEndsTheSessionsAPressThatFailedLeftOpen(t *testing.T) {
 	}
 	if reason := endReasonOf(t, client, recordOn(t, client, "Browser 1")); reason != "device_reported" {
 		t.Errorf("its session ended for %q, want device_reported", reason)
+	}
+	// The report the failed press never got to say is said by the one that
+	// ended the sessions, once.
+	if got := len(loggedOf(t, client, "device_reported")); got != 1 {
+		t.Errorf("%d reports were logged, want the retry's", got)
+	}
+	press(browser(client, "Phone"), path, expires, signature).AssertOK()
+	if got := len(loggedOf(t, client, "device_reported")); got != 1 {
+		t.Errorf("%d reports were logged after a third press, want 1", got)
 	}
 }

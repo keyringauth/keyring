@@ -284,7 +284,7 @@ func (k *Keyring[U]) revokeDevice(ctx context.Context, user *U, owner account, d
 	if reported {
 		reason = reasonDeviceReported
 	}
-	ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx))
+	_, ended := endOnDevices(ctx, owner, []string{device.ID}, reason, unixNow(ctx))
 	if user == nil {
 		return ended
 	}
@@ -432,8 +432,8 @@ func (k *Keyring[U]) showDeviceReport(r *web.Request) *web.Response {
 // remember token changes, and DeviceRevoked says so, Reported), then
 // sends whoever pressed it on to log in with the device-reported status.
 // Pressing it again, once the device is signed out, ends any of its
-// sessions still open (a press that failed part way) and changes nothing
-// more, and answers the same. This browser isn't signed out here: the link is
+// sessions still open (a press that failed part way), says DeviceRevoked
+// then when it ended any, changes nothing more, and answers the same. This browser isn't signed out here: the link is
 // about the device, not this browser, though a session of this browser's
 // on that device ends with the rest of its sessions.
 func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
@@ -446,23 +446,44 @@ func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 	}
 
 	owner := account{id: device.AuthenticatableID, kind: device.AuthenticatableType, sessionKind: k.config.SessionUserType}
+
+	// Its owner, when they're still there to load and of Keyring's user
+	// type. Without them the device's sessions still end, and there's no
+	// remember token to change or anyone to tell.
+	owned := func() (*U, error) {
+		if device.AuthenticatableType != k.config.AuthenticatableType {
+			return nil, nil
+		}
+
+		return k.users.Find(r, strconv.FormatInt(device.AuthenticatableID, 10))
+	}
+
 	if device.RevokedAt != nil {
 		// Signed out already, its sessions end again: the device is marked
 		// before they end, so a press whose ending failed part way is
-		// retried by pressing again. Those that ended stay as they are, and
+		// retried by pressing again. When that ends any, the report the
+		// failed press never got to is said now (DeviceRevoked, Reported);
+		// the remember token it changed already. With none left open
 		// nothing more is said.
-		if err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r)); err != nil {
+		ended, err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r))
+		if err != nil {
 			return web.Fail(err)
 		}
-	} else {
-		// Its owner, when they're still there to load and of Keyring's
-		// user type. Without them the device's sessions still end, and
-		// there's no remember token to change or anyone to tell.
-		var user *U
-		if device.AuthenticatableType == k.config.AuthenticatableType {
-			if user, err = k.users.Find(r, strconv.FormatInt(device.AuthenticatableID, 10)); err != nil {
+		if ended {
+			user, err := owned()
+			if err != nil {
 				return web.Fail(err)
 			}
+			if user != nil {
+				if err := event.Dispatch(r, DeviceRevoked[U]{User: user, Device: device.event(), Reported: true}); err != nil {
+					return web.Fail(err)
+				}
+			}
+		}
+	} else {
+		user, err := owned()
+		if err != nil {
+			return web.Fail(err)
 		}
 		if err := k.revokeDevice(r, user, owner, device.storedDevice, true); err != nil {
 			return web.Fail(err)

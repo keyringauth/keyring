@@ -350,7 +350,7 @@ func (k *Keyring[U]) forgetOldestDevices(ctx context.Context, owner account, kep
 	}
 	oldest := devices[k.config.Devices.Limit-1:]
 
-	if err := endOnDevices(ctx, owner, oldest, reasonDeviceLimit, unixNow(ctx)); err != nil {
+	if _, err := endOnDevices(ctx, owner, oldest, reasonDeviceLimit, unixNow(ctx)); err != nil {
 		return err
 	}
 
