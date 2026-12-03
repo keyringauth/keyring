@@ -328,8 +328,12 @@ func (a *Assessment) config() Config {
 // [NewCountry], [ImpossibleTravel], [RepeatedFactorFailures],
 // [SuccessAfterFailures], [CredentialStuffing], [InactiveAccount],
 // [RecentlyChangedRecovery], [SessionFingerprintChanged] and
-// [BreachedPassword].
+// [BreachedPassword]. Add them before Register: it panics after, as
+// [Keyring.Pipeline] does, since requests already being served read them.
 func (k *Keyring[U]) RiskSignals(signals ...Signal) *Keyring[U] {
+	if k.registered {
+		panic("keyring: RiskSignals was called after Register: add the signals before the application boots")
+	}
 	k.riskSignals = append(k.riskSignals, signals...)
 
 	return k
@@ -338,7 +342,8 @@ func (k *Keyring[U]) RiskSignals(signals ...Signal) *Keyring[U] {
 // RespondToRisk decides what to do about what the signals found, as the
 // PHP package's Keyring::risk()->respond(), in place of Keyring's own
 // answer (see [Signal]). Whatever it answers at sign in, no session is
-// signed out (RevokeSessions is dropped).
+// signed out (RevokeSessions is dropped). Set it before Register: it
+// panics after, as [Keyring.Pipeline] does.
 //
 //	k.RespondToRisk(func(ctx context.Context, risk *keyring.Risk, at keyring.Checkpoint) keyring.Action {
 //		if risk.Level >= keyring.RiskHigh {
@@ -348,6 +353,9 @@ func (k *Keyring[U]) RiskSignals(signals ...Signal) *Keyring[U] {
 //		return keyring.DefaultRiskResponse(risk)
 //	})
 func (k *Keyring[U]) RespondToRisk(respond func(ctx context.Context, risk *Risk, at Checkpoint) Action) *Keyring[U] {
+	if k.registered {
+		panic("keyring: RespondToRisk was called after Register: set the answer before the application boots")
+	}
 	k.riskResponder = respond
 
 	return k
@@ -454,8 +462,12 @@ func DefaultRiskResponse(risk *Risk) Action {
 // Notify), signs out everywhere (never at sign in), locks, and holds the
 // user for a new password. Denying, stepping up and signing the session
 // out are the caller's, by the Action it returns: in a pipeline step, fail
-// the step for Deny and set the attempt's StepUp.
+// the step for Deny and set the attempt's StepUp. A nil risk is taken as
+// one where nothing was found.
 func (k *Keyring[U]) Enforce(ctx context.Context, user *U, risk *Risk, checkpoint Checkpoint) (Action, error) {
+	if risk == nil {
+		risk = NewRisk(nil, k.config.Risk.Levels)
+	}
 	action := k.decide(ctx, risk, checkpoint)
 	owner := accountOf(k.config, user)
 

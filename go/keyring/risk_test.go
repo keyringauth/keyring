@@ -1097,3 +1097,44 @@ func TestTravelToAPointWhoseDistanceIsntANumberIsNothing(t *testing.T) {
 		t.Errorf("%v: %q", got, seen.reasons())
 	}
 }
+
+func TestAddingSignalsOrAnAnswerAfterRegisterPanics(t *testing.T) {
+	for name, change := range map[string]func(k *keyring.Keyring[user]){
+		"signals": func(k *keyring.Keyring[user]) { k.RiskSignals(keyring.NewDevice{}) },
+		"answer":  func(k *keyring.Keyring[user]) { k.RespondToRisk((&seenRisks{}).respond) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := quick()
+			newApp(t, k)
+
+			defer func() {
+				if recover() == nil {
+					t.Error("a change after Register was taken")
+				}
+			}()
+			change(k)
+		})
+	}
+}
+
+func TestEnforcingNoRiskTakesItAsNothingFound(t *testing.T) {
+	var seen []*keyring.Risk
+	client := newApp(t, quick().RespondToRisk(func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
+		seen = append(seen, risk)
+
+		return keyring.Action{ChangePassword: true}
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	action, err := keyring.From[user](client.Context()).Enforce(client.Context(), taylor(t, client), nil, keyring.CheckpointRequest)
+	if err != nil || !action.ChangePassword {
+		t.Fatalf("%+v, %v", action, err)
+	}
+	if len(seen) != 1 || seen[0] == nil || len(seen[0].Findings) != 0 || seen[0].Score != 0 {
+		t.Errorf("the answer saw %+v", seen)
+	}
+	if count, _ := db.Table("keyring_password_holds").Count(client.Context()); count != 1 {
+		t.Errorf("%d holds", count)
+	}
+	assertTypes(t, riskEntries(t, client), "risk_password_change")
+}
