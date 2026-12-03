@@ -137,3 +137,22 @@ The tests run on SQLite in memory unless `KEYRING_TEST_DATABASE_URL` names a Pos
 KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test --workspace
 KEYRING_TEST_DATABASE_URL=mysql://root:password@127.0.0.1/keyring_rust_test cargo test --workspace
 ```
+
+## Releasing
+
+The crate is published to crates.io by [`.github/workflows/rust-release.yml`](../../.github/workflows/rust-release.yml) when a tag `rust/laravel-keyring/vX.Y.Z` is pushed, through crates.io's Trusted Publishing, so no token is stored in the repository. The tag has to name the version in `Cargo.toml`, or the workflow stops before publishing.
+
+1. Set `version` in `rust/laravel-keyring/Cargo.toml`, add the release to `CHANGELOG.md`, and merge to `main`.
+2. Check the package builds on its own. It needs a driver, as docs.rs builds it with `sqlite`:
+
+   ```bash
+   cd rust && cargo publish -p laravel-keyring --features sqlite --locked --dry-run
+   ```
+
+3. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag rust/laravel-keyring/v0.1.1 && git push origin rust/laravel-keyring/v0.1.1
+   ```
+
+Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository and `rust-release.yml`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.
