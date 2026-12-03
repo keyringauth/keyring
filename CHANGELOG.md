@@ -22,7 +22,7 @@
 
 ### Security
 
-- The count of a typed name's failures in a row from the account's known browsers is kept under `{factor}|consecutive-known|{name}`, where it was the name's own key with `|known` on the end. A name typed with that ending, such as `victim@example.com|known`, shared the known browsers' count, so anyone could use it up, and the owner's first wrong password from their own browser was answered with a `429`. The known browsers' counts under typed names that are in flight when you upgrade start over once. See the [upgrade guide](UPGRADE.md#typed-name-counts).
+- The account's known browsers count their failures under a typed name in keys a typed name can't spell: `{factor}|consecutive-known|{name}` for failures in a row, and `{factor}|account-known|{account}` for the per-minute limit, its lock and its lockouts. They were the other browsers' keys with `|known` on the end, so a name typed with that ending, such as `victim@example.com|known`, shared the known browsers' counts. Anyone could use them up, five wrong passwords in a minute at the defaults, and the owner's first wrong password from their own browser was answered with a `429`, behind a lock that doubled up to `limits.longest_lock`. The known browsers' counts, per-minute counts and locks that are in flight when you upgrade start over once. See the [upgrade guide](UPGRADE.md#known-browser-counts).
 
 ## v0.4.0 - 2026-11-29
 

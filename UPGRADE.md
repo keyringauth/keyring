@@ -18,9 +18,9 @@ If you extend `EmailCode` and override `deliver()`, that still sends every code 
 
 The `verification_code` email's first line changed, so a mail app can find the code: it's `Your verification code is :code`, with the code as one run of digits, where it was `Your verification code is:` followed by the code in groups of four. If you translated `Your verification code is:` in a `lang/*.json` file, translate `Your verification code is :code` instead, keeping `:code` as it is. The subject is unchanged. A notification of your own is left alone.
 
-### Typed-Name Counts
+### Known-Browser Counts
 
-The failures in a row Keyring counts under a typed username from the account's known browsers are kept under a new cache key, so a name typed to look like it can't share their count. Those counts start over once when you upgrade, and the old ones are left to run out. Nothing needs changing. The counts from other browsers, and each account's own in the database, are kept.
+What Keyring counts in the cache for an account's known browsers is kept under new keys, so a name typed to look like one of them can't share their counts: the failures in a row under a typed username, and the per-minute counts, locks and lockouts. Those start over once when you upgrade, and the old ones are left to run out. Nothing needs changing. The counts from other browsers and from IP addresses, and each authenticator's failures in a row in the database, are kept.
 
 ## From 0.3 to 0.4
 
