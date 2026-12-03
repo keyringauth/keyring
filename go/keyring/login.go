@@ -67,7 +67,7 @@ func (k *Keyring[U]) signInWithPassword(r *web.Request) (*web.Response, error) {
 		return nil, invalid
 	}
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	result, err := k.attemptPassword(r, username, password, asked)
 	if err != nil {
 		// A failure takes as long as a refusal, so how long it took says
@@ -139,7 +139,8 @@ func (k *Keyring[U]) credentials(r *web.Request) (string, string, ticked, error)
 	case utf8.RuneCountInString(username) > 255:
 		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + attributeLabel(k.config.Username) + " field must not be greater than 255 characters."}})
 	}
-	if password == "" {
+	// A password a test passes needs nothing posted (keyringtest.Fake).
+	if password == "" && !k.passesFaked(r, "password") {
 		errs = append(errs, validation.FieldError{Field: "password", Messages: []string{"The password field is required."}})
 	}
 	if errs != nil {
@@ -248,7 +249,18 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 		// upgraded here, as Laravel's Attempt would: auth.Session signs a
 		// fingerprint of it into every session, so a new hash would sign
 		// out the user's other sessions.
-		if !hash.From(r).CheckLogin(forVerifying(password, hashed), hashed) || identified == nil {
+		// A test may decide the password itself (keyringtest.Fake), for
+		// whoever the name identified.
+		right := false
+		if passes, decided := k.decision(r, factor); decided {
+			right = passes
+		} else {
+			right = hash.From(r).CheckLogin(forVerifying(password, hashed), hashed)
+		}
+		if identified != nil {
+			k.noteCheck(r, factor, right)
+		}
+		if !right || identified == nil {
 			return false, nil
 		}
 

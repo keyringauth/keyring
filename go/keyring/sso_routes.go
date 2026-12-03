@@ -318,7 +318,7 @@ func (k *Keyring[U]) ssoLoginBack(r *web.Request, provider string) *web.Response
 	remember, _ := identity.Request.Data["remember"].(bool)
 	asked := ticked{remember: remember}
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	result, err := k.attemptSSO(r, identity, asked)
 	if err != nil {
 		box.wait()
@@ -378,17 +378,30 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		}
 		identified, link = user, found
 
-		proved := k.ssoProvedBy(r, *found, identity)
-		meta, err := k.ssoBroughtUpToDate(*found, identity)
-		if err != nil {
-			return false, err
-		}
-		if err := saveLinkMeta(r, *found, meta, true); err != nil {
-			return false, err
-		}
-		accepted := ProviderIdentityAccepted[U]{User: user, AuthenticatorID: found.ID, Identity: identity.withoutSecrets(), Purpose: ssoLogin}
-		if err := event.Dispatch(r, accepted); err != nil {
-			return false, err
+		// A test may decide the provider's proof itself
+		// (keyringtest.Fake): a pass proves what the link would, with
+		// nothing from the provider, and accepts no identity.
+		passes, decided := k.decision(r, factor)
+		k.noteCheck(r, factor, passes || !decided)
+		var proved verification
+		switch {
+		case decided && !passes:
+			return false, nil
+		case decided:
+			proved = found.wouldProve(unixNow(r))
+		default:
+			proved = k.ssoProvedBy(r, *found, identity)
+			meta, err := k.ssoBroughtUpToDate(*found, identity)
+			if err != nil {
+				return false, err
+			}
+			if err := saveLinkMeta(r, *found, meta, true); err != nil {
+				return false, err
+			}
+			accepted := ProviderIdentityAccepted[U]{User: user, AuthenticatorID: found.ID, Identity: identity.withoutSecrets(), Purpose: ssoLogin}
+			if err := event.Dispatch(r, accepted); err != nil {
+				return false, err
+			}
 		}
 		if err := event.Dispatch(r, FactorVerified[U]{User: user, Factor: factor}); err != nil {
 			return false, err

@@ -156,7 +156,7 @@ func (k *Keyring[U]) resetPassword(r *web.Request) *web.Response {
 	}
 	token, password := stringField(input, "token"), stringField(input, "password")
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	saved, err := k.resetByAddress(r, normalizeUsername(email), token, input, password)
 	if err != nil {
 		box.wait()

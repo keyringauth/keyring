@@ -276,7 +276,7 @@ func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	}
 	asked := ticked{remember: boolean(input["remember"]), trust: boolean(input["trust"])}
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	result, err := k.attemptPasskey(r, input, asked)
 	if err != nil {
 		box.wait()
@@ -341,18 +341,35 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 			return false, err
 		}
 		identified, passkey = user, found
-		if options == "" {
-			return false, nil
-		}
 
-		checked, err := k.checkPasskey(r, *found, answer, options)
-		if err != nil {
-			return false, err
+		var checked passkeyCheck
+		if passes, decided := k.decision(r, factor); decided {
+			// A test may decide the answer itself (keyringtest.Fake),
+			// proving what the passkey's row says it would.
+			k.noteCheck(r, factor, passes)
+			if !passes {
+				return false, nil
+			}
+			proved := found.wouldProve(unixNow(r))
+			checked = passkeyCheck{proof: &proved, userVerified: true}
+		} else {
+			if options == "" {
+				k.noteCheck(r, factor, false)
+
+				return false, nil
+			}
+
+			checked, err = k.checkPasskey(r, *found, answer, options)
+			if err != nil {
+				return false, err
+			}
+			cloned = checked.cloned
+			// The options asked the key to verify the user, and the check
+			// enforces it, but what makes a passkey enough alone is
+			// checked here, where it's relied on, as the Rust crate's
+			// audit has it.
+			k.noteCheck(r, factor, checked.proof != nil && checked.userVerified)
 		}
-		cloned = checked.cloned
-		// The options asked the key to verify the user, and the check
-		// enforces it, but what makes a passkey enough alone is checked
-		// here, where it's relied on, as the Rust crate's audit has it.
 		if checked.proof == nil || !checked.userVerified {
 			return false, nil
 		}

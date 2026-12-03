@@ -98,7 +98,7 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 	if k.config.hidesRegisteredAddresses() {
 		// Never left early, so a refused form, a new account and a taken
 		// address all take as long.
-		box := startTimebox(k.config.Timebox)
+		box := k.startTimebox(r)
 		err := k.registerQuietly(r)
 		box.wait()
 		if err != nil {

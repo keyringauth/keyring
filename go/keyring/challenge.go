@@ -273,7 +273,7 @@ func (k *Keyring[U]) checkAnswer(r *web.Request, user *U, current *attempt, fact
 // refusedTo with its errors for a browser when that's set: an identity
 // provider's callback, which the browser didn't come from a form for.
 func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, factor string, verify challengeVerifier[U], back string, input map[string]any, refusedTo string) (bool, *web.Response) {
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	done, err := k.answerAttempt(r, user, current, factor, verify, input)
 	if err != nil || done.refused != nil {
 		// Every refusal takes as long, so how long it took says nothing
@@ -444,16 +444,34 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		// Inside the limits, as the PHP package validates in its pipeline:
 		// an answer that doesn't validate is counted, but not as a failure
 		// in a row.
-		if invalid := validAnswer(k.config, factor, input); invalid != nil {
+		// A test may decide the answer itself (keyringtest.Fake), for the
+		// authenticator it's for, without looking at it, or the rules.
+		passes, decided := k.decision(r, factor)
+		if invalid := validAnswer(k.config, factor, input); invalid != nil && !decided {
 			return false, invalid
 		}
 		if shown == nil {
 			return false, nil
 		}
 
-		proof, err := verify(k, r, user, confirming, *shown, input)
-		if err != nil || proof == nil {
+		var proof *verification
+		var err error
+		if decided {
+			if passes {
+				proved := shown.wouldProve(unixNow(r))
+				proof = &proved
+			}
+		} else {
+			proof, err = verify(k, r, user, confirming, *shown, input)
+		}
+		if err != nil {
 			return false, err
+		}
+		// Noted once the answer was looked at, right even when a step
+		// after the proof refuses it.
+		k.noteCheck(r, factor, proof != nil)
+		if proof == nil {
+			return false, nil
 		}
 
 		confirming.record(*proof)
