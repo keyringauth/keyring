@@ -714,12 +714,12 @@ func TestTheChallengeWithoutAPasswordFirstNamesTheLoginPage(t *testing.T) {
 		AssertInvalidMessage("email", "Your sign in timed out. Please start again.")
 }
 
-func TestASignedInBrowserAtTheChallengeIsSentHome(t *testing.T) {
+func TestASignedInBrowserAtTheChallengeIsSentToTheSitesRoot(t *testing.T) {
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 
-	b.WithHeader("Accept", "text/html").WithoutRedirects().Get("/login/challenge").AssertRedirect(site("/dashboard"))
+	b.WithHeader("Accept", "text/html").WithoutRedirects().Get("/login/challenge").AssertRedirect(site(""))
 }
 
 func TestAnotherUsersAppCantBeAimedAt(t *testing.T) {

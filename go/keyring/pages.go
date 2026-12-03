@@ -23,11 +23,27 @@ func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *
 		return web.JSON(map[string]any{"page": name, "props": props})
 	}
 
+	// Nothing renders, so there's no page to come back to either.
 	if !k.config.Pages {
 		return web.Abort(http.StatusNotFound)
 	}
 
+	rememberPage(r)
+
 	return inertia.Render("auth/"+name, inertia.Props(props))
+}
+
+// rememberPage notes the page being rendered as the one a failed form goes
+// back to, as the PHP package's RendersPages::rememberPage(). The pages
+// emailed links open send no Referer (their URLs carry a token), and
+// neither Laravel nor Laravel Go notes an Inertia visit, an XMLHttpRequest,
+// as the last page seen, so "back" would otherwise be whichever page was
+// last loaded in full. A JSON client keeps its own place, and a prefetch
+// isn't a page the browser is on.
+func rememberPage(r *web.Request) {
+	if r.Method == http.MethodGet && r.HasSession() && !isPrefetch(r) {
+		r.Session().SetPreviousURL(r.FullURL())
+	}
 }
 
 // wantsJSON reports whether r is answered with JSON: a request that

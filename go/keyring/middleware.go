@@ -10,6 +10,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/event"
 	"go.laravel.com/session"
+	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
 
@@ -24,19 +25,29 @@ func (keyringCookies) Handle(r *web.Request, next web.Next) *web.Response {
 }
 
 // Guest is the middleware on Keyring's routes for guests, such as GET and
-// POST /login: a browser someone is signed in on is sent to [Config.Home]
-// with a 302, a JSON request too, as the Rust crate sends it. Laravel Go's
-// auth.RedirectIfAuthenticated would send it to a route named dashboard or
-// home, or /.
+// POST /login: a browser someone is signed in on is sent on with a 302, a
+// JSON request too, where the PHP package's guest middleware (Laravel's
+// RedirectIfAuthenticated) sends it: the route named dashboard, else the
+// one named home, else the site's root, written as Laravel's url('/').
+// Laravel Go's auth.RedirectIfAuthenticated asks the same names, but writes
+// the root with a trailing slash. Not Config.Home, which is where a sign
+// in goes on to: the PHP package leaves this to the application's
+// redirectUsersTo(), which Laravel Go doesn't have.
 type Guest[U any] struct{}
 
-// Handle sends a signed-in browser Home, and lets a guest through.
+// Handle sends a signed-in browser on, and lets a guest through.
 func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	if !auth.Check(r) {
 		return next(r)
 	}
 
-	return web.Redirect(siteURL(r, From[U](r).config.Home))
+	for _, name := range []string{"dashboard", "home"} {
+		if url, err := urls.Route(r, name); err == nil {
+			return web.Redirect(url)
+		}
+	}
+
+	return web.Redirect(siteRoot(r))
 }
 
 // AuthenticateSession checks every signed-in request against the session
@@ -502,7 +513,30 @@ const signedOutMessage = "You've been signed out. Please sign in again."
 // signedOutAnswer is the answer to a browser that was just signed out,
 // which keeps where it was going in the new session, for once it signs in
 // again, as Laravel's own auth middleware does.
+//
+// A page that also serves guests (Sessions.ContinueAsGuest) is asked for
+// again instead, as the PHP package's AuthenticateSession::signedOut(): a
+// redirect to the same URL, not the rest of this request, which would run
+// on the session that just ended. Inertia loads it in full, since it
+// follows a redirect with the same headers, so a partial reload would come
+// back with only the props it asked for and the page would go on showing
+// who was signed in; a prefetch gets the same answer. The signed-out
+// status is flashed on the new session, for the request the browser is
+// sent back with, and no intended URL is kept.
 func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Response {
+	if k.continuesAsGuest(r) {
+		url := r.FullURL()
+		r.Session().Flash("status", "signed-out")
+		if r.Header.Get("X-Inertia") != "" {
+			res := web.Redirect(url)
+			loadInFull(res)
+
+			return clearSiteData(res)
+		}
+
+		return clearSiteData(web.Redirect(url))
+	}
+
 	r.Session().Put("url.intended", intended)
 	login := k.loginURL(r)
 	if wantsJSON(r) {
@@ -515,4 +549,13 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 	}
 
 	return clearSiteData(web.Redirect(login).With("status", "signed-out"))
+}
+
+// continuesAsGuest reports whether a signed-out request carries on as a
+// guest, as the PHP package's AuthenticateSession::continuesAsGuest(): a
+// GET that doesn't want JSON, to a route Sessions.ContinueAsGuest names.
+func (k *Keyring[U]) continuesAsGuest(r *web.Request) bool {
+	routes := k.config.Sessions.ContinueAsGuest
+
+	return len(routes) > 0 && r.Method == http.MethodGet && !wantsJSON(r) && r.RouteIs(routes...)
 }

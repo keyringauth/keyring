@@ -458,13 +458,13 @@ func TestAPasswordChangedWhileSigningInEndsTheSignIn(t *testing.T) {
 	}
 }
 
-func TestASignedInBrowserAtTheLoginPageIsSentHome(t *testing.T) {
+func TestASignedInBrowserAtTheLoginPageIsSentToTheSitesRoot(t *testing.T) {
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 	signIn(b, "taylor@example.test", password).AssertOK()
 
-	b.WithoutRedirects().GetJSON("/login").AssertFound().AssertHeader("Location", site("/dashboard"))
+	b.WithoutRedirects().GetJSON("/login").AssertFound().AssertHeader("Location", site(""))
 	b.WithoutRedirects().PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password}).AssertFound()
 }
 

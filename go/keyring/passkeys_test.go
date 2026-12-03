@@ -857,7 +857,7 @@ func TestAskingForLoginOptionsTooOftenIsA429(t *testing.T) {
 	b.PostJSON("/login/passkey", map[string]any{"credential": "x"}).AssertUnprocessable()
 }
 
-func TestASignedInBrowserIsSentHome(t *testing.T) {
+func TestASignedInBrowserIsSentToTheSitesRoot(t *testing.T) {
 	client := newApp(t, quick())
 	id := createUser(t, client, "taylor@example.test")
 	key := newPasskey(t)
@@ -866,7 +866,7 @@ func TestASignedInBrowserIsSentHome(t *testing.T) {
 	options := loginOptions(t, b)
 	signInWithPasskey(b, key.assert(t, options)).AssertOK()
 
-	b.WithHeader("Accept", "text/html").Get("/login/passkey/options").AssertRedirect(site("/dashboard"))
+	b.WithHeader("Accept", "text/html").Get("/login/passkey/options").AssertRedirect(site(""))
 }
 
 func TestASyncedPasskeySignsInWithItsCountAtZero(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
+	"go.laravel.com/inertia"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
 
@@ -55,6 +56,11 @@ func Options() laravel.Options {
 			// Outside everything else, so the moved clock is what loading
 			// the session sees too.
 			m.Global.Prepend(moveClock)
+			// Inertia, so an Inertia visit gets Keyring's pages as page
+			// objects, sharing nothing of the app's own but the errors a
+			// form flashed (and Laravel Go's head, which the suite leaves
+			// out), as the PHP app's HandleInertiaRequests.
+			m.Web.Append(inertia.Middleware{})
 		},
 		Routes: laravel.Routes{
 			Web:  routes.Web,
@@ -102,6 +108,9 @@ func Keyring(cfg *keyring.Config) {
 	// Where RequireEnrollment sends a user who still has to add a second
 	// factor: a frontend's own page, which the 403 enroll-first names.
 	cfg.EnrollmentURL = "/settings/security"
+	// Pages that also serve guests: a page visit to one whose session
+	// ended carries on signed out, as the PHP app lists its by name.
+	cfg.Sessions.ContinueAsGuest = []string{"contract.welcome", "contract.docs.*"}
 	// Emailed codes as a step at sign in, as the PHP app's
 	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()

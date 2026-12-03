@@ -26,6 +26,10 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/enrolled", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "enrolled"})
 	}).Middleware(keyring.RequireEnrollment[models.User]{})
+	// Pages that also serve guests, listed in Sessions.ContinueAsGuest by
+	// their names, the docs pages by a pattern, as the PHP app names its.
+	route.Get("/welcome", welcome).Name("contract.welcome")
+	route.Get("/docs/{page}", welcome).Name("contract.docs.page")
 	route.Get("/enrolled/keys", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "keys"})
 	}).Middleware(keyring.RequireEnrollment[models.User]{PhishingResistant: true})
@@ -42,4 +46,15 @@ func signOut(r *web.Request) *web.Response {
 	r.Session().RegenerateToken()
 
 	return web.NoContent()
+}
+
+// welcome answers GET /welcome and GET /docs/{page}: who is signed in, if
+// anyone, and the status flashed to the page.
+func welcome(r *web.Request) *web.Response {
+	var user any
+	if signedIn := auth.User[models.User](r); signedIn != nil {
+		user = signedIn.ID
+	}
+
+	return web.JSON(map[string]any{"user": user, "status": r.Session().Get("status")})
 }

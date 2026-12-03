@@ -502,6 +502,15 @@ type Sessions struct {
 	// an hour unused, by default, though Idle would give it two. Off, as in
 	// the PHP package.
 	EndOnLapse bool
+	// ContinueAsGuest names the routes of pages that also serve guests,
+	// as the PHP package's sessions.continue_as_guest: route names as
+	// web.Request.RouteIs takes them ("docs.*", say). A page visit to one
+	// whose session has just ended is asked for again, signed out, with
+	// the signed-out status flashed to it, rather than sent to log in, and
+	// no intended URL is kept. An Inertia visit is told to load it in
+	// full. A JSON request still gets the signed-out 401. Empty, as in the
+	// PHP package: every page is sent to log in.
+	ContinueAsGuest []string
 }
 
 // Levels are each assurance level's own limits. A zero limit is the
@@ -903,6 +912,13 @@ func (c Config) check() error {
 		}
 		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
+		}
+	}
+	for _, route := range c.Sessions.ContinueAsGuest {
+		if strings.TrimSpace(route) == "" {
+			refuse("Sessions.ContinueAsGuest is %q, but a route's name can't be empty: list the names of the pages that also serve guests, such as \"docs.*\"", c.Sessions.ContinueAsGuest)
+
+			break
 		}
 	}
 	for _, off := range c.Notifications.Off {

@@ -83,3 +83,41 @@ func TestTheAppsOwnPagesAskForASecondFactorAndTheKeysPageForAPhishingResistantOn
 	browser.GetJSON("/enrolled").AssertForbidden().AssertJSONPath("redirect", "/settings/security")
 	browser.GetJSON("/enrolled/keys").AssertForbidden().AssertJSONPath("status", "enroll-first")
 }
+
+func TestTheWelcomePageServesGuestsAndCarriesAnEndedSessionOnAsOne(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options(),
+		laraveltest.Env(map[string]string{
+			"DATABASE_URL":  "sqlite::memory:",
+			"BCRYPT_ROUNDS": "4",
+			"APP_KEY":       "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		}),
+		laraveltest.RefreshDatabase,
+	)
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+	browser := client.NewBrowser()
+	browser.GetJSON("/welcome").AssertOK().AssertExactJSON(map[string]any{"user": nil, "status": nil})
+	browser.PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": "correct horse battery staple"}).AssertOK()
+	browser.GetJSON("/docs/install").AssertOK().AssertJSONPath("status", nil)
+
+	if _, err := db.Table("keyring_sessions").Update(client.Context(), db.Values{"revoked_at": client.Now().Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	page := browser.WithHeader("Accept", "text/html").WithoutRedirects()
+	page.Get("/docs/install").AssertRedirectContains("/docs/install")
+	page.Get("/docs/install").AssertOK().AssertExactJSON(map[string]any{"user": nil, "status": "signed-out"})
+}
+
+func TestAnInertiaVisitGetsKeyringsPageObject(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options(),
+		laraveltest.Env(map[string]string{
+			"DATABASE_URL": "sqlite::memory:",
+			"APP_KEY":      "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		}),
+		laraveltest.RefreshDatabase,
+	)
+
+	client.WithHeader("X-Inertia", "true").WithHeader("Accept", "text/html").Get("/login").AssertOK().
+		AssertHeader("X-Inertia", "true").
+		AssertJSONPath("component", "auth/login").
+		AssertJSONPath("props.errors", map[string]any{})
+}
