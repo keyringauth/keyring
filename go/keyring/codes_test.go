@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strconv"
@@ -99,6 +100,13 @@ func (s *texts) latest(t testing.TB, phone string) string {
 func coding(t testing.TB, sender *texts, factor func(f *keyring.CodeFactor[user]), configure ...func(cfg *keyring.Config)) (*laraveltest.Client, *mailtest.Fake) {
 	t.Helper()
 
+	return codingWith(t, nil, sender, factor, configure...)
+}
+
+// codingWith is coding with options of a test's own.
+func codingWith(t testing.TB, options []laraveltest.Option, sender *texts, factor func(f *keyring.CodeFactor[user]), configure ...func(cfg *keyring.Config)) (*laraveltest.Client, *mailtest.Fake) {
+	t.Helper()
+
 	text := keyring.CodeFactor[user]{Key: "text", DefaultName: "Text message", Sender: sender, SentToAnAddress: true}
 	if factor != nil {
 		factor(&text)
@@ -108,7 +116,7 @@ func coding(t testing.TB, sender *texts, factor func(f *keyring.CodeFactor[user]
 		cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 	}}, configure...)...).AddCodeFactor(text)
 
-	client := newApp(t, k, webRoutes(func(route *routing.Router) {
+	client := newApp(t, k, append(options, webRoutes(func(route *routing.Router) {
 		route.Post("/sign-in-with-password", func(r *web.Request) *web.Response {
 			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
 			if err != nil {
@@ -139,9 +147,41 @@ func coding(t testing.TB, sender *texts, factor func(f *keyring.CodeFactor[user]
 
 			return web.JSON(methods)
 		})
-	}))
+		route.Get("/attempt-id", func(r *web.Request) *web.Response {
+			id, err := keyring.LoginAttemptIDForTest[user](r)
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.Text(id)
+		})
+	}))...)
 
 	return client, mailtest.New(client)
+}
+
+// spentElsewhere spends the code the browser's sign in was sent for, as a
+// request answering it with the same code at the same moment would, which
+// leaves the code itself where it is.
+func spentElsewhere(t testing.TB, client *laraveltest.Client, b *laraveltest.Client, factor string) {
+	t.Helper()
+
+	owner := "attempt|" + factor + "|" + b.GetJSON("/attempt-id").AssertOK().Body
+	stored, found, err := cache.Get[string](client.Context(), "keyring:sent:"+sha1Hex(owner))
+	if err != nil || !found {
+		t.Fatalf("no code was kept (%v)", err)
+	}
+	var sent struct {
+		Hash      string `json:"hash"`
+		ExpiresAt int64  `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(stored), &sent); err != nil {
+		t.Fatal(err)
+	}
+	key := "keyring:spent:" + sha1Hex(owner+"|"+sent.Hash+"|"+strconv.FormatInt(sent.ExpiresAt, 10))
+	if added, err := cache.Add(client.Context(), key, true, time.Hour); err != nil || !added {
+		t.Fatalf("the code couldn't be spent (%v)", err)
+	}
 }
 
 // codesTo are the codes emailed to the address, oldest first.
@@ -298,10 +338,18 @@ func TestAPasswordAndAnEmailedCodeSignInAtAAL1(t *testing.T) {
 	if used := authenticatorOf(t, client, step); used.LastUsedAt == nil {
 		t.Fatal("the code didn't mark the method used")
 	}
-	// A code works once.
+	// A code only works for the sign in it was sent for.
 	next := browser(client, "Browser 2")
 	passwordStep(t, next, "taylor@example.test")
 	answer(next, "email-code", codes[0].Code).AssertUnprocessable()
+	// And once: one another request has just spent, as two answers sent
+	// at once would, is refused, though it's still there to compare.
+	next.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
+	spentElsewhere(t, client, next, "email-code")
+	answer(next, "email-code", latestCode(t, fake, "taylor@example.test")).AssertUnprocessable()
+	if signedIn(t, next) {
+		t.Fatal("a spent code signed the browser in")
+	}
 }
 
 func TestFiveWrongCodesAcrossNewCodesEndTheSignIn(t *testing.T) {
@@ -332,7 +380,10 @@ func TestFiveWrongCodesAcrossNewCodesEndTheSignIn(t *testing.T) {
 }
 
 func TestACopyOfTheSessionFromBeforeItRanOutOfGuessesIsSentNothing(t *testing.T) {
-	client, fake := coding(t, &texts{}, nil, func(cfg *keyring.Config) { cfg.Limits.PerAccount = 100 })
+	// On the cookie driver, a copy of the session is a copy of what it
+	// held: the sign in as it was before its guesses ran out.
+	client, fake := codingWith(t, []laraveltest.Option{laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"})},
+		&texts{}, nil, func(cfg *keyring.Config) { cfg.Limits.PerAccount = 100 })
 	id := createUser(t, client, "taylor@example.test")
 	addStep(t, client, id, "email-code", nil, 0)
 	b := browser(client, "Browser 1")
@@ -352,8 +403,10 @@ func TestACopyOfTheSessionFromBeforeItRanOutOfGuessesIsSentNothing(t *testing.T)
 	}
 }
 
-func TestAnAccountIsSentThreeCodesInTenMinutesInEachBucket(t *testing.T) {
-	client, fake := coding(t, &texts{}, nil, withDevices)
+func TestAnAccountIsSentThreeCodesInHalfAnHourInEachBucket(t *testing.T) {
+	// Longer than the step-up's sixteen minutes, so every bucket is still
+	// full when the next is used.
+	client, fake := coding(t, &texts{}, nil, withDevices, func(cfg *keyring.Config) { cfg.Limits.CodesPer = 30 * time.Minute })
 	id := createUser(t, client, "taylor@example.test")
 
 	// A browser the owner signed in from before, which keeps its device.
@@ -382,18 +435,23 @@ func TestAnAccountIsSentThreeCodesInTenMinutesInEachBucket(t *testing.T) {
 	owner.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertStatus(429)
 	answer(owner, "email-code", latestCode(t, fake, "taylor@example.test")).AssertOK()
 
-	// And a step-up is signed in: three more.
+	// And a step-up is signed in: three more, shared with adding a method
+	// that sends one.
 	client.Travel(16 * time.Minute)
 	owner.DeleteJSON("/user/sessions", map[string]any{}).AssertStatus(423)
 	owner.PostJSON("/confirm/password", map[string]any{"password": password}).AssertStatus(202)
-	for range 3 {
+	for range 2 {
 		owner.PostJSON("/confirm/email-code/send", map[string]any{}).AssertOK()
 	}
-	owner.PostJSON("/confirm/email-code/send", map[string]any{}).AssertStatus(429)
 	owner.PostJSON("/confirm/email-code", map[string]any{"code": latestCode(t, fake, "taylor@example.test")}).AssertOK()
+	owner.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertOK()
+	owner.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertStatus(429)
+	if sent := len(codesTo(fake, "taylor@example.test")); sent != 9 {
+		t.Fatalf("%d codes were sent", sent)
+	}
 
-	// Ten minutes on, a stranger is sent one again.
-	client.Travel(10*time.Minute + time.Second)
+	// Half an hour on, a stranger is sent one again.
+	client.Travel(14*time.Minute + time.Second)
 	later := browser(client, "Later")
 	passwordStep(t, later, "taylor@example.test")
 	later.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
@@ -590,7 +648,7 @@ func TestASendersFailureFailsTheRequest(t *testing.T) {
 
 func TestAnEnrollmentRunsOutOfGuessesAndItsCodeAfterTenMinutes(t *testing.T) {
 	client, fake := coding(t, &texts{}, nil)
-	createUser(t, client, "taylor@example.test")
+	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
 
 	b.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertOK()
@@ -604,6 +662,10 @@ func TestAnEnrollmentRunsOutOfGuessesAndItsCodeAfterTenMinutes(t *testing.T) {
 		assertErrorOn(t, b.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": wrongCode(code)}), "code", "That didn't work. Check it and try again.")
 	}
 	assertErrorOn(t, b.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": wrongCode(code)}), "code", "Too many wrong codes. Please try again in 15 minutes.")
+	// The last guess forgot the code.
+	if _, found, _ := cache.Get[string](client.Context(), "keyring:sent:"+sha1Hex(`enrollment|email-code|App\Models\User:`+strconv.FormatInt(id, 10))); found {
+		t.Fatal("the code is still kept")
+	}
 	assertErrorOn(t, b.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": code}), "code", "Too many wrong codes. Please try again in 15 minutes.")
 	// Beginning again keeps the count, and sends nothing.
 	assertErrorOn(t, b.PostJSON("/user/authenticators/email-code", map[string]any{}), "code", "Too many wrong codes. Please try again in 15 minutes.")
@@ -613,6 +675,63 @@ func TestAnEnrollmentRunsOutOfGuessesAndItsCodeAfterTenMinutes(t *testing.T) {
 	if refused := count(loggedTypes(t, client), "enrollment_refused"); refused != 7 {
 		t.Fatalf("%d refusals were logged", refused)
 	}
+}
+
+func TestACodeOnlyConfirmsTheEnrollmentItWasSentFor(t *testing.T) {
+	client, fake := coding(t, &texts{}, nil)
+	id := createUser(t, client, "taylor@example.test")
+	first := withPassword(t, client)
+	second := withPassword(t, client)
+
+	// The second begins after the first, and its code replaces the first's.
+	first.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertOK()
+	second.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertOK()
+	code := latestCode(t, fake, "taylor@example.test")
+
+	assertErrorOn(t, first.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": code}), "code", "That didn't work. Check it and try again.")
+	if rows := managedRows(t, client, id); len(rows) != 0 {
+		t.Fatalf("%+v", rows)
+	}
+	second.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": code}).AssertOK()
+}
+
+func TestAOnePerUserFactorIsntBegunWhileTheFreezeHoldsTheOldOne(t *testing.T) {
+	sender := &texts{}
+	phone := "+44 7"
+	client, _ := coding(t, sender, func(f *keyring.CodeFactor[user]) { f.OnePerUser = true })
+	id := createUser(t, client, "taylor@example.test")
+	text := addStep(t, client, id, "text", &phone, 30)
+	app := addAppAgo(t, client, id, 30)
+	b := withApp(t, client, app)
+	// A new app freezes what the account counts on.
+	secret := beganApp(t, b, map[string]any{})
+	b.PostJSON("/user/authenticators/totp/confirm", map[string]any{"code": codeFor(t, client, secret, 1)}).AssertOK()
+
+	// Refused before a code is sent to the new number.
+	b.PostJSON("/user/authenticators/text", map[string]any{"phone": "+44 8", "password": password}).AssertUnprocessable().
+		AssertJSONPath("frozen.reason", "new-authenticator")
+	if sent := len(sender.to("+44 8")); sent != 0 {
+		t.Fatalf("%d texts were sent", sent)
+	}
+	if row := rowOf(t, client, id, "text"); row.ID != text {
+		t.Fatalf("%+v", row)
+	}
+}
+
+func TestACodeFactorsProofOptionsAreRefusedOnTheProof(t *testing.T) {
+	client, _ := coding(t, &texts{}, nil)
+	id := createUser(t, client, "taylor@example.test")
+	addStep(t, client, id, "email-code", nil, 30)
+	app := addAppAgo(t, client, id, 30)
+	b := withApp(t, client, app)
+
+	// The factor is the application's, but a code proves nothing here, as
+	// the PHP package's FreezeSkips::options() answers.
+	for _, factor := range []string{"email-code", "text"} {
+		assertErrorOn(t, b.PostJSON("/user/authenticators/"+factor+"/proof-options", map[string]any{"action": "remove", "target": app}),
+			"proof", "Only a sign-in method you've had for a while, since before you signed in, can do this now.")
+	}
+	b.PostJSON("/user/authenticators/fax/proof-options", map[string]any{"action": "remove", "target": app}).AssertNotFound()
 }
 
 func TestAnEmailedCodeIsOnePerUserAndANewOneReplacesIt(t *testing.T) {
@@ -686,7 +805,17 @@ func TestWithEmailedCodesOffAUserWhoHasOneCantSignIn(t *testing.T) {
 }
 
 func TestAddingAStepForgetsTheBrowsersThatSignedInWithoutIt(t *testing.T) {
-	client, fake := coding(t, &texts{}, nil, withDevices)
+	// With devices, the known device; without, the proof a finished sign
+	// in left in the browser.
+	for _, devices := range []bool{true, false} {
+		t.Run(strconv.FormatBool(devices), func(t *testing.T) {
+			testAddingAStepForgetsTheBrowsers(t, func(cfg *keyring.Config) { cfg.Features.Devices = devices })
+		})
+	}
+}
+
+func testAddingAStepForgetsTheBrowsers(t *testing.T, devices func(cfg *keyring.Config)) {
+	client, fake := coding(t, &texts{}, nil, devices)
 	id := createUser(t, client, "taylor@example.test")
 	b := withPassword(t, client)
 	// A browser the owner signed in from, which would count as known.

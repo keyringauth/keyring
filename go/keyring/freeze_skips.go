@@ -139,9 +139,11 @@ func (k *Keyring[U]) proofLifetime() int64 {
 	return max(seconds(k.config.WebAuthn.LoginOptionsFor), int64(math.Ceil(float64(max(1, k.config.WebAuthn.Timeout.Milliseconds()))/1000)))
 }
 
-// registersFactor reports whether the application has the factor: the
-// password, an authenticator app, recovery codes, and passkeys while
-// Factors.Passkeys is on.
+// registersFactor reports whether the application has the factor, as the
+// PHP package's hasFactor(): the password, an authenticator app, recovery
+// codes, passkeys while Factors.Passkeys is on, and every code factor it
+// has (emailed codes, and its own). A factor it has that can't prove
+// anything gets the 422 on proof, not a 404.
 func (k *Keyring[U]) registersFactor(factor string) bool {
 	switch factor {
 	case "password", "totp", "recovery":
@@ -149,8 +151,9 @@ func (k *Keyring[U]) registersFactor(factor string) bool {
 	case "passkey":
 		return k.config.Factors.Passkeys
 	}
+	_, sends := k.config.codeSettingsOf(factor)
 
-	return false
+	return sends
 }
 
 // proofOptions is a challenge for one of the user's established

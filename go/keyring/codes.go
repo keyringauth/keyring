@@ -57,8 +57,11 @@ const (
 	LongestCodeLife = 10 * time.Minute
 )
 
-// longestCode is the most digits Keyring makes a code of: what an int64
-// holds.
+// longestCode is the most digits Keyring makes a code of, carried from
+// the Rust crate's cap and the PHP package's random_int(0, 10 ** length -
+// 1), whose bound has to be a PHP int: 10 ** 19 is past PHP_INT_MAX. Go
+// makes its codes with math/big and could go further; the cap keeps a code
+// factor that works here working in the other ports.
 const longestCode = 18
 
 // oneTimeCodes is the purpose the codes' keyed hashes are made for, as the
@@ -340,7 +343,7 @@ func (c Config) multiple(factor string) bool {
 // routes, which a code factor of the application's own can't have.
 var ownKeys = []string{"password", "passkey", "totp", "recovery", "email-code", "sso", "security-key", "challenge"}
 
-// checkCodes refuses code factors that can't work, so a mistake stops the
+// check refuses code factors that can't work, so a mistake stops the
 // application at startup rather than at someone's sign in, as the PHP
 // package's ensureCodesAreSafe() refuses them as the factor is registered.
 func (s codeSettings) check() []string {

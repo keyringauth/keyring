@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 	"go.laravel.com/str"
 
 	"github.com/keyringphp/keyring/go/keyring"
@@ -94,6 +95,28 @@ func TestAnAddWhoseBrowsersCantBeForgottenSavesNothing(t *testing.T) {
 		t.Fatalf("the add was saved: %+v", rows)
 	}
 	if types := loggedTypes(t, client); count(types, "authenticator_added") != 0 || count(types, "recovery_codes_generated") != 0 {
+		t.Fatalf("%v", types)
+	}
+}
+
+func TestAReplacementWhoseDevicesCantBeDistrustedSavesNothing(t *testing.T) {
+	client := forgetting(t, withDevices, func(cfg *keyring.Config) {
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
+		cfg.ChangesMiddleware = nil
+	})
+	fake := mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	old := addStep(t, client, id, "email-code", nil, 30)
+	b := withPassword(t, client)
+
+	// An emailed code is one per user: the new one replaces the old.
+	b.PostJSON("/user/authenticators/email-code", map[string]any{}).AssertOK()
+	b.PostJSON("/user/authenticators/email-code/confirm", map[string]any{"code": latestCode(t, fake, "taylor@example.test")}).AssertStatus(500)
+
+	if rows := managedRows(t, client, id); len(rows) != 1 || rows[0].ID != old {
+		t.Fatalf("the replacement was saved: %+v", rows)
+	}
+	if types := loggedTypes(t, client); count(types, "authenticator_added") != 0 || count(types, "authenticator_removed") != 0 {
 		t.Fatalf("%v", types)
 	}
 }

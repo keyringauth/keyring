@@ -19,7 +19,10 @@ import (
 // through, so it can sit in the web group and leave them to
 // auth.Authenticate, and so are Keyring's own routes, signing out,
 // verifying an address, changing the password, Config.EnrollmentExcept's
-// routes and EnrollmentURL's page.
+// routes and EnrollmentURL's page. A user held until they choose a new
+// password ([Keyring.RequirePasswordChange]) is let through to
+// [Config.PasswordChangeURL]'s page too: the hold comes first, and sends
+// them nowhere else.
 //
 // It goes in the web group, after AuthenticateSession, as Keyring's other
 // middleware do:
@@ -59,6 +62,18 @@ func (m RequireEnrollment[U]) Handle(r *web.Request, next web.Next) *web.Respons
 	k := From[U](r)
 	if k.enrollmentExcepted(r) {
 		return next(r)
+	}
+	// The hold sends a held user to change their password, and here they'd
+	// be sent on to enroll, which the hold sends back: round in a loop. The
+	// PHP package and the Rust crate have that loop; the hold comes first.
+	if k.config.PasswordChangeURL != "" && r.Is(pathOf(k.config.PasswordChangeURL)) {
+		held, err := k.holdsSession(r, user)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if held {
+			return next(r)
+		}
 	}
 
 	required, err := m.requirement()
