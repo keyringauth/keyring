@@ -1082,6 +1082,49 @@ func TestASessionSteppedUpNearItsIdleLimitCarriesOnFromTheStepUp(t *testing.T) {
 	stolen.GetJSON("/user/sessions").AssertOK()
 }
 
+func TestASessionThatIdledOutIsSignedOutRatherThanSteppedUp(t *testing.T) {
+	client, _, res := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
+	client.FreezeSecond()
+	record := sessionRows(t, client)[0].ID
+	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
+
+	// The step-up's new record would be last used now, which would bring
+	// back a session that idled out.
+	client.Travel(10*time.Minute + time.Second)
+	assertSignedOut(t, stolen.GetJSON("/user/sessions"))
+
+	if reason := endReasonOf(t, client, record); reason != "idle" {
+		t.Errorf("the record ended as %q, want idle", reason)
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 {
+		t.Errorf("the session moved to a new record: %+v", rows)
+	}
+	if entries := riskEntries(t, client); len(entries) != 0 {
+		t.Errorf("the idle session stepped up: %+v", entries)
+	}
+}
+
+func TestARotationKeepsWhenTheSessionWasLastUsed(t *testing.T) {
+	client, _, _ := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
+	client.FreezeSecond()
+	record, _, taylor := fingerprintedRecord(t, client)
+	used := sessionRows(t, client)[0].LastActivityAt
+
+	// Moved by something that doesn't check the session first, it stays as
+	// idle as it was, for the next request that does to find.
+	client.Travel(10*time.Minute + time.Second)
+	moved, err := keyring.MoveRecordForTest(client.Context(), taylor, record)
+	if err != nil || moved == "" {
+		t.Fatalf("%q, %v", moved, err)
+	}
+
+	for _, row := range sessionRows(t, client) {
+		if row.ID == moved && row.LastActivityAt != used {
+			t.Errorf("the new record was last used at %d, want %d", row.LastActivityAt, used)
+		}
+	}
+}
+
 func TestTravelToAPointWhoseDistanceIsntANumberIsNothing(t *testing.T) {
 	seen := &seenRisks{}
 	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
