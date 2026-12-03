@@ -76,9 +76,7 @@ laravel.Options{
 }
 ```
 
-The [starter kit](../../go/starter-kit/README.md) will set this up.
-
-<!-- TODO(go): fill in once the starter kit lands -->
+The [starter kit](../../go/starter-kit/README.md#requiring-a-second-factor) sets this up, unless `REQUIRE_SECOND_FACTOR=false`.
 
 ## Level 3
 

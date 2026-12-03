@@ -297,9 +297,7 @@ The PHP package's contracts, and what Keyring for Go has of them:
 
 ## Showing a Factor in the Frontend
 
-The challenge page picks a component by factor key (see [Frontend](frontend.md#the-challenge-page)). Add a line to your factor map for each factor, as the [starter kit](../../go/starter-kit/README.md) does. A code factor can reuse the TOTP component.
-
-<!-- TODO(go): fill in once the starter kit lands -->
+The challenge page picks a component by factor key (see [Frontend](frontend.md#the-challenge-page)). Add a line to your factor map for each factor, as the [starter kit](../../go/starter-kit/README.md)'s `resources/js/keyring/factors.tsx` does. A code factor can reuse the TOTP component.
 
 ## Using Your Own Authenticator Model
 

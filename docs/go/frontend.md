@@ -34,13 +34,11 @@ npm install @keyringjs/keyring
 
 Keyring for Go answers the same requests with the same JSON as the PHP package, so the package works with it unchanged, and everything the [PHP frontend docs](../frontend.md) show in TypeScript, Vue and React holds. The contract suite simulates the package's requests (see [`contract/src/browser.ts`](../../contract/src/browser.ts)) rather than running it, so check the package against your application as well. The [starter kit](../../go/starter-kit/README.md) uses it for every page, in React.
 
-<!-- TODO(go): fill in once the starter kit lands -->
-
 What differs is the server side: how pages are rendered, and how props are shared. This page covers that, and links to the PHP page for the rest.
 
 ## Building the Pages
 
-Keyring renders its pages through Laravel Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group, as the [contract app](../../go/contract-app/) does:
+Keyring renders its pages through Laravel Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group, as the starter kit's `bootstrap/app.go` does:
 
 ```go
 laravel.Options{
@@ -52,9 +50,7 @@ laravel.Options{
 
 `share` is your function of shared props (see [Flash Messages and Alerts](#flash-messages-and-alerts)). There's no Blade-style view to fall back on, and no way to rename a page or render it your own way: a page is always the Inertia component `auth/{name}`, or `{ "page", "props" }` for a request that wants JSON. With `Config.Pages` off, anything but a JSON request for a page is a `404`. See [Pages](sign-in-flow.md#pages) and [Differences From PHP](differences.md#pages-and-responses).
 
-<!-- TODO(go): fill in once the starter kit lands -->
-
-The starter kit's pages under `auth` are every page Keyring renders, and its settings pages cover sign-in methods, sessions, devices, the password and the email address.
+The starter kit's `resources/js/pages/auth` has every page Keyring renders, and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address.
 
 ## The Pages Emailed Links Open
 
@@ -70,13 +66,11 @@ See the [PHP docs](../frontend.md#vue).
 
 ### React
 
-See the [PHP docs](../frontend.md#react).
-
-<!-- TODO(go): fill in once the starter kit lands -->
+See the [PHP docs](../frontend.md#react), and the starter kit's `resources/js/pages/auth/challenge.tsx`.
 
 ### Factor Components
 
-Each factor key needs a component in your factor map, as in the [PHP docs](../frontend.md#factor-components). Add a line for a [code factor of your own](factors.md#writing-a-code-factor), under the `Key` you gave it.
+Each factor key needs a component in your factor map, as in the [PHP docs](../frontend.md#factor-components). The starter kit's is `resources/js/keyring/factors.tsx`: add a line there for a [code factor of your own](factors.md#writing-a-code-factor), under the `Key` you gave it.
 
 ## Signing In With a Passkey
 
@@ -124,9 +118,6 @@ Keyring's non-JSON responses flash a `status` slug to the session, and any data 
 
 ```go
 import (
-    "encoding/json"
-
-    "go.laravel.com/crypt"
     "go.laravel.com/inertia"
     "go.laravel.com/web"
 
@@ -138,10 +129,11 @@ import (
 func share(r *web.Request) (inertia.Props, error) {
     session := r.Session()
 
-    var result any
-    if sealed, ok := session.Get("keyring.result").(string); ok {
-        if opened, err := crypt.DecryptString(r, sealed); err == nil {
-            _ = json.Unmarshal([]byte(opened), &result)
+    var status, message any
+    if slug, _ := session.Get("status").(string); slug != "" {
+        status, message = slug, slug
+        if text, ok := keyring.StatusMessage(slug); ok {
+            message = text
         }
     }
 
@@ -151,15 +143,16 @@ func share(r *web.Request) (inertia.Props, error) {
     }
 
     return inertia.Props{
-        "status":        session.Get("status"),
-        "keyringResult": result,
+        "status":        status,
+        "statusMessage": message,
+        "keyringResult": keyring.FlashedResult(r),
         "keyringAlerts": alerts,
         "impersonation": keyring.From[models.User](r).Impersonation(r),
     }, nil
 }
 ```
 
-`keyringResult` is an object, such as the page a user who was sent to enroll was going to, under `continue`, or a secret being set up. There's no helper for a slug's message yet: the JSON answers carry it as `message`, and a page can keep its own. See [Status Responses](sign-in-flow.md#status-responses).
+`keyring.StatusMessage(slug)` gives a slug's message, in English, and `false` for anything that isn't Keyring's, so your own statuses can have messages of yours. `keyring.FlashedResult(r)` decrypts the result, or gives `nil` when there's none: an object, such as the page a user who was sent to enroll was going to, under `continue`, or a secret being set up. The JSON answers carry the same message as `message`. See [Status Responses](sign-in-flow.md#status-responses). The starter kit's `bootstrap/inertia.go` is this function, without the banner.
 
 `impersonation` is `null` unless the browser is [impersonating](impersonation.md#showing-a-banner) someone, and the browser package's `Impersonation` type describes it.
 

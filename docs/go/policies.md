@@ -91,9 +91,7 @@ An admin without a second factor can still impersonate someone, if your `AllowIm
 
 ### Carrying On Afterwards
 
-As in the PHP package, the page a browser navigated to is remembered, with what it needed, and once the user adds a sign-in method that meets it, the `authenticator-added` [status response](sign-in-flow.md#status-responses) carries it as `continue`. Keyring doesn't redirect there itself, because the page may be showing new recovery codes: show a Continue link, as the [starter kit](../../go/starter-kit/README.md) does. A page that isn't JSON finds it in the `keyring.result` flash.
-
-<!-- TODO(go): fill in once the starter kit lands -->
+As in the PHP package, the page a browser navigated to is remembered, with what it needed, and once the user adds a sign-in method that meets it, the `authenticator-added` [status response](sign-in-flow.md#status-responses) carries it as `continue`. Keyring doesn't redirect there itself, because the page may be showing new recovery codes: show a Continue link, as the [starter kit](../../go/starter-kit/README.md#requiring-a-second-factor) does. A page that isn't JSON finds it in the `keyring.result` flash, which `keyring.FlashedResult(r)` reads (see [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts)). The starter kit's `resources/js/pages/settings/security.tsx` shows the link once the recovery codes it showed are saved.
 
 One difference: the page is saved with `RequireEnrollment`'s own requirement. A `RequireAssurance` on the same route isn't added to it, as the PHP package adds the route's `keyring:aal2`, because Laravel Go doesn't tell a middleware the values of the route's other middleware. So give `RequireEnrollment` the same options as the route's `RequireAssurance`. Otherwise a user who enrolls enough for `RequireEnrollment` alone is handed the page, and `RequireAssurance` sends them to enroll again. See [Requiring a Second Factor](differences.md#requiring-a-second-factor).
 
