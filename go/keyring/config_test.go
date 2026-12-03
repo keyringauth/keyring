@@ -35,6 +35,9 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour }},
 		{"SecurityLog.Refusals", "SecurityLog.Refusals", func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = -1 }},
 		{"SecurityLog.RefusalsPer", "SecurityLog.RefusalsPer", func(cfg *keyring.Config) { cfg.SecurityLog.RefusalsPer = 0 }},
+		{"Factors.TotpWindow wider than one", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 2 }},
+		{"Factors.TotpWindow negative", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = -1 }},
+		{"Factors.RecoveryCodes", "Factors.RecoveryCodes", func(cfg *keyring.Config) { cfg.Factors.RecoveryCodes = 0 }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](c.change)}})
@@ -52,6 +55,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Limits.RememberNamesFor, cfg.EstablishedAfter, cfg.Devices.TrustFor = 0, 0, 0
 		cfg.SecurityLog.Refusals, cfg.SecurityLog.RefusalsPer = 0, 0
 		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 0, 0
+		cfg.Factors.TotpWindow = 0
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)

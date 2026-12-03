@@ -223,6 +223,22 @@ type authenticator struct {
 	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
 	virtual bool
+	// remaining is how many codes a set of recovery codes has left, and
+	// codeUsed whether one of them has been used, read from its secret and
+	// meta as it's loaded. Nothing for any other factor.
+	remaining int
+	codeUsed  bool
+}
+
+// categories is what verifying it proves, as the PHP package's factors'
+// categories(): a set of recovery codes that's used up proves nothing,
+// so it isn't offered, nor counted as a factor.
+func (a authenticator) categories() []string {
+	if a.Factor == "recovery" && a.remaining == 0 {
+		return []string{}
+	}
+
+	return slices.Clone(factorCategories[a.Factor])
 }
 
 // factorCategories are what each factor Keyring for Go knows proves. A
@@ -245,6 +261,7 @@ type storedAuthenticator struct {
 	authenticator
 	Type        string     `db:"authenticatable_type"`
 	ConfirmedAt *time.Time `db:"confirmed_at"`
+	Secret      *string    `db:"secret"`
 }
 
 // loadAuthenticators returns the user's confirmed authenticators, with the
@@ -256,7 +273,7 @@ type storedAuthenticator struct {
 // factor in on the password alone.
 func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -273,6 +290,13 @@ func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
 		}
 		if row.ConfirmedAt != nil {
+			// Only a set of recovery codes is read: what's left of it is
+			// what the challenge shows, and whether it proves anything.
+			// The other secrets aren't decrypted until they're checked.
+			if row.Factor == "recovery" {
+				row.remaining = len(recoveryHashes(ctx, row.Secret))
+				row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
+			}
 			stored = append(stored, row.authenticator)
 		}
 	}
@@ -295,7 +319,7 @@ func unregistered(authenticators []authenticator) []string {
 
 // wouldProve is what verifying the authenticator would prove, now.
 func (a authenticator) wouldProve(now int64) verification {
-	v := verification{Factor: a.Factor, Categories: slices.Clone(factorCategories[a.Factor]), At: now}
+	v := verification{Factor: a.Factor, Categories: a.categories(), At: now}
 	if !a.virtual {
 		id := a.ID
 		v.Authenticator = &id
@@ -325,16 +349,22 @@ func (a authenticator) isEstablished(ctx context.Context, after time.Duration) b
 // addedWithoutPassword reports whether its meta says it was added without
 // the password being typed for it.
 func (a authenticator) addedWithoutPassword() bool {
-	if a.Meta == nil {
-		return false
+	return metaValue(a.Meta, "added_without_password") == true
+}
+
+// metaValue is a key of an authenticator's meta, or nil when it has none,
+// or the meta isn't a JSON object.
+func metaValue(meta *string, key string) any {
+	if meta == nil {
+		return nil
 	}
 
-	var meta map[string]any
-	if json.Unmarshal([]byte(*a.Meta), &meta) != nil {
-		return false
+	var decoded map[string]any
+	if json.Unmarshal([]byte(*meta), &decoded) != nil {
+		return nil
 	}
 
-	return meta["added_without_password"] == true
+	return decoded[key]
 }
 
 // reachable is the requirement brought down to what the user's

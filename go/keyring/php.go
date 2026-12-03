@@ -1,8 +1,10 @@
 package keyring
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"slices"
@@ -337,4 +339,75 @@ func phpFloat(f float64) (string, error) {
 	}
 
 	return mantissa + "e" + sign + strconv.Itoa(power), nil
+}
+
+// decodePHPJSON reads JSON as PHP's json_decode($json, true) does, keeping
+// what writing it back needs to come out the same: an object is a Meta,
+// its keys in their order, an array a []any, a number without a fraction
+// or exponent that fits an int64 an int64 (any other a float64), and
+// strings, booleans and null as themselves.
+func decodePHPJSON(raw string) (any, error) {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+
+	value, err := decodePHPValue(decoder)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("keyring: JSON with more after its value")
+	}
+
+	return value, nil
+}
+
+func decodePHPValue(decoder *json.Decoder) (any, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+
+	switch token := token.(type) {
+	case json.Delim:
+		switch token {
+		case '{':
+			fields := Meta{}
+			for decoder.More() {
+				key, err := decoder.Token()
+				if err != nil {
+					return nil, err
+				}
+				value, err := decodePHPValue(decoder)
+				if err != nil {
+					return nil, err
+				}
+				fields = append(fields, MetaField{Key: key.(string), Value: value})
+			}
+			_, err := decoder.Token()
+
+			return fields, err
+		case '[':
+			items := []any{}
+			for decoder.More() {
+				value, err := decodePHPValue(decoder)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, value)
+			}
+			_, err := decoder.Token()
+
+			return items, err
+		}
+
+		return nil, fmt.Errorf("keyring: JSON with %v where a value goes", token)
+	case json.Number:
+		if whole, err := strconv.ParseInt(token.String(), 10, 64); err == nil {
+			return whole, nil
+		}
+
+		return token.Float64()
+	}
+
+	return token, nil
 }

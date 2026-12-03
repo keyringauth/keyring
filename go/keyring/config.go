@@ -10,6 +10,8 @@ import (
 
 	"go.laravel.com/config"
 	"go.laravel.com/web"
+
+	"github.com/keyringphp/keyring/go/keyring/totp"
 )
 
 // Config is Keyring's settings, with the defaults of the PHP package's
@@ -93,11 +95,30 @@ type Config struct {
 	// browser is sent there with the enroll-first status. Empty answers the
 	// browser with a 403, and gives JSON a null redirect.
 	EnrollmentURL string
+	Factors       Factors
 	Limits        Limits
 	Sessions      Sessions
 	Devices       Devices
 	SecurityLog   SecurityLog
 	Features      Features
+}
+
+// Factors are the settings of Keyring's own second factors, as the PHP
+// package's Totp and RecoveryCodes factors are constructed. Set them one
+// at a time: assigning the whole struct leaves the others at zero, which
+// Register refuses for RecoveryCodes.
+type Factors struct {
+	// TotpWindow is how many 30 second steps either side of now an
+	// authenticator app's code may be from: 1 takes the step before and
+	// the step after as well, for a clock that's a little off, so a code
+	// works for up to 90 seconds; 0 takes only the current step's, as OWASP
+	// ASVS 5.0.0 (6.5.5) asks. Register refuses anything else: a wider one
+	// keeps every code working for minutes.
+	TotpWindow int
+	// RecoveryCodes is how many codes a new set of recovery codes has
+	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
+	// one.
+	RecoveryCodes int
 }
 
 // Limits are the rate limits on signing in, as the PHP package's
@@ -327,6 +348,10 @@ func configFromEnv(env *config.Env) Config {
 		Timebox:             500 * time.Millisecond,
 		PendingLogins:       10 * time.Minute,
 		EstablishedAfter:    7 * 24 * time.Hour,
+		Factors: Factors{
+			TotpWindow:    1,
+			RecoveryCodes: 8,
+		},
 		Limits: Limits{
 			PerAccount:            5,
 			PerIP:                 20,
@@ -433,6 +458,12 @@ func (c Config) check() error {
 	}
 	if c.Timebox < 0 {
 		refuse("Timebox is %s: set it to zero for none, or longer", c.Timebox)
+	}
+	if c.Factors.TotpWindow < 0 || c.Factors.TotpWindow > totp.MaxWindow {
+		refuse("Factors.TotpWindow is %d. Keyring accepts 0 (a code works for its own 30 seconds, as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a little off): a wider one keeps every code working for minutes", c.Factors.TotpWindow)
+	}
+	if c.Factors.RecoveryCodes < 1 {
+		refuse("Factors.RecoveryCodes is %d, which would make sets with no codes: set how many a set has, such as 8", c.Factors.RecoveryCodes)
 	}
 	if c.PendingLogins < time.Second {
 		refuse("PendingLogins is %s, which would end every sign in waiting for a second factor as it began: set how long one waits, such as 10 minutes", c.PendingLogins)

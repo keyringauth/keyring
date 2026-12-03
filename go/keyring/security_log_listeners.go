@@ -19,8 +19,7 @@ import (
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
 // them: AuthenticatorAdded and
-// AuthenticatorRemoved (with meta.name), RecoveryCodeUsed (meta.remaining)
-// and RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
+// AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
 // device), DeviceRevoked (device_revoked or device_reported),
 // RememberMeReused and SessionResumed, the email changes, PasswordChanged,
 // PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
@@ -31,6 +30,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
 		laravel.ListenAtDispatch(k.loggedFailure),
+		laravel.ListenAtDispatch(k.loggedRecoveryCode),
 		laravel.ListenAtDispatch(k.loggedLockout),
 		laravel.ListenAtDispatch(k.loggedRateLimit),
 		laravel.ListenAtDispatch(k.loggedAccountLock),
@@ -95,9 +95,10 @@ func factorsOf(factors []string) []string {
 // a refusal like any other, and only so many are kept per IP address.
 //
 // A failed second factor after a right password is the classic sign of a
-// stolen password, so the challenge (step 5 of the port) logs it as
-// second_factor_failed too, an alert for the user, as the PHP package does
-// when the event's attempt is past its first factor. A passkey alone that
+// stolen password, so a failure at the challenge after the first step
+// passed is logged as second_factor_failed too, an alert for the user, as
+// the PHP package does when the event's attempt is past its first factor.
+// A passkey alone that
 // fails (step 7) is a refusal on its account, as the Rust crate's audit
 // found: anyone with a credential's ID could otherwise write that account a
 // row a request.
@@ -109,6 +110,17 @@ func (k *Keyring[U]) loggedFailure(ctx context.Context, e FactorFailed[U]) error
 	}
 
 	k.Record(ctx, Entry[U]{Type: "factor_failed", User: e.User, Factor: e.Factor})
+	if e.AfterFirstFactor() {
+		k.Record(ctx, Entry[U]{Type: "second_factor_failed", User: e.User, Factor: e.Factor})
+	}
+
+	return nil
+}
+
+// loggedRecoveryCode logs a recovery code used as recovery_code_used, with
+// how many the set has left in meta.remaining.
+func (k *Keyring[U]) loggedRecoveryCode(ctx context.Context, e RecoveryCodeUsed[U]) error {
+	k.Record(ctx, Entry[U]{Type: "recovery_code_used", User: e.User, Factor: "recovery", Meta: Meta{{"remaining", e.Remaining}}})
 
 	return nil
 }

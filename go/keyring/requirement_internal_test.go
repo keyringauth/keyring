@@ -59,7 +59,7 @@ func TestTheDefaultPolicyAsksForASecondFactorOnceTheUserHasOne(t *testing.T) {
 	}
 	// Recovery codes stand in for a factor that's lost, so they're no
 	// second factor of their own.
-	recovery := authenticator{ID: "01k", Factor: "recovery"}
+	recovery := authenticator{ID: "01k", Factor: "recovery", remaining: 8}
 	if got := reachable(ctx, cfg, aal2().ifEnrolled(), []authenticator{password, recovery}); !got.isMetBy([]verification{passwordProved}) {
 		t.Errorf("for a password and recovery codes the policy asks %+v", got)
 	}

@@ -67,7 +67,7 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	case result.refused != nil:
 		box.wait()
 
-		return web.Fail(k.refusedOn(r, k.config.Username, *result.refused, "These credentials do not match our records."))
+		return web.Fail(k.refusedOn(r, "password", k.config.Username, *result.refused, "These credentials do not match our records."))
 	case result.pending != nil:
 		// A proof was just made, so whoever planted or copied the old
 		// session ID mustn't share the progress.
@@ -257,7 +257,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 			return event.Dispatch(r, Lockout{Factor: factor, RetryAfter: retryAfter})
 		}
 
-		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: factor, Username: username})
+		return event.Dispatch(r, FactorFailed[U]{User: identified, Factor: factor, Username: username, Purpose: purposeLogin})
 	}
 
 	throttledResult, err := throttle(r, limits, k.config.Limits, check, onFailed)
@@ -311,15 +311,15 @@ func unavailable(field string) error {
 }
 
 // refusedOn answers a refused sign in or confirm with its message on
-// field: a 422 with wrong for a wrong proof (the same for a name nobody
-// has), and a 429 for a lockout. A browser that doesn't ask for JSON gets
+// field: a 422 with wrong for a wrong proof of factor (the same for a name
+// nobody has), and a 429 for a lockout. A browser that doesn't ask for JSON gets
 // the 422 whatever the refusal, which Laravel sends back to the form with
 // the message, as the PHP package's ValidationException goes back whatever
 // its status.
-func (k *Keyring[U]) refusedOn(r *web.Request, field string, refusal signInRefusal, wrong string) error {
+func (k *Keyring[U]) refusedOn(r *web.Request, factor, field string, refusal signInRefusal, wrong string) error {
 	message := wrong
 	if refusal.throttled {
-		message = k.lockedOutMessage(refusal.retryAfter)
+		message = k.lockedOutMessage(factor, refusal.retryAfter)
 	}
 
 	invalid := &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
@@ -330,11 +330,17 @@ func (k *Keyring[U]) refusedOn(r *web.Request, field string, refusal signInRefus
 	return &lockedOutError{InputError: invalid}
 }
 
-// lockedOutMessage is a lockout's message, as the PHP package's
+// lockedOutMessage is a lockout's message for factor, as the PHP package's
 // Throttle::lockedOut() words it: a lock that lifts by itself says how long
-// it has left, and one past LongestLock says what ends it.
-func (k *Keyring[U]) lockedOutMessage(retryAfter *int64) string {
+// it has left, and one past LongestLock says what ends it, which for a
+// factor that can't start a sign in, refused for good after its failures in
+// a row, is signing in another way and setting it up again.
+func (k *Keyring[U]) lockedOutMessage(factor string, retryAfter *int64) string {
 	if retryAfter == nil || *retryAfter > seconds(k.config.Limits.LongestLock) {
+		if !startsSignIn(factor) {
+			return "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
+		}
+
 		return "Too many failed attempts. Reset your password to sign in again."
 	}
 

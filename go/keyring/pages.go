@@ -50,9 +50,8 @@ func (k *Keyring[U]) loginURL(r *web.Request) string {
 }
 
 // challengeURL is the challenge page's URL, by its route's name, as the
-// PHP package's route('keyring.login.challenge'). The page comes with step
-// 5 of the port; until it has its route, the URL is the one it will have,
-// next to the login page.
+// PHP package's route('keyring.login.challenge'), or, without a route of
+// that name, the one it would have next to the login page.
 func (k *Keyring[U]) challengeURL(r *web.Request) string {
 	if url, err := urls.Route(r, "keyring.login.challenge"); err == nil {
 		return url

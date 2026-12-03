@@ -1,0 +1,549 @@
+package keyring
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/event"
+	"go.laravel.com/hash"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
+)
+
+// The challenge pages, as the PHP package's ChallengeController serves
+// them, one set for both purposes: signing in, where a sign in that proved
+// its password waits for a second factor (GET /login/challenge/{factor?}
+// and POST /login/challenge/{factor}), and confirming it's you, a step-up
+// (GET /confirm/{factor?} and POST /confirm/{factor}, in confirm.go). The
+// page shows one of the factors the attempt can still take, the user's
+// default when none is named, with the others as alternatives, each on a
+// page of its own. An answer runs through the factor's rate limits, inside
+// the timebox: a right one finishes the attempt when it's enough (signed
+// in, or confirmed), or saves it and asks for the next factor; a wrong one
+// is a 422 on the factor's field, and a lockout a 429. Each purpose keeps
+// its attempt under a session key of its own (attempts.go), so nothing
+// one keeps can answer the other.
+//
+// Each factor plugs in by its key: challengeVerifiers says how to check an
+// answer, and errorKeyOf which field a refusal goes on. Sending a code,
+// for the factors that send one (POST .../{factor}/send), comes with step 9
+// of the port.
+
+// challengeVerifier checks an answer for a factor, from the request's
+// input, and returns what it proved, or nil for a wrong one. Anything
+// single use is spent here. An input error is answered as one, counted
+// against the rate limits but not as a failure in a row.
+type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error)
+
+// challengeVerifiers are the factors a challenge for purpose can check an
+// answer for, by key: the password, the authenticator app and recovery
+// codes at sign in. The confirm page takes the password; the authenticator
+// app and recovery codes come to it with the rest of step 5 of the port,
+// and until then it can offer them (an account that has one needs it), but
+// an answer for one is a 404.
+func challengeVerifiers[U any](purpose string) map[string]challengeVerifier[U] {
+	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U]}
+	if purpose == purposeLogin {
+		verifiers["totp"], verifiers["recovery"] = verifyTotp[U], verifyRecovery[U]
+	}
+
+	return verifiers
+}
+
+// errorKeyOf is the field a refusal for a factor goes on, as the PHP
+// package's errorKey(): password for the password, code for the rest.
+func errorKeyOf(factor string) string {
+	if factor == "password" {
+		return "password"
+	}
+
+	return "code"
+}
+
+// Messages the challenge pages answer with, as the PHP package's.
+const (
+	expiredMessage      = "Your sign in timed out. Please start again."
+	invalidMessage      = "That didn't work. Check it and try again."
+	tooManyCodesMessage = "Too many wrong codes. Please start again."
+	unavailableMessage  = "Your account needs a sign-in method that isn't set up. Please contact support."
+)
+
+// showChallenge answers GET /login/challenge/{factor?}: the page for one of
+// the options of the sign in waiting for its next factor. Without one, or
+// with nothing left that could finish it, the browser starts again at the
+// login page.
+func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
+	pending, user, err := k.currentAttempt(r, purposeLogin, 0)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if pending == nil {
+		return k.startAgainAtLogin(r, expiredMessage)
+	}
+	if pending.Exhausted {
+		forgetPendingLogin(r)
+
+		return k.startAgainAtLogin(r, tooManyCodesMessage)
+	}
+
+	authenticators, err := k.authenticatorsOf(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+	options := usefulFor(r, *pending.Requirement, pending.Verifications, authenticators)
+
+	// Nothing the user has can finish it, such as a second factor taken off
+	// the account meanwhile, and coming back here would only loop.
+	if len(options) == 0 {
+		forgetPendingLogin(r)
+
+		return k.startAgainAtLogin(r, unavailableMessage)
+	}
+
+	return k.showOption(r, pending, options, k.challengeURL(r))
+}
+
+// showOption answers with the page for the option asked for, the user's
+// default when none is named, with the others as alternatives, and keeps
+// which one it showed on the attempt. A factor the attempt doesn't offer
+// goes back to the page's default, at back.
+func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authenticator, back string) *web.Response {
+	chosen, ok := choose(*shown, options, r.PathValue("factor"), r.URL.Query().Get("authenticator"))
+	if !ok {
+		return web.Redirect(back)
+	}
+
+	shown.present(chosen)
+	if err := saveAttempt(r, *shown); err != nil {
+		return web.Fail(err)
+	}
+
+	alternatives := []map[string]any{}
+	for _, option := range options {
+		if option.ID != chosen.ID {
+			alternatives = append(alternatives, option.presented())
+		}
+	}
+
+	page := "challenge"
+	if shown.Purpose == purposeConfirm {
+		page = "confirm"
+	}
+
+	return k.render(r, page, map[string]any{
+		"purpose":       shown.Purpose,
+		"factor":        chosen.Factor,
+		"authenticator": chosen.presented(),
+		// What the factor sends the page to answer with: nothing for the
+		// password, an authenticator app or recovery codes, as PHP writes
+		// an empty array.
+		"challenge":      []any{},
+		"alternatives":   alternatives,
+		"canTrustDevice": k.canTrustDevice(r, *shown, chosen),
+		"expiresAt":      iso8601(shown.ExpiresAt),
+	})
+}
+
+// canTrustDevice reports whether "don't ask again on this device" could be
+// earned by answering the authenticator shown, as the PHP package's
+// canTrustDevice(): at sign in, with devices on and Devices.TrustFor set,
+// where the answer would prove two factors. Trusting the device comes with
+// step 6 of the port, which reads the trust field the answer can send.
+func (k *Keyring[U]) canTrustDevice(r *web.Request, shown attempt, chosen authenticator) bool {
+	return shown.Purpose == purposeLogin &&
+		k.config.Features.Devices &&
+		k.config.Devices.TrustFor > 0 &&
+		aal2().isMetBy(append(slices.Clone(shown.Verifications), chosen.wouldProve(unixNow(r))))
+}
+
+// verifyChallenge answers POST /login/challenge/{factor}: an answer for the
+// sign in waiting for its next factor. Once its requirement is met the user
+// is signed in, as after a password that was enough, with the sign in's
+// alerts; short of it, a 202 back to the challenge page for the next one.
+func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
+	factor := r.PathValue("factor")
+
+	pending, user, err := k.currentAttempt(r, purposeLogin, 0)
+	if err != nil {
+		return web.Fail(err)
+	}
+	if pending == nil {
+		return k.startAgainAtLogin(r, expiredMessage)
+	}
+
+	verify, ok := challengeVerifiers[U](purposeLogin)[factor]
+	if !ok {
+		return web.Abort(http.StatusNotFound)
+	}
+
+	// "Remember me" was ticked with the password, and is on the attempt;
+	// "don't ask again on this device" (the trust field) can be ticked at
+	// any step. Both come with step 6 of the port.
+	complete, res := k.checkAnswer(r, user, pending, factor, verify, k.challengeURL(r))
+	if !complete {
+		return res
+	}
+
+	alerts, err := k.completeSignIn(r, user, pending.Verifications)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return k.authenticated(r, alerts)
+}
+
+// checkAnswer checks an answer for the attempt inside the timebox, and
+// reports whether it met the attempt's requirement, which has been
+// forgotten from the session for the caller to finish. Otherwise it
+// answers: a refusal, after the timebox, on the factor's field, or, for a
+// right answer that isn't enough, the attempt saved on a new session ID
+// and a 202 back to its page at back.
+func (k *Keyring[U]) checkAnswer(r *web.Request, user *U, current *attempt, factor string, verify challengeVerifier[U], back string) (bool, *web.Response) {
+	input, err := r.Bind[map[string]any]()
+	if err != nil {
+		return false, web.Fail(err)
+	}
+
+	box := startTimebox(k.config.Timebox)
+	done, err := k.answerAttempt(r, user, current, factor, verify, input)
+	if err != nil || done.refused != nil {
+		// Every refusal takes as long, so how long it took says nothing
+		// about how far it got.
+		box.wait()
+	}
+	if err != nil {
+		return false, web.Fail(err)
+	}
+
+	switch {
+	case done.refused != nil:
+		message := invalidMessage
+		if current.Exhausted {
+			message = tooManyCodesMessage
+		}
+
+		return false, web.Fail(k.refusedOn(r, factor, errorKeyOf(factor), *done.refused, message))
+	case !done.complete:
+		// A factor was just proved, so whoever planted or copied the old
+		// session ID mustn't share the progress.
+		regenerateSession(r)
+		if err := saveAttempt(r, *current); err != nil {
+			return false, web.Fail(err)
+		}
+
+		page := "challenge"
+		if current.Purpose == purposeConfirm {
+			page = "confirm"
+		}
+
+		return false, k.challengedTo(r, page, back)
+	}
+
+	forgetAttempt(r, current.Purpose)
+
+	return true, nil
+}
+
+// presented is an authenticator as a challenge page offers it, as the PHP
+// package's Factor::present() without when it was added or last used: at
+// sign in the page is shown to whoever has the password, who has no call to
+// learn when its owner was last here. A set of recovery codes says how many
+// are left, and whether one has been used, which is when the user should be
+// asked to make a new set.
+func (a authenticator) presented() map[string]any {
+	var id any
+	if !a.virtual {
+		id = a.ID
+	}
+
+	presented := map[string]any{"factor": a.Factor, "id": id, "name": a.Name}
+	if a.Factor == "recovery" {
+		presented["remaining"], presented["replace"] = a.remaining, a.codeUsed
+	}
+
+	return presented
+}
+
+// choose is the option to show: the one asked for, by factor and, among
+// that factor's, by ID or the one shown last, else its first; or with no
+// factor named, the user's default, else the first. It reports false for a
+// factor named that isn't among the options.
+func choose(confirming attempt, options []authenticator, factor, id string) (authenticator, bool) {
+	if factor == "" {
+		for _, option := range options {
+			if option.IsDefault {
+				return option, true
+			}
+		}
+
+		return options[0], true
+	}
+
+	return pick(confirming, options, factor, id, false)
+}
+
+// pick is the option of the factor with the ID given, or the one shown
+// last. With no match, showing a page falls back to the factor's first,
+// but checking an answer (strict) only when the factor has one, so there's
+// no doubt which is meant.
+func pick(confirming attempt, options []authenticator, factor, id string, strict bool) (authenticator, bool) {
+	var candidates []authenticator
+	for _, option := range options {
+		if option.Factor == factor {
+			candidates = append(candidates, option)
+		}
+	}
+
+	if id == "" {
+		id = confirming.Presented[factor]
+	}
+	for _, candidate := range candidates {
+		if candidate.ID == id {
+			return candidate, true
+		}
+	}
+	if len(candidates) > 0 && (!strict || len(candidates) == 1) {
+		return candidates[0], true
+	}
+
+	return authenticator{}, false
+}
+
+// answered is how an answer at a challenge went.
+type answered struct {
+	// complete is whether the attempt's requirement is met.
+	complete bool
+	refused  *signInRefusal
+}
+
+// answerAttempt checks an answer for an attempt under the factor's rate
+// limits, as the PHP package's EnsureNotThrottled and VerifyFactor steps
+// do for a sign in that knows its user and for a confirm, and notes what it
+// proved on the attempt. The attempt names its account, so none of its
+// limits refuse quietly: they're the address's (counted for the account
+// alone from a browser it has signed in from), the account's minute for
+// the factor, and the failures in a row on the authenticator, which the
+// password shares with signing in.
+func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt, factor string, verify challengeVerifier[U], input map[string]any) (answered, error) {
+	if err := event.Dispatch(r, Attempting{Factor: factor, Purpose: confirming.Purpose}); err != nil {
+		return answered{}, err
+	}
+
+	owner := accountOf(k.config, user)
+	authenticators, err := k.authenticatorsOf(r, user)
+	if err != nil {
+		return answered{}, err
+	}
+	// Out of guesses, nothing can finish it. Failing it here rather than
+	// refusing keeps the account's counts counting.
+	var shown *authenticator
+	if !confirming.Exhausted {
+		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, authenticators)
+		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
+			shown = &found
+		}
+	}
+
+	known, err := k.knownBrowser(r, &owner)
+	if err != nil {
+		return answered{}, err
+	}
+	cleared, err := clearedMark(r, owner.key())
+	if err != nil {
+		return answered{}, err
+	}
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, shown, known, cleared)
+
+	check := func() (bool, error) {
+		// Inside the limits, as the PHP package validates in its pipeline:
+		// an answer that doesn't validate is counted, but not as a failure
+		// in a row.
+		if invalid := validAnswer(factor, input); invalid != nil {
+			return false, invalid
+		}
+		if shown == nil {
+			return false, nil
+		}
+
+		proof, err := verify(k, r, user, *shown, input)
+		if err != nil || proof == nil {
+			return false, err
+		}
+
+		confirming.record(*proof)
+		if err := event.Dispatch(r, FactorVerified[U]{User: user, Factor: factor}); err != nil {
+			return false, err
+		}
+
+		// One Keyring can't check would be skipped, letting less through,
+		// so the attempt is refused instead, as the PHP package's
+		// DetermineRequirement refuses it.
+		if factors := unregistered(authenticators); len(factors) > 0 {
+			laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(user), strings.Join(factors, ", ")))
+
+			return false, unavailable(errorKeyOf(factor))
+		}
+
+		return true, nil
+	}
+	failure := FactorFailed[U]{User: user, Factor: factor, Purpose: confirming.Purpose, FirstFactor: confirming.firstFactor()}
+	if shown != nil && !shown.virtual {
+		failure.AuthenticatorID = shown.ID
+	}
+	onFailed := func(bool, *int64) error {
+		return event.Dispatch(r, failure)
+	}
+
+	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
+	// Said once the failure is counted, whatever a FactorFailed listener
+	// did, as at sign in.
+	if throttled.accountLocked && startsSignIn(factor) {
+		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: user, Factor: factor}))
+	}
+	if err != nil {
+		return answered{}, err
+	}
+
+	switch throttled.result {
+	case failed:
+		return answered{refused: &signInRefusal{}}, nil
+	case lockedOut:
+		if err := event.Dispatch(r, Lockout{Factor: factor, RetryAfter: throttled.retryAfter}); err != nil {
+			return answered{}, err
+		}
+
+		return answered{refused: &signInRefusal{throttled: true, retryAfter: throttled.retryAfter}}, nil
+	}
+
+	return answered{complete: confirming.complete()}, nil
+}
+
+// startsSignIn reports whether a factor can start a sign in on its own:
+// its limits are the account's, and failures in a row lock it for the
+// account.
+func startsSignIn(factor string) bool {
+	return slices.Contains([]string{"password", "passkey", "sso"}, factor)
+}
+
+// verifyPassword checks the password typed at a challenge against the
+// user's, as the PHP package's Password::verify(): in NFC, and a password
+// past what bcrypt reads never passes on its start. The hash isn't
+// upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
+// of it into every session.
+func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error) {
+	hashed := passwordOf(user)
+	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
+		return nil, nil
+	}
+
+	proof := shown.wouldProve(unixNow(r))
+
+	return &proof, nil
+}
+
+// stringField is a field of the input as a string, or "".
+func stringField(input map[string]any, name string) string {
+	value, _ := input[name].(string)
+
+	return value
+}
+
+// requiredString refuses a field that's missing or isn't a string, as
+// Laravel's required|string rules.
+func requiredString(input map[string]any, field string) error {
+	switch value := input[field].(type) {
+	case string:
+		// Laravel's TrimStrings leaves passwords as they are, and trims
+		// the rest.
+		if field == "password" && value != "" || strings.TrimSpace(value) != "" {
+			return nil
+		}
+	case nil:
+	default:
+		return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{"The " + field + " field must be a string."}}}}
+	}
+
+	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{"The " + field + " field is required."}}}}
+}
+
+// challengeLimits are the limits an answer at a challenge runs under, as
+// the PHP package's Throttle::limitsFor() gives a factor for an attempt
+// that knows its user (the Rust crate's challenge_limits): the address's, counted for the
+// account alone from a browser it has signed in from; the account's minute
+// for the factor, counted under the mark its limits were last cleared
+// under for a factor that can start a sign in; and the failures in a row
+// on the authenticator shown, when there is one to count them on. None
+// refuses quietly: the account is the one the attempt is for, which the
+// browser proved a factor of already. A factor that only comes second has
+// no hold after LockAfter lockouts: its user signs in another way.
+func challengeLimits(settings Limits, devices bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
+	suffix := ""
+	if known {
+		suffix = "|known"
+	}
+	since := ""
+	var holdAfter int64
+	if startsSignIn(factor) {
+		since = "|cleared|" + cleared
+		holdAfter = int64(settings.LockAfter)
+	}
+
+	var limits []limit
+	if settings.PerIP > 0 {
+		key := factor + "|ip|" + ip
+		if known {
+			key += "|account|" + owner.key()
+		}
+		ipLimit := perMinuteLimit(key, settings.PerIP, false)
+		ipLimit.kind = shared
+		limits = append(limits, ipLimit)
+	}
+
+	accountLimit := perMinuteLimit(factor+"|account|"+owner.key()+since+suffix, settings.PerAccount, false)
+	accountLimit.holdAfter = holdAfter
+	limits = append(limits, accountLimit)
+
+	if counts := consecutiveFor(settings, devices, factor, &owner, known); counts != nil && shown != nil {
+		counts.authenticator = shown.ID
+		limits = append(limits, limit{
+			key:      factor + "|consecutive" + suffix,
+			max:      math.MaxInt64,
+			kind:     consecutive,
+			failures: counts,
+		})
+	}
+
+	return limits
+}
+
+// startAgainAtLogin sends the browser back to the login page to start its
+// sign in again, with why on the username, as the PHP package's
+// ChallengeController::expired() does at sign in.
+func (k *Keyring[U]) startAgainAtLogin(r *web.Request, message string) *web.Response {
+	return k.startAgain(r, "login", k.loginURL(r), k.config.Username, message)
+}
+
+// startAgain sends the browser back to a page with why on one of its
+// fields, as the PHP package's ChallengeController::startAgain(): a JSON
+// request gets the error as a validation error would put it, with the page
+// to go to by name, since a redirect followed would answer with that page
+// as though it had gone through, and the error would be lost.
+func (k *Keyring[U]) startAgain(r *web.Request, page, url, field, message string) *web.Response {
+	if !wantsJSON(r) {
+		r.Session().FlashErrors("default", validation.Errors{{Field: field, Messages: []string{message}}})
+
+		return web.Redirect(url)
+	}
+
+	return web.JSON(struct {
+		Message  string              `json:"message"`
+		Errors   map[string][]string `json:"errors"`
+		Page     string              `json:"page"`
+		Redirect string              `json:"redirect"`
+	}{message, map[string][]string{field: {message}}, page, url}).WithStatus(http.StatusUnprocessableEntity)
+}

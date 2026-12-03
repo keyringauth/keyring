@@ -22,11 +22,42 @@ type FactorVerified[U any] struct {
 
 // FactorFailed is dispatched for a wrong proof, once it has been counted.
 // User is nil when the name typed found nobody who can sign in, and
-// Username is the name as Keyring looked it up.
+// Username is the name as Keyring looked it up. Purpose is login or
+// confirm. AuthenticatorID is the authenticator the proof was checked
+// against, empty for the password, or when the request was aimed at none
+// of the attempt's.
+//
+// FirstFactor is the first step of the sign in this failed in, when that
+// step had passed already: the password, or another proof of the same kind
+// (something the user knows). It's empty for a first step that failed, and
+// outside a sign in, as the PHP package's firstFactor().
 type FactorFailed[U any] struct {
-	User     *U
-	Factor   string
-	Username string
+	User            *U
+	Factor          string
+	Username        string
+	Purpose         string
+	AuthenticatorID string
+	FirstFactor     string
+}
+
+// AfterFirstFactor reports whether this was a later step of a sign in
+// whose first step passed, which suggests someone else can get that far.
+func (e FactorFailed[U]) AfterFirstFactor() bool {
+	return e.FirstFactor != ""
+}
+
+// AfterPassword reports whether that first step was the password, which
+// suggests the password is known to someone.
+func (e FactorFailed[U]) AfterPassword() bool {
+	return e.FirstFactor == "password"
+}
+
+// RecoveryCodeUsed is dispatched when a recovery code was used, with how
+// many the set has left: worth telling the user, who may want a new set.
+type RecoveryCodeUsed[U any] struct {
+	User            *U
+	AuthenticatorID string
+	Remaining       int
 }
 
 // Lockout is dispatched when a rate limit refuses a sign in. RetryAfter is

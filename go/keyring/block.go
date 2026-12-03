@@ -28,8 +28,8 @@ var waitForSession = 10 * time.Second
 // with the same session ID run one after the other on it, so they can't
 // each spend the same state, or one write back a stale copy over the
 // other's. Keyring lists it on the routes the PHP package blocks (POST
-// /login, the confirm pages, signing out everywhere else), and an
-// application can list it on routes of its own:
+// /login, the challenge and confirm pages, signing out everywhere else),
+// and an application can list it on routes of its own:
 //
 //	route.Post("/settings/email", settings.UpdateEmail).Middleware(keyring.BlockSession{})
 //

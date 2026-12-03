@@ -184,3 +184,11 @@ func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) 
 // ErrStoreUnwatchedForTest is errStoreUnwatched, for the tests to find
 // among the errors reported.
 var ErrStoreUnwatchedForTest = errStoreUnwatched
+
+// OnConsumingForTest runs f each time a code is about to be spent on an
+// authenticator's row, before the row is locked, until the test ends.
+func OnConsumingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := aboutToConsume
+	aboutToConsume = f
+	cleanup(func() { aboutToConsume = previous })
+}

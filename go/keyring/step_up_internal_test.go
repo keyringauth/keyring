@@ -153,7 +153,7 @@ func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
 	ctx := laraveltest.New(t, laravel.Options{}).Context()
 	password := authenticator{ID: "password", Factor: "password", virtual: true}
 	totp := authenticator{ID: "app", Factor: "totp"}
-	recovery := authenticator{ID: "codes", Factor: "recovery"}
+	recovery := authenticator{ID: "codes", Factor: "recovery", remaining: 8}
 	all := []authenticator{password, recovery, totp}
 
 	ids := func(offered []authenticator) []string {
@@ -174,6 +174,12 @@ func TestTheConfirmPageOffersWhatBringsTheConfirmCloser(t *testing.T) {
 	proved := []verification{password.wouldProve(1)}
 	if got := ids(usefulFor(ctx, aal2(), proved, all)); !slices.Equal(got, []string{"app", "codes"}) {
 		t.Errorf("after the password the page offers %v", got)
+	}
+	// A set that's used up proves nothing, so it isn't offered.
+	spent := recovery
+	spent.remaining = 0
+	if got := ids(usefulFor(ctx, aal2(), proved, []authenticator{password, spent, totp})); !slices.Equal(got, []string{"app"}) {
+		t.Errorf("with the codes used up the page offers %v", got)
 	}
 	// A confirm that takes no codes never offers them.
 	if got := ids(usefulFor(ctx, aal2().withoutRecoveryCodes(), proved, all)); !slices.Equal(got, []string{"app"}) {

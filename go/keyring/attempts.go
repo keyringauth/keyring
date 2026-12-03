@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strconv"
 
 	"go.laravel.com/crypt"
@@ -20,8 +21,7 @@ import (
 // one keeps can never answer the other. It's stored as JSON encrypted with
 // the application key, even where the session already is, so a session
 // store that leaks doesn't give away what a sign in has proved. The
-// challenge page that carries a pending login on is step 5 of the port;
-// until then a pending login is only ever started.
+// challenge pages (challenge.go) carry an attempt on.
 
 // The purposes an attempt can have, as the PHP package's Purpose.
 const (
@@ -157,6 +157,23 @@ func (a *attempt) present(shown authenticator) {
 		a.Presented = map[string]string{}
 	}
 	a.Presented[shown.Factor] = shown.ID
+}
+
+// firstFactor is the first step of a sign in, when it has passed: the
+// first thing it proved that the user knows, such as the password, as the
+// PHP package's FactorFailed::firstFactor() finds it. Empty for a sign in
+// that hasn't, and for a confirm.
+func (a attempt) firstFactor() string {
+	if a.Purpose != purposeLogin {
+		return ""
+	}
+	for _, v := range a.Verifications {
+		if slices.Contains(v.Categories, knowledge) {
+			return v.Factor
+		}
+	}
+
+	return ""
 }
 
 // factors is the factors it proved, in the order it proved them.

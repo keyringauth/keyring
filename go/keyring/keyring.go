@@ -125,6 +125,14 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
+
+			// The challenge for a sign in that waits for its next factor:
+			// one page per factor, and its answer. Sending a code comes
+			// with step 9 of the port.
+			route.Prefix("/login/challenge").Group(func(route *routing.Router) {
+				route.Get("/{factor?}", k.showChallenge).Middleware(BlockSession{}).Name("keyring.login.challenge")
+				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
+			})
 		})
 
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
