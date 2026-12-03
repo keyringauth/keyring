@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Signing in as another user and coming back, as the Rust crate's

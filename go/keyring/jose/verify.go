@@ -10,7 +10,7 @@ import (
 	"crypto/sha256"
 	"math/big"
 
-	"github.com/keyringphp/keyring/go/keyring/internal/edpoint"
+	"keyringauth.com/go/internal/edpoint"
 )
 
 // longestRSAKey is the longest RSA modulus, in bits, as web-auth/cose-lib's

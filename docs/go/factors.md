@@ -93,7 +93,7 @@ The widest window is 1. A wider one stops `Register`.
 Keyring uses HMAC-SHA1 by default, as RFC 6238 does. If you control which apps users install, use SHA-256 or SHA-512:
 
 ```go
-import "github.com/keyringphp/keyring/go/keyring/totp"
+import "keyringauth.com/go/totp"
 
 cfg.Factors.TotpAlgorithm = totp.SHA256
 ```
@@ -215,7 +215,7 @@ import (
     "go.laravel.com/validation"
     "go.laravel.com/web"
 
-    "github.com/keyringphp/keyring/go/keyring"
+    keyring "keyringauth.com/go"
 
     "app/models"
 )

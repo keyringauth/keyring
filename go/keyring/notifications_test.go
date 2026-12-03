@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 const firefox = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"

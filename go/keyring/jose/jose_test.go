@@ -20,7 +20,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/jose"
+	"keyringauth.com/go/jose"
 )
 
 var b64 = base64.RawURLEncoding.EncodeToString

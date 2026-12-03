@@ -22,7 +22,7 @@ import (
 	"go.laravel.com/schema"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // eventRow is a keyring_events row as a test reads it: the times as the

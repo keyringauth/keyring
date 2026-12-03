@@ -6,7 +6,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/hash"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/models"
 )

@@ -13,7 +13,7 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/models"
 	"app/tests"

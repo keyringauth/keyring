@@ -8,7 +8,7 @@ import (
 
 	"go.laravel.com/db"
 
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
+	"keyringauth.com/go/internal/faked"
 )
 
 // Where Keyring asks whether a test decided a factor check

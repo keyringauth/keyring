@@ -26,9 +26,9 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/totp"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/totp"
+	"keyringauth.com/go/webauthn"
 )
 
 // Managing sign-in methods under /user/authenticators: adding one (begin,

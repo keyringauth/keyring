@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // rememberedSession is Keyring's remember cookie over plain HTTP, as the

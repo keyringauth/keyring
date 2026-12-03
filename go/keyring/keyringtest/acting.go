@@ -10,9 +10,9 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/internal/faked"
+	"keyringauth.com/go/totp"
 )
 
 // verifiedKey is where Keyring keeps what a session proved, as the PHP

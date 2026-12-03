@@ -16,7 +16,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/schema"
 
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/webauthn"
 )
 
 // importCommand is keyring:import, the PHP package's ImportCommand: it

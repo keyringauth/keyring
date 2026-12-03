@@ -12,7 +12,7 @@ import (
 	"go.laravel.com/schema"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // logEntry writes an entry on the user's account straight to the table, as

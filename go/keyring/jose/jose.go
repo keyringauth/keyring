@@ -20,7 +20,7 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/webauthn"
 )
 
 // Longest is how long a token may be, in bytes. It's far longer than any

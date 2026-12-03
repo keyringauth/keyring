@@ -28,11 +28,13 @@ Passwords are bcrypt hashes, the only kind Laravel for Go checks. A PHP applicat
 
 ## Installing Keyring
 
-Depend on this repository's `go/keyring` module, pinned to a commit:
+Add the `keyringauth.com/go` module:
 
 ```bash
-go get github.com/keyringphp/keyring/go/keyring@<commit>
+go get keyringauth.com/go@latest
 ```
+
+Its package is named `keyring`, so the examples import it as `keyring "keyringauth.com/go"`. The module lives in this repository's `go/keyring` directory, and its releases are tagged `go/keyring/vX.Y.Z`, which `go get` reads as `vX.Y.Z`.
 
 Then create Keyring for your user type and list it in `laravel.Options.Packages`:
 
@@ -46,7 +48,7 @@ import (
 	"go.laravel.com/db/postgres"
 	"go.laravel.com/inertia"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/models"
 	"app/routes"
@@ -121,7 +123,7 @@ import (
 
 	"go.laravel.com/db"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 type User struct {

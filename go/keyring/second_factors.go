@@ -20,7 +20,7 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	"keyringauth.com/go/totp"
 )
 
 // Keyring's own second factors, as the PHP package's Totp and RecoveryCodes

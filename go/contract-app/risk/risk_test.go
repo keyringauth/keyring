@@ -7,7 +7,7 @@ import (
 
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // found is a signal that always finds something.

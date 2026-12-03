@@ -11,7 +11,7 @@ import (
 	"math/big"
 	"slices"
 
-	"github.com/keyringphp/keyring/go/keyring/internal/edpoint"
+	"keyringauth.com/go/internal/edpoint"
 )
 
 // The signature algorithms a key may sign with, by their COSE numbers

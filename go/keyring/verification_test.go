@@ -24,7 +24,7 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Email verification, and who may sign in while an address isn't verified.

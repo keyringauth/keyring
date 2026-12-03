@@ -25,7 +25,7 @@ import (
 	"go.laravel.com/web"
 	"golang.org/x/net/idna"
 
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/webauthn"
 )
 
 // Passkeys, as the PHP package's WebAuthn::passkeys() factor and its

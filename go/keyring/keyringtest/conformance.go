@@ -20,7 +20,7 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The checks [Conformance] runs, by name, in the order they run: the PHP
@@ -722,7 +722,7 @@ func (r *conformanceRun[U]) routesChecked() Outcome {
 		has := func(prefix string) bool {
 			return slices.ContainsFunc(route.Middleware, func(name string) bool { return strings.HasPrefix(name, prefix) })
 		}
-		authenticates := has("github.com/keyringphp/keyring/go/keyring.AuthenticateSession[")
+		authenticates := has("keyringauth.com/go.AuthenticateSession[")
 		checked = checked || authenticates
 		if (has("go.laravel.com/middleware.StartSession") || has("go.laravel.com/auth.Session[")) && !authenticates &&
 			!slices.Contains(r.c.AcknowledgedUncheckedRoutes, route.URI) && !slices.Contains(unchecked, route.URI) {
