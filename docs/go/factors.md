@@ -1,0 +1,290 @@
+# Factors
+
+- [Introduction](#introduction)
+- [Registering Factors](#registering-factors)
+- [Built-in Factors](#built-in-factors)
+    - [Password](#password)
+    - [Authenticator Apps (TOTP)](#authenticator-apps-totp)
+    - [Email Codes](#email-codes)
+        - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
+    - [Recovery Codes](#recovery-codes)
+    - [Passkeys and Security Keys](#passkeys-and-security-keys)
+    - [Single Sign-On](#single-sign-on)
+- [Categories](#categories)
+- [Writing a Code Factor](#writing-a-code-factor)
+    - [Collecting Details at Enrollment](#collecting-details-at-enrollment)
+- [Writing Any Other Factor](#writing-any-other-factor)
+    - [Optional Contracts](#optional-contracts)
+- [Showing a Factor in the Frontend](#showing-a-factor-in-the-frontend)
+- [Using Your Own Authenticator Model](#using-your-own-authenticator-model)
+- [Factor Reference](#factor-reference)
+    - [Built-in Factors Table](#built-in-factors-table)
+    - [Factor Methods](#factor-methods)
+
+## Introduction
+
+A **factor** is one way a user proves who they are, such as a password, an authenticator app or a passkey. Each user's copy of a factor is an **authenticator**, a row in `keyring_authenticators`, the PHP package's table. A factor's **key**, such as `totp` or `passkey`, appears in URLs like `/login/challenge/totp`. Keys are lowercase letters, digits and dashes.
+
+The factors are the PHP package's, with the same keys, categories, priorities and stored rows, so an authenticator added on either side works on the other. Keyring for Go doesn't have every factor yet: security keys and any factor of your own other than a code factor aren't there. A user with one of those, added on the PHP side, is refused at sign in rather than let past it. See [Differences From PHP](differences.md#not-available-yet).
+
+## Registering Factors
+
+Keyring's own factors are settings in `keyring.Config`, not a list of classes:
+
+```go
+k := keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.Factors.TotpWindow = 0
+    cfg.Factors.TotpIssuer = "Acme Staff"
+    cfg.Factors.Passkeys = true
+    cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
+})
+```
+
+| Setting | Factor | Default |
+|---|---|---|
+| None | `password` | Always on |
+| `Factors.TotpWindow`, `TotpIssuer`, `TotpAlgorithm` | `totp` | Always on |
+| `Factors.RecoveryCodes` | `recovery`, the size of a set | Always on, eight codes |
+| `Factors.Passkeys` | `passkey` | On |
+| `Factors.EmailCodes` | `email-code` | Off (nil) |
+| `Factors.SingleSignOn` | `sso` | Off |
+
+Set the fields one at a time: assigning the whole `Factors` struct leaves `RecoveryCodes` at zero, which `Register` refuses.
+
+With nothing set, Keyring for Go has the password, authenticator apps, recovery codes and passkeys. The PHP package's `Keyring::factors()` with nothing listed has the password alone, and there's no turning authenticator apps or recovery codes off here. See [Single Sign-On](sso.md) for its providers.
+
+A code factor of your own goes to `AddCodeFactor`, as `Keyring::extend()` adds one:
+
+| Method | For |
+|---|---|
+| `AddCodeFactor(keyring.CodeFactor[U]{...})` | A factor that sends a code. See [Writing a Code Factor](#writing-a-code-factor). |
+
+Each key is checked by `Register`: one that's taken, or isn't lowercase letters, digits and dashes, stops it.
+
+Registering a factor only makes it available. Turn on [`Features.ManageAuthenticators`](authenticators.md) to let users add their own. NIST SP 800-63B-4 asks for at least one phishing-resistant option wherever AAL2 is offered (Sec. 2.2.2). Passkeys are one.
+
+> [!WARNING]
+> Don't turn a factor off while users still have its authenticators. A factor that's off behaves as one the PHP package doesn't register: its routes answer `404`, it isn't offered or enrollable, and a user with one of its authenticators is refused with the `unavailable` `422` rather than let past it, since skipping them would let the password alone through.
+
+## Built-in Factors
+
+The [table](#built-in-factors-table) lists each factor's key, setting, categories and priority.
+
+### Password
+
+The password stays in your `users` table, read from your user type's `Password` field. Users change it through the [password change](protected-changes.md#changing-the-password) and [reset](protected-changes.md#resetting-the-password) flows, not the authenticator routes. Keyring normalises a typed password to Unicode NFC before checking it, and still runs a password hash for an unknown address, so the response takes the same time.
+
+Laravel Go's `hash` writes and checks bcrypt (`$2y$`, `$2a$` and `$2b$`), both ways with PHP. It has no Argon2, so a password a PHP app hashed with Argon2 can't be checked here. Laravel's rehash of a password on sign in isn't ported: Laravel Go's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#passwords).
+
+### Authenticator Apps (TOTP)
+
+Keyring uses time-based one-time passwords (RFC 6238), as the PHP package does, through its own `totp` package. Enrolling returns a base32 secret, an `otpauth://` URL and an SVG QR code. Each authenticator records the last time step it accepted, under a row lock, so a code can't be used twice.
+
+By default a code is valid for its own 30-second step and one step either side (`Factors.TotpWindow` of 1), so it works for about 90 seconds. OWASP ASVS 5.0.0 requirement 6.5.5 caps a code's life at 30 seconds, so the default doesn't meet it. To meet 6.5.5 exactly, use a window of zero:
+
+```go
+cfg.Factors.TotpWindow = 0
+```
+
+The widest window is 1. A wider one stops `Register`.
+
+Keyring uses HMAC-SHA1 by default, as RFC 6238 does. If you control which apps users install, use SHA-256 or SHA-512:
+
+```go
+import "github.com/keyringphp/keyring/go/keyring/totp"
+
+cfg.Factors.TotpAlgorithm = totp.SHA256
+```
+
+The QR code and URL then say `algorithm=SHA256`, and enrolling returns the `algorithm`. Existing authenticators keep their digest, so the setting only affects apps added afterwards. Signing in checks each authenticator with the digest it was set up with, as its `meta.algorithm` says.
+
+The issuer is `APP_NAME` unless `Factors.TotpIssuer` says otherwise. The account name is the user's `Config.Username` field. The QR code is drawn with `rsc.io/qr`, as an SVG 192 pixels across with no margin.
+
+Secrets are read more loosely than Google2FA reads them (any case, spaces and padding, at least 10 bytes), so a hand-imported secret of 20 or 52 characters works here and is an error on the PHP side.
+
+### Email Codes
+
+This factor emails an eight-digit code to the user's current address. It's opt in, as in the PHP package: NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1), and whoever controls the inbox can reset the password. There's no plain email code factor to turn on, only the extra step:
+
+```go
+codes := keyring.EmailCodesAsExtraStep()
+codes.Length = 6
+codes.ExpireAfter = 5 * time.Minute
+codes.MaxGuesses = 3
+cfg.Factors.EmailCodes = codes
+```
+
+The defaults are eight digits, ten minutes and five wrong guesses. Under six digits, or over ten minutes (OWASP ASVS 5.0.0, requirements 6.5.4 and 6.5.5), stops `Register`.
+
+Each code is sent only when the client asks (see [Sending Codes](sign-in-flow.md#sending-codes)). Codes share one guess limit within a sign in, a new code replaces the old one, a code works once, and it's stored as a keyed hash. Codes and guess counts live in the default cache store, under the PHP package's keys and JSON, not the session, so these rules hold on any session driver.
+
+Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Five wrong codes stop the enrollment for `Config.EnrollmentsFor` (15 minutes) from the first, counted by user. The code goes out at once, with the mailer, in Keyring's own email (`keyring.VerificationCode`) with the PHP package's wording. `EmailCodes.Mail` replaces it (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). `Register` refuses emailed codes with `verification_code` in `Notifications.Off`.
+
+#### What Turning Email Codes On Means
+
+An emailed code is a step at sign in, not a second factor, exactly as in the PHP package. Its category is `keyring.Address`, which counts toward no [assurance level](policies.md#assurance-levels). So for an account whose only methods are a password and an email code:
+
+- A policy with `IfEnrolled()`, such as the default, asks for both. `keyring.AAL2.Requirement()` without it turns the account away, so use `keyring.RequireSteps(2)` instead.
+- The session is AAL1, which doesn't satisfy `RequireAssurance`. Those routes send the user to your [`Config.EnrollmentURL`](configuration.md#account-changes-and-enrollment).
+- The account has no second factor. Its password needs the [longer minimum length](configuration.md#passwords), and an [email change](protected-changes.md#changing-the-email-address) is confirmed from the current address.
+- It gets no recovery codes.
+
+If routes need AAL2, or your app tells users they have two-factor authentication, offer an authenticator app or passkeys alongside email codes.
+
+### Recovery Codes
+
+A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets are 20 letters and digits, and their case matters.
+
+A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). Once every code is used, the set stops counting as a factor. `Factors.RecoveryCodes` changes the size of a set, and fewer than one stops `Register`. `k.GenerateRecoveryCodes(ctx)` makes a set in your own code: the `Codes` to show once, and the `Secret` to store, already encrypted.
+
+When you rotate `APP_KEY`, put the old key in `APP_PREVIOUS_KEYS` so existing codes keep working. A set is encrypted again under the current key when one of its codes is used.
+
+### Passkeys and Security Keys
+
+Passkeys (`Factors.Passkeys`) are discoverable and always verify the user when they sign in alone. Security keys, `WebAuthn::securityKeys()` and its `as()`, aren't there yet, and neither is attestation other than `none`. See [Passkeys & Security Keys](passkeys.md).
+
+### Single Sign-On
+
+The `sso` factor signs users in with the providers in `Config.SSO`, with `Factors.SingleSignOn` on: Google, Microsoft, GitHub or any OpenID Connect provider. It works as the PHP package's `SingleSignOn` does: each linked account is an authenticator, matched on issuer and subject, never on email, and stored under the PHP package's `credential_id`, so a link either side made signs in on the other. It counts as knowledge, is never the default, never offered on the challenge page, and never comes with recovery codes. See [Single Sign-On](sso.md).
+
+## Categories
+
+Every verification proves one or more categories, the PHP package's `Category`, which are string constants here:
+
+- `keyring.Knowledge`: something the user knows, such as a password.
+- `keyring.Possession`: something they have, such as a phone, a key or recovery codes.
+- `keyring.Inherence`: something they are, such as a fingerprint their authenticator checked.
+- `keyring.Address`: something sent to an address they own, such as an emailed code. It isn't an authentication factor and never raises the level.
+
+Policies count distinct categories, so a password and a PIN are still one factor. AAL2 and AAL3 need `Possession` among what was proved (NIST SP 800-63B-4, Sec. 2.2.1). See [Policies](policies.md).
+
+A code factor of your own proves possession, or the address with `SentToAnAddress`. It can't say it proves anything else.
+
+## Writing a Code Factor
+
+If your factor sends a one-time code, give `AddCodeFactor` a `keyring.CodeFactor[U]` whose `Sender` implements `keyring.SendsCodes[U]`, as a PHP `CodeFactor` subclass's `deliver()`. Keyring handles sending, checking, expiry, single use, guess limits, resends and enrollment, as for email codes, under the factor's own key:
+
+```go
+package factors
+
+import (
+    "context"
+
+    "go.laravel.com/validation"
+    "go.laravel.com/web"
+
+    "github.com/keyringphp/keyring/go/keyring"
+
+    "app/models"
+)
+
+// Gateway is your text message provider.
+type Gateway interface {
+    Send(ctx context.Context, number, message string) error
+}
+
+// TextMessages sends sign-in codes by text message.
+type TextMessages struct {
+    Gateway Gateway
+}
+
+// Deliver texts the code to the number the sign-in method keeps.
+func (t TextMessages) Deliver(ctx context.Context, _ *models.User, to keyring.CodeRecipient, code string) error {
+    if to.Secret == nil {
+        return nil
+    }
+
+    return t.Gateway.Send(ctx, *to.Secret, "Your sign-in code is "+code)
+}
+
+// NewAuthenticator keeps the number given as phone in the (encrypted) secret.
+func (TextMessages) NewAuthenticator(_ context.Context, _ *models.User, input map[string]any) (keyring.NewCodeAuthenticator, error) {
+    number, _ := input["phone"].(string)
+    if number == "" {
+        return keyring.NewCodeAuthenticator{}, &web.InputError{Fields: validation.Errors{
+            {Field: "phone", Messages: []string{"The phone field is required."}},
+        }}
+    }
+
+    return keyring.NewCodeAuthenticator{Secret: &number}, nil
+}
+```
+
+```go
+k.AddCodeFactor(keyring.CodeFactor[models.User]{
+    Key:         "sms",
+    DefaultName: "Text message",
+    Sender:      factors.TextMessages{Gateway: gateway},
+    Length:      6,
+})
+```
+
+`Length` (zero is 8, at least 6), `ExpireAfter` (zero is ten minutes, at most ten) and `MaxGuesses` (zero is 5) set the factor's own. A code of more than 18 digits also stops `Register`, beyond the PHP package's bounds. `OnePerUser` keeps a user to one, a new one replacing the old. Never log the code: `CodeRecipient`'s `String` hides its secret, which may hold a phone number.
+
+A code factor counts as possession, so a password and a code are AAL2 and the first one comes with recovery codes. Its answers count under the configured limits: there's no `limits()` of its own, and no categories beyond possession or `SentToAnAddress`. See [Code Factors](differences.md#code-factors).
+
+`SentToAnAddress` makes it a step like an emailed code, counting toward no level. Unlike an emailed code, such a step goes wherever whoever added it said, so it's guarded as a factor is, as in the PHP package: adding it takes the password where a first second factor would, and one added without it isn't asked for, and freezes the account, until it's established. The contract app's [`text` factor](../../go/contract-app/factors/texts.go) is one.
+
+Beginning an enrollment of a code factor (`POST /user/authenticators/{factor}`) is limited by `Limits.Forms`, where the PHP package doesn't limit it. Its sends are limited per account alone, as in the PHP package: whoever is signed in chooses the number. If texts cost you money, limit them by number and by IP address in your `Deliver` too.
+
+### Collecting Details at Enrollment
+
+A sender that also implements `keyring.MakesCodeAuthenticators[U]` collects something such as a phone number when the user adds the factor, as overriding `newAuthenticator` does. Whatever its `NewAuthenticator` returns in `Secret` (encrypted at rest), `Meta` and `Name` is saved once the enrollment is confirmed. Keyring doesn't validate the request, so validate it there and refuse it with a `*web.InputError`. `Deliver` then reads the number from `to.Secret`. Because codes go to that address, confirming the enrollment proves the user can receive them.
+
+## Writing Any Other Factor
+
+The PHP package lets you write any second factor of your own, and any factor that starts a sign in. Keyring for Go has neither yet: a code factor is the only kind of your own.
+
+<!-- TODO(go): fill in once primary factors lands -->
+
+### Optional Contracts
+
+The PHP package's contracts, and what Keyring for Go has of them:
+
+| PHP | Go |
+|---|---|
+| `PrimaryFactor` | Not yet. See above. |
+| `DiscoverableFactor` | Not yet. Passkeys are the only factor at `GET /login/{factor}/options`. |
+| `Enrollable` | Code factors and Keyring's own factors only. |
+| `SendsCodes` | `keyring.SendsCodes[U]`, given as a `CodeFactor`'s `Sender`. |
+
+## Showing a Factor in the Frontend
+
+The challenge page picks a component by factor key (see [Frontend](frontend.md#the-challenge-page)). Add a line to your factor map for each factor, as the [starter kit](../../go/starter-kit/README.md) does. A code factor can reuse the TOTP component.
+
+<!-- TODO(go): fill in once the starter kit lands -->
+
+## Using Your Own Authenticator Model
+
+Not available: there are no Eloquent models, so there's no `useAuthenticatorModel()`. Authenticators are rows in `keyring_authenticators`. `k.SignInMethods(ctx, user)` lists a user's as a settings page shows them. See [Differences From PHP](differences.md#not-available-yet).
+
+## Factor Reference
+
+### Built-in Factors Table
+
+| Key | Setting | Categories | Starts a Sign In | Users Add It | Priority |
+|---|---|---|---|---|---|
+| `password` | None | knowledge | yes | no | 40 |
+| `totp` | `Factors.Totp*` | possession | no | yes | 60 |
+| `email-code` | `Factors.EmailCodes` | address (not a factor) | no | yes, one | 30 |
+| `recovery` | `Factors.RecoveryCodes` | possession | no | yes, one set | 0 |
+| `passkey` | `Factors.Passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
+| `sso` | `Factors.SingleSignOn` | knowledge | yes, from the provider's callback | yes, one per linked account | 30 |
+
+A code factor of your own has priority 30. When Keyring needs another factor, it offers the user's default authenticator first, then the rest by priority, then the oldest first.
+
+### Factor Methods
+
+A code factor of your own is a struct, rather than a class with methods to override:
+
+| PHP Method | Go |
+|---|---|
+| `key` | `CodeFactor.Key`. |
+| `categories($authenticator)` | Possession, or the address with `SentToAnAddress`. |
+| `deliver(...)` | `SendsCodes[U].Deliver`. |
+| `newAuthenticator(...)` | `MakesCodeAuthenticators[U].NewAuthenticator`. |
+| `length`, `expireAfter`, `maxGuesses` | `Length`, `ExpireAfter`, `MaxGuesses`. |
+| `multiple()` | `OnePerUser` set for `false`. |
+| `priority` | 30, fixed. |
+| `limits($request, $attempt)` | Not available: answers count under the configured limits. |
+| `present($authenticator)` | Not available: every authenticator is presented as Keyring's are. |
