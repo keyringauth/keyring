@@ -19,7 +19,7 @@ The crate is version 0.1.0 and early. It isn't on crates.io yet, so an applicati
 ## Requirements
 
 - Rust 1.99 or later.
-- `laravel-rust` `=0.1.4` exactly, since laravel-rust makes no promises between 0.x releases.
+- `laravel-rust` `=0.1.6` exactly, since laravel-rust makes no promises between 0.x releases.
 - A database driver for laravel-rust: `database-postgres`, `database-mysql` or `database-sqlite`. Keyring needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver.
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
@@ -32,7 +32,7 @@ Depend on this repository, pinned to a commit, along with laravel-rust and a dat
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.4", features = ["database-postgres"] }
+laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
 laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
 ```
 

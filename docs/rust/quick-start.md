@@ -32,7 +32,7 @@ To add Keyring to an application of your own, depend on this repository, pinned 
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.4", features = ["database-postgres"] }
+laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
 laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
 ```
 
