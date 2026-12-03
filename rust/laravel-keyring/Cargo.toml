@@ -11,7 +11,8 @@ repository.workspace = true
 
 [dependencies]
 # Keyring needs the database, but laravel-rust refuses `database` without a
-# driver, so the application's own dependency picks the driver.
+# driver, so the application picks one: with a feature below, or with its own
+# laravel-rust dependency.
 laravel-rust = { workspace = true, features = ["database"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -56,6 +57,17 @@ testing = ["dep:getrandom_sys", "dep:bcrypt"]
 # Keyring's pages as Inertia components, for an application that runs
 # laravel-rust's Inertia middleware. Without it they're views.
 inertia = ["laravel-rust/inertia"]
+# The database drivers, laravel-rust's own, for an application that picks one
+# here rather than on its laravel-rust dependency. None is on by default, as
+# laravel-rust turns none on: the crate on its own doesn't build without one.
+sqlite = ["laravel-rust/database-sqlite"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+
+# docs.rs builds the crate on its own, so it needs a driver, and documents the
+# testing helpers and the Inertia pages too.
+[package.metadata.docs.rs]
+features = ["sqlite", "testing", "inertia"]
 
 [dev-dependencies]
 # The tests use `PasskeyRecord`.
