@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.laravel.com/config"
+	"go.laravel.com/web"
 )
 
 // Config is Keyring's settings, with the defaults of the PHP package's
@@ -73,11 +74,30 @@ type Config struct {
 	// package's authenticator_changes.established_after). Register refuses
 	// a negative one.
 	EstablishedAfter time.Duration
-	Limits           Limits
-	Sessions         Sessions
-	Devices          Devices
-	SecurityLog      SecurityLog
-	Features         Features
+	// ChangesMiddleware is what Keyring's routes that change how someone
+	// signs in run, after the session's user is known: ending sessions
+	// (DELETE /user/sessions and /user/sessions/{session}), and the
+	// authenticator, password and email changes as later steps of the port
+	// add them. It starts as RequireFreshVerification for the user type, a
+	// verification from the last 15 minutes, as the PHP package's
+	// changes_middleware starts as keyring.fresh:15m. Set it to nil to ask
+	// for nothing more than a signed-in user, or list others in its place,
+	// such as RequireAssurance[models.User]{}. It only changes Keyring's own
+	// routes: one of the application's own that runs RequireFreshVerification
+	// still asks.
+	ChangesMiddleware []web.Middleware
+	// EnrollmentURL is where a user is sent who has to set up another way
+	// to sign in before going on, as the PHP package's enrollment_url: one
+	// the confirm page couldn't take what a route asks from, say. It's the
+	// redirect of the 403 enroll-first answer to a JSON request, and a
+	// browser is sent there with the enroll-first status. Empty answers the
+	// browser with a 403, and gives JSON a null redirect.
+	EnrollmentURL string
+	Limits        Limits
+	Sessions      Sessions
+	Devices       Devices
+	SecurityLog   SecurityLog
+	Features      Features
 }
 
 // Limits are the rate limits on signing in, as the PHP package's
@@ -146,6 +166,50 @@ type Sessions struct {
 	// beside its own, it can't tell: that one's remember cookie signs in a
 	// session Keyring then records afresh.
 	Middleware bool
+	// Levels are how long each assurance level keeps counting, as the PHP
+	// package's sessions.levels. Past them the user stays signed in, and
+	// routes that ask for the level (RequireAssurance) ask them to prove it
+	// again. AAL1 goes by Idle and Absolute above. Set the fields one at a
+	// time (cfg.Sessions.Levels.AAL2.Idle = ...): assigning cfg.Sessions or
+	// cfg.Sessions.Levels whole leaves the rest zero.
+	Levels Levels
+	// EndOnLapse ends a session once the level it signed in at runs out,
+	// rather than carrying it on at a lower one, as NIST SP 800-63B-4 words
+	// it (Sec. 5.2) and the PHP package's sessions.end_on_lapse does. A
+	// session signed in with a password and an authenticator app ends after
+	// an hour unused, by default, though Idle would give it two. Off, as in
+	// the PHP package.
+	EndOnLapse bool
+}
+
+// Levels are each assurance level's own limits. A zero limit is the
+// session's: Sessions.Idle or Sessions.Absolute.
+type Levels struct {
+	AAL2 LevelLimits
+	AAL3 LevelLimits
+}
+
+// LevelLimits are how long a level keeps counting.
+type LevelLimits struct {
+	// Idle is how long the level may go unused before it lapses, and the
+	// user has to prove every factor for it again.
+	Idle time.Duration
+	// Absolute is how long a verification counts toward the level, however
+	// much the session is used.
+	Absolute time.Duration
+}
+
+// of is the level's own limits: none for AAL1, which goes by the
+// session's.
+func (l Levels) of(level int) LevelLimits {
+	switch level {
+	case 2:
+		return l.AAL2
+	case 3:
+		return l.AAL3
+	}
+
+	return LevelLimits{}
 }
 
 // Devices are the settings for the browsers each account signs in from, as
@@ -251,6 +315,10 @@ func configFromEnv(env *config.Env) Config {
 			RememberIdle: 14 * 24 * time.Hour,
 			Absolute:     30 * 24 * time.Hour,
 			Middleware:   true,
+			Levels: Levels{
+				AAL2: LevelLimits{Idle: time.Hour, Absolute: 24 * time.Hour},
+				AAL3: LevelLimits{Idle: 15 * time.Minute, Absolute: 12 * time.Hour},
+			},
 		},
 		Devices: Devices{
 			CookieLifetime: 400 * 24 * time.Hour,
@@ -318,6 +386,14 @@ func (c Config) check() error {
 	for name, idle := range map[string]time.Duration{"Sessions.Idle": c.Sessions.Idle, "Sessions.RememberIdle": c.Sessions.RememberIdle} {
 		if idle < 0 || idle > 0 && idle < time.Second {
 			refuse("%s is %s: set it to zero for no limit, or a second or more", name, idle)
+		}
+	}
+	for name, limit := range map[string]time.Duration{
+		"Sessions.Levels.AAL2.Idle": c.Sessions.Levels.AAL2.Idle, "Sessions.Levels.AAL2.Absolute": c.Sessions.Levels.AAL2.Absolute,
+		"Sessions.Levels.AAL3.Idle": c.Sessions.Levels.AAL3.Idle, "Sessions.Levels.AAL3.Absolute": c.Sessions.Levels.AAL3.Absolute,
+	} {
+		if limit < 0 || limit > 0 && limit < time.Second {
+			refuse("%s is %s: set it to zero for the session's own, or a second or more", name, limit)
 		}
 	}
 	if c.Sessions.Absolute < time.Second {

@@ -2,28 +2,48 @@ package keyring
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 
 	"go.laravel.com/crypt"
 	"go.laravel.com/str"
 	"go.laravel.com/web"
 )
 
-// A pending login, as the PHP package's Attempt and AttemptStore keep one:
-// a sign in that proved its password and waits for a second factor, in the
-// session under keyring.attempt.login, with the requirement it has to meet.
-// It's stored as JSON encrypted with the application key, even where the
-// session already is, so a session store that leaks doesn't give away what
-// a sign in has proved. The challenge page that carries it on is step 5 of
-// the port; until then a pending login is only ever started.
+// Attempts, as the PHP package's Attempt and AttemptStore keep them in the
+// session: a sign in that proved its password and waits for a second
+// factor (a pending login, under keyring.attempt.login), or a confirm
+// (step-up) in progress (under keyring.attempt.confirm), each with the
+// requirement it has to meet. Each purpose has a key of its own, so what
+// one keeps can never answer the other. It's stored as JSON encrypted with
+// the application key, even where the session already is, so a session
+// store that leaks doesn't give away what a sign in has proved. The
+// challenge page that carries a pending login on is step 5 of the port;
+// until then a pending login is only ever started.
+
+// The purposes an attempt can have, as the PHP package's Purpose.
+const (
+	purposeLogin   = "login"
+	purposeConfirm = "confirm"
+)
 
 // pendingLoginKey is the session key a pending login is kept under, the
 // PHP package's AttemptStore::key(Purpose::Login).
 const pendingLoginKey = "keyring.attempt.login"
 
-// attempt is a sign in in progress, as the PHP package's Attempt::toArray()
-// keeps it, with the credentials AttemptStore adds.
+// attemptKey is the session key an attempt for purpose is kept under.
+func attemptKey(purpose string) string {
+	if purpose == purposeConfirm {
+		return pendingConfirmKey
+	}
+
+	return pendingLoginKey
+}
+
+// attempt is a sign in or a confirm in progress, as the PHP package's
+// Attempt::toArray() keeps it, with the credentials AttemptStore adds.
 type attempt struct {
 	// ID is 40 random characters, which every copy of the session that
 	// holds it shares.
@@ -49,7 +69,8 @@ type attempt struct {
 	Risk      any  `json:"risk"`
 	StepUp    bool `json:"step_up"`
 	Exhausted bool `json:"exhausted"`
-	// Carried is how many of the verifications it started with.
+	// Carried is how many of the verifications it started with: what a
+	// confirm built on. The rest were proved during the attempt.
 	Carried int `json:"carried"`
 	// Credentials stand in for the user's password hash and address, so a
 	// password or address changed since ends the sign in.
@@ -67,17 +88,35 @@ type attemptDevice struct {
 // startAttempt is a pending login by user, with what it has proved so far,
 // to meet required.
 func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verification, required requirement, remember bool) attempt {
+	started := newAttempt(r, cfg, purposeLogin, user, proved, required)
+	started.Remember = remember
+	// A sign in started with its password, which it didn't carry from
+	// anywhere.
+	started.Carried = 0
+
+	return started
+}
+
+// newAttempt is an attempt for purpose by user, which has to meet required,
+// starting with what's been proved already, as the PHP package's
+// Attempt::start(): for a confirm, what still counts toward the level it
+// raises, which it builds on.
+func newAttempt[U any](r *web.Request, cfg Config, purpose string, user *U, proved []verification, required requirement) attempt {
+	if proved == nil {
+		proved = []verification{}
+	}
+
 	return attempt{
 		ID:            str.Random(40),
-		Purpose:       "login",
+		Purpose:       purpose,
 		Guard:         cfg.Guard,
 		UserID:        idOf(user),
 		ExpiresAt:     unixNow(r) + seconds(cfg.PendingLogins),
-		Remember:      remember,
 		Verifications: proved,
 		Requirement:   &required,
 		State:         map[string]any{},
 		Presented:     map[string]string{},
+		Carried:       len(proved),
 		Credentials:   credentialsOf(user),
 	}
 }
@@ -90,10 +129,51 @@ func credentialsOf[U any](user *U) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// savePendingLogin keeps the attempt in the session, encrypted, as the PHP
-// package's EncryptedSession puts it.
-func savePendingLogin(r *web.Request, pending attempt) error {
-	encoded, err := json.Marshal(pending)
+// complete reports whether what it has proved meets its requirement.
+func (a attempt) complete() bool {
+	return a.Requirement != nil && a.Requirement.isMetBy(a.Verifications)
+}
+
+// added is what it proved itself, without what it started with.
+func (a attempt) added() []verification {
+	if a.Carried >= len(a.Verifications) {
+		return nil
+	}
+
+	return a.Verifications[max(a.Carried, 0):]
+}
+
+// record notes a factor proved, and forgets what was kept and shown for
+// it.
+func (a *attempt) record(v verification) {
+	delete(a.State, v.Factor)
+	delete(a.Presented, v.Factor)
+	a.Verifications = append(a.Verifications, v)
+}
+
+// present remembers which authenticator the page showed for its factor.
+func (a *attempt) present(shown authenticator) {
+	if a.Presented == nil {
+		a.Presented = map[string]string{}
+	}
+	a.Presented[shown.Factor] = shown.ID
+}
+
+// factors is the factors it proved, in the order it proved them.
+func (a attempt) factors() []string {
+	factors := []string{}
+	for _, v := range a.Verifications {
+		factors = append(factors, v.Factor)
+	}
+
+	return factors
+}
+
+// saveAttempt keeps the attempt in the session under its purpose's key,
+// encrypted, as the PHP package's EncryptedSession puts it, in place of
+// any there was.
+func saveAttempt(r *web.Request, kept attempt) error {
+	encoded, err := json.Marshal(kept)
 	if err != nil {
 		return err
 	}
@@ -101,12 +181,78 @@ func savePendingLogin(r *web.Request, pending attempt) error {
 	if err != nil {
 		return err
 	}
-	r.Session().Put(pendingLoginKey, encrypted)
+	r.Session().Put(attemptKey(kept.Purpose), encrypted)
 
 	return nil
 }
 
+// savePendingLogin keeps a pending login in the session.
+func savePendingLogin(r *web.Request, pending attempt) error {
+	return saveAttempt(r, pending)
+}
+
+// forgetAttempt ends the attempt for purpose that was half done in this
+// browser.
+func forgetAttempt(r *web.Request, purpose string) {
+	r.Session().Forget(attemptKey(purpose))
+}
+
 // forgetPendingLogin ends a sign in that was half done in this browser.
 func forgetPendingLogin(r *web.Request) {
-	r.Session().Forget(pendingLoginKey)
+	forgetAttempt(r, purposeLogin)
+}
+
+// currentAttempt is the attempt for purpose in the session, with its user,
+// unless it can't be read back (the key changed, or it isn't Keyring's),
+// it's for another purpose, it expired, it started under another guard,
+// its user is gone, their password or address changed since, or an
+// authenticator it proved is no longer on the account, as the PHP
+// package's AttemptStore::stillStands(). A confirm also has to be the
+// signed-in user's: signedIn is their ID. One that doesn't stand is
+// forgotten, and nil is returned, as for one that expired.
+func (k *Keyring[U]) currentAttempt(r *web.Request, purpose string, signedIn int64) (*attempt, *U, error) {
+	found, user, err := k.storedAttempt(r, purpose, signedIn)
+	if err != nil {
+		return nil, nil, err
+	}
+	if found == nil {
+		forgetAttempt(r, purpose)
+	}
+
+	return found, user, nil
+}
+
+func (k *Keyring[U]) storedAttempt(r *web.Request, purpose string, signedIn int64) (*attempt, *U, error) {
+	payload, ok := r.Session().Value[string](attemptKey(purpose))
+	if !ok {
+		return nil, nil, nil
+	}
+	decrypted, err := crypt.DecryptString(r, payload)
+	if err != nil {
+		return nil, nil, nil
+	}
+	var kept attempt
+	if json.Unmarshal([]byte(decrypted), &kept) != nil || kept.Purpose != purpose || kept.Requirement == nil {
+		return nil, nil, nil
+	}
+	if purpose == purposeConfirm && kept.UserID != signedIn {
+		return nil, nil, nil
+	}
+	if kept.ExpiresAt < unixNow(r) || kept.Guard != k.config.Guard {
+		return nil, nil, nil
+	}
+
+	user, err := k.users.Find(r, strconv.FormatInt(kept.UserID, 10))
+	if err != nil || user == nil {
+		return nil, nil, err
+	}
+	// Compared in constant time: it's a hash, but of the password's hash.
+	if subtle.ConstantTimeCompare([]byte(kept.Credentials), []byte(credentialsOf(user))) != 1 {
+		return nil, nil, nil
+	}
+	if keeps, err := keepsItsAuthenticators(r, accountOf(k.config, user), kept.Verifications); err != nil || !keeps {
+		return nil, nil, err
+	}
+
+	return &kept, user, nil
 }

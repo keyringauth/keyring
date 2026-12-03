@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/routing"
 	"go.laravel.com/web"
 )
 
@@ -73,3 +74,9 @@ type listedSession struct {
 func iso8601(unix int64) string {
 	return time.Unix(unix, 0).UTC().Format("2006-01-02T15:04:05-07:00")
 }
+
+// changeRoutes adds the routes that change how someone signs in, which
+// Routes places behind Config.ChangesMiddleware. Ending sessions (DELETE
+// /user/sessions and /user/sessions/{session}) comes with the rest of
+// step 4 of the port.
+func (k *Keyring[U]) changeRoutes(_ *routing.Router) {}

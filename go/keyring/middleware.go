@@ -48,6 +48,11 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // used (once a minute at most, so the table isn't written on every
 // request).
 //
+// It notes each request for the session's assurance, lapsing a level whose
+// idle limit has passed ([Sessions.Levels]), and with [Sessions.EndOnLapse]
+// signs out a session whose level it signed in at has run out, for idle or
+// expired.
+//
 // A session that signed in some other way, the application's own
 // auth.Login, is given a record of its own when the request that signed it
 // in is done. One the application signed out itself, with auth.Logout, has
@@ -216,6 +221,15 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return k.signedOutBy(r, reasonRevoked)
 	}
 	if reason := k.ended(*record, accountOf(k.config, user), now); reason != "" {
+		return k.signedOutBy(r, reason)
+	}
+
+	// Before anything checks the level, so inactivity lapses it first.
+	touchAssurance(r, k.config)
+
+	// With Sessions.EndOnLapse, a session ends with the level it signed in
+	// at, where it would otherwise carry on at a lower one.
+	if reason := lapseOf(r, k.config); reason != "" {
 		return k.signedOutBy(r, reason)
 	}
 

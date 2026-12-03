@@ -149,6 +149,7 @@ const (
 	reasonIdle          endReason = "idle"
 	reasonExpired       endReason = "expired"
 	reasonOtherUser     endReason = "other_user"
+	reasonContested     endReason = "contested"
 )
 
 // startedSession is a new record's details, from the sign-in request.
@@ -427,18 +428,26 @@ func findSession(ctx context.Context, id string) (*sessionRecord, error) {
 // endSession ends a record for reason, unless it has ended already, and
 // announces it. It reports whether it ended it.
 func endSession(ctx context.Context, id string, reason endReason, now int64) (bool, error) {
-	result, err := db.Exec(ctx, "update keyring_sessions set revoked_at = ?, end_reason = ? where id = ? and revoked_at is null", now, string(reason), id)
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil || rows == 0 {
+	ended, err := endRecord(ctx, id, reason, now)
+	if err != nil || !ended {
 		return false, err
 	}
 
 	announce(ctx, []endedRecord{{id: id, reason: reason, at: now}})
 
 	return true, nil
+}
+
+// endRecord ends a record for reason unless it has ended already, without
+// announcing it, and reports whether it did.
+func endRecord(ctx context.Context, id string, reason endReason, now int64) (bool, error) {
+	result, err := db.Exec(ctx, "update keyring_sessions set revoked_at = ?, end_reason = ? where id = ? and revoked_at is null", now, string(reason), id)
+	if err != nil {
+		return false, err
+	}
+	rows, err := result.RowsAffected()
+
+	return rows > 0, err
 }
 
 // endOpen ends a record for reason unless it has ended or moved on already,
@@ -585,4 +594,111 @@ func recordOf(r *web.Request) string {
 	id, _ := r.Session().Value[string](sessionKey)
 
 	return id
+}
+
+// elevateSession notes on the record the level a confirm reached, for the
+// sessions list, as the PHP package's Sessions::elevate(): never lower than
+// it was. The session keeps its own limits; levels lapse on their own.
+func elevateSession(ctx context.Context, id string, level int) error {
+	_, err := db.Exec(ctx, "update keyring_sessions set assurance = ? where id = ? and assurance < ?", level, id, level)
+
+	return err
+}
+
+// moveRecord moves the session's record to a new one, under the owner's
+// lock, as the PHP package's Sessions::reregister() swaps it after a
+// confirm: in one transaction, the old record names the new one and ends,
+// and the new one is a copy of it that keeps the record it started on, so
+// the session keeps its handle. Only this request's session learns the new
+// ID, so a copy of the session from before now (an older cookie, a request
+// that overlapped and saves later) is signed out when it's next used.
+//
+// When the record had ended or moved on without this request, another
+// request holding the same session swapped or ended it first. Nothing says
+// which of the two is the owner's, so wherever the record went ends, with
+// contested, and so does the one this request was on, and neither carries
+// on (the PHP package's contested()). It returns the new record's ID, or
+// the record the contest ended, if it ended one.
+func moveRecord(ctx context.Context, owner account, id string, now int64) (string, *sessionRecord, error) {
+	var moved string
+	var contested *sessionRecord
+
+	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		next := newRecordID()
+		swapped, err := db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+			result, err := db.Exec(ctx, `update keyring_sessions set replaced_by = ?, replaced_at = ?, revoked_at = ?
+				where id = ? and revoked_at is null and replaced_by is null`, next, now, now, id)
+			if err != nil {
+				return false, err
+			}
+			if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+				return false, err
+			}
+
+			_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
+					assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+					impersonator_id, impersonator_type, impersonator_session)
+				select ?, coalesce(origin, id), user_id, user_type, guard, device_id, assurance, ip, user_agent,
+					authenticated_at, last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
+					impersonator_session
+				from keyring_sessions where id = ?`, next, id)
+
+			return err == nil, err
+		})
+		if err != nil {
+			return err
+		}
+		if swapped {
+			moved = next
+
+			return nil
+		}
+
+		latest, err := latestRecord(ctx, id)
+		if err != nil || latest == nil {
+			return err
+		}
+		done, err := endContested(ctx, latest.ID, now, ended)
+		if err != nil || !done {
+			return err
+		}
+		contested = latest
+
+		// The record this request was on too, when "remember me" carried it
+		// on rather than ending it: left open, its browser's next request
+		// would be taken for a used cookie.
+		if latest.ID != id {
+			_, err = endContested(ctx, id, now, ended)
+		}
+
+		return err
+	})
+
+	return moved, contested, err
+}
+
+// endRecordFor ends a record as contested, noting it for holding to
+// announce.
+func endContested(ctx context.Context, id string, now int64, ended *[]endedRecord) (bool, error) {
+	done, err := endRecord(ctx, id, reasonContested, now)
+	if done {
+		*ended = append(*ended, endedRecord{id: id, reason: reasonContested, at: now})
+	}
+
+	return done, err
+}
+
+// latestRecord is the record a replaced one became, however many times it
+// has moved since, or nil when that record is gone, as the PHP package's
+// Sessions::latest().
+func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
+	record, err := findSession(ctx, id)
+	for range rounds {
+		if err != nil || record == nil || record.ReplacedBy == nil {
+			return record, err
+		}
+		record, err = findSession(ctx, *record.ReplacedBy)
+	}
+
+	return nil, fmt.Errorf("keyring: a session record moved more than %d times", rounds)
 }

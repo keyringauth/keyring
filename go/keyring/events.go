@@ -76,3 +76,28 @@ type SessionEnded[U any] struct {
 	User   *U
 	Reason string
 }
+
+// Confirmed is dispatched once a signed-in user confirmed it's them on the
+// confirm page (a step-up), as the PHP package's event. Factors are the
+// factors the confirm counted, in the order they were proved: what it built
+// on from before, then what it proved itself.
+type Confirmed[U any] struct {
+	User    *U
+	Factors []string
+}
+
+// SessionContested is dispatched when a confirm, which moves the session to
+// a new record, found another request holding the same session had moved
+// the record on first, as the PHP package's event. Nothing says which of
+// the two is the owner's, so the session was ended for both, with
+// contested. It may be a stolen copy of the session cookie, or something
+// harmless, like a form sent twice. Handle is what the sessions list
+// called the session (Handles has one per application key, the current
+// key's first), and DeviceID and UserAgent are the ended record's.
+type SessionContested[U any] struct {
+	User      *U
+	Handle    string
+	Handles   []string
+	DeviceID  *string
+	UserAgent *string
+}

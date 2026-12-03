@@ -25,6 +25,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
+	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring/migrations"
 )
@@ -68,6 +69,9 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // Keyring's: Laravel Go has no way for a package to go first.
 func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg := configFromEnv(app.Env())
+	// keyring.fresh:15m, the PHP package's changes_middleware, which needs
+	// the user type.
+	cfg.ChangesMiddleware = []web.Middleware{RequireFreshVerification[U]{}}
 	for _, change := range k.configure {
 		change(&cfg)
 	}
@@ -117,6 +121,24 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
 			route.Post("/logout", k.logout).Name("logout")
+
+			// Confirming it's you again (step-up): one page per factor, as
+			// the challenge at sign in has. A browser impersonating someone
+			// can't prove anything as them, which comes with impersonation
+			// (step 13 of the port), as does sending a code (step 9).
+			route.Prefix("/confirm").Group(func(route *routing.Router) {
+				route.Get("/{factor?}", k.showConfirm).Name("keyring.confirm.challenge")
+				route.Post("/{factor}", k.verifyConfirm).Name("keyring.confirm.verify")
+			})
+
+			// Changing how someone signs in needs what Config.ChangesMiddleware
+			// asks, a recent verification unless the application says
+			// otherwise. Ending sessions (DELETE /user/sessions and
+			// /user/sessions/{session}) goes here, as do the changes later
+			// steps of the port add.
+			route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
+				k.changeRoutes(route)
+			})
 		})
 	})
 }

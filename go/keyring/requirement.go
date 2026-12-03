@@ -219,6 +219,8 @@ type authenticator struct {
 	Name      string     `db:"name"`
 	Meta      *string    `db:"meta"`
 	CreatedAt *time.Time `db:"created_at"`
+	// IsDefault is whether the user chose it as the one offered first.
+	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
 	virtual bool
 }
@@ -254,7 +256,7 @@ type storedAuthenticator struct {
 // factor in on the password alone.
 func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "confirmed_at").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -388,4 +390,187 @@ func requirementFor(ctx context.Context, cfg Config, authenticators []authentica
 	}
 
 	return required
+}
+
+// forLevel is the requirement an assurance level is defined by, as the PHP
+// package's Requirement::for(): AAL1 for none or 1.
+func forLevel(level int) requirement {
+	switch level {
+	case 2:
+		return aal2()
+	case 3:
+		return aal3()
+	}
+
+	return aal1()
+}
+
+// including asks for these categories too.
+func (r requirement) including(categories ...string) requirement {
+	r.Categories = union(r.Categories, categories)
+
+	return r
+}
+
+// phishingResistant asks for a phishing-resistant verification, a passkey
+// or a security key, among what was proved.
+func (r requirement) phishingResistant() requirement {
+	r.PhishingResistant = true
+
+	return r
+}
+
+// deviceBound asks for a phishing-resistant key that can't leave its
+// device, attested or not.
+func (r requirement) deviceBound() requirement {
+	r.PhishingResistant, r.DeviceBound = true, true
+
+	return r
+}
+
+// acceptingInstead takes these factors in place of the key it asks for:
+// recovery codes, for someone whose key is lost.
+func (r requirement) acceptingInstead(factors []string) requirement {
+	r.PhishingResistanceExceptions = slices.Clone(factors)
+
+	return r
+}
+
+// withoutRecoveryCodes refuses recovery codes, for a confirm that doesn't
+// know what the user was doing: a code spent on it might not get them
+// there.
+func (r requirement) withoutRecoveryCodes() requirement {
+	r.AcceptsRecoveryCodes = false
+
+	return r
+}
+
+// freshlyProved counts only verifications that say when they were proved,
+// for a fresh verification.
+func (r requirement) freshlyProved() requirement {
+	r.Fresh = true
+
+	return r
+}
+
+// atLeast is the stricter of two requirements, as the PHP package's
+// atLeast().
+func (r requirement) atLeast(other requirement) requirement {
+	stricter := r
+	stricter.Factors = max(r.Factors, other.Factors)
+	stricter.Steps = max(r.Steps, other.Steps)
+	stricter.Categories = union(r.Categories, other.Categories)
+	stricter.PhishingResistant = r.PhishingResistant || other.PhishingResistant
+	stricter.DeviceBound = r.DeviceBound || other.DeviceBound
+	stricter.AttestedKey = r.AttestedKey || other.AttestedKey
+	stricter.NoDowngrade = r.NoDowngrade || other.NoDowngrade
+
+	switch {
+	case r.NoDowngrade && other.NoDowngrade:
+		stricter.DowngradeExceptions = intersection(r.DowngradeExceptions, other.DowngradeExceptions)
+	case r.NoDowngrade:
+		stricter.DowngradeExceptions = slices.Clone(r.DowngradeExceptions)
+	default:
+		stricter.DowngradeExceptions = slices.Clone(other.DowngradeExceptions)
+	}
+
+	switch {
+	case r.PhishingResistant && other.PhishingResistant:
+		stricter.PhishingResistanceExceptions = intersection(r.PhishingResistanceExceptions, other.PhishingResistanceExceptions)
+	case r.PhishingResistant:
+		stricter.PhishingResistanceExceptions = slices.Clone(r.PhishingResistanceExceptions)
+	default:
+		stricter.PhishingResistanceExceptions = slices.Clone(other.PhishingResistanceExceptions)
+	}
+
+	stricter.AcceptsRecoveryCodes = r.AcceptsRecoveryCodes && other.AcceptsRecoveryCodes
+	stricter.Fresh = r.Fresh || other.Fresh
+
+	return stricter
+}
+
+// wouldProgress reports whether a further verification like next would
+// bring the verifications closer to meeting the requirement, as the PHP
+// package's wouldProgress(): what a challenge or a confirm offers.
+func (r requirement) wouldProgress(verifications []verification, next verification) bool {
+	if len(r.counted([]verification{next})) == 0 {
+		return false
+	}
+
+	verifications = r.counted(verifications)
+	verified := categoriesIn(verifications)
+	var added []string
+	for _, category := range next.Categories {
+		if !slices.Contains(verified, category) {
+			added = append(added, category)
+		}
+	}
+
+	if r.DeviceBound && !r.hasDeviceBoundKey(verifications) {
+		return r.hasDeviceBoundKey([]verification{next})
+	}
+	if r.PhishingResistant && !r.hasPhishingResistant(verifications) {
+		return r.hasPhishingResistant([]verification{next})
+	}
+	if len(added) == 0 {
+		return false
+	}
+
+	for _, required := range r.Categories {
+		if !slices.Contains(verified, required) && slices.Contains(added, required) {
+			return true
+		}
+	}
+
+	// Only offered if the requirement can still be met afterwards: the
+	// categories still missing must fit in the slots that remain.
+	factors := authenticating(verified)
+	after := append(slices.Clone(factors), authenticating(added)...)
+	missing := 0
+	for _, category := range r.Categories {
+		if authenticates(category) && !slices.Contains(after, category) {
+			missing++
+		}
+	}
+	if len(after) > len(factors) && len(factors) < r.Factors && missing <= max(0, r.Factors-len(after)) {
+		return true
+	}
+
+	// A step of any kind helps once the factors still to come won't cover
+	// the steps asked for.
+	return len(verified)+max(0, r.Factors-len(factors)) < r.Steps
+}
+
+// same reports whether two requirements ask the same, as the PHP package
+// compares their toArray().
+func (r requirement) same(other requirement) bool {
+	a, errA := json.Marshal(r)
+	b, errB := json.Marshal(other)
+
+	return errA == nil && errB == nil && string(a) == string(b)
+}
+
+// union is a's items, then b's that a hasn't, each once.
+func union(a, b []string) []string {
+	joined := []string{}
+	for _, item := range append(slices.Clone(a), b...) {
+		if !slices.Contains(joined, item) {
+			joined = append(joined, item)
+		}
+	}
+
+	return joined
+}
+
+// intersection is a's items that b has too, in a's order, as PHP's
+// array_intersect() keeps them.
+func intersection(a, b []string) []string {
+	kept := []string{}
+	for _, item := range a {
+		if slices.Contains(b, item) {
+			kept = append(kept, item)
+		}
+	}
+
+	return kept
 }

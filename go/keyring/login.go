@@ -67,7 +67,7 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	case result.refused != nil:
 		box.wait()
 
-		return web.Fail(k.refusedOn(r, k.config.Username, *result.refused))
+		return web.Fail(k.refusedOn(r, k.config.Username, *result.refused, "These credentials do not match our records."))
 	case result.pending != nil:
 		// A proof was just made, so whoever planted or copied the old
 		// session ID mustn't share the progress.
@@ -310,13 +310,14 @@ func unavailable(field string) error {
 	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{"Your account needs a sign-in method that isn't set up. Please contact support."}}}}
 }
 
-// refusedOn answers a refused sign in with its message on field: the same
-// 422 for a wrong password and for a name nobody has, and a 429 for a
-// lockout. A browser that doesn't ask for JSON gets the 422 whatever the
-// refusal, which Laravel sends back to the form with the message, as the
-// PHP package's ValidationException goes back whatever its status.
-func (k *Keyring[U]) refusedOn(r *web.Request, field string, refusal signInRefusal) error {
-	message := "These credentials do not match our records."
+// refusedOn answers a refused sign in or confirm with its message on
+// field: a 422 with wrong for a wrong proof (the same for a name nobody
+// has), and a 429 for a lockout. A browser that doesn't ask for JSON gets
+// the 422 whatever the refusal, which Laravel sends back to the form with
+// the message, as the PHP package's ValidationException goes back whatever
+// its status.
+func (k *Keyring[U]) refusedOn(r *web.Request, field string, refusal signInRefusal, wrong string) error {
+	message := wrong
 	if refusal.throttled {
 		message = k.lockedOutMessage(refusal.retryAfter)
 	}
@@ -620,14 +621,20 @@ func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
 // package's ChallengeResponse: a 202 naming the challenge page for JSON,
 // or a redirect to it.
 func (k *Keyring[U]) challenged(r *web.Request) *web.Response {
-	url := k.challengeURL(r)
+	return k.challengedTo(r, "challenge", k.challengeURL(r))
+}
 
+// challengedTo answers an attempt that waits for another factor on page,
+// the challenge at sign in or the confirm page for a step-up, as the PHP
+// package's ChallengeResponse: a 202 naming the page for JSON, or a
+// redirect to it.
+func (k *Keyring[U]) challengedTo(r *web.Request, page, url string) *web.Response {
 	if wantsJSON(r) {
 		return web.JSON(struct {
 			Status   string `json:"status"`
 			Page     string `json:"page"`
 			Redirect string `json:"redirect"`
-		}{"challenge", "challenge", url}).WithStatus(http.StatusAccepted)
+		}{"challenge", page, url}).WithStatus(http.StatusAccepted)
 	}
 
 	return web.Redirect(url)

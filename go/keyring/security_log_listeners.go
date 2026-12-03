@@ -18,13 +18,12 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: Confirmed (confirmed, with meta.factors), RateLimited (a refusal of
+// them: RateLimited (a refusal of
 // rate_limited, once per limiter and route), AuthenticatorAdded and
 // AuthenticatorRemoved (with meta.name), RecoveryCodeUsed (meta.remaining)
 // and RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
 // device), DeviceRevoked (device_revoked or device_reported),
-// SessionsRevoked (meta.count), RememberMeReused, SessionContested and
-// SessionResumed, the email changes, PasswordChanged, PasswordReset
+// SessionsRevoked (meta.count), RememberMeReused and SessionResumed, the email changes, PasswordChanged, PasswordReset
 // (meta.sign_in_locks_cleared), ProtectionBypassed (RecordOrFail),
 // CloneSuspected, RiskAssessed, the refusals (AccessRefused,
 // EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
@@ -38,7 +37,37 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedSignOut),
 		laravel.ListenAtDispatch(k.loggedNewDevice),
 		laravel.ListenAtDispatch(k.loggedSessionEnd),
+		laravel.ListenAtDispatch(k.loggedConfirm),
+		laravel.ListenAtDispatch(k.loggedContest),
 	}
+}
+
+// loggedConfirm logs a confirm as confirmed, with the factors it counted
+// in meta.factors.
+func (k *Keyring[U]) loggedConfirm(ctx context.Context, e Confirmed[U]) error {
+	k.Record(ctx, Entry[U]{Type: "confirmed", User: e.User, Meta: Meta{{"factors", factorsOf(e.Factors)}}})
+
+	return nil
+}
+
+// loggedContest logs a session two requests both carried on, which was
+// ended for both, as session_contested, on the ended record's device, with
+// its browser's name in meta.device (null for one Keyring can't name).
+func (k *Keyring[U]) loggedContest(ctx context.Context, e SessionContested[U]) error {
+	entry := Entry[U]{Type: "session_contested", User: e.User}
+	if e.DeviceID != nil {
+		entry.DeviceID = *e.DeviceID
+	}
+	var named any
+	if e.UserAgent != nil {
+		if name := k.describeDevice(ctx, *e.UserAgent); name != "" {
+			named = name
+		}
+	}
+	entry.Meta = Meta{{"device", named}}
+	k.Record(ctx, entry)
+
+	return nil
 }
 
 // loggedSignIn logs a sign in as signed_in, on the device it was made
