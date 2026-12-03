@@ -215,7 +215,19 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		// brought the browser back and signed it in. "Remember me" carries
 		// on the session Keyring's cookie names, or signs the browser out,
 		// so a session that ended can't come back with a whole new window.
-		if len(r.Session().Destroyed()) > 0 {
+		//
+		// Marked at once, before anything can fail, as the PHP package's
+		// Sessions::markRecalled() and the Rust crate mark it: a request
+		// that panics before the session is bound to a record or emptied
+		// (a listener of an ending, say) still has its session saved by
+		// StartSession, signed in with no record, and the next request on
+		// it is no longer moved to a new ID. Marked, it's carried on or
+		// signed out as the recall it was, never recorded as a new sign in.
+		recalled := len(r.Session().Destroyed()) > 0
+		if recalled {
+			r.Session().Put(rememberedKey, true)
+		}
+		if recalled || markedRemembered(r) {
 			if res := k.resume(r, user, true); res != nil {
 				return res
 			}
@@ -388,6 +400,7 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 		return err
 	}
 	r.Session().Put(sessionKey, id)
+	r.Session().Forget(rememberedKey)
 	r.Session().Put(activeKey, now)
 
 	return nil

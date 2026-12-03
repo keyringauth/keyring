@@ -49,7 +49,9 @@ import (
 // class>), so neither side's guard takes the other's.
 
 // rememberedKey is the session key set on a session "remember me" may
-// bring back, the PHP package's Sessions::REMEMBERED.
+// bring back, the PHP package's Sessions::REMEMBERED. On a signed-in
+// session with no record it says the guard's remember cookie signed it in
+// (AuthenticateSession marks it as it sees the recall).
 const rememberedKey = "keyring.remembered"
 
 // rememberedCookie is Keyring's remember cookie's name without a prefix,
@@ -70,7 +72,8 @@ func (k *Keyring[U]) rememberCookieName(ctx context.Context) string {
 }
 
 // markedRemembered reports whether the request's session may be brought
-// back by "remember me".
+// back by "remember me", or, with no record, was signed in by the guard's
+// remember cookie.
 func markedRemembered(r *web.Request) bool {
 	marked, ok := r.Session().Value[bool](rememberedKey)
 

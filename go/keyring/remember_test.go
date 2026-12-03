@@ -688,3 +688,90 @@ func TestOverHTTPSTheCookieIsHeldToTheHost(t *testing.T) {
 		t.Errorf("the cookie is %+v, want __Host-remembered_session, Secure", set)
 	}
 }
+
+// panickingOnce has the first RegisteredSessionEnded an application
+// listener hears panic, as a listener of the application's that breaks
+// would.
+func panickingOnce() laraveltest.Option {
+	var once sync.Once
+
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners, laravel.Listen(func(context.Context, keyring.RegisteredSessionEnded) error {
+			once.Do(func() { panic("a listener of the application's broke") })
+
+			return nil
+		}))
+	})
+}
+
+func TestARecallThatPanicsBeforeItsSignedOutIsntRecordedAfresh(t *testing.T) {
+	t.Run("past RememberIdle", func(t *testing.T) {
+		client := newApp(t, quick(func(cfg *keyring.Config) {
+			cfg.Sessions.Idle = time.Hour
+			cfg.Sessions.RememberIdle = 3 * time.Hour
+		}), panickingOnce())
+		client.FreezeSecond()
+		createUser(t, client, "taylor@example.test")
+		held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+		client.Travel(3*time.Hour + time.Second)
+		back := lostSession(t, client, held, "Browser 1")
+
+		// The session's end is announced, and a listener panics with the
+		// browser signed in on no record.
+		back.GetJSON("/user/sessions").AssertStatus(500)
+
+		// The session StartSession saved is the recall it was, not a sign
+		// in to record with a whole new window.
+		assertSignedOut(t, back.GetJSON("/user/sessions"))
+		if open := carriedOn(t, client); len(open) != 0 {
+			t.Errorf("the records in use are %v, want none", open)
+		}
+	})
+
+	t.Run("a reuse", func(t *testing.T) {
+		client := newApp(t, quick(), panickingOnce())
+		createUser(t, client, "taylor@example.test")
+		held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+		if !signedIn(t, lostSession(t, client, held, "Browser 1")) {
+			t.Fatal("the owner's browser didn't come back")
+		}
+		stolen := lostSession(t, client, held, "Somewhere else")
+
+		stolen.GetJSON("/user/sessions").AssertStatus(500)
+
+		assertSignedOut(t, stolen.GetJSON("/user/sessions"))
+		if open := carriedOn(t, client); len(open) != 0 {
+			t.Errorf("the records in use are %v, want none", open)
+		}
+	})
+}
+
+func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Idle = time.Hour
+		cfg.Sessions.RememberIdle = 3 * time.Hour
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	client.Travel(3*time.Hour + time.Second)
+	back := lostSession(t, client, held, "Browser 1")
+	refuseEnding(t, client, "new.revoked_at is not null")
+
+	res := back.GetJSON("/user/sessions").AssertStatus(500)
+
+	// Both remember cookies are taken back, and the session is a guest's.
+	for _, name := range []string{"remember_web", rememberedSession} {
+		if set := res.Cookie(name); set == nil || set.MaxAge >= 0 {
+			t.Errorf("the failure answered the %s cookie with %+v, want it taken back", name, set)
+		}
+	}
+	drop := "drop trigger keyring_refuse_ending on keyring_sessions"
+	if onSQLite() {
+		drop = "drop trigger keyring_refuse_ending"
+	}
+	if _, err := db.Exec(client.Context(), drop); err != nil {
+		t.Fatal(err)
+	}
+	back.GetJSON("/user/sessions").AssertUnauthorized().AssertExactJSON(map[string]any{"message": "Unauthenticated."})
+}
