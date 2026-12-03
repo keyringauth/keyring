@@ -583,7 +583,7 @@ func pwned(ctx context.Context, password string) bool {
 	sum := sha1.Sum([]byte(password))
 	hashed := strings.ToUpper(hex.EncodeToString(sum[:]))
 
-	res, err := httpclient.Header("Add-Padding", "true").Timeout(30*time.Second).Get(ctx, breaches+hashed[:5])
+	res, err := httpclient.Header("Add-Padding", "true").Timeout(breachTimeout(ctx, 30*time.Second)).Get(ctx, breaches+hashed[:5])
 	if err != nil {
 		laravel.Report(ctx, err)
 
@@ -606,6 +606,25 @@ func pwned(ctx context.Context, password string) bool {
 	return false
 }
 
+// breachLeeway is how much of a deadline a breach check leaves the action
+// that asked for it, to save the password it lets through.
+const breachLeeway = time.Second
+
+// breachTimeout is how long a breach check waits for Have I Been Pwned:
+// limit, or less when ctx's deadline comes sooner, as it does for an
+// action run under the owner's lock (underOwnerLock), leaving breachLeeway
+// of it so the action can still save a password the check lets through. A
+// check that runs out is one Have I Been Pwned couldn't be asked about, as
+// Laravel's is once its 30 seconds are up.
+func breachTimeout(ctx context.Context, limit time.Duration) time.Duration {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return limit
+	}
+
+	return min(limit, max(time.Until(deadline)-breachLeeway, time.Millisecond))
+}
+
 // listed is what any range Have I Been Pwned read out has: a hash's 35
 // characters and a count.
 var listed = regexp.MustCompile(`(?mi)^[0-9A-F]{35}:\d`)
@@ -625,7 +644,7 @@ func notBreached(ctx context.Context, password string, min int) string {
 	hashed := strings.ToUpper(hex.EncodeToString(sum[:]))
 
 	res, err := httpclient.Header("Add-Padding", "true").
-		Timeout(10*time.Second).
+		Timeout(breachTimeout(ctx, 10*time.Second)).
 		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }).
 		Get(ctx, breaches+hashed[:5])
 	if err != nil {

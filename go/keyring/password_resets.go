@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -208,30 +209,47 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // but the hold stays, or is put back in force: the password it's waiting
 // to see the back of is still the password.
 //
-// Once the action's write has landed, whoever knew the old password is
-// signed out and unlinked whatever failed after it, before the failure is
-// returned.
+// The user was found by the address before the lock was taken, so the
+// address is looked at again under it: an account whose address has
+// changed since is refused like a bad token, as the link went to the
+// address it had, and finishing it would prove (and, where registration
+// hides who has an account, verify) one the link was never sent to.
+//
+// The action runs with a deadline before the lock lapses (underOwnerLock).
+// The stored hash is read under the lock too, as the last thing done
+// there, so what follows a save doesn't rest on a read once the lock has
+// gone. Once the action's write has landed, whoever knew the old password
+// is signed out and unlinked whatever failed after it, before the failure
+// is returned. A password that can't be read back counts as saved once
+// the action returned, and not before, as the PHP package's savedOver()
+// with unreadable: $wrote.
 func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input map[string]any, password string) (*U, error) {
 	owner := accountOf(k.config, user)
-	address := emailOf(user)
+	named := emailOf(user)
 
 	var accepted bool
 	var before, held string
-	var wrote error
+	var wrote, unreadable error
 	var saved *U
 	err := holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
+		taken := time.Now()
+		stored, err := k.findUser(ctx, owner.id)
+		if err != nil || stored == nil {
+			return err
+		}
+		address := emailOf(stored)
+		if address != named {
+			return nil
+		}
+
 		valid, err := resetTokenValid(ctx, address, token, k.config.Passwords.ResetLinkFor)
 		if err != nil || !valid {
 			return err
 		}
 		if unhashable(password) != "" {
-			return k.everyRuleBroken(ctx, user, input)
+			return k.everyRuleBroken(ctx, stored, input)
 		}
 
-		stored, err := k.findUser(ctx, owner.id)
-		if err != nil || stored == nil {
-			return err
-		}
 		accepted = true
 		before = passwordOf(stored)
 		if held, err = heldPassword(ctx, owner); err != nil {
@@ -240,22 +258,30 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 
 		// Protecting the password outside Keyring's flows comes with
 		// protected attributes (step 13 of the port).
-		wrote = k.resetter.Reset(ctx, stored, input)
+		acting, cancel := underOwnerLock(ctx, taken)
+		wrote = k.resetter.Reset(acting, stored, input)
+		cancel()
 
 		// The link is used up once the password is saved, whatever
 		// followed.
 		after, err := k.findUser(ctx, owner.id)
-		if err == nil && after != nil && passwordOf(after) != before {
+		switch {
+		case err != nil:
+			if wrote != nil {
+				return nil
+			}
+			saved, unreadable = stored, err
+		case after != nil && passwordOf(after) != before:
 			saved = after
-
-			return forgetResetToken(ctx, address)
+		default:
+			return nil
 		}
 
-		return nil
+		return forgetResetToken(ctx, address)
 	})
 
-	if err == nil && wrote != nil {
-		err = wrote
+	if err == nil {
+		err = cmp.Or(wrote, unreadable)
 	}
 	if err != nil {
 		// Whoever knew the old password is signed out and unlinked once
@@ -362,9 +388,11 @@ func (k *Keyring[U]) findByAddress(ctx context.Context, email string) (*U, error
 // emailField is the address a form sent under field, or the field's
 // error, as Laravel's required|string|email rules (and max, when max is
 // above zero, counted in characters) take it: a missing one is refused as
-// required alone, and anything else with every rule it breaks.
+// required alone, and anything else with every rule it breaks. The
+// messages name the field as Laravel's do (attributeLabel).
 func emailField(ctx context.Context, input map[string]any, field string, max int) (string, *validation.FieldError) {
-	invalid := "The " + field + " field must be a valid email address."
+	label := attributeLabel(field)
+	invalid := "The " + label + " field must be a valid email address."
 	switch value := input[field].(type) {
 	case nil:
 	case string:
@@ -377,7 +405,7 @@ func emailField(ctx context.Context, input map[string]any, field string, max int
 			messages = append(messages, invalid)
 		}
 		if max > 0 && utf8.RuneCountInString(email) > max {
-			messages = append(messages, "The "+field+" field must not be greater than "+strconv.Itoa(max)+" characters.")
+			messages = append(messages, "The "+label+" field must not be greater than "+strconv.Itoa(max)+" characters.")
 		}
 		if messages != nil {
 			return "", &validation.FieldError{Field: field, Messages: messages}
@@ -385,10 +413,10 @@ func emailField(ctx context.Context, input map[string]any, field string, max int
 
 		return email, nil
 	default:
-		return "", &validation.FieldError{Field: field, Messages: []string{"The " + field + " field must be a string.", invalid}}
+		return "", &validation.FieldError{Field: field, Messages: []string{"The " + label + " field must be a string.", invalid}}
 	}
 
-	return "", &validation.FieldError{Field: field, Messages: []string{"The " + field + " field is required."}}
+	return "", &validation.FieldError{Field: field, Messages: []string{"The " + label + " field is required."}}
 }
 
 // fieldErrorsOf is the field errors of a validation error from

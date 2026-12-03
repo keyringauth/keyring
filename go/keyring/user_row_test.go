@@ -534,3 +534,34 @@ func TestAContestedMoveWaitsForThePHPSidesRowLockToEndWhereTheRecordWent(t *test
 		t.Errorf("the record it went to ended for %q, want contested", reason)
 	}
 }
+
+func TestAPasswordChangeWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, passwords(passwordAction{}))
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	elsewhere := signedInBrowser(t, client, "Browser 2")
+
+	// The PHP side holds the user's row, as its own change does.
+	php.holdUser(id)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("the change didn't wait for the user's row")
+	}
+	if matchesStored(t, client, fresh) {
+		t.Error("the change was saved while the PHP side held the row")
+	}
+	php.exec("commit")
+	<-done
+
+	if !matchesStored(t, client, fresh) {
+		t.Error("the change wasn't saved once the row was let go")
+	}
+	if signedIn(t, elsewhere) {
+		t.Error("the other browser is still signed in")
+	}
+}

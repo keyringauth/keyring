@@ -450,7 +450,7 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 
 - `PUT /user/password` `{ "current_password", "password", "password_confirmation" }`: `200` `{ "status": "password-updated", "message" }`. This browser stays signed in on a new session, a copy of its cookies is signed out, and every other browser gets the `signed-out` `401`. The old password is refused and the new one works. The log has `password_changed` (`notice`, no `meta`), and the owner is mailed "Your password was changed".
 - The current password again: `422` on `password`, and this browser is still signed in.
-- `sign_out_others: false` is taken, and this browser stays signed in. Whether the others do isn't part of the contract: laravel-rust's guard signs out every session made before a password changed. Anything but a boolean: `422` on `sign_out_others`.
+- `sign_out_others: false` is taken, and this browser stays signed in. Whether the others do isn't part of the contract: laravel-rust's guard and Laravel Go's sign out every session made before a password changed. Anything but a boolean: `422` on `sign_out_others`.
 - A wrong or missing `current_password`: `422` on it. A new password the action refuses: `422` on `password`.
 - More than 15 minutes after the last verification: the `423` naming the `confirm` page, and the change goes through once confirmed. A guest: `401`.
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.

@@ -3,7 +3,10 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,11 +14,14 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
 	"go.laravel.com/routing"
+	"go.laravel.com/schema"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
 	"github.com/keyringphp/keyring/go/keyring"
 )
@@ -39,6 +45,8 @@ type passwordAction struct {
 	then error
 	// before runs first.
 	before func(ctx context.Context)
+	// after runs once the password is saved.
+	after func(ctx context.Context)
 }
 
 func (a passwordAction) save(ctx context.Context, u *user, input map[string]any) error {
@@ -69,6 +77,9 @@ func (a passwordAction) save(ctx context.Context, u *user, input map[string]any)
 	now := date.Now(ctx).UTC().Truncate(time.Second)
 	if _, err := db.Table("users").Where("id", "=", u.ID).Update(ctx, db.Values{"password": hashed, "updated_at": now}); err != nil {
 		return err
+	}
+	if a.after != nil {
+		a.after(ctx)
 	}
 
 	return a.then
@@ -573,5 +584,258 @@ func TestABrowserAChangeSignedOutIsToldItsSessionEndedWhenItComesBack(t *testing
 	ended := loggedOf(t, client, "session_ended")
 	if len(ended) != 1 || metaOf(ended[0]) != `{"reason":"revoked"}` {
 		t.Errorf("the log has %+v, want session_ended for revoked", ended)
+	}
+}
+
+// unreadableUsers find users as auth.ModelUsers does, but fail the next
+// Find once armed, as reading back what an action saved can.
+type unreadableUsers struct {
+	auth.ModelUsers[user]
+	armed *atomic.Bool
+}
+
+func (u unreadableUsers) Find(ctx context.Context, id string) (*user, error) {
+	if u.armed.CompareAndSwap(true, false) {
+		return nil, errors.New("the database went away")
+	}
+
+	return u.ModelUsers.Find(ctx, id)
+}
+
+// A password saved and then not read back still counts as saved, as the
+// PHP package's savedOver() takes one: whoever knew the old one is signed
+// out, and the change fails without saying it was done.
+func TestAChangeSavedButNotReadBackStillSignsTheOthersOut(t *testing.T) {
+	armed := &atomic.Bool{}
+	client := newApp(t, passwords(passwordAction{after: func(context.Context) { armed.Store(true) }}).
+		FindUsersWith(unreadableUsers{armed: armed}))
+	events := eventtest.New(client, eventtest.Only(keyring.PasswordChanged[user]{}))
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	signedInBrowser(t, client, "Browser 2")
+	elsewhere := recordOn(t, client, "Browser 2")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	if !matchesStored(t, client, fresh) {
+		t.Fatal("the action didn't save")
+	}
+	if reason := endReasonOf(t, client, elsewhere); reason != "password_changed" {
+		t.Errorf("the other browser's session ended for %q, want password_changed", reason)
+	}
+	if rows := resetRows(t, client); len(rows) != 0 {
+		t.Error("the reset link outlived the password")
+	}
+	events.AssertNotDispatched[keyring.PasswordChanged[user]]()
+}
+
+// signingInWithoutAPassword is a route that signs taylor@example.test in
+// as Keyring does, for an account with no password to type.
+func signingInWithoutAPassword(route *routing.Router) {
+	route.Post("/test/sign-in", func(r *web.Request) *web.Response {
+		found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
+		if err == nil {
+			err = keyring.SignInForTest(r, found)
+		}
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+}
+
+// On SQLite a first password an action saved before failing stands, so it's
+// dated like any other set from a session. On PostgreSQL it rolls back with
+// the user's row lock, and so does the date.
+func TestAFirstPasswordSavedByAnActionThatThenFailsIsDated(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{then: errors.New("an observer failed")}), webRoutes(signingInWithoutAPassword))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+	b.PostJSON("/test/sign-in", nil).AssertNoContent()
+
+	b.PutJSON("/user/password", map[string]any{"password": fresh, "password_confirmation": fresh}).AssertStatus(500)
+
+	saved := matchesStored(t, client, fresh)
+	if db.From(client.Context()).Dialect() == db.Postgres {
+		if saved {
+			t.Error("a change that rolled back was saved")
+		}
+
+		return
+	}
+	if !saved {
+		t.Fatal("the action didn't save")
+	}
+	if setAt := passwordSetAt(t, client); setAt == nil || *setAt != client.Now().UTC().Format(time.DateTime) {
+		t.Errorf("password_set_at is %v, want now: whoever holds the session could have chosen it", setAt)
+	}
+}
+
+// The application's action runs with a deadline before the lock on the
+// user's sessions lapses, so a breach check that hangs can't carry it on
+// after another change or reset got in.
+func TestTheActionsRunWithADeadlineBeforeTheLockLapses(t *testing.T) {
+	var left []time.Duration
+	client := newApp(t, passwords(passwordAction{before: func(ctx context.Context) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			left = append(left, -1)
+
+			return
+		}
+		left = append(left, time.Until(deadline))
+	}}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+
+	b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, password)).AssertOK()
+
+	if len(left) != 2 {
+		t.Fatalf("the actions ran %d times", len(left))
+	}
+	for _, until := range left {
+		if until <= 0 || until > 8*time.Second {
+			t.Errorf("the action had %s left, want under the 10 second lock less its leeway", until)
+		}
+	}
+}
+
+// A browser remembered when it changed the password isn't brought back by
+// "remember me" once its session is lost, as with the PHP package, where
+// the guard's cookie holds the old password's hash (and, signing the others
+// out, the old remember token): the change signed it in again without it.
+func TestAChangeLeavesTheChangingBrowserToSignInAgainOnceItsSessionIsLost(t *testing.T) {
+	for _, others := range []bool{true, false} {
+		t.Run(strconv.FormatBool(others), func(t *testing.T) {
+			client := newApp(t, passwords(passwordAction{}))
+			createUser(t, client, "taylor@example.test")
+			b := browser(client, "Browser 1")
+			signedInAt := rememberMe(t, b)
+
+			form := changing(password, fresh)
+			form["sign_out_others"] = others
+			changed := b.PutJSON("/user/password", form).AssertOK()
+			if !signedIn(t, b) {
+				t.Fatal("the browser that changed it was signed out")
+			}
+
+			if signedIn(t, lostSession(t, client, heldAfter(signedInAt, changed), "Browser 1")) {
+				t.Error("remember me brought the browser back after the change")
+			}
+		})
+	}
+}
+
+// Whatever follows the save is done even when a step of it fails, and
+// PasswordChanged isn't dispatched: here the reset links can't be
+// forgotten.
+func TestAStepAfterTheSaveFailingLeavesTheRestDoneAndTheChangeUnannounced(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}, withDevices))
+	events := eventtest.New(client, eventtest.Only(keyring.PasswordChanged[user]{}))
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	elsewhere := signedInBrowser(t, client, "Browser 2")
+	trustEveryDevice(t, client)
+	if err := schema.Drop(client.Context(), "password_reset_tokens"); err != nil {
+		t.Fatal(err)
+	}
+
+	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	if !matchesStored(t, client, fresh) {
+		t.Fatal("the action didn't save")
+	}
+	if signedIn(t, elsewhere) {
+		t.Error("the other browser is still signed in")
+	}
+	if !signedIn(t, here) {
+		t.Error("this browser didn't carry on under the new password")
+	}
+	if trusted := trustedDevices(t, client); len(trusted) != 0 {
+		t.Errorf("devices %v are still trusted", trusted)
+	}
+	events.AssertNotDispatched[keyring.PasswordChanged[user]]()
+	if len(loggedOf(t, client, "password_changed")) != 0 {
+		t.Error("a change that failed was logged as done")
+	}
+}
+
+// On the cookie driver a copy of the session is the whole session: a copy
+// taken before the change is signed out, and the browser that changed it
+// isn't.
+func TestAStaleCookieDriverCopyIsSignedOutByAChange(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}))
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	copied := copyOf(t, client, here.GetJSON("/user/sessions").Cookie(sessionCookie(client)), "Browser 1")
+
+	here.PutJSON("/user/password", changing(password, fresh)).AssertOK()
+
+	if signedIn(t, copied) {
+		t.Error("a copy of the session from before the change is still signed in")
+	}
+	if !signedIn(t, here) {
+		t.Error("the browser that changed it was signed out")
+	}
+}
+
+func TestAChangeWaitsForTheSessionLock(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	client := newApp(t, passwords(passwordAction{}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	holdSessionLock(t, client, sessionIDAt(t, b.GetJSON("/user/sessions").AssertOK()))
+
+	assertWaitedForTheSessionLock(t, func() *webtest.Response { return b.PutJSON("/user/password", changing(password, fresh)) })
+	if matchesStored(t, client, fresh) {
+		t.Error("the change was saved without the session lock")
+	}
+}
+
+// A reset and a change at once take turns under the lock on the user's
+// sessions: the change that comes second finds the password the reset
+// stored, or its session signed out by it, and saves nothing over it.
+func TestAResetAndAChangeAtOnceTakeTurns(t *testing.T) {
+	inAction, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	client := newApp(t, passwords(passwordAction{before: func(context.Context) {
+		once.Do(func() {
+			close(inAction)
+			<-release
+		})
+	}}))
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	reset, change := make(chan int, 1), make(chan int, 1)
+	go func() {
+		reset <- browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, "the reset's own passphrase")).Status
+	}()
+	select {
+	case <-inAction:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the reset never reached its action")
+	}
+	go func() {
+		change <- here.PutJSON("/user/password", changing(password, fresh)).Status
+	}()
+	time.Sleep(200 * time.Millisecond)
+	close(release)
+
+	if a, b := <-reset, <-change; a != 200 || b != 401 && b != 422 {
+		t.Errorf("the reset and the change answered %d and %d, want 200, and 401 or 422", a, b)
+	}
+	if !matchesStored(t, client, "the reset's own passphrase") {
+		t.Error("the change saved over the reset")
 	}
 }

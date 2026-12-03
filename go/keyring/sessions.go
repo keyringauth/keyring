@@ -238,6 +238,23 @@ const holdOwnerFor = 10 * time.Second
 // long as the session lock's.
 var waitForOwner = 10 * time.Second
 
+// actionLeeway is how long before the owner's lock lapses an application's
+// password action run under it (a change's or a reset's) has to be done:
+// what follows it under the lock, reading what it saved and using up the
+// link, needs the rest.
+const actionLeeway = 2 * time.Second
+
+// underOwnerLock is ctx for an application's action run while holding the
+// owner's lock, which was taken at taken: its deadline comes actionLeeway
+// before the lock lapses, so a slow step in it can't run on after the lock
+// has gone and let another change or reset in alongside, as a reset link
+// used twice. Have I Been Pwned is the slow step to expect (Laravel waits
+// 30 seconds for it), and a breach check fits its wait to the deadline
+// (breachTimeout).
+func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, taken.Add(holdOwnerFor-actionLeeway))
+}
+
 // holding runs a change to which sessions the owner has while holding a
 // lock on the owner, so it and any other wait for each other, as the PHP
 // package's Sessions::holding() does with a row lock on the user. Without

@@ -1,11 +1,17 @@
 package keyring_test
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/schema"
 
 	"github.com/keyringphp/keyring/go/keyring"
@@ -129,6 +135,10 @@ func TestNullableColumnsAreNullableAndTheRestArent(t *testing.T) {
 	}
 }
 
+// goOnly are the Go port's own migrations, which the PHP package has no
+// twin of.
+var goOnly = []string{"2026_12_03_000001_create_password_reset_tokens_table_if_missing"}
+
 func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
 	files, err := filepath.Glob("../../database/migrations/*.php")
 	if err != nil || len(files) == 0 {
@@ -140,7 +150,9 @@ func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
 		want = append(want, strings.TrimSuffix(filepath.Base(file), ".php"))
 	}
 	for _, migration := range migrations.All {
-		got = append(got, migration.Name)
+		if !slices.Contains(goOnly, migration.Name) {
+			got = append(got, migration.Name)
+		}
 	}
 	slices.Sort(want)
 	slices.Sort(got)
@@ -148,4 +160,40 @@ func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("the Go migrations are %v, want the PHP package's %v", got, want)
 	}
+}
+
+// A Laravel Go application has no password_reset_tokens of its own, as a
+// PHP one has from Laravel's first migration: Keyring adds Laravel's,
+// where it's missing, so resets and changes have it.
+func TestPasswordResetTokensIsCreatedWhereTheApplicationHasNone(t *testing.T) {
+	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
+	if database == "" {
+		database = "sqlite::memory:"
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver},
+		Packages:   []laravel.Package{passwords(passwordAction{})},
+		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": database, "BCRYPT_ROUNDS": "4"}), laraveltest.RefreshDatabase)
+
+	columns, err := schema.Columns(client.Context(), "password_reset_tokens")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type column struct {
+		name     string
+		nullable bool
+	}
+	var got []column
+	for _, found := range columns {
+		got = append(got, column{found.Name, found.Nullable})
+	}
+	if want := []column{{"email", false}, {"token", false}, {"created_at", true}}; !slices.Equal(got, want) {
+		t.Errorf("password_reset_tokens has %+v, want %+v", got, want)
+	}
+
+	// A change forgets the links in it, and isn't answered 500 once saved.
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.PutJSON("/user/password", changing(password, fresh)).AssertOK()
 }

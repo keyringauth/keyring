@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/eventtest"
@@ -520,4 +522,103 @@ func TestTwoResetsWithOneLinkAtOncePassOnce(t *testing.T) {
 	if !matchesStored(t, client, fresh) {
 		t.Error("the second reset's password was saved")
 	}
+}
+
+// addressChangingUsers find a user by their address as auth.ModelUsers
+// does, then change it to another, unverified, before Keyring takes the
+// lock, as the application's own email change landing in between would.
+type addressChangingUsers struct {
+	auth.ModelUsers[user]
+}
+
+func (u addressChangingUsers) FindForLogin(ctx context.Context, login string) (*user, error) {
+	found, err := u.ModelUsers.FindForLogin(ctx, login)
+	if err != nil || found == nil {
+		return found, err
+	}
+	_, err = db.Table("users").Where("id", "=", found.ID).Update(ctx, db.Values{"email": "elsewhere@example.test", "email_verified_at": nil})
+
+	return found, err
+}
+
+// The link went to the address the account had when it was found; one
+// that has changed since is refused like a bad token, rather than proved
+// (and, where registration hides who has an account, verified) by a link
+// never sent to it.
+func TestAResetIsRefusedOnceTheAccountsAddressHasChanged(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		cfg.Features.Registration = true
+		cfg.Features.EmailVerification = true
+	}).CreateUsersWith(registrar{}).FindUsersWith(addressChangingUsers{}))
+	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}, keyring.PasswordReset[user]{}))
+	createUser(t, client, "taylor@example.test")
+	before := passwordHash(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).
+		AssertUnprocessable().
+		AssertJSONPath("errors.email", []any{"This password reset token is invalid."})
+
+	if passwordHash(t, client, "elsewhere@example.test") != before {
+		t.Error("the password changed")
+	}
+	if verifiedAt(t, client, "elsewhere@example.test") != nil {
+		t.Error("the address the link never went to is verified")
+	}
+	events.AssertNotDispatched[keyring.Verified[user]]()
+	events.AssertNotDispatched[keyring.PasswordReset[user]]()
+	if refused := loggedOf(t, client, "link_refused"); len(refused) != 1 {
+		t.Errorf("the log has %+v, want the refused link", refused)
+	}
+}
+
+// A password saved and then not read back counts as saved once the action
+// returned, as the PHP package's savedOver(unreadable: $wrote): every
+// session is signed out and the link used up, and the reset fails.
+func TestAResetSavedButNotReadBackStillSignsEverySessionOut(t *testing.T) {
+	armed := &atomic.Bool{}
+	client := newApp(t, passwords(passwordAction{after: func(context.Context) { armed.Store(true) }}).
+		FindUsersWith(unreadableUsers{armed: armed}))
+	createUser(t, client, "taylor@example.test")
+	earlier := signedInBrowser(t, client, "Browser 1")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	if !matchesStored(t, client, fresh) {
+		t.Fatal("the action didn't save")
+	}
+	if signedIn(t, earlier) {
+		t.Error("a session from before the reset is still signed in")
+	}
+	if rows := resetRows(t, client); len(rows) != 0 {
+		t.Error("the link outlived the password it set")
+	}
+}
+
+// A field of several words is named in messages as Laravel names it, with
+// spaces: "email address" for email_address.
+func TestMessagesNameAFieldAsLaravelDoes(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		cfg.Email = "email_address"
+		cfg.Username = "user_name"
+	}))
+	b := browser(client, "Browser 1")
+
+	b.PostJSON("/forgot-password", map[string]any{}).AssertUnprocessable().
+		AssertJSONPath("errors.email_address", []any{"The email address field is required."})
+	b.PostJSON("/forgot-password", map[string]any{"email_address": strings.Repeat("a", 250) + "@example"}).AssertUnprocessable().
+		AssertJSONPath("errors.email_address", []any{
+			"The email address field must be a valid email address.",
+			"The email address field must not be greater than 255 characters.",
+		})
+	b.PostJSON("/forgot-password", map[string]any{"email_address": 1}).AssertUnprocessable().
+		AssertJSONPath("errors.email_address", []any{"The email address field must be a string.", "The email address field must be a valid email address."})
+	b.PostJSON("/reset-password", map[string]any{"token": resetToken, "password": fresh}).AssertUnprocessable().
+		AssertJSONPath("errors.email_address", []any{"The email address field is required."})
+
+	b.PostJSON("/login", map[string]any{"password": password}).AssertUnprocessable().
+		AssertJSONPath("errors.user_name", []any{"The user name field is required."})
+	b.PostJSON("/login", map[string]any{"user_name": strings.Repeat("a", 256), "password": password}).AssertUnprocessable().
+		AssertJSONPath("errors.user_name", []any{"The user name field must not be greater than 255 characters."})
 }

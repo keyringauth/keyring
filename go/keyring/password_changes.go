@@ -35,9 +35,12 @@ type UpdatesUserPasswords[U any] interface {
 	// Check takes the map), and return the validation error for one it
 	// refuses. Keyring has checked their current password already, when
 	// they have one, holds the user's row while this runs (user is the row
-	// as it is now), and afterwards signs out their other sessions, unless
-	// they asked not to. It must save a new password or fail: returning
-	// with the password as it was is an error.
+	// as it is now), and afterwards ends their other sessions, even when
+	// they asked to stay signed in elsewhere (auth.Session would sign those
+	// out for the new password anyway). It must save a new password or
+	// fail: returning with the password as it was is an error. ctx runs out
+	// a little before the lock Keyring holds does; a password rule's breach
+	// check fits its wait to it.
 	Update(ctx context.Context, user *U, input map[string]any) error
 }
 
@@ -49,7 +52,8 @@ type ResetsUserPasswords[U any] interface {
 	// the request's input, its password fields in Unicode's NFC form.
 	// Keyring has accepted the link's token already, and afterwards signs
 	// out every session and clears the account's sign-in limits. Check the
-	// password with [Keyring.PasswordRules] for user, as Update does.
+	// password with [Keyring.PasswordRules] for user, as Update does. ctx
+	// runs out a little before the lock Keyring holds does, as Update's.
 	Reset(ctx context.Context, user *U, input map[string]any) error
 }
 
@@ -215,6 +219,9 @@ func statusAnswerTo(r *web.Request, status, redirect string) *web.Response {
 // something fails part way (changedOver), and PasswordChanged is only
 // dispatched when all of it worked. An action that saved and then failed
 // still has what follows the save done, before its failure is returned.
+// What was saved is read under the hold, as the last thing done there, and
+// the action runs with a deadline before the owner's lock lapses
+// (underOwnerLock).
 func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, current, chosen *string, signOutOthers bool) error {
 	owner := accountOf(k.config, user)
 	checked := passwordOf(user)
@@ -243,14 +250,24 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	}
 
 	idle := idleOf(k.config)
-	// Whether the action ran: only then can a password stored since be its
-	// write, rather than one a reset or another change saved meanwhile.
-	acted := false
+	// Whether the action ran, and returned without an error: only then can
+	// a password stored since be its write, rather than one a reset or
+	// another change saved meanwhile.
+	acted, wrote := false, false
+	// Whether the write rolls back with the user's row lock when it fails:
+	// on PostgreSQL and MySQL, not SQLite.
+	transactional := false
+	// The user as loaded before the action, and as read back last of all
+	// under the hold, or why they couldn't be.
+	var stored, latest *U
+	var unreadable error
 	written := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		taken := time.Now()
+
 		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			changingPassword(ctx)
-			stored, err := k.findUser(ctx, owner.id)
-			if err != nil {
+			var err error
+			if stored, err = k.findUser(ctx, owner.id); err != nil {
 				return err
 			}
 			if stored == nil {
@@ -273,42 +290,71 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			if passwordOf(stored) != checked {
 				return invalidOn("current_password", wrongCurrentMessage)
 			}
+			table, err := userTable(ctx, owner)
+			if err != nil {
+				return err
+			}
+			transactional = table != ""
 
 			// Protecting the password outside Keyring's flows comes with
 			// protected attributes (step 13 of the port).
 			acted = true
-			if err := k.updater.Update(ctx, stored, input); err != nil {
-				return err
-			}
+			acting, cancel := underOwnerLock(ctx, taken)
+			failed := k.updater.Update(acting, stored, input)
+			cancel()
+			wrote = failed == nil
 
-			// Under the same hold as the password, so the two go
-			// together: a first password set from a session isn't
-			// established until it's had a while.
-			if checked == "" {
+			// Read back last of all, under the hold, so what follows a save
+			// doesn't rest on a read once it's gone. One that fails doesn't
+			// fail the write with it: the password is taken as saved once
+			// the action returned (unreadable).
+			latest, unreadable = k.findUser(ctx, owner.id)
+
+			// Under the same hold as the password, so the two go together:
+			// a first password set from a session isn't established until
+			// it's had a while. Dated whenever one was saved, the action
+			// failing after its write too.
+			if checked == "" && (unreadable == nil && latest != nil && passwordOf(latest) != "" || unreadable != nil && wrote) {
 				now := storedNow(ctx)
-
-				return datePassword(ctx, owner, &now)
+				if err := datePassword(ctx, owner, &now); failed == nil {
+					failed = err
+				}
 			}
 
-			return nil
+			return failed
 		})
 	})
 
-	saved, notFound := k.findUser(r, owner.id)
+	// Whether the password changed: the action's write stands (it didn't
+	// roll back with the row lock), and stored something other than the
+	// password the change started from, or the one they proved. A write
+	// that can't be read back counts once the action returned, as the PHP
+	// package's savedOver() takes it.
+	saved, changed := latest, false
+	if acted && (written == nil || !transactional) {
+		switch {
+		case unreadable != nil:
+			saved, changed = stored, wrote
+		case latest != nil:
+			after := passwordOf(latest)
+			changed = after != checked && (current == nil || !matches(*current, after))
+		}
+	}
+
+	if written == nil {
+		written = unreadable
+	}
 	if written != nil {
 		// An action that saved and then failed, as something run after its
 		// write can: whoever knew the old password doesn't keep what they
 		// did with it, and this session carries on under the new one.
-		if acted && notFound == nil && saved != nil && passwordOf(saved) != checked && (current == nil || !matches(*current, passwordOf(saved))) {
+		if changed {
 			if also := k.changedOver(r, saved, checked, signOutOthers); also != nil {
 				laravel.Report(r, also)
 			}
 		}
 
 		return written
-	}
-	if notFound != nil {
-		return notFound
 	}
 	if saved == nil {
 		return auth.ErrUnauthenticated
@@ -386,6 +432,11 @@ func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOu
 // the browser sent remembered as replaced first). Then the session moves
 // to a new record (rotateSession), so a copy of its cookie doesn't stay
 // signed in on the record the sign-out kept.
+//
+// Without "remember me": the guard's cookie a remembered browser had is
+// taken back, and once this session is lost, "remember me" doesn't bring
+// it back, as with the PHP package, whose guard cookie still holds the old
+// password's hash (and, the others signed out, the old remember token).
 func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
 	replaceSession(r)
 	if err := auth.Login(r, saved, false); err != nil {

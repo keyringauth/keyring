@@ -142,11 +142,14 @@ func (k *Keyring[U]) RequiresPasswordChange(ctx context.Context, user *U) (bool,
 // when it was given no reason, or there's no hold.
 func (k *Keyring[U]) PasswordChangeReason(ctx context.Context, user *U) (string, error) {
 	reason, err := inForce(accountOf(k.config, user)).Value[*string](ctx, "reason")
-	if _, none := errors.AsType[*db.NotFoundError](err); none || reason == nil {
+	if _, none := errors.AsType[*db.NotFoundError](err); none {
 		return "", nil
 	}
+	if err != nil || reason == nil {
+		return "", err
+	}
 
-	return *reason, err
+	return *reason, nil
 }
 
 // CancelPasswordChange lets the user go without a new password, as the PHP
@@ -203,7 +206,9 @@ func (k *Keyring[U]) holdsSession(r *web.Request, user *U) (bool, error) {
 
 // heldPassword is the hash of the password the owner was held over, by a
 // hold in force or one lifted less than keepLiftedFor ago, or "": choosing
-// it again changes nothing, however many passwords came in between.
+// it again changes nothing, however many passwords came in between. A hold
+// that can't be read is an error, as the PHP package's throws: taken for
+// none, a change would lift a hold it never looked at.
 func heldPassword(ctx context.Context, owner account) (string, error) {
 	since := storedNow(ctx).Add(-keepLiftedFor)
 	held, err := holdsOf(owner).
@@ -211,11 +216,14 @@ func heldPassword(ctx context.Context, owner account) (string, error) {
 			return q.WhereNull("lifted_at").OrWhere("lifted_at", ">=", since)
 		}).
 		Value[*string](ctx, "password")
-	if _, none := errors.AsType[*db.NotFoundError](err); none || held == nil {
+	if _, none := errors.AsType[*db.NotFoundError](err); none {
 		return "", nil
 	}
+	if err != nil || held == nil {
+		return "", err
+	}
 
-	return *held, err
+	return *held, nil
 }
 
 // liftHold lets the owner go: their password changed. The hold is kept,

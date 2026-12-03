@@ -114,9 +114,9 @@ func (k *Keyring[U]) credentials(r *web.Request) (string, string, ticked, error)
 	var errs validation.Errors
 	switch {
 	case username == "":
-		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field is required."}})
+		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + attributeLabel(k.config.Username) + " field is required."}})
 	case utf8.RuneCountInString(username) > 255:
-		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field must not be greater than 255 characters."}})
+		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + attributeLabel(k.config.Username) + " field must not be greater than 255 characters."}})
 	}
 	if password == "" {
 		errs = append(errs, validation.FieldError{Field: "password", Messages: []string{"The password field is required."}})

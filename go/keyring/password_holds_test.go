@@ -53,7 +53,9 @@ func holding(t testing.TB, configure ...func(cfg *keyring.Config)) *laraveltest.
 
 	return newApp(t, k, webRoutes(func(route *routing.Router) {
 		route.Get("/billing", ok).Name("billing")
+		route.Post("/billing", ok)
 		route.Get("/settings/password", ok)
+		route.Post("/settings/password", ok)
 		route.Get("/help", ok).Name("help.index")
 	}))
 }
@@ -397,4 +399,44 @@ func TestASignInForgetsWhereTheBrowserWasGoing(t *testing.T) {
 	b.PostJSON("/test/sign-in-again", nil).AssertNoContent()
 
 	b.PutJSON("/user/password", changing(password, fresh)).AssertOK().AssertJSONMissingPath("redirect")
+}
+
+// A hold that can't be read isn't taken for none: the change fails before
+// the action saves anything, rather than lifting a hold it never looked
+// at, and the reason is an error rather than "".
+func TestAHoldThatCantBeReadFailsTheChangeAndTheReason(t *testing.T) {
+	client := holding(t)
+	createUser(t, client, "taylor@example.test")
+	hold(t, client, "Found in a breach")
+	b := signedInBrowser(t, client, "Browser 1")
+	k := keyring.From[user](client.Context())
+	for _, column := range []string{"password", "reason"} {
+		if _, err := db.Exec(client.Context(), "alter table keyring_password_holds rename column "+column+" to unreadable_"+column); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	b.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	if matchesStored(t, client, fresh) {
+		t.Error("the change was saved")
+	}
+	if held, err := k.RequiresPasswordChange(client.Context(), taylor(t, client)); err != nil || !held {
+		t.Errorf("RequiresPasswordChange is %v, %v, want the hold still in force", held, err)
+	}
+	if reason, err := k.PasswordChangeReason(client.Context(), taylor(t, client)); err == nil {
+		t.Errorf("the reason is %q with no error", reason)
+	}
+}
+
+func TestAHeldUserCanStillVerifyTheirAddressAndPostToTheChangePage(t *testing.T) {
+	client := holding(t, func(cfg *keyring.Config) { cfg.Features.EmailVerification = true })
+	createUser(t, client, "taylor@example.test")
+	hold(t, client, "")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/user/sessions").AssertForbidden()
+
+	b.GetJSON("/email/verify").AssertOK().AssertJSONPath("status", "email-verified")
+	b.PostJSON("/settings/password", nil).AssertOK()
+	b.PostJSON("/billing", nil).AssertForbidden()
 }

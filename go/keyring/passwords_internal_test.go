@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/config"
 )
@@ -287,5 +288,30 @@ func TestABcryptPasswordTooLongOrWithANulIsUnhashable(t *testing.T) {
 	}
 	if unhashable("a\x00b") != nullByteMessage {
 		t.Error("a NUL is taken")
+	}
+}
+
+// A breach check under a deadline, as an action run under the owner's lock
+// has, waits for Have I Been Pwned only as long as leaves the action a
+// second to save: a check that runs out is one it couldn't ask, as
+// Laravel's is after its 30 seconds.
+func TestABreachCheckFitsItsWaitToTheDeadline(t *testing.T) {
+	if got := breachTimeout(context.Background(), 30*time.Second); got != 30*time.Second {
+		t.Errorf("with no deadline it waits %s, want its own 30s", got)
+	}
+
+	ctx, cancel := underOwnerLock(context.Background(), time.Now())
+	defer cancel()
+	if got := breachTimeout(ctx, 30*time.Second); got > holdOwnerFor-actionLeeway-breachLeeway || got < holdOwnerFor-actionLeeway-breachLeeway-time.Second {
+		t.Errorf("under the owner's lock it waits %s, want about %s", got, holdOwnerFor-actionLeeway-breachLeeway)
+	}
+	if got := breachTimeout(ctx, time.Second); got != time.Second {
+		t.Errorf("a shorter wait of its own is %s, want 1s", got)
+	}
+
+	spent, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	if got := breachTimeout(spent, 30*time.Second); got <= 0 || got > time.Millisecond {
+		t.Errorf("past the deadline it waits %s, want a moment, not forever", got)
 	}
 }

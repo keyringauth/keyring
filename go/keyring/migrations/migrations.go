@@ -7,7 +7,10 @@
 //
 // Keyring registers them itself, so an application's migrate runs them with
 // its own. A database the PHP package migrated already has them in its
-// migrations table, under these names, so migrate skips them there.
+// migrations table, under these names, so migrate skips them there. One is
+// the Go port's own: Laravel's password_reset_tokens, which a PHP
+// application has from Laravel's first migration and a Laravel Go one
+// doesn't, created only where it's missing.
 package migrations
 
 import (
@@ -30,6 +33,9 @@ var All = []db.Migration{
 	{Name: "2026_11_27_000001_create_keyring_sign_in_changes_table", Run: createKeyringSignInChangesTable},
 	{Name: "2026_11_28_000001_add_impersonation_to_keyring_sessions_table", Run: addImpersonationToKeyringSessionsTable},
 	{Name: "2026_11_29_000001_add_password_to_keyring_password_holds_table", Run: addPasswordToKeyringPasswordHoldsTable},
+	// The Go port's own: Laravel's password_reset_tokens, where the
+	// application has none.
+	{Name: "2026_12_03_000001_create_password_reset_tokens_table_if_missing", Run: createPasswordResetTokensTableIfMissing},
 }
 
 // timestamp adds a timestamp that keeps whole seconds, as Laravel's PHP
