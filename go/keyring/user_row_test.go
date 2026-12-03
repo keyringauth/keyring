@@ -501,3 +501,36 @@ func TestTheWaitForTheUsersRowIsPutBackWhenItRunsOut(t *testing.T) {
 		t.Errorf("lock_timeout was %q after, want 7s as it was", after)
 	}
 }
+
+func TestAContestedMoveWaitsForThePHPSidesRowLockToEndWhereTheRecordWent(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	record := recordOn(t, client, "Browser 1")
+	taylor := &user{ID: id}
+	moved, err := keyring.MoveRecordForTest(client.Context(), taylor, record)
+	if err != nil || moved == "" {
+		t.Fatalf("the first move gave %q, %v", moved, err)
+	}
+
+	// A second move of the same record finds it moved on without it, and
+	// the PHP side takes the user's row before it ends where it went.
+	keyring.OnContestingForTest(t.Cleanup, func(context.Context) { php.holdUser(id) })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, err = keyring.MoveRecordForTest(client.Context(), taylor, record)
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending where the record went didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := endReasonOf(t, client, moved); reason != "contested" {
+		t.Errorf("the record it went to ended for %q, want contested", reason)
+	}
+}

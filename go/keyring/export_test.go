@@ -90,6 +90,14 @@ func OnMovingRecordForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { movingRecord = previous })
 }
 
+// OnContestingForTest runs f each time moving a record finds it moved on
+// without it, before ending where it went, until the test ends.
+func OnContestingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := contestingRecord
+	contestingRecord = f
+	cleanup(func() { contestingRecord = previous })
+}
+
 // WaitForUserRowForTest has Keyring wait this long for a user's row, until
 // the test ends.
 func WaitForUserRowForTest(cleanup func(func()), wait time.Duration) {

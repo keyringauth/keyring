@@ -909,26 +909,40 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 			return nil
 		}
 
-		// Someone else's record is none of this request's to end.
-		latest, err := latestRecord(ctx, id)
-		if err != nil || latest == nil || !latest.belongsTo(owner) {
-			return err
-		}
-		done, err := endContested(ctx, latest.ID, now, ended)
-		if err != nil || !done {
-			return err
-		}
-		contested = latest
+		// Holding the user's row again, as the PHP package's contested()
+		// does in endLatest(), so a move on the PHP side can't land between
+		// finding where the record went and ending it.
+		contestingRecord(ctx)
 
-		// The record this request was on too, when "remember me" carried it
-		// on rather than ending it: left open, its browser's next request
-		// would be taken for a used cookie.
-		if latest.ID != id {
-			_, err = endContested(ctx, id, now, ended)
-		}
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			contested = nil
 
-		return err
+			// Someone else's record is none of this request's to end.
+			latest, err := latestRecord(ctx, id)
+			if err != nil || latest == nil || !latest.belongsTo(owner) {
+				return err
+			}
+			done, err := endContested(ctx, latest.ID, now, ended)
+			if err != nil || !done {
+				return err
+			}
+
+			// The record this request was on too, when "remember me" carried
+			// it on rather than ending it: left open, its browser's next
+			// request would be taken for a used cookie.
+			if latest.ID != id {
+				if _, err := endContested(ctx, id, now, ended); err != nil {
+					return err
+				}
+			}
+			contested = latest
+
+			return nil
+		})
 	})
+	if err != nil {
+		contested = nil
+	}
 
 	return moved, contested, err
 }
@@ -936,6 +950,11 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 // movingRecord runs in moveRecord once the old record names the new one,
 // before the new one is stored, for a test to act meanwhile.
 var movingRecord = func(context.Context) {}
+
+// contestingRecord runs in moveRecord when the record had moved on without
+// it, before it holds the user's row to end where it went, for a test to
+// act meanwhile.
+var contestingRecord = func(context.Context) {}
 
 // endContested ends a record as contested, noting it for holding to
 // announce.
