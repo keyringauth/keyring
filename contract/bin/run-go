@@ -33,7 +33,6 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
-    "5|a verification that has gone stale takes every factor again from a user with two, one page at a time"
     "7|the security log a passkey whose counter didn't go up is a suspected clone"
     "13|the app's own sign-out while impersonating ends the impersonation, and the impersonator's own session with it"
 )
