@@ -926,6 +926,25 @@ func TestASignInWhoseSecondFactorWentMeanwhileHasToStartAgain(t *testing.T) {
 	}
 }
 
+func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+
+	// The policy asks for more since the password: the app's code is no
+	// longer enough, as the PHP package asks it again on every answer.
+	keyring.RequireForTest(t.Cleanup, 3, false)
+
+	answer(b, "totp", code(client, 0)).AssertStatus(202).
+		AssertJSONPath("status", "challenge").
+		AssertJSONPath("page", "challenge")
+	if signedIn(t, b) {
+		t.Error("a sign in finished on the requirement it had at the password")
+	}
+}
+
 func TestBothChallengePagesWaitForTheSessionLock(t *testing.T) {
 	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
 	client := newApp(t, quick())

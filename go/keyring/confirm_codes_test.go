@@ -305,3 +305,18 @@ func TestWithoutACapASecondFactorsFailuresInARowArentCounted(t *testing.T) {
 		t.Errorf("the password has %d rows of failures in a row (%v), want one", counted, err)
 	}
 }
+
+func TestAConfirmKeepsTheRequirementItStartedWith(t *testing.T) {
+	client := steppingUp(t, quick())
+	userWithApp(t, client, "taylor@example.test")
+	b := atAAL2WithApp(t, client, "Browser 1")
+	client.Travel(stale)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+
+	// Unlike a sign in, a confirm isn't asked the policy again: it was
+	// started with what the change needs.
+	keyring.RequireForTest(t.Cleanup, 3, false)
+
+	confirmWith(b, "totp", code(client, 0)).AssertStatus(202)
+	confirmWith(b, "password", password).AssertOK().AssertJSONPath("status", "authenticated")
+}

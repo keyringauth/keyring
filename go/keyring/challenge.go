@@ -385,6 +385,15 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 			return false, unavailable(errorKeyOf(factor))
 		}
 
+		// The policy is asked again on every answer at sign in, as the
+		// PHP package's DetermineRequirement runs after each factor, so a
+		// requirement that changed since the password is the one met. A
+		// confirm keeps the requirement it was started with.
+		if confirming.Purpose == purposeLogin {
+			required := requirementFor(r, k.config, authenticators)
+			confirming.Requirement = &required
+		}
+
 		return true, nil
 	}
 	failure := FactorFailed[U]{User: user, Factor: factor, Purpose: confirming.Purpose, FirstFactor: confirming.firstFactor()}

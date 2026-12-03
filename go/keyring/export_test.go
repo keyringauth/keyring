@@ -192,3 +192,18 @@ func OnConsumingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	aboutToConsume = f
 	cleanup(func() { aboutToConsume = previous })
 }
+
+// RequireForTest makes the policy every sign in is asked from now on, until
+// the test ends: an assurance level's requirement, brought down to what the
+// user can prove when ifEnrolled.
+func RequireForTest(cleanup func(func()), level int, ifEnrolled bool) {
+	previous := policy
+	policy = func(context.Context) requirement {
+		if ifEnrolled {
+			return forLevel(level).ifEnrolled()
+		}
+
+		return forLevel(level)
+	}
+	cleanup(func() { policy = previous })
+}
