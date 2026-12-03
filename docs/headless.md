@@ -298,9 +298,10 @@ A route handler does the same in Next.js. It doesn't get the connection's addres
 // app/backend/[...path]/route.ts
 const laravel = process.env.LARAVEL_URL! // where the proxy reaches Laravel
 
-// Set below, or the connection's own: never passed on from the browser.
+// Set below, the connection's own, or fetch()'s to choose: never passed on
+// from the browser. fetch() then only asks for encodings it can decode.
 const dropped = [
-  'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'expect', 'content-length',
+  'host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'expect', 'content-length', 'accept-encoding',
   'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-forwarded-port', 'x-forwarded-prefix',
 ]
 
