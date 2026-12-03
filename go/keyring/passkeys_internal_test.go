@@ -64,3 +64,39 @@ func TestThePasskeyIsOfferedBeforeEveryOtherFactor(t *testing.T) {
 		t.Errorf("the order is %v", sorted)
 	}
 }
+
+// A browser sends a domain's ASCII form in an answer's origin and hashes it
+// as the relying party ID, so a Unicode APP_URL or origin is taken in that
+// form, as the PHP package's getAsciiHost() takes it: kept as written,
+// every answer would be refused while the application booted.
+func TestUnicodeHostsAreTakenInTheirASCIIForm(t *testing.T) {
+	cfg := WebAuthn{Algorithms: []string{"ES256"}}
+
+	rp, err := relyingPartyOf(cfg, "https://BÜCHER.example:8443/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rp.ID != "xn--bcher-kva.example" || !slices.Equal(rp.Origins, []string{"https://xn--bcher-kva.example:8443"}) {
+		t.Errorf("APP_URL's relying party is %q, %v", rp.ID, rp.Origins)
+	}
+
+	// Not transitional, as the URL Standard: ß stays itself.
+	cfg.RelyingPartyID, cfg.Origins = "xn--fa-hia.de", []string{"https://faß.de", "https://login.faß.de"}
+	if rp, err = relyingPartyOf(cfg, "http://localhost"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(rp.Origins, []string{"https://xn--fa-hia.de", "https://login.xn--fa-hia.de"}) {
+		t.Errorf("the origins are %v", rp.Origins)
+	}
+
+	// A host with no ASCII form isn't a URL, as Url::parse() refuses it.
+	cfg.RelyingPartyID, cfg.Origins = "xn--zz.example", []string{"https://xn--zz.example"}
+	if _, err := relyingPartyOf(cfg, "http://localhost"); err == nil {
+		t.Error("a host with no ASCII form was taken")
+	}
+	for host, want := range map[string]string{"localhost": "localhost", "127.0.0.1": "127.0.0.1", "::1": "::1", "例え.テスト": "xn--r8jz45g.xn--zckzah", "a_b.example": "a_b.example"} {
+		if got, ok := asciiHost(host); !ok || got != want {
+			t.Errorf("%s is %q, %v", host, got, ok)
+		}
+	}
+}

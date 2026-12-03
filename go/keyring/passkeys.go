@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"regexp"
 	"slices"
@@ -23,6 +24,7 @@ import (
 	"go.laravel.com/event"
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
+	"golang.org/x/net/idna"
 
 	"github.com/keyringphp/keyring/go/keyring/webauthn"
 )
@@ -64,13 +66,16 @@ const authFailed = "These credentials do not match our records."
 // the Rust crate's audit fix does at startup: the relying party ID is the
 // one set, else APP_URL's host, else localhost; the origins are the ones
 // set, else APP_URL's, each a full URL whose host is the ID or under it.
+// Hosts are taken in their ASCII form (see asciiHost), as browsers send
+// them.
 func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) {
 	id := cfg.RelyingPartyID
 	if id == "" {
+		id = "localhost"
 		if parsed, err := url.Parse(appURL); err == nil && parsed.Hostname() != "" {
-			id = strings.ToLower(parsed.Hostname())
-		} else {
-			id = "localhost"
+			if host, ok := asciiHost(parsed.Hostname()); ok {
+				id = host
+			}
 		}
 	}
 
@@ -81,8 +86,9 @@ func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) 
 
 	rp := webauthn.RelyingParty{ID: id, MinimumRSABits: max(cfg.MinimumRSABits, webauthn.ShortestRSAKey)}
 	for _, origin := range listed {
-		normalized, ok := webauthn.NormalizeOrigin(origin, true)
-		if !ok {
+		ascii, ok := asciiOrigin(origin)
+		normalized, valid := webauthn.NormalizeOrigin(ascii, true)
+		if !ok || !valid {
 			return rp, fmt.Errorf("keyring: %s has %q, which isn't a full URL. Keyring checks passkey answers against it, so give an origin such as https://example.com", source, origin)
 		}
 		parsed, _ := url.Parse(normalized)
@@ -101,6 +107,59 @@ func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) 
 	}
 
 	return rp, nil
+}
+
+// hostToASCII turns a domain into its ASCII form as the WHATWG URL
+// Standard's domain to ASCII does, which PHP's Uri\WhatWg\Url follows for
+// getAsciiHost(): UTS #46 processing, not transitional, with the bidi and
+// joiner rules, but without STD3's ASCII rules, the hyphen checks or DNS
+// lengths.
+var hostToASCII = idna.New(
+	idna.MapForLookup(),
+	idna.BidiRule(),
+	idna.Transitional(false),
+	idna.StrictDomainName(false),
+	idna.CheckHyphens(false),
+	idna.VerifyDNSLength(false),
+)
+
+// asciiHost is a URL's host as PHP's getAsciiHost() gives it: a domain in
+// its ASCII (punycode) form, lowercase, which is what a browser sends in
+// an answer's origin and hashes as the relying party ID, and an IP address
+// as it is. False for a domain that has no ASCII form.
+func asciiHost(host string) (string, bool) {
+	if net.ParseIP(host) != nil {
+		return host, true
+	}
+	ascii, err := hostToASCII.ToASCII(host)
+	if err != nil || ascii == "" {
+		return "", false
+	}
+
+	return ascii, true
+}
+
+// asciiOrigin is a configured origin with its host in its ASCII form, for
+// NormalizeOrigin, or as it is when it has no host, for NormalizeOrigin to
+// refuse. False for a host with no ASCII form, which PHP's Url::parse()
+// refuses as no URL.
+func asciiOrigin(origin string) (string, bool) {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Hostname() == "" || parsed.Opaque != "" {
+		return origin, true
+	}
+	host, ok := asciiHost(parsed.Hostname())
+	if !ok {
+		return "", false
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := parsed.Port(); port != "" {
+		host += ":" + port
+	}
+
+	return parsed.Scheme + "://" + host, true
 }
 
 // passkeyOptions are new request options for one of allow to sign, or any
