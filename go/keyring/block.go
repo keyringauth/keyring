@@ -1,0 +1,146 @@
+package keyring
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"time"
+
+	"go.laravel.com/cache"
+	"go.laravel.com/config"
+	"go.laravel.com/middleware"
+	"go.laravel.com/session"
+	"go.laravel.com/web"
+)
+
+// How long the session lock is held at most, and how long a request waits
+// for it: Laravel's block() defaults, session.block_lock_seconds and
+// session.block_wait_seconds.
+const (
+	lockSessionFor = 10 * time.Second
+	waitForSession = 10 * time.Second
+)
+
+// BlockSession is the PHP package's ->block() on a route: two requests
+// with the same session ID run one after the other on it, so they can't
+// each spend the same state, or one write back a stale copy over the
+// other's. Keyring lists it on the routes the PHP package blocks (POST
+// /login, the confirm pages, signing out everywhere else), and an
+// application can list it on routes of its own:
+//
+//	route.Post("/settings/email", settings.UpdateEmail).Middleware(keyring.BlockSession{})
+//
+// On the route it does nothing itself: it marks the route for the lock
+// Keyring places ahead of the web group's StartSession, which takes it
+// before the session is read, so the second request reads it only once the
+// first has saved it. So it works on routes in the web group alone. The
+// lock is a cache lock keyed on the session's ID, in the default cache
+// store, which has to support locks every server shares; the memory store
+// is one process's alone.
+//
+// With the cookie session driver two requests sent with the same cookie
+// still take turns, but each carries its own copy of the session, so the
+// second doesn't see what the first wrote: the record each moves to is what
+// stops a copy carrying on.
+//
+// A request that can't take the lock within 10 seconds fails with a server
+// error, as the PHP package's does unless the application renders
+// Laravel's LockTimeoutException itself: Laravel Go answers its own lock
+// timeout with a 423, which a Keyring client reads as a step-up the
+// request needs.
+type BlockSession struct{}
+
+// Handle runs the route: the lock was taken before the session started.
+func (BlockSession) Handle(r *web.Request, next web.Next) *web.Response {
+	return next(r)
+}
+
+// blockSessionName is BlockSession as a route lists its middleware.
+var blockSessionName = func() string {
+	t := reflect.TypeFor[BlockSession]()
+
+	return t.PkgPath() + "." + t.Name()
+}()
+
+// sessionLock takes the session lock for a route that lists BlockSession,
+// around the session's start and save. Register places it in the web group
+// just ahead of StartSession, after EncryptCookies, so it reads the
+// session's ID as StartSession will.
+type sessionLock struct{}
+
+func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
+	if !slices.Contains(r.Route().Middleware, blockSessionName) {
+		return next(r)
+	}
+	// A browser with no session yet gets one with a new random ID, which
+	// nothing else can be using.
+	id := sessionIDOf(r)
+	if id == "" {
+		return next(r)
+	}
+
+	var res *web.Response
+	err := cache.Lock(r, "session:"+id, lockSessionFor).BlockRun(r, waitForSession, func(context.Context) error {
+		res = next(r)
+
+		return nil
+	})
+	if _, timedOut := errors.AsType[*cache.LockTimeoutError](err); timedOut {
+		return web.Fail(fmt.Errorf("keyring: the session lock wasn't free within %s", waitForSession))
+	}
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return res
+}
+
+// sessionIDOf is the session's ID from its cookie, as StartSession reads
+// it: the cookie itself, or with the cookie driver, the id in the session
+// it holds. "" for anything that isn't a session ID.
+func sessionIDOf(r *web.Request) string {
+	cfg := config.From(r).Session
+	cookie, err := r.Cookie(cfg.Cookie)
+	if err != nil {
+		return ""
+	}
+
+	id := cookie.Value
+	if cfg.Driver == "cookie" {
+		var payload struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal([]byte(cookie.Value), &payload) != nil {
+			return ""
+		}
+		id = payload.ID
+	}
+	if !session.ValidID(id) {
+		return ""
+	}
+
+	return id
+}
+
+// placeSessionLock puts sessionLock in the web group just ahead of
+// StartSession, or after EncryptCookies when the group has no StartSession
+// yet, or first.
+func placeSessionLock(stack *web.Stack) {
+	at := slices.IndexFunc(*stack, func(m web.Middleware) bool {
+		_, starts := m.(middleware.StartSession)
+
+		return starts
+	})
+	if at < 0 {
+		at = slices.IndexFunc(*stack, func(m web.Middleware) bool {
+			_, encrypts := m.(middleware.EncryptCookies)
+
+			return encrypts
+		}) + 1
+	}
+
+	*stack = slices.Insert(*stack, at, web.Middleware(sessionLock{}))
+}

@@ -58,8 +58,9 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 
 // Register installs Keyring in an application: its settings, its tables,
 // the security log's listeners, its middleware (noting each request for the
-// security log, globally, and AuthenticateSession in the web group), and
-// its routes in the web group.
+// security log, globally, and in the web group the session lock for routes
+// that list BlockSession and AuthenticateSession), and its routes in the
+// web group.
 //
 // The security log's listeners are a package's, so they run before the
 // application's own in laravel.Options.Listeners, and an application
@@ -92,6 +93,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// API group's or a bare one, writes the security log with the
 		// request's address, browser and ID.
 		m.Global.Prepend(noteRequest{})
+		// The session lock for routes that list BlockSession, taken before
+		// the session is read.
+		placeSessionLock(&m.Web)
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{})
 		}
@@ -110,12 +114,15 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 // Keyring::routes() has no prefix; the Rust crate registers under its own)
 // and with the security headers each of them is sent with. Keyring calls it in the web
 // group itself unless [Config.Routes] is off, for an application that
-// places them in a group of its own.
+// places them in a group of its own. Those that read and then write the
+// session's state, or keep this session while changing others, take the
+// session lock ([BlockSession]) as the PHP package's call block(), which
+// needs them in the web group.
 func (k *Keyring[U]) Routes(route *routing.Router) {
 	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
 		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
 			route.Get("/login", k.showLogin).Name("login")
-			route.Post("/login", k.login).Name("login.store")
+			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
 		})
 
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
@@ -127,8 +134,8 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// can't prove anything as them, which comes with impersonation
 			// (step 13 of the port), as does sending a code (step 9).
 			route.Prefix("/confirm").Group(func(route *routing.Router) {
-				route.Get("/{factor?}", k.showConfirm).Name("keyring.confirm.challenge")
-				route.Post("/{factor}", k.verifyConfirm).Name("keyring.confirm.verify")
+				route.Get("/{factor?}", k.showConfirm).Middleware(BlockSession{}).Name("keyring.confirm.challenge")
+				route.Post("/{factor}", k.verifyConfirm).Middleware(BlockSession{}).Name("keyring.confirm.verify")
 			})
 
 			// Changing how someone signs in needs what Config.ChangesMiddleware
