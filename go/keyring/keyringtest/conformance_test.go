@@ -153,6 +153,7 @@ func conformance[U any](k func() *keyring.Keyring[U], with ...laraveltest.Option
 		User: func(t testing.TB, client *laraveltest.Client) *U {
 			return find[U](t, client, insertUser(t, client, "taylor-"+strings.ToLower(time.Now().Format("150405.000000"))+"@example.test", "password"))
 		},
+		ProductionHashRounds: hashRounds,
 	}
 }
 
