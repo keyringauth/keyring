@@ -69,7 +69,7 @@ Five pages are where emailed links land: `reset-password`, `email-verification`,
 | `device-report` | its `url` prop | `expires`, `signature` |
 | `sign-in-link` | its `url` prop, in the browser that started the sign in | `code` |
 
-The last three pages each have one button. In React, Inertia's `<Form>` component works:
+The last four pages each have one button. In React, Inertia's `<Form>` component works:
 
 ```tsx
 import { Form } from '@inertiajs/react'
@@ -86,7 +86,7 @@ export default function DeviceReport({ device, url, expires, signature }: { devi
 
 The `email-verification` page works the same way. The `email-change` page posts `{ token }` and reads `action` (`confirm` or `revert`) to choose its wording. Don't put the token or signature back in the URL you post to. Keyring reads them from the body only.
 
-The `sign-in-link` page has a button only in the browser that started the sign in. Anywhere else it asks for the code from the email to be typed there, and once the link has ended it says so:
+The `sign-in-link` page has a button only in the browser that started the sign in. Anywhere else it asks for the code from the email to be typed where the sign in started, and once the link has ended it says so:
 
 ```vue
 <script setup lang="ts">
@@ -97,13 +97,15 @@ const form = useForm({ code })
 </script>
 
 <template>
+  <!-- A failed post usually ends the link, so show its error in every branch. -->
+  <p v-if="form.errors.code">{{ form.errors.code }}</p>
+
   <form v-if="sameBrowser" @submit.prevent="form.post(url!)">
-    <p v-if="form.errors.code">{{ form.errors.code }}</p>
     <button :disabled="form.processing">Sign in</button>
   </form>
 
   <template v-else-if="expiresAt">
-    <p>This button only works in the browser where you started signing in. Type the code from the email there instead.</p>
+    <p>This button only works in the browser where you started signing in. Type the code from the email in that browser instead.</p>
     <p>If you didn't start signing in, don't type it anywhere, and change your password.</p>
   </template>
 
