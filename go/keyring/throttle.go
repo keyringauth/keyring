@@ -660,7 +660,8 @@ func clearedMark(ctx context.Context, account string) (string, error) {
 // Throttle::clearAccount() does when a password is reset: the account's
 // minute counts and locks, for its known browsers and everyone else's, and
 // the failures in a row on the factors that can start a sign in (the
-// password, passkeys and single sign-on links), with whatever they had got
+// password, passkeys, single sign-on links and the application's own
+// primary factors), with whatever they had got
 // refused. A password refused for too many failures in a row stays refused
 // until this is called. Call it from a support tool once the owner has
 // proved who they are some other way, say: nothing here checks who asked.
@@ -681,8 +682,9 @@ func (k *Keyring[U]) ClearAccount(ctx context.Context, user *U) error {
 	}
 
 	// The factors that can start a sign in, whose limits are the
-	// account's, as the PHP package's clearAccount() takes them.
-	return forgetFailures(ctx, owner, "password", "passkey", "sso")
+	// account's, as the PHP package's clearAccount() takes them: the
+	// application's own primary factors too.
+	return forgetFailures(ctx, owner, append([]string{"password", "passkey", "sso"}, k.config.primaryKeys()...)...)
 }
 
 // Laravel's RateLimiter, on the cache: a count that expires a window after

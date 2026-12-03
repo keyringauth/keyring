@@ -540,9 +540,9 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 
 // startsSignIn reports whether a factor can start a sign in on its own:
 // its limits are the account's, and failures in a row lock it for the
-// account.
+// account. The application's own primary factors (isPrimaryKey) can too.
 func startsSignIn(factor string) bool {
-	return slices.Contains([]string{"password", "passkey", "sso"}, factor)
+	return slices.Contains([]string{"password", "passkey", "sso"}, factor) || isPrimaryKey(factor)
 }
 
 // verifyPassword checks the password typed at a challenge against the

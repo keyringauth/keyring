@@ -138,10 +138,10 @@ func managedOf(authenticators []authenticator) []authenticator {
 }
 
 // answersChallenges reports whether a factor is asked for at the challenge:
-// every one but a link to an identity provider, which only starts a sign
-// in.
+// every one but a link to an identity provider and a primary factor of the
+// application's own (isPrimaryKey), which only start a sign in.
 func answersChallenges(factor string) bool {
-	return factor != "sso"
+	return factor != "sso" && !isPrimaryKey(factor)
 }
 
 // isFactorKey reports whether adding the factor adds a factor of its own,

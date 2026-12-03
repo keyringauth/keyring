@@ -426,6 +426,14 @@ func (k *Keyring[U]) ssoAdding(identity *Identity, kept enrollment) (*adding, er
 	if identity.Provider != kept.text("provider") {
 		return nil, nil
 	}
+
+	return k.ssoNewLink(identity)
+}
+
+// ssoNewLink is the account the identity names, as a new link: named after
+// the provider's label and the address it has, cut to 64 characters, with
+// the provider, issuer, subject and address in its meta.
+func (k *Keyring[U]) ssoNewLink(identity *Identity) (*adding, error) {
 	built, err := k.config.SSO.provider(identity.Provider)
 	if err != nil {
 		return nil, err

@@ -63,6 +63,9 @@ type Keyring[U any] struct {
 	// codeFactors are the application's own code factors
 	// (AddCodeFactor).
 	codeFactors []CodeFactor[U]
+	// primaryFactors are the application's own primary factors
+	// (AddPrimaryFactor).
+	primaryFactors []PrimaryFactor[U]
 	// policy is what users must prove to sign in, as the application
 	// decides it (Require), or nil for the PHP package's default.
 	policy func(ctx context.Context, user *U, attempt Attempt) Requirement
@@ -130,9 +133,17 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, factor := range k.codeFactors {
 		cfg.codeFactors = append(cfg.codeFactors, factor.settings())
 	}
+	for _, factor := range k.primaryFactors {
+		cfg.primaryFactors = append(cfg.primaryFactors, factor.settings())
+	}
 	steps, refused := k.buildSteps()
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), refused); err != nil {
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors), checkPrimaryFactors(cfg, k.primaryFactors), refused); err != nil {
 		return err
+	}
+	// Known by their keys for the process, as the Rust crate classifies
+	// them: what's read where only a factor's key is at hand.
+	for _, factor := range k.primaryFactors {
+		primaryRegistry.Store(factor.Key, struct{}{})
 	}
 	k.steps, k.registered = steps, true
 	warnDangerouslyChanged(steps.dangerous)
@@ -221,14 +232,30 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
 			})
 
-			// Signing in with a passkey alone: the options, which the login
-			// page asks for on every load (for passkey autofill), under a
-			// limit of their own, then the answer, as the PHP package's
-			// /login/{factor}/options and /login/{factor} for the passkey
-			// factor. Other primary factors come with step 13 of the port.
+			// Signing in with any primary factor but the password's own
+			// form, as the PHP package's /login/{factor}: a passkey alone,
+			// single sign-on (which names nobody without a provider's
+			// callback), and the application's own primary factors. A 404
+			// for any other factor.
+			route.Post("/login/{factor}", k.loginWithFactor).
+				Where("factor", routing.Matches(`[a-z0-9-]+`)).
+				Middleware(BlockSession{}).
+				Name("keyring.login.factor")
+			// What the browser needs to start a sign in with a factor that
+			// names its own user: a passkey, whose options the login page
+			// asks for on every load (for passkey autofill), and each of
+			// the application's own that gives some, under a limit of
+			// their own, as the PHP package's /login/{factor}/options. A
+			// route for each, as /login/{factor}/options would clash with
+			// /login/challenge/{factor} in Go's router, so any other
+			// factor's is a 404.
 			if k.config.Factors.Passkeys {
 				route.Get("/login/passkey/options", k.showPasskeyOptions).Middleware(limitLoginOptions[U]{}, BlockSession{}).Name("keyring.login.options")
-				route.Post("/login/passkey", k.loginWithPasskey).Middleware(BlockSession{}).Name("keyring.login.factor")
+			}
+			for _, factor := range k.primaryFactors {
+				if discovers, ok := factor.Identifies.(DiscoversUsers); ok {
+					route.Get("/login/"+factor.Key+"/options", k.showFactorOptions(discovers)).Middleware(limitLoginOptions[U]{}, BlockSession{})
+				}
 			}
 
 			// Signing in with an identity provider, while

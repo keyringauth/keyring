@@ -258,21 +258,21 @@ func spendChallenge(ctx context.Context, options string, expiresAt int64) (strin
 	return options, nil
 }
 
-// loginWithPasskey answers POST /login/passkey {credential}: a sign in with
-// the answer to the options above, as the PHP package's attempt() runs the
-// passkey factor. The passkey names its own account, so the only limit
-// before the answer is checked is the address's. A passkey that verified
-// the user is two factors, and signs in under the default policy, a second
-// factor or not; one that didn't is refused as any wrong answer is, as the
-// options asked for it. A policy that asks for more goes on to the
-// challenge, as after a password.
-func (k *Keyring[U]) loginWithPasskey(r *web.Request) *web.Response {
+// signInWithPasskey answers POST /login/passkey {credential}: a sign in
+// with the answer to the options above, as the PHP package's attempt()
+// runs the passkey factor, or a refusal as the error. The passkey names
+// its own account, so the only limit before the answer is checked is the
+// address's. A passkey that verified the user is two factors, and signs
+// in under the default policy, a second factor or not; one that didn't is
+// refused as any wrong answer is, as the options asked for it. A policy
+// that asks for more goes on to the challenge, as after a password.
+func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	// A sign in that was half done in this browser is over.
 	forgetPendingLogin(r)
 
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
-		return web.Fail(err)
+		return nil, err
 	}
 	asked := ticked{remember: boolean(input["remember"]), trust: boolean(input["trust"])}
 
@@ -281,29 +281,16 @@ func (k *Keyring[U]) loginWithPasskey(r *web.Request) *web.Response {
 	if err != nil {
 		box.wait()
 
-		return web.Fail(err)
+		return nil, err
 	}
 
-	switch {
-	case result.refused != nil:
+	if result.refused != nil {
 		box.wait()
 
-		return web.Fail(k.refusedOn(r, "passkey", "credential", *result.refused, authFailed))
-	case result.pending != nil:
-		regenerateSession(r)
-		if err := savePendingLogin(r, *result.pending); err != nil {
-			return web.Fail(err)
-		}
-
-		return k.challenged(r)
+		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, authFailed)
 	}
 
-	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.remember, asked.trust)
-	if err != nil {
-		return web.Fail(err)
-	}
-
-	return k.authenticated(r, alerts)
+	return k.finishSignIn(r, result, asked)
 }
 
 // attemptPasskey runs a sign in with a passkey alone up to signing in.

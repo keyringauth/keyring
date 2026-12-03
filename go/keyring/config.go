@@ -192,6 +192,9 @@ type Config struct {
 	// codeFactors are the settings of the application's own code factors
 	// (Keyring.AddCodeFactor), as Register found them.
 	codeFactors []codeSettings
+	// primaryFactors are the settings of the application's own primary
+	// factors (Keyring.AddPrimaryFactor), as Register found them.
+	primaryFactors []primarySettings
 }
 
 // EmailChanges are the settings of changing the address, as the PHP

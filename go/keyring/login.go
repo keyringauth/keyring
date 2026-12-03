@@ -43,13 +43,28 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 // limits, the password and the policy, as the PHP package's pipeline runs
 // it. Signed in, on to the challenge for a second factor, or refused.
 func (k *Keyring[U]) login(r *web.Request) *web.Response {
+	return answerOf(k.signInWithPassword(r))
+}
+
+// answerOf is a sign in's answer, or its refusal or failure.
+func answerOf(res *web.Response, err error) *web.Response {
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return res
+}
+
+// signInWithPassword signs in with the username and password the request
+// sent, as POST /login does: the answer, or a refusal as the error.
+func (k *Keyring[U]) signInWithPassword(r *web.Request) (*web.Response, error) {
 	// As the PHP package's Keyring::attempt() forgets a sign in that was
 	// half done in this browser first.
 	forgetPendingLogin(r)
 
 	username, password, asked, invalid := k.credentials(r)
 	if invalid != nil {
-		return web.Fail(invalid)
+		return nil, invalid
 	}
 
 	box := startTimebox(k.config.Timebox)
@@ -59,33 +74,40 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 		// nothing about how far it got.
 		box.wait()
 
-		return web.Fail(err)
+		return nil, err
 	}
 
-	switch {
-	case result.refused != nil:
+	if result.refused != nil {
 		box.wait()
 
-		return web.Fail(k.refusedOn(r, "password", k.config.Username, *result.refused, "These credentials do not match our records."))
-	case result.pending != nil:
-		// A proof was just made, so whoever planted or copied the old
-		// session ID mustn't share the progress.
-		regenerateSession(r)
-		if err := savePendingLogin(r, *result.pending); err != nil {
-			return web.Fail(err)
-		}
-
-		return k.challenged(r)
+		return nil, k.refusedOn(r, "password", k.config.Username, *result.refused, "These credentials do not match our records.")
 	}
 
 	// Trust asked for with a password that was enough is never earned:
 	// it proved one factor.
-	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.remember, asked.trust)
-	if err != nil {
-		return web.Fail(err)
+	return k.finishSignIn(r, result, asked)
+}
+
+// finishSignIn finishes a sign in no limit or factor refused: on to the
+// challenge for what's still to prove, or signed in.
+func (k *Keyring[U]) finishSignIn(r *web.Request, result signInResult[U], asked ticked) (*web.Response, error) {
+	if result.pending != nil {
+		// A proof was just made, so whoever planted or copied the old
+		// session ID mustn't share the progress.
+		regenerateSession(r)
+		if err := savePendingLogin(r, *result.pending); err != nil {
+			return nil, err
+		}
+
+		return k.challenged(r), nil
 	}
 
-	return k.authenticated(r, alerts)
+	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.remember, asked.trust)
+	if err != nil {
+		return nil, err
+	}
+
+	return k.authenticated(r, alerts), nil
 }
 
 // ticked is what the user ticked with the password: "remember me", and
