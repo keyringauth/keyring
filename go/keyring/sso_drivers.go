@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -231,7 +232,8 @@ func (o oauth2) exchange(ctx context.Context, request AuthorizationRequest, code
 		"redirect_uri":  {request.RedirectURI},
 		"code_verifier": {request.CodeVerifier},
 	}
-	client := ssoHTTP()
+	req := ssoGet(endpoint)
+	req.method, req.form = http.MethodPost, form
 	switch {
 	case o.config.ClientSecret == "" || method == "none":
 		form.Set("client_id", o.config.ClientID)
@@ -241,10 +243,10 @@ func (o oauth2) exchange(ctx context.Context, request AuthorizationRequest, code
 	default:
 		// Each half is form-encoded first (RFC 6749, Sec. 2.3.1), so a
 		// colon in the ID can't move where the secret starts.
-		client = client.Header("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(phpURLEncode(o.config.ClientID)+":"+phpURLEncode(o.config.ClientSecret))))
+		req.header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(phpURLEncode(o.config.ClientID)+":"+phpURLEncode(o.config.ClientSecret))))
 	}
 
-	res, err := client.Form(form).Post(ctx, endpoint)
+	res, err := req.send(ctx)
 	if err != nil {
 		return nil, ssoFailed(SSOExchangeFailed, "["+o.name+"]'s token endpoint could not be reached.")
 	}
@@ -262,7 +264,7 @@ func (o oauth2) tokens(res *httpclient.Response) (map[string]any, error) {
 	}
 	errorCode, hasError := tokens["error"]
 	hasError = hasError && errorCode != nil
-	if !isArray || hasError || res.Status >= 400 {
+	if !isArray || hasError || !res.Successful() {
 		said := ""
 		if isArray && hasError {
 			said = " with the error [" + printable(errorCode) + "]"
@@ -297,9 +299,16 @@ func printable(value any) string {
 // so strictly its signature needn't be checked; it is anyway, so a token
 // endpoint that's misconfigured, or a TLS proxy in between, can't hand
 // over someone else.
+//
+// A provider is built for each request that needs it, so what it read is
+// kept on it for that request alone, as the PHP package's: the discovery
+// document, read once however often a callback looks at it, even with
+// SSO.CacheFor at zero, and the addresses each host it checked resolved to.
 type oidc struct {
 	oauth2
-	issuer string
+	issuer   string
+	document map[string]any
+	resolved map[string][]string
 }
 
 func newOIDC(base oauth2, issuer string) (*oidc, error) {
@@ -335,7 +344,11 @@ func (p *oidc) discoveryURL() string {
 // cached: it has to be for the configured issuer (Discovery, Sec. 4.3),
 // with every endpoint a sign in needs.
 func (p *oidc) discovery(ctx context.Context) (map[string]any, error) {
-	return p.sso.discover(ctx, p.discoveryURL(), func(document map[string]any) error {
+	if p.document != nil {
+		return p.document, nil
+	}
+
+	document, err := p.sso.discover(ctx, p.discoveryURL(), func(document map[string]any) error {
 		issuer, ok := document["issuer"].(string)
 		if !ok || !p.trustsDiscoveredIssuer(issuer) {
 			return ssoFailed(SSOUnavailable, "["+p.name+"]'s discovery document is for another issuer.")
@@ -348,6 +361,12 @@ func (p *oidc) discovery(ctx context.Context) (map[string]any, error) {
 
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	p.document = document
+
+	return document, nil
 }
 
 func (p *oidc) trustsDiscoveredIssuer(issuer string) bool {
@@ -412,7 +431,25 @@ func (p *oidc) mayFetch(ctx context.Context, endpoint string) bool {
 	return p.config.PrivateEndpoints ||
 		hosts.IsLocal(p.issuer) ||
 		hosts.SameHost(endpoint, p.issuer) ||
-		!hosts.IsInward(endpoint, p.sso.resolver(ctx))
+		!hosts.IsInward(endpoint, p.resolver(ctx))
+}
+
+// resolver looks each host up once for the provider, as the PHP package's
+// HostResolver keeps what it resolved.
+func (p *oidc) resolver(ctx context.Context) func(host string) []string {
+	lookUp := p.sso.resolver(ctx)
+
+	return func(host string) []string {
+		if addresses, ok := p.resolved[host]; ok {
+			return addresses
+		}
+		if p.resolved == nil {
+			p.resolved = map[string][]string{}
+		}
+		p.resolved[host] = lookUp(host)
+
+		return p.resolved[host]
+	}
 }
 
 // scopesAsked always include openid: without it the provider sends no ID
@@ -971,11 +1008,12 @@ func (p *github) Identify(ctx context.Context, request AuthorizationRequest, que
 
 // api reads GitHub's API with the access token.
 func (p *github) api(ctx context.Context, token, path string) (any, error) {
-	res, err := ssoHTTP().Token(token).
-		Header("Accept", "application/vnd.github+json").
-		Header("X-GitHub-Api-Version", "2022-11-28").
-		Get(ctx, githubAPI+path)
-	if err != nil || res.Status >= 400 {
+	req := ssoGet(githubAPI + path)
+	req.header.Set("Accept", "application/vnd.github+json")
+	req.header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.header.Set("Authorization", "Bearer "+token)
+	res, err := req.send(ctx)
+	if err != nil || !res.Successful() {
 		return nil, ssoFailed(SSOUnavailable, "["+p.name+"]'s API could not be read at ["+path+"].")
 	}
 	body, ok := jsonArray(res.Body)

@@ -5,10 +5,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/httpclient"
 
@@ -31,15 +37,133 @@ import (
 // the cache, the PHP package's Metadata::REFETCH_EVERY.
 const refetchKeysEvery = 60 * time.Second
 
-// ssoHTTP is how Keyring calls a provider, as the PHP package's
-// Metadata::http(): briefly, asking for JSON, and only the URL it was
-// given. A redirect isn't followed, so a provider's endpoint can't hand
-// the request, and what's in it, to somewhere else.
-func ssoHTTP() *httpclient.Client {
-	return httpclient.AcceptJSON().
-		ConnectTimeout(5 * time.Second).
+// ssoBodyLimit is the most of a provider's answer Keyring reads, 1 MiB: a
+// discovery document, a key set or a token response is a few kilobytes, so
+// one that's bigger is refused rather than read into memory.
+const ssoBodyLimit = 1 << 20
+
+// ssoTransport is the connections every request to a provider goes over,
+// made once: 5 seconds to connect, and nothing of the application's own
+// client's (its proxy, certificates or transport).
+var ssoTransport = sync.OnceValue(func() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+
+	return transport
+})
+
+// ssoRequest is a request to a provider, as the PHP package's
+// Metadata::http() makes one: briefly, asking for JSON, and only the URL
+// it was given. A redirect isn't followed, so a provider's endpoint can't
+// hand the request, and what's in it, to somewhere else.
+//
+// It goes through the application's HTTP client, so a test's fake
+// (httpclienttest) answers it, but what reaches the provider is only what
+// Keyring wrote: the headers, query, retries and transport the
+// application gave its own client are left behind (ssoOnly), so a token
+// meant for another API never goes to an identity provider, and a refused
+// code isn't sent again.
+type ssoRequest struct {
+	method string
+	url    string
+	header http.Header
+	// form is the body, sent form-encoded; nil for none.
+	form url.Values
+}
+
+// ssoRequestKey is where the request is in its context, for ssoOnly.
+type ssoRequestKey struct{}
+
+// ssoGet is a GET of the URL, asking for JSON.
+func ssoGet(url string) ssoRequest {
+	return ssoRequest{method: http.MethodGet, url: url, header: http.Header{"Accept": {"application/json"}}}
+}
+
+// send sends the request, and answers whatever the provider answered,
+// whatever its status, read up to ssoBodyLimit. An error is a provider
+// that couldn't be reached, or answered with more than that.
+func (s ssoRequest) send(ctx context.Context) (*httpclient.Response, error) {
+	client := httpclient.Transport(ssoOnly{}).
+		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }).
 		Timeout(10 * time.Second).
-		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
+		TotalTimeout(10 * time.Second).
+		Retry(0)
+	for name, values := range s.header {
+		client = client.Header(name, values[0])
+	}
+	if s.form != nil {
+		client = client.Form(s.form)
+	}
+
+	res, err := client.Send(context.WithValue(ctx, ssoRequestKey{}, s), s.method, s.url)
+	if failed, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		res, err = failed.Response, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// A fake's answer never reached ssoOnly's limit.
+	if len(res.Body) > ssoBodyLimit {
+		return nil, errSSOBodyTooLarge
+	}
+
+	return res, nil
+}
+
+// errSSOBodyTooLarge is a provider answering with more than ssoBodyLimit.
+var errSSOBodyTooLarge = errors.New("keyring: the identity provider answered with more than 1 MiB")
+
+// ssoOnly sends the request Keyring wrote, which is in the context, in
+// place of the one the application's client made of it, over
+// ssoTransport. It never follows a redirect.
+type ssoOnly struct{}
+
+func (ssoOnly) RoundTrip(made *http.Request) (*http.Response, error) {
+	s, ok := made.Context().Value(ssoRequestKey{}).(ssoRequest)
+	if !ok || made.Response != nil {
+		return nil, errors.New("keyring: only Keyring's own requests go to an identity provider")
+	}
+
+	var body io.Reader
+	if s.form != nil {
+		body = strings.NewReader(s.form.Encode())
+	}
+	req, err := http.NewRequestWithContext(made.Context(), s.method, s.url, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header = s.header.Clone()
+	req.Header.Set("User-Agent", "Laravel-Go/"+laravel.Version)
+	if s.form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+
+	res, err := ssoTransport().RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	res.Body = &limitedBody{ReadCloser: res.Body, left: ssoBodyLimit}
+
+	return res, nil
+}
+
+// limitedBody is a body that fails once more than its limit is read.
+type limitedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		return n, errSSOBodyTooLarge
+	}
+
+	return n, err
 }
 
 // ssoCache is the store what's read from providers is kept in.
@@ -147,8 +271,8 @@ func (s SSO) fetch(ctx context.Context, url string) (string, map[string]any, err
 		return "", nil, ssoFailed(SSOUnavailable, "["+url+"] is not an HTTPS URL.")
 	}
 
-	res, err := ssoHTTP().Get(ctx, url)
-	if err != nil || res.Status >= 400 {
+	res, err := ssoGet(url).send(ctx)
+	if err != nil || !res.Successful() {
 		return "", nil, ssoFailed(SSOUnavailable, "["+url+"] could not be read.")
 	}
 
