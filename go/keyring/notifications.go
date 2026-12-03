@@ -177,8 +177,16 @@ func contactHref(contact string) string {
 // it's about: an email that can't be built or queued, or a count that
 // can't be kept, is reported. The PHP package also leaves out a user whose
 // address isn't verified, where the user type asks for verification, which
-// comes with email verification (step 8 of the port).
+// comes with email verification (step 8 of the port). Nor does a panic
+// anywhere in it, such as a mailable whose Build panics as it's queued:
+// it's reported, and whatever it's about carries on.
 func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the %s notice: %v", errNoticePanicked, notice.Type, recovered))
+		}
+	}()
+
 	if slices.Contains(k.config.Notifications.Off, notice.Type) {
 		return
 	}
@@ -246,6 +254,10 @@ func (k *Keyring[U]) noticeMail(ctx context.Context, notice SecurityNotice) (mai
 // errNoticeMail is reported when Notifications.Mail gives no email.
 var errNoticeMail = errors.New("keyring: Notifications.Mail gave no email")
 
+// errNoticePanicked is reported when sending a notice, or making its link,
+// panics.
+var errNoticePanicked = errors.New("keyring: a security notice panicked")
+
 // noticeKey is the cache key the notices of a type sent to an account are
 // counted under, as the PHP package's Throttle::notifying() keys them: the
 // SHA-1 of the type and the account, by its type and ID.
@@ -311,8 +323,15 @@ func (k *Keyring[U]) linkRoot(ctx context.Context) string {
 // reportLink is the signed "this wasn't me" link to a device, as the PHP
 // package's Device::revokeUrl(): the report page's path, by its route's
 // name wherever the application placed Keyring's routes, signed relative
-// to the site, good for Devices.ReportLinkFor, after the link root.
-func (k *Keyring[U]) reportLink(ctx context.Context, device string) (string, error) {
+// to the site, good for Devices.ReportLinkFor, after the link root. A
+// panic making it, such as Config.LinkRoot's, is returned as an error.
+func (k *Keyring[U]) reportLink(ctx context.Context, device string) (link string, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			link, err = "", fmt.Errorf("%w: the \"this wasn't me\" link: %v", errNoticePanicked, recovered)
+		}
+	}()
+
 	path := k.config.Prefix + "/devices/" + url.PathEscape(device) + "/report"
 	if routed, err := urls.Route(ctx, "keyring.devices.report", "device", device); err == nil {
 		if parsed, err := url.Parse(routed); err == nil {
@@ -331,8 +350,8 @@ func (k *Keyring[U]) reportLink(ctx context.Context, device string) (string, err
 // noticedNewDevice emails the user about a sign in from a browser the
 // account hadn't used, with the "this wasn't me" link that signs that
 // device out, as the PHP package's SendSecurityNotifications::newDevice().
-// A link that can't be signed (no APP_KEY) is reported, and the notice
-// goes without it.
+// A link that can't be made (no APP_KEY, or a LinkRoot that panics) is
+// reported, and the notice goes without it.
 func (k *Keyring[U]) noticedNewDevice(ctx context.Context, e NewDeviceSignedIn[U]) error {
 	notice := SecurityNotice{Type: "new_device"}
 	link, err := k.reportLink(ctx, e.DeviceID)

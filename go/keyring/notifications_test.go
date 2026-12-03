@@ -294,3 +294,47 @@ func TestALinkUnderAPrefixIsSignedWhereTheRouteIs(t *testing.T) {
 	}
 	browser(client, "Phone").GetJSON(link).AssertOK()
 }
+
+// panickingMail is an email whose Build panics, as one of the
+// application's with a template that breaks would.
+type panickingMail struct{}
+
+func (panickingMail) Build() mail.Message {
+	panic("the template broke")
+}
+
+func TestAnEmailThatPanicsAsItsBuiltNeverFailsTheSignIn(t *testing.T) {
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+		cfg.Notifications.Mail = func(context.Context, keyring.SecurityNotice) mail.Mailable {
+			return panickingMail{}
+		}
+	}))
+	mailtest.New(client)
+	createUser(t, client, "taylor@example.test")
+
+	b := signedInBrowser(t, client, "Browser 1")
+
+	if !signedIn(t, b) {
+		t.Error("the sign in failed with its email")
+	}
+	client.AssertReported(keyring.ErrNoticePanickedForTest)
+}
+
+func TestALinkRootThatPanicsSendsTheNoticeWithoutTheLink(t *testing.T) {
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+		cfg.LinkRoot = func(context.Context) string { panic("no root") }
+	}))
+	fake := mailtest.New(client)
+	createUser(t, client, "taylor@example.test")
+
+	b := signedInBrowser(t, client, "Browser 1")
+
+	if !signedIn(t, b) {
+		t.Error("the sign in failed with its link")
+	}
+	sent := queuedTo(fake, "taylor@example.test")
+	if len(sent) != 1 || strings.Contains(sent[0].Text, "This wasn't me") {
+		t.Errorf("the emails are %v, want the notice without its link", sent)
+	}
+	client.AssertReported(keyring.ErrNoticePanickedForTest)
+}

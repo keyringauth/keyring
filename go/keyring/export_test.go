@@ -246,3 +246,7 @@ func OnSignInRecordedForTest(cleanup func(func()), f func(ctx context.Context)) 
 
 // ErrNoticeMailForTest is reported when Notifications.Mail gives no email.
 var ErrNoticeMailForTest = errNoticeMail
+
+// ErrNoticePanickedForTest is errNoticePanicked, for the tests to find
+// among the errors reported.
+var ErrNoticePanickedForTest = errNoticePanicked
