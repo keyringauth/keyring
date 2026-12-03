@@ -260,3 +260,11 @@ var ErrNoticeMailForTest = errNoticeMail
 // ErrNoticePanickedForTest is errNoticePanicked, for the tests to find
 // among the errors reported.
 var ErrNoticePanickedForTest = errNoticePanicked
+
+// SpendChallengeForTest spends a challenge's options as an answer to them
+// does, and reports whether this was the first.
+func SpendChallengeForTest(ctx context.Context, options string, expiresAt int64) (bool, error) {
+	spent, err := spendChallenge(ctx, options, expiresAt)
+
+	return spent != "", err
+}
