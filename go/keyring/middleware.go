@@ -464,6 +464,9 @@ func (k *Keyring[U]) signedOutSaying(r *web.Request, reason endReason, say func(
 	return k.signedOutAnswer(r, intended)
 }
 
+// signedOutMessage is the signed-out status's message.
+const signedOutMessage = "You've been signed out. Please sign in again."
+
 // signedOutAnswer is the answer to a browser that was just signed out,
 // which keeps where it was going in the new session, for once it signs in
 // again, as Laravel's own auth middleware does.
@@ -476,7 +479,7 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 			Message  string `json:"message"`
 			Page     string `json:"page"`
 			Redirect string `json:"redirect"`
-		}{"signed-out", "You've been signed out. Please sign in again.", "login", login}).WithStatus(http.StatusUnauthorized))
+		}{"signed-out", signedOutMessage, "login", login}).WithStatus(http.StatusUnauthorized))
 	}
 
 	return clearSiteData(web.Redirect(login).With("status", "signed-out"))

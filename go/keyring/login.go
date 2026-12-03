@@ -32,9 +32,8 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 	return k.render(r, "login", map[string]any{
 		"canResetPassword": urls.Has(r, "password.request"),
 		"canRegister":      urls.Has(r, "register"),
-		// Keyring flashes no status of its own yet, so there's none to
-		// show.
-		"status": nil,
+		// A status flashed before, such as a sign out's, as its message.
+		"status": statusMessageOf(r),
 		// The identity providers to offer buttons for, once single sign-on
 		// is on.
 		"providers": []any{},

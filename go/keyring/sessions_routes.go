@@ -273,8 +273,26 @@ func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error
 var statusMessages = map[string]string{
 	"device-reported":  "We've signed that device out. We recommend changing your password now.",
 	"device-revoked":   "That device has been signed out.",
+	"enroll-first":     enrollFirstMessage,
 	"session-revoked":  "That session has been signed out.",
 	"sessions-revoked": "You've been signed out everywhere else.",
+	"signed-out":       signedOutMessage,
+}
+
+// statusMessageOf is the flashed status as a message for a page to show,
+// as the PHP package's RespondsWithStatus::statusMessage(): one of
+// Keyring's statuses as its message, any other text (like the password
+// broker's) as it is, and nil for no status, or one that isn't text.
+func statusMessageOf(r *web.Request) any {
+	status, ok := r.Session().Get("status").(string)
+	if !ok {
+		return nil
+	}
+	if message, ok := statusMessages[status]; ok {
+		return message
+	}
+
+	return status
 }
 
 // statusAnswer answers an action that's done with its status, as the PHP

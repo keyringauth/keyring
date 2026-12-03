@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	laravel "go.laravel.com"
@@ -32,6 +33,36 @@ func TestTheLoginPageAnswersJSONWithItsNameAndProps(t *testing.T) {
 				"providers":        []any{},
 			},
 		})
+}
+
+func TestTheLoginPageShowsAFlashedStatusAsItsMessage(t *testing.T) {
+	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
+		route.Get("/flash", func(r *web.Request) *web.Response {
+			return web.Redirect("/login").With("status", r.URL.Query().Get("status"))
+		})
+		route.Get("/flash-number", func(r *web.Request) *web.Response {
+			return web.Redirect("/login").With("status", 7)
+		})
+	}))
+
+	for status, message := range map[string]string{
+		"signed-out":      "You've been signed out. Please sign in again.",
+		"device-reported": "We've signed that device out. We recommend changing your password now.",
+		"device-revoked":  "That device has been signed out.",
+		"enroll-first":    "Set up another way to sign in, like an authenticator app or a passkey, before going on.",
+		// A status that isn't Keyring's, like the password broker's, is
+		// already a message.
+		"Your password has been reset.": "Your password has been reset.",
+	} {
+		// The client follows the redirect to the login page.
+		b := client.NewBrowser()
+		b.GetJSON("/flash?status="+url.QueryEscape(status)).AssertOK().AssertJSONPath("props.status", message)
+		// Flashed for the one page.
+		b.GetJSON("/login").AssertJSONPath("props.status", nil)
+	}
+
+	// A status the app flashed for itself that isn't text is no message.
+	client.NewBrowser().GetJSON("/flash-number").AssertOK().AssertJSONPath("props.status", nil)
 }
 
 func TestTheLoginPageOffersWhatTheApplicationHasRoutesFor(t *testing.T) {
