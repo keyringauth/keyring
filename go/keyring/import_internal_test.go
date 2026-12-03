@@ -42,3 +42,15 @@ func TestOnlyDigitsThatFitCouldBeAnID(t *testing.T) {
 		}
 	}
 }
+
+func TestTheProvidersTableIsAfterTheLastColon(t *testing.T) {
+	for userType, want := range map[string]string{
+		"pgsql:users":           "users",
+		"conn:with:colon:users": "users",
+		"users":                 "users",
+	} {
+		if got := tableOf(userType); got != want {
+			t.Errorf("%q names the table %q, want %q", userType, got, want)
+		}
+	}
+}

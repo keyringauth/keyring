@@ -610,10 +610,12 @@ func ensureOneUserType(ctx context.Context, owner account, now int64) error {
 	return nil
 }
 
-// tableOf is the table a connection:table user type names.
+// tableOf is the table a connection:table user type names: what's after
+// the last colon, as the Rust crate's provider_table() reads it, so a
+// connection name with a colon in it still names its table.
 func tableOf(userType string) string {
-	if _, table, ok := strings.Cut(userType, ":"); ok {
-		return table
+	if at := strings.LastIndex(userType, ":"); at >= 0 {
+		return userType[at+1:]
 	}
 
 	return userType
