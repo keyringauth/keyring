@@ -61,6 +61,11 @@
 - The Rust crate has documentation of its own in [`docs/rust/`](docs/rust/README.md): a page for each page of the PHP docs, with the same file names and headings, covering the crate's API and where it differs, and [Differences From PHP](docs/rust/differences.md), which collects everything the crate does differently, hasn't ported yet, or would need from laravel-rust. `docs/laravel-rust.md` now points to those pages.
 - The Go package has documentation of its own in [`docs/go/`](docs/go/README.md), a page for each page of the PHP docs as the Rust crate's are, with [Differences From PHP](docs/go/differences.md). `docs/laravel-go.md` points to those pages.
 
+### Project
+
+- The GitHub organization moved from `keyringphp` to `keyringauth`, so the repository is now [github.com/keyringauth/keyring](https://github.com/keyringauth/keyring), and the site from keyringphp.com to [keyringauth.com](https://keyringauth.com). GitHub redirects the old repository URLs for now, but update your git remotes and links. The Composer package is still `keyring/keyring`, and the browser package `@keyringjs/keyring`.
+- The Go module's path is `keyringauth.com/go`, in place of `github.com/keyringphp/keyring/go/keyring`. Its package is still named `keyring`, and it still lives in `go/keyring`. Install it with `go get keyringauth.com/go@latest`. Its releases are tagged `go/keyring/vX.Y.Z` in this repository.
+
 ## v0.4.0 - 2026-11-29
 
 ### Single Sign-On
