@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test --timeout=30000",
     "test:php": "bin/run-php",
-    "test:rust": "bin/run-rust"
+    "test:rust": "bin/run-rust",
+    "test:go": "bin/run-go"
   },
   "devDependencies": {
     "@types/bun": "^1.4.0",
