@@ -125,6 +125,12 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, change := range k.configure {
 		change(&cfg)
 	}
+	// A copy, so flipping Link on the settings the application kept can't
+	// send links to routes that were never added.
+	if cfg.Factors.EmailCodes != nil {
+		emailCodes := *cfg.Factors.EmailCodes
+		cfg.Factors.EmailCodes = &emailCodes
+	}
 	// keyring:aal2 and keyring.fresh:15m, the PHP package's
 	// impersonation.middleware, which need the user type.
 	if cfg.Impersonation.Middleware == nil {

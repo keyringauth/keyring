@@ -266,8 +266,9 @@ type DeviceRevoked[U any] struct {
 // PHP package's event: Link is email_change_confirm, email_change_revert,
 // password_reset or sign_in_link, or the name of a signed link's route,
 // such as keyring.devices.report, and Reason is unknown (there's no such
-// change), token (the token was wrong, or right for a change that's over),
-// signature (it didn't match) or expired (it did, and the link ran out).
+// change), token (the token was wrong), ended (it was right, for a change
+// that's over), signature (it didn't match) or expired (it did, and the
+// link ran out).
 // User is whose link it was, when the link got far enough to say: a
 // signed link or a sign-in link never does.
 type LinkRefused[U any] struct {

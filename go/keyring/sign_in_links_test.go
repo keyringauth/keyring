@@ -314,7 +314,7 @@ func TestASignInLinkEndsWithItsCode(t *testing.T) {
 				}
 			}
 
-			b.GetJSON(link).AssertOK().AssertJSONPath("props.code", nil).AssertJSONPath("props.sameBrowser", false)
+			b.GetJSON(link).AssertOK().AssertExactJSON(ended)
 			if res := pressed(b, code); res.Status != 422 {
 				t.Fatalf("the button answered %d", res.Status)
 			}
@@ -453,9 +453,92 @@ func TestAnApplicationsOwnCodeEmailThatTakesNoLinkIsStillSent(t *testing.T) {
 
 	sent := fake.Sent[ownCode]()
 	if len(sent) != 1 || len(given) != 1 || given[0].URL == "" {
-		t.Fatalf("%d emails were sent", len(sent))
+		t.Fatalf("%d emails were sent and Mail was given %d codes, the first with a link: %v", len(sent), len(given), len(given) == 1 && given[0].URL != "")
 	}
 	answer(b, "email-code", sent[0].Mailable.code).AssertOK().AssertJSONPath("status", "authenticated")
+}
+
+// As a browser without JavaScript posts the button's form: a redirect.
+func TestASignInLinksButtonPostedAsAFormRedirectsOrSendsBackWithTheError(t *testing.T) {
+	client, fake, b := linking(t, []laraveltest.Option{withInertia})
+	_, code := sentLink(t, fake)
+	other := browser(client, "Browser 2")
+
+	pageVisit(other).Post("/login/challenge/email-code/link", url.Values{"code": {code}}).AssertRedirect(site("/login"))
+	inertiaVisit(other).Get("/login").AssertOK().AssertJSONPath("props.errors.email", "Your sign in timed out. Please start again.")
+	if signedIn(t, other) {
+		t.Fatal("the other browser was signed in")
+	}
+
+	pageVisit(b).Post("/login/challenge/email-code/link", url.Values{"code": {code}}).AssertRedirect(site("/dashboard"))
+	if !signedIn(t, b) {
+		t.Fatal("the button didn't sign the browser in")
+	}
+}
+
+func TestASignInLinkStartsAtTheLinkRootNeverTheRequestsHost(t *testing.T) {
+	client, fake, _ := linking(t, nil, func(cfg *keyring.Config) {
+		cfg.LinkRoot = func(context.Context) string { return "https://app.example.test/" }
+	})
+
+	// A second sign in, asked with another Host.
+	other := browser(client, "Browser 2").WithHeader("Host", "evil.example")
+	passwordStep(t, other, "taylor@example.test")
+	other.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
+
+	codes := codesTo(fake, "taylor@example.test")
+	if len(codes) != 2 {
+		t.Fatalf("%d codes were sent", len(codes))
+	}
+	for _, sent := range codes {
+		if !strings.HasPrefix(sent.URL, "https://app.example.test/login/challenge/email-code/link?token=") || strings.Contains(sent.URL, "evil.example") {
+			t.Fatalf("the link is %s", sent.URL)
+		}
+	}
+}
+
+func TestASignInLinkUnderAPrefixIsEmailedAndPostsWhereTheRoutesAre(t *testing.T) {
+	client, fake := codingWith(t, nil, &texts{}, nil, func(cfg *keyring.Config) {
+		cfg.Prefix = "/account"
+		cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
+		cfg.Limits.PerAccount = 100
+	})
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	addStep(t, client, id, "email-code", nil, 0)
+	b := browser(client, "Browser 1")
+	b.PostJSON("/account/login", map[string]any{"email": "taylor@example.test", "password": password}).AssertStatus(202)
+	b.PostJSON("/account/login/challenge/email-code/send", map[string]any{}).AssertOK()
+
+	link, code := sentLink(t, fake)
+	if !strings.HasPrefix(link, "/account/login/challenge/email-code/link?token=") {
+		t.Fatalf("the link is %s", link)
+	}
+	b.GetJSON(link).AssertOK().AssertJSONPath("props.sameBrowser", true).AssertJSONPath("props.code", code).
+		AssertJSONPath("props.url", "/account/login/challenge/email-code/link")
+	b.PostJSON("/account/login/challenge/email-code/link", map[string]any{"code": code}).AssertOK().AssertJSONPath("status", "authenticated")
+}
+
+// Register copies the settings, so flipping Link afterwards on the ones the
+// application kept can't send links to routes that were never added.
+func TestFlippingLinkAfterRegisterDoesNotSendLinksToMissingRoutes(t *testing.T) {
+	settings := keyring.EmailCodesAsExtraStep()
+	client, fake := codingWith(t, nil, &texts{}, nil, func(cfg *keyring.Config) {
+		cfg.Factors.EmailCodes = settings
+		cfg.Limits.PerAccount = 100
+	})
+	settings.Link = true
+
+	id := createUser(t, client, "taylor@example.test")
+	addStep(t, client, id, "email-code", nil, 0)
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+	b.PostJSON("/login/challenge/email-code/send", map[string]any{}).AssertOK()
+
+	if sent := codesTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].URL != "" {
+		t.Fatalf("%d codes were sent, the first with a link: %v", len(sent), len(sent) == 1 && sent[0].URL != "")
+	}
+	b.GetJSON("/login/challenge/email-code/link?token=anything").AssertNotFound()
 }
 
 func TestASignInLinkIsSentWithTheHeadersOfAPageAnEmailedLinkOpens(t *testing.T) {

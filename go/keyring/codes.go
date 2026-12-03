@@ -105,14 +105,19 @@ type EmailCodes struct {
 	// it does what typing the code would. Opened anywhere else, its page
 	// asks for the code from the email to be typed where the sign in
 	// started, and shows no code. Step-up and enrollment emails carry the
-	// code alone. See signin_links.go.
+	// code alone. See sign_in_links.go.
 	Link bool
 }
 
-// WithLink is the settings with the sign-in link on ([EmailCodes.Link]):
+// WithLink is the settings with the sign-in link on ([EmailCodes.Link]),
+// a copy, leaving the receiver as it was. On nil (emailed codes off) it is
+// nil, so the codes stay off:
 //
 //	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
 func (e *EmailCodes) WithLink() *EmailCodes {
+	if e == nil {
+		return nil
+	}
 	with := *e
 	with.Link = true
 
@@ -193,7 +198,8 @@ type CodeAttempt struct {
 	// ID is the attempt's ID: 40 random characters, which every copy of
 	// the session that holds it shares.
 	ID string
-	// Purpose is login for a sign in, or confirm for a step-up.
+	// Purpose is [PurposeLogin] for a sign in, or [PurposeConfirm] for a
+	// step-up.
 	Purpose string
 	// ExpiresAt is when the attempt ends.
 	ExpiresAt time.Time
