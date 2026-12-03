@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -17,7 +18,8 @@ import (
 // package has none). The session is saved after the handler returns, and
 // a session that wasn't saved never reaches the browser, so the record
 // would otherwise be left listed with nobody on it. It runs ahead of
-// StartSession to see that, next to the session lock, in the web group.
+// StartSession to see that, ahead of noteSessionStart and the session lock,
+// in the web group (placeEndUnsavedSignIns).
 // A 5xx whose session was saved (savesSession) ends nothing, where the
 // crate ends the record on any 5xx.
 //
@@ -44,7 +46,11 @@ func (endUnsavedSignIns) Handle(r *web.Request, next web.Next) (res *web.Respons
 	note := &signInNote{}
 	r = r.WithContext(context.WithValue(r.Context(), signInNoteKey{}, note))
 
-	// A panic is a 5xx too, once something above it answers it.
+	// A panic is a 5xx too, once something above it answers it. Laravel Go
+	// answers a handler's or a middleware's panic with a 500 in the layer
+	// it happens in (Handler.Respond), so StartSession saves the session as
+	// for any 5xx and the status below decides: this is only for a panic
+	// that gets past that.
 	defer func() {
 		if p := recover(); p != nil {
 			endUnsaved(r, note)
@@ -75,8 +81,14 @@ func savesSession(r *web.Request, res *web.Response) bool {
 	})
 }
 
+// endUnsavedFor is how long ending an unsaved sign in's record, and
+// announcing it, may take.
+const endUnsavedFor = 10 * time.Second
+
 // endUnsaved ends the record the request's sign in noted, if it noted one,
-// as revoked, and announces it.
+// as revoked, and announces it. Not on the request's context, which a
+// client that hung up has cancelled, and which would leave the record
+// open: on one that isn't cancelled with it, for a short while.
 func endUnsaved(ctx context.Context, note *signInNote) {
 	note.mu.Lock()
 	id := note.id
@@ -86,6 +98,9 @@ func endUnsaved(ctx context.Context, note *signInNote) {
 	if id == "" {
 		return
 	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endUnsavedFor)
+	defer cancel()
 	if _, err := endSession(ctx, id, reasonRevoked, unixNow(ctx)); err != nil {
 		laravel.Report(ctx, err)
 	}
@@ -101,15 +116,25 @@ func noteSignInRecord(ctx context.Context, id string) {
 	}
 }
 
-// placeEndUnsavedSignIns puts endUnsavedSignIns just ahead of the session
-// lock (placeSessionLock), which runs ahead of StartSession, so it sees a
-// session that couldn't be saved.
+// placeEndUnsavedSignIns puts endUnsavedSignIns just ahead of
+// noteSessionStart, with overlapping requests on, or else of the session
+// lock (placeSessionLock), both of which run ahead of StartSession, so it
+// sees a session that couldn't be saved. Ahead of noteSessionStart, it sees
+// the answer once the cookies of a session the overlap left unsaved are
+// taken off, which leaves that session's record with nobody on it too.
 func placeEndUnsavedSignIns(stack *web.Stack) {
 	at := slices.IndexFunc(*stack, func(m web.Middleware) bool {
-		_, locks := m.(sessionLock)
+		_, notes := m.(noteSessionStart)
 
-		return locks
+		return notes
 	})
+	if at < 0 {
+		at = slices.IndexFunc(*stack, func(m web.Middleware) bool {
+			_, locks := m.(sessionLock)
+
+			return locks
+		})
+	}
 	if at < 0 {
 		at = slices.IndexFunc(*stack, startsSession)
 	}
