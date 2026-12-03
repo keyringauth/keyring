@@ -17,8 +17,9 @@ import (
 // me" link would have nowhere to put it back. Registration and email
 // changes refuse a reserved address as they refuse a taken one, and an
 // application's own code that creates users or changes addresses asks
-// [Keyring.AddressReserved] (or [Keyring.Protect] in a model's Updating
-// hook), as the PHP package's HasKeyring guards every save.
+// [Keyring.AddressReserved] (or [Keyring.GuardChanges], in the user
+// model's Updating hook), as the PHP package's HasKeyring guards every
+// save.
 //
 // The address is kept encrypted, with a keyed hash of it beside it to find
 // it by (previous_value_hash), made as the PHP package's
@@ -217,7 +218,7 @@ func reservedFor(ctx context.Context, cfg Config, address string) (string, error
 // it are held too. Registration and email changes check it already; the
 // application's own code that creates users or changes addresses, such as
 // an admin screen or an import, checks it beside its own uniqueness check,
-// or saves through a model whose Updating hook calls [Keyring.Protect].
+// or saves through a model whose Updating hook calls [Keyring.GuardChanges].
 func (k *Keyring[U]) AddressReserved(ctx context.Context, address string, except *U) (bool, error) {
 	var owner *account
 	if except != nil {
