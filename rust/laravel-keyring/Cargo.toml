@@ -1,13 +1,19 @@
 [package]
 name = "laravel-keyring"
 version = "0.1.0"
-description = "Keyring for Laravel for Rust: sign in with factors, tracked sessions and step-up"
+description = "Keyring for Laravel for Rust: passwords, passkeys and second factors, tracked sessions and step-up"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-# Not published until the API settles and laravel-rust has moved past 0.1.
-publish = false
 repository.workspace = true
+homepage = "https://keyringauth.com/docs/0.x/rust/"
+documentation = "https://docs.rs/laravel-keyring"
+readme = "README.md"
+keywords = ["laravel", "authentication", "passkeys", "webauthn", "2fa"]
+categories = ["authentication", "web-programming"]
+# What the crate builds from. The tests and their fixtures, and the tool that
+# writes the fold table, stay in the repository.
+include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/README.md"]
 
 [dependencies]
 # Keyring needs the database, but laravel-rust refuses `database` without a
