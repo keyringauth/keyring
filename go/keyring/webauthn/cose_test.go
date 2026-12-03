@@ -50,6 +50,16 @@ func TestCBORIsDecoded(t *testing.T) {
 	} else if value, _ := fields.text("x"); value != false {
 		t.Errorf("its second value is %#v", value)
 	}
+	// The last items are a byte each, as many as the bytes left.
+	if got, err := decodeAllCBOR([]byte{0x82, 0x00, 0x00}); err != nil || len(got.([]any)) != 2 {
+		t.Errorf("[0, 0]: %#v, %v", got, err)
+	}
+	if got, err := decodeAllCBOR([]byte{0xa3, 0x01, 0x01, 0x02, 0x02, 0x03, 0x03}); err != nil || len(got.(cborMap)) != 3 {
+		t.Errorf("{1: 1, 2: 2, 3: 3}: %#v, %v", got, err)
+	}
+	if _, err := decodeAllCBOR([]byte{0x83, 0x00, 0x00}); err == nil {
+		t.Error("an array with more items than bytes left was read")
+	}
 	if got, _ := decodeAllCBOR([]byte{0x5f, 0xff}); !slices.Equal(got.([]byte), []byte{}) {
 		t.Errorf("empty chunked bytes are %#v", got)
 	}

@@ -204,8 +204,8 @@ func (d *cborDecoder) value(depth int) (any, error) {
 				if done {
 					break
 				}
-			} else if i >= uint64(len(d.data)-d.at) {
-				// Each item takes a byte at least.
+			} else if argument-i > uint64(len(d.data)-d.at) {
+				// Each item left takes a byte at least.
 				return nil, errCBOR
 			}
 			item, err := d.value(depth + 1)
@@ -228,7 +228,7 @@ func (d *cborDecoder) value(depth int) (any, error) {
 				if done {
 					break
 				}
-			} else if i >= uint64(len(d.data)-d.at) {
+			} else if argument-i > uint64(len(d.data)-d.at) {
 				return nil, errCBOR
 			}
 			start := d.at
