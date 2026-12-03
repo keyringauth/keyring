@@ -227,6 +227,29 @@ func TestAKeptOutAccountsIdleSessionsStillEndEverywhere(t *testing.T) {
 	}
 }
 
+func TestABrowserKeptOutIsSignedOutWhenItsSessionsCantAllEnd(t *testing.T) {
+	client := newApp(t, gated())
+	id := createUser(t, client, "taylor@example.test")
+	rememberUser(t, client, id)
+	rememberMe(t, browser(client, "Laptop"))
+	phone := signedInBrowser(t, client, "Phone")
+	laptop, own := recordOn(t, client, "Laptop"), recordOn(t, client, "Phone")
+	refuseEnding(t, client, "old.id = '"+laptop+"' and new.revoked_at is not null")
+
+	ban(t, client)
+
+	phone.GetJSON("/user/sessions").AssertStatus(500)
+	if reason := endReasonOf(t, client, own); reason != "not_allowed" {
+		t.Errorf("this browser's record ended as %q", reason)
+	}
+	if signedIn(t, phone) {
+		t.Error("the browser is still signed in")
+	}
+	if revoked := loggedOf(t, client, "sessions_revoked"); len(revoked) != 0 {
+		t.Errorf("logged %+v for sessions that didn't end", revoked)
+	}
+}
+
 func TestARememberedBrowserKeptOutEndsItsRememberedSessionWhenTheRestCantEnd(t *testing.T) {
 	client := newApp(t, gated())
 	id := createUser(t, client, "taylor@example.test")

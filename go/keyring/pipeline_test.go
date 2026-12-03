@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.laravel.com/db"
+	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring"
@@ -498,6 +499,51 @@ func TestTheFinalGateWaitsForTheAnswerThatCompletesTheSignIn(t *testing.T) {
 	if signedIn(t, b) {
 		t.Error("the answer that completed the sign in got past the gate")
 	}
+}
+
+func TestTheFinalGateRefusesAConfirmToo(t *testing.T) {
+	var said []keyring.VerificationRefused[user]
+	client := steppingUpWith(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
+		return steps.After(keyring.StepEnsureNotRiskLocked, stepFunc{name: "ForgettingOnConfirm", handle: func(c *keyring.StepContext[user]) {
+			if c.Attempt.Purpose == keyring.PurposeConfirm {
+				c.RiskLockChecked = false
+			}
+		}})
+	}), []laraveltest.Option{listening(&said)})
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	client.Travel(stale)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+
+	confirmWith(b, "password", password).AssertUnprocessable()
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+	if len(said) != 1 || said[0].Purpose != keyring.PurposeConfirm || said[0].Factor != "password" {
+		t.Errorf("said %+v", said)
+	}
+	if refused := loggedOf(t, client, "verification_refused"); len(refused) != 1 || *refused[0].Factor != "password" {
+		t.Errorf("logged %+v", refused)
+	}
+}
+
+func TestAStepCantLowerWhatAConfirmAsks(t *testing.T) {
+	client := steppingUp(t, piped(func(steps keyring.Steps[user]) keyring.Steps[user] {
+		return steps.After(keyring.StepDetermineRequirement, stepFunc{name: "Lenient", handle: func(c *keyring.StepContext[user]) {
+			lenient := keyring.AAL1.Requirement()
+			c.Requirement = &lenient
+		}})
+	}))
+	userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+	client.Travel(stale)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+
+	// The confirm goes by what it was started with, the password and the
+	// app, whatever a step sets.
+	confirmWith(b, "password", password).AssertStatus(202)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+	confirmWith(b, "totp", code(client, 0)).AssertOK()
+	b.PostJSON("/change", map[string]any{}).AssertNoContent()
 }
 
 func TestASignInWithoutTheRequirementStepIsAskedOfThePolicy(t *testing.T) {

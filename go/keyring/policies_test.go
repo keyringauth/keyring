@@ -382,3 +382,31 @@ func TestAFreshVerificationCountsANewKeyAsAFactorAlone(t *testing.T) {
 	confirmWith(b, "totp", code(client, 0)).AssertOK()
 	b.PostJSON("/change", map[string]any{}).AssertNoContent()
 }
+
+func TestAFreshVerificationGoesByAnUnknownBrowserWhenItsTheStricter(t *testing.T) {
+	client := steppingUp(t, quick(withDevices).Require(func(_ context.Context, _ *user, attempt keyring.Attempt) keyring.Requirement {
+		// This browser's device is known; a browser nothing is known of is
+		// asked for a key.
+		if attempt.DeviceResolved() {
+			return keyring.AAL2.Requirement().IfEnrolled()
+		}
+
+		return keyring.AAL2.Requirement().PhishingResistant().IfEnrolled()
+	}))
+	id, app := userWithApp(t, client, "taylor@example.test")
+	backdate(t, client, app, 30)
+	// A key that may sync, so the account's strongest is AAL2 alone.
+	key := newPasskey(t)
+	backdate(t, client, key.add(t, client, id, func(record *keyring.PasskeyRecord) { record.BackupEligible = true }), 30)
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+	answer(b, "totp", code(client, 0)).AssertOK()
+	client.Travel(stale)
+
+	// The password and the app would do for this browser, but not for the
+	// unknown one, and the stricter stands.
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+	confirmWith(b, "password", password)
+	confirmWith(b, "totp", code(client, 0))
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+}
