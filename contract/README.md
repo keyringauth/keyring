@@ -38,10 +38,10 @@ Against the Go module in `go/`, which is being ported, the same way:
 
 ```bash
 (cd contract && bun install)
-contract/bin/run-go tests/requests.test.ts
+contract/bin/run-go
 ```
 
-`contract/bin/run-go` builds the contract app in `go/contract-app` with Go, at the lowest priority on four cores, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-rust` does, with the same arguments. It needs Go, `python3` and `curl`. Unless the arguments name files, it runs the files the module passes, listed in the script: none yet, so name the files to run. `bun run test:go` runs it too. Its contract app has the users hook so far.
+`contract/bin/run-go` builds the contract app in `go/contract-app` with Go, at the lowest priority on four cores, migrates a new SQLite file in a temporary directory, starts the app on a free port of `127.0.0.1`, reached as `localhost`, with a new `APP_KEY`, and then runs `bun test` as `run-rust` does, with the same arguments. It needs Go, `python3` and `curl`. Unless the arguments name files, it runs the files the module passes, listed in the script: `requests`, `password-login`, `logout` and `security-log` so far. Tests in those files that wait for a later step of the port are listed in the script too, by their full name and that step: the default run leaves them out and prints each as skipped, so the rest of the file can be on the list. Naming files runs every test in them, the pending ones included, as does a `-t` of your own, so `contract/bin/run-go tests/that-file.test.ts` runs a file that isn't on the list yet. `bun run test:go` runs it too. Its contract app has the [users](#post-_keyring-testusers), [TOTP](#post-_keyring-testtotp) and [security log](#post-_keyring-testsecurity-log) hooks so far.
 
 Against any other server, start it yourself and point the suite at it:
 
