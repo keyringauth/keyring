@@ -246,6 +246,8 @@ return [
     |
     | "enrollment_except" names more routes they can still reach meanwhile,
     | besides that page and Keyring's own: route names, with * as a wildcard.
+    | A user who has to choose a new password also reaches
+    | "password_change_url" until they have.
     |
     */
 

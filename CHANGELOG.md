@@ -10,7 +10,7 @@
 
 ### Sessions and Devices
 
-- A session a [request-time step-up](docs/risk.md#checkpoints) moves to a new record counts as used by that request. The new record kept the old one's last activity, and the request's use was noted on the old, revoked record, so a session stepped up close to its `sessions.idle` limit idled out minutes later: 119 minutes idle under the two-hour limit, a step-up, and two minutes on it was signed out.
+- A session a [request-time step-up](docs/risk.md#checkpoints) moves to a new record counts as used by that request. The new record kept the old one's last activity, and the request's use was noted on the old, revoked record, so a session stepped up close to its `sessions.idle` limit idled out minutes later: 119 minutes idle under the two-hour limit, a step-up, and two minutes on it was signed out. A session that had already idled out keeps its last activity when it moves, so `Sessions::rotate()` or `reregister()` on a route outside the session middleware doesn't bring it back.
 
 ### Policies and Step-Up
 
@@ -18,11 +18,11 @@
 
 ### Account Changes
 
-- Making the default authenticator the default again (`PATCH /user/authenticators/{authenticator}` with `default: true`) keeps it the default. It left the user with no default at all.
+- Making the default authenticator the default again (`PATCH /user/authenticators/{authenticator}` with `default: true`) keeps it the default. It left the user with no default at all, and so did making one the default while another request made a different one the default. The authenticator is read again under the user's lock before it's changed.
 
 ### Security
 
-- The account's known browsers count their failures under a typed name in keys a typed name can't spell: `{factor}|consecutive-known|{name}` for failures in a row, and `{factor}|account-known|{account}` for the per-minute limit, its lock and its lockouts. They were the other browsers' keys with `|known` on the end, so a name typed with that ending, such as `victim@example.com|known`, shared the known browsers' counts. Anyone could use them up, five wrong passwords in a minute at the defaults, and the owner's first wrong password from their own browser was answered with a `429`, behind a lock that doubled up to `limits.longest_lock`. The known browsers' counts, per-minute counts and locks that are in flight when you upgrade start over once. See the [upgrade guide](UPGRADE.md#known-browser-counts).
+- The account's known browsers count their failures under a typed name in keys a typed name can't spell: `{factor}|consecutive-known|{name}` for failures in a row, and `{factor}|account-known|{account}` for the per-minute limit, its lock and its lockouts. They were the other browsers' keys with `|known` on the end, so a name typed with that ending, such as `victim@example.com|known`, shared the known browsers' counts. Five wrong passwords in a minute under that name, at the default `limits.per_account`, locked the per-minute limit, so the owner's next wrong password from their own browser was answered with a `429`, behind a lock that doubled up to `limits.longest_lock`. Wrong passwords under it also used up `limits.consecutive_elsewhere` (80) of the known browsers' failures in a row, which leaves them the rest of `limits.consecutive` (100), or none when the two are the same. The known browsers' counts, per-minute counts and locks that are in flight when you upgrade start over once. See the [upgrade guide](UPGRADE.md#known-browser-counts).
 
 ## v0.4.0 - 2026-11-29
 
