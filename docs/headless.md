@@ -344,7 +344,7 @@ async function proxy(request: Request): Promise<Response> {
 export { proxy as DELETE, proxy as GET, proxy as HEAD, proxy as PATCH, proxy as POST, proxy as PUT }
 ```
 
-`x-real-ip` stands in for whatever header your load balancer sets. Without one, there's no address to trust, so put a load balancer or web server in front that sets it.
+`x-real-ip` stands in for whatever header your load balancer sets. The browser can send that header itself, so it's only the browser's address when the load balancer replaces whatever the browser sent. Otherwise Laravel's rate limits and security log go by an address the browser chose. Without such a load balancer there's no address to trust, so put one, or a web server, in front that sets it.
 
 A `rewrites()` entry in `next.config.js` that points at Laravel is shorter, and passes `Accept`, cookies and redirects through, but gives you no say over the forwarded headers. It doesn't replace the ones the browser sent: current versions set `X-Forwarded-Host` from the request's `Host`, and pass the browser's `X-Forwarded-For`, `-Proto`, `-Port` and `-Prefix` on exactly as sent, so the browser picks the address and prefix Laravel sees. Use a rewrite only when something in front of Next.js replaces all of those headers, the prefix included.
 
