@@ -135,7 +135,7 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Sessions.ContinueAsGuest = []string{"contract.welcome", "contract.docs.*"}
 	// Emailed codes as a step at sign in, as the PHP app's
 	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
-	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
+	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	// Locations from Cloudflare's headers, which only the risk tests send,
