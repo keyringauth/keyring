@@ -603,8 +603,11 @@ func TestResumingRecordsTheDeviceItCameFrom(t *testing.T) {
 	if len(devices) != 2 || len(open) != 1 {
 		t.Fatalf("there are %d devices and records %v, want a new device for the browser that came back", len(devices), open)
 	}
-	if device := resumedRecord(t, client, original).DeviceID; device == nil || *device != devices[1].ID {
-		t.Errorf("the resumed record is on %v, want the new device %s", device, devices[1].ID)
+	// By its browser: two devices made in one millisecond needn't sort by
+	// ID in the order they were made.
+	came := deviceOn(t, client, "Browser 2")
+	if device := resumedRecord(t, client, original).DeviceID; device == nil || *device != came {
+		t.Errorf("the resumed record is on %v, want the new device %s", device, came)
 	}
 	if res.Cookie("known_device") == nil {
 		t.Error("the browser wasn't given its device cookie")
@@ -612,7 +615,7 @@ func TestResumingRecordsTheDeviceItCameFrom(t *testing.T) {
 	if len(fresh) != 2 {
 		t.Errorf("NewDeviceSignedIn was dispatched %d times, want for the sign in and the resume", len(fresh))
 	}
-	if resumed := loggedOf(t, client, "session_resumed"); len(resumed) != 1 || text(resumed[0].DeviceID) != devices[1].ID {
+	if resumed := loggedOf(t, client, "session_resumed"); len(resumed) != 1 || text(resumed[0].DeviceID) != came {
 		t.Errorf("session_resumed is %+v, want it on the new device", resumed)
 	}
 }
