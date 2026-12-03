@@ -15,6 +15,7 @@ func Hooks(route *routing.Router, _ *config.Config) {
 	route.Prefix("/_keyring-test").Group(func(route *routing.Router) {
 		route.Post("/users", hooks.CreateUser)
 		route.Post("/totp", hooks.AddTotp)
+		route.Post("/recovery-codes", hooks.AddRecoveryCodes)
 		route.Post("/security-log", hooks.SecurityLog)
 		route.Post("/session-records", hooks.SessionRecords)
 	})

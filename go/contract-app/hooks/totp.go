@@ -1,8 +1,6 @@
 package hooks
 
 import (
-	"crypto/rand"
-	"encoding/base32"
 	"errors"
 	"net/http"
 	"strings"
@@ -17,6 +15,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring"
+	"github.com/keyringphp/keyring/go/keyring/totp"
 
 	"app/models"
 )
@@ -40,8 +39,8 @@ func (f *Owned) Rules() validation.Rules {
 // AddTotp answers POST /_keyring-test/totp: an authenticator app, set up
 // and confirmed, and the secret it makes its codes from, as the PHP app's
 // hook adds one. The secret is 32 base32 characters, as Google2FA's
-// generateSecretKey(32) makes them, kept encrypted with the APP_KEY as the
-// PHP package's encrypted cast keeps it.
+// generateSecretKey(32) makes them (totp.NewSecret), kept encrypted with
+// the APP_KEY as the PHP package's encrypted cast keeps it.
 func AddTotp(r *web.Request) *web.Response {
 	input, err := r.Validate[Owned]()
 	if err != nil {
@@ -53,7 +52,7 @@ func AddTotp(r *web.Request) *web.Response {
 		return res
 	}
 
-	secret := totpSecret()
+	secret := totp.NewSecret()
 	encrypted, err := crypt.EncryptString(r, secret)
 	if err != nil {
 		return web.Fail(err)
@@ -72,13 +71,41 @@ func AddTotp(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"secret": secret, "algorithm": "SHA1", "digits": 6, "period": 30}).WithStatus(http.StatusCreated)
 }
 
-// totpSecret is a random base32 secret of 32 characters: 160 bits, as RFC
-// 4226 recommends for HMAC-SHA1.
-func totpSecret() string {
-	random := make([]byte, 20)
-	rand.Read(random)
+// AddRecoveryCodes answers POST /_keyring-test/recovery-codes: a new set
+// of recovery codes, as the PHP app's hook adds one, made by Keyring as the
+// PHP package's RecoveryCodes::generate() makes them, its secret encrypted
+// with the APP_KEY as the PHP package's encrypted cast keeps it. The
+// answer is the codes.
+func AddRecoveryCodes(r *web.Request) *web.Response {
+	input, err := r.Validate[Owned]()
+	if err != nil {
+		return web.Fail(err)
+	}
 
-	return base32.StdEncoding.EncodeToString(random)
+	user, res := owner(r, *input.Email)
+	if res != nil {
+		return res
+	}
+
+	set, err := keyring.From[models.User](r).GenerateRecoveryCodes(r)
+	if err != nil {
+		return web.Fail(err)
+	}
+	encrypted, err := crypt.EncryptString(r, set.Secret)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	err = add(r, user, input.AddedDaysAgo, db.Values{
+		"factor": "recovery",
+		"name":   "Recovery codes",
+		"secret": encrypted,
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"codes": set.Codes}).WithStatus(http.StatusCreated)
 }
 
 // owner finds the user a hook names by their address, or answers with the
