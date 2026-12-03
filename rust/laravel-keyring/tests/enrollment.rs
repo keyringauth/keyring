@@ -1143,3 +1143,59 @@ async fn a_held_change_leaves_enrollings_page_alone(app: Application) -> laravel
 
     Ok(())
 }
+
+/// A held user's change-password page, enrollment page and one more page
+/// the hold lets through, all behind `keyring.enrolled`.
+fn holding_behind_enrollment() -> Application {
+    let app = support::configure(|config| {
+        config.features.update_passwords = true;
+        config.password_change_url = Some("/account/password".to_owned());
+        config.password_change_except = vec!["/account/billing".to_owned()];
+        config.enrollment_url = Some("/account/security".to_owned());
+    })
+    .with_routing(|routing, _| {
+        routing.web(|route| {
+            route
+                .middleware(RequireEnrollment::<support::Users>::new())
+                .group(|route| {
+                    route.get("/account/password", page);
+                    route.get("/account/security", page);
+                    route.get("/account/billing", page);
+                });
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Otherwise each page sends them to the other: the enrollment page is held,
+// and the change-password page asks for a second factor first.
+#[laravel::test(app = holding_behind_enrollment)]
+async fn a_held_user_with_no_second_factor_reaches_the_change_password_page(
+    app: Application,
+) -> laravel::Result<()> {
+    let (_, mut browser) = held(&app).await?;
+
+    navigate(&mut browser, &app, "/account/security")
+        .await
+        .assert_redirect_to("/account/password");
+    navigate(&mut browser, &app, "/account/password")
+        .await
+        .assert_ok();
+
+    // Only the change-password page: a route the hold lets through still
+    // asks for a second factor.
+    navigate(&mut browser, &app, "/account/billing")
+        .await
+        .assert_redirect_to("/account/security");
+
+    // Once they've chosen one, the page asks for a second factor again.
+    change_password(&mut browser).await.assert_ok();
+
+    navigate(&mut browser, &app, "/account/password")
+        .await
+        .assert_redirect_to("/account/security");
+
+    Ok(())
+}
