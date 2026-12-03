@@ -230,15 +230,15 @@ func validURL(url string) bool {
 			return false
 		}
 
+		// An IPv6 address in brackets is a host of its own, which skips the
+		// hostname's check but not the user info's below.
 		h := parsed.host
-		bracketed := h[0] == '[' && h[len(h)-1] == ']'
-		if bracketed {
-			if _, ok := ipv6(h[1 : len(h)-1]); ok {
-				return true
-			}
+		address := false
+		if h[0] == '[' && h[len(h)-1] == ']' {
+			_, address = ipv6(h[1 : len(h)-1])
 		}
 
-		if !validHostname(h) {
+		if !address && !validHostname(h) {
 			return false
 		}
 	}

@@ -48,6 +48,12 @@ func TestOnlyHTTPSOrPlainHTTPToThisMachineIsSecure(t *testing.T) {
 		{"https://us%a1er@idp.example.com/", true, false},
 		{"https://[fe80::1%25eth0]/", true, false},
 		{"https://10.0.0.%31/x", true, false},
+		// User info is checked before a host in brackets too.
+		{"https://u@[::1]/", false, true},
+		{"https://u:p%41@[2606:4700::1111]/", false, true},
+		{"https://a@b@[::1]/", true, false},
+		{"https://u%zz@[2606:4700::1111]/", true, false},
+		{"https://a\\@[fec0::1]/", true, false},
 	} {
 		if got := hosts.IsSecure(test.url, test.local); got != test.secure {
 			t.Errorf("IsSecure(%q, %v) = %v", test.url, test.local, got)
