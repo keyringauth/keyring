@@ -153,9 +153,12 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 	if owner != nil {
 		name = owner.key()
 	}
-	suffix := ""
+	// A known browser's buckets are told apart before the name, not after
+	// it: a suffix would let a name typed with "|known" on the end share
+	// them.
+	perAccount, perName, suffix := "|account|", "|consecutive|", ""
 	if known {
-		suffix = "|known"
+		perAccount, perName, suffix = "|account-known|", "|consecutive-known|", "|known"
 	}
 	counts := consecutiveFor(settings, devices, factor, owner, known)
 
@@ -170,7 +173,7 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 		limits = append(limits, ipLimit)
 	}
 
-	typedLimit := perMinuteLimit(factor+"|account|typed:"+typed+suffix, settings.PerAccount, true)
+	typedLimit := perMinuteLimit(factor+perAccount+"typed:"+typed, settings.PerAccount, true)
 	typedLimit.holdAfter = int64(settings.LockAfter)
 	limits = append(limits, typedLimit)
 
@@ -179,22 +182,15 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 		if counts.share > 0 {
 			share = counts.share
 		}
-		// The known browser's bucket is told apart before the name, not
-		// after it: a suffix would let a name typed with "|known" on the
-		// end share the known browser's bucket.
-		bucket := "|consecutive|"
-		if known {
-			bucket = "|consecutive-known|"
-		}
 		limits = append(limits, limit{
-			key:   factor + bucket + "typed:" + typed,
+			key:   factor + perName + "typed:" + typed,
 			max:   share,
 			decay: settings.RememberNamesFor,
 			kind:  named,
 		})
 	}
 
-	accountLimit := perMinuteLimit(factor+"|account|"+name+"|cleared|"+cleared+suffix, settings.PerAccount, false)
+	accountLimit := perMinuteLimit(factor+perAccount+name+"|cleared|"+cleared, settings.PerAccount, false)
 	accountLimit.quiet = true
 	accountLimit.unowned = owner == nil
 	accountLimit.holdAfter = int64(settings.LockAfter)

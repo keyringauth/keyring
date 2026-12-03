@@ -627,9 +627,11 @@ func requiredString(input map[string]any, field string) error {
 // browser proved a factor of already. A factor that only comes second has
 // no hold after LockAfter lockouts: its user signs in another way.
 func challengeLimits(settings Limits, devices bool, factor, ip string, owner account, shown *authenticator, known bool, cleared string) []limit {
-	suffix := ""
+	// A known browser's minute is told apart before the account, as
+	// factorLimits() tells it apart.
+	perAccount, suffix := "|account|", ""
 	if known {
-		suffix = "|known"
+		perAccount, suffix = "|account-known|", "|known"
 	}
 	since := ""
 	var holdAfter int64
@@ -649,7 +651,7 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 		limits = append(limits, ipLimit)
 	}
 
-	accountLimit := perMinuteLimit(factor+"|account|"+owner.key()+since+suffix, settings.PerAccount, false)
+	accountLimit := perMinuteLimit(factor+perAccount+owner.key()+since, settings.PerAccount, false)
 	accountLimit.holdAfter = holdAfter
 	limits = append(limits, accountLimit)
 

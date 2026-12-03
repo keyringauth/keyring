@@ -48,18 +48,40 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 	}
 
 	// A known browser counts for the account alone at the address.
-	known := factorLimits(settings, true, "password", "taylor@example.test", "203.0.113.7", &owner, true, "")
-	if known[0].key != `password|ip|203.0.113.7|account|user:App\Models\User:7` || known[1].key != "password|account|typed:taylor@example.test|known" {
-		t.Errorf("a known browser's limits are %q and %q", known[0].key, known[1].key)
+	known := factorLimits(settings, true, "password", "taylor@example.test", "203.0.113.7", &owner, true, "mark")
+	if known[0].key != `password|ip|203.0.113.7|account|user:App\Models\User:7` {
+		t.Errorf("a known browser's address limit is %q", known[0].key)
 	}
 
-	// Its failures under the name are told apart before the name, so a name
-	// typed with "|known" on the end can't share them.
-	if known[2].key != "password|consecutive-known|typed:taylor@example.test" {
-		t.Errorf("a known browser's failures under the name count under %q", known[2].key)
+	// Its buckets are told apart before the name, so a name typed with
+	// "|known" on the end can't share them.
+	for i, want := range map[int]string{
+		1: "password|account-known|typed:taylor@example.test",
+		2: "password|consecutive-known|typed:taylor@example.test",
+		3: `password|account-known|user:App\Models\User:7|cleared|mark`,
+		4: "password|consecutive|known",
+	} {
+		if known[i].key != want {
+			t.Errorf("a known browser's limit %d is %q, want %q", i, known[i].key, want)
+		}
 	}
 	typed := factorLimits(settings, true, "password", "taylor@example.test|known", "203.0.113.7", nil, false, "")
-	if typed[2].key != "password|consecutive|typed:taylor@example.test|known" {
-		t.Errorf("a name ending in |known counts its failures under %q", typed[2].key)
+	if typed[1].key != "password|account|typed:taylor@example.test|known" || typed[2].key != "password|consecutive|typed:taylor@example.test|known" {
+		t.Errorf("a name ending in |known counts under %q and %q", typed[1].key, typed[2].key)
+	}
+}
+
+func TestAChallengeFromAKnownBrowserCountsTheAccountsMinuteApart(t *testing.T) {
+	settings := configFromEnv(config.NewEnv(nil)).Limits
+	owner := account{id: 7, kind: `App\Models\User`}
+
+	for known, want := range map[bool]string{
+		false: `totp|account|user:App\Models\User:7`,
+		true:  `totp|account-known|user:App\Models\User:7`,
+	} {
+		limits := challengeLimits(settings, true, "totp", "203.0.113.7", owner, nil, known, "mark")
+		if limits[1].key != want {
+			t.Errorf("known %t, the account's minute is %q, want %q", known, limits[1].key, want)
+		}
 	}
 }
