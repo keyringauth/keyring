@@ -227,6 +227,10 @@ func TestASetupThatBreaksAGuaranteeFailsItsCheck(t *testing.T) {
 			cfg.Timebox = time.Millisecond
 			cfg.Passwords.ResetThrottle = 0
 			cfg.ChangesMiddleware = nil
+			// Register refuses a user type without an Updating hook unless
+			// the application says it guards changes itself, and then
+			// forgets to: the check is what catches that.
+			cfg.GuardChangesManually = true
 		}).CreateUsersWith(createUsers[unguarded]{refuseTaken: true})
 	})
 	c.ProductionHashRounds = 10
