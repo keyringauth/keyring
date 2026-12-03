@@ -12,6 +12,7 @@ import (
 
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mail"
 	"go.laravel.com/mailtest"
@@ -337,4 +338,58 @@ func TestALinkRootThatPanicsSendsTheNoticeWithoutTheLink(t *testing.T) {
 		t.Errorf("the emails are %v, want the notice without its link", sent)
 	}
 	client.AssertReported(keyring.ErrNoticePanickedForTest)
+}
+
+func TestABrowserResumedOnNoDeviceIsEmailedWithoutTheLink(t *testing.T) {
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+		cfg.Devices.Limit = 1
+	}))
+	client.FreezeSecond()
+	fake := mailtest.New(client)
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	delete(held.cookies, "known_device")
+
+	// At the limit, "remember me" brings the session back on no device:
+	// there's nothing for the link to sign out.
+	lostSession(t, client, held, firefox).GetJSON("/user/sessions").AssertOK()
+
+	sent := queuedTo(fake, "taylor@example.test")
+	if len(sent) != 2 {
+		t.Fatalf("%d emails were queued for the user, want the sign in's and the resume's", len(sent))
+	}
+	email := sent[1]
+	when := "When: " + client.Now().UTC().Format("Mon, Jan 2, 2006 3:04 PM")
+	if email.Subject != "New sign-in to your account" {
+		t.Errorf("the subject is %q", email.Subject)
+	}
+	if want := "Your account was just signed in to from a device we haven't seen before.\n\n" + when +
+		"\n\nDevice: Firefox on Windows\n\nIP address: 192.0.2.1\n\nIf this wasn't you, change your password and check your sign-in methods straight away."; email.Text != want {
+		t.Errorf("the text is %q, want %q", email.Text, want)
+	}
+	if strings.Contains(email.HTML, "<a ") {
+		t.Errorf("the HTML has a link: %q", email.HTML)
+	}
+}
+
+func TestAUserWithNoAddressIsSentNothing(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	fake := mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	delete(held.cookies, "known_device")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"email": ""}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A new device, with the address gone since the sign in.
+	lostSession(t, client, held, "Browser 2").GetJSON("/user/sessions").AssertOK()
+
+	if queued := fake.QueuedEmails(); len(queued) != 1 {
+		t.Errorf("%d emails were queued, want only the sign in's, before the address went", len(queued))
+	}
+	if logged := loggedOf(t, client, "new_device"); len(logged) != 2 {
+		t.Errorf("%d new devices were logged, want both", len(logged))
+	}
+	client.AssertNothingReported()
 }

@@ -223,6 +223,29 @@ func TestARequestSentWhileTheSignInRunsCountsAsSentAlongsideHoweverLongItTakes(t
 	assertKeptNoCookies(t, client, alongside)
 }
 
+func TestARequestSentAlongsideGivesTheBrowserNoCookieThatWouldUndoTheNewSession(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
+		route.Get("/cookies", func(r *web.Request) *web.Response {
+			return web.Text("cookies").
+				WithCookie(cookie.New("remembered_session", "set", time.Hour)).
+				WithCookie(cookie.New("remember_web", "set", time.Hour)).
+				WithCookie(cookie.New("kept", "set", time.Hour))
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	opened := b.GetJSON("/login").AssertOK()
+	stale := copyOf(t, client, opened.Cookie(sessionCookie(client)), "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	res := stale.GetJSON("/cookies").AssertOK()
+
+	assertKeptNoCookies(t, client, res)
+	if set := res.Cookie("kept"); set == nil || set.Value != "set" {
+		t.Errorf("the route's own cookie was set as %+v, want it kept", set)
+	}
+}
+
 func TestReplacedIDsAreKeptAsThePHPPackageKeepsThem(t *testing.T) {
 	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
 		route.Post("/regenerate", func(r *web.Request) *web.Response {

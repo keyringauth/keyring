@@ -9,9 +9,12 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/auth"
 	"go.laravel.com/cookie"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
 	"github.com/keyringphp/keyring/go/keyring"
@@ -866,6 +869,10 @@ func TestARememberedSignInThatFailsSignsOutThisBrowserAlone(t *testing.T) {
 			if set := res.Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
 				t.Errorf("the failed sign in gave the browser the guard's cookie %+v", set)
 			}
+			// As is Keyring's, queued once the sign in was recorded.
+			if set := res.Cookie(rememberedSession); set != nil && set.MaxAge >= 0 {
+				t.Errorf("the failed sign in gave the browser Keyring's cookie %+v", set)
+			}
 			if rememberToken(t, client, id) != token {
 				t.Error("the user's remember token changed")
 			}
@@ -889,5 +896,205 @@ func TestTheGuardsCookieLastsAsLongAsASession(t *testing.T) {
 	// duration.
 	if set := res.Cookie("remember_web"); set == nil || set.MaxAge != 121*60 {
 		t.Errorf("the guard's cookie is %+v, want it kept for 121 minutes", set)
+	}
+}
+
+func TestAnotherGuardsRecordIsntBroughtBack(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	// Another guard's users can have the same IDs, so its record is no
+	// session of this guard's user, whatever the cookie names.
+	record := sessionRows(t, client)[0].ID
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"guard": "admin"}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertSignedOut(t, lostSession(t, client, held, "Browser 1").GetJSON("/user/sessions"))
+	if resumed := loggedOf(t, client, "session_resumed"); len(resumed) != 0 {
+		t.Error("another guard's record was resumed")
+	}
+	if meta := text(loggedOf(t, client, "session_ended")[0].Meta); meta != `{"reason":"expired"}` {
+		t.Errorf("the session ended with %s, want expired", meta)
+	}
+}
+
+func TestResumingForgetsWhatTheSessionHeld(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
+		route.Post("/confirmed", func(r *web.Request) *web.Response {
+			r.Session().Put("auth.password_confirmed_at", int64(1700000000))
+
+			return web.NoContent()
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+
+	// A guest session saying the password was just confirmed, then the
+	// remember cookies: the guard signs the session in as it is.
+	back := browser(client, "Browser 1")
+	back.PostJSON("/confirmed", map[string]any{}).AssertNoContent()
+	encrypter := encrypterOf(t, client)
+	for name, set := range held.cookies {
+		back.SetCookie(name, cookie.Encrypt(encrypter, name, set.Value))
+	}
+
+	res := back.GetJSON("/user/sessions").AssertOK()
+	if res.Request.Session().Has("auth.password_confirmed_at") {
+		t.Error("the resumed session still says the password was confirmed, which the cookie never proved")
+	}
+}
+
+func TestASessionThatEndsTakesKeyringsCookieBack(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	handle := ownHandle(t, b)
+	signedInBrowser(t, client, "Browser 2").DeleteJSON("/user/sessions/" + handle).AssertOK()
+
+	res := b.GetJSON("/user/sessions")
+
+	assertSignedOut(t, res)
+	if set := res.Cookie(rememberedSession); set == nil || set.MaxAge >= 0 {
+		t.Errorf("the ended session's answer set Keyring's cookie as %+v, want it taken back", set)
+	}
+}
+
+func TestASessionTheGuardLetsGoOfTakesKeyringsCookieBack(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": "$2y$04$someoneelsesnewpasswordhashxxxxxxxxxxxxxxxxxxxxxxxxxx"}); err != nil {
+		t.Fatal(err)
+	}
+
+	res := b.GetJSON("/user/sessions")
+
+	assertSignedOut(t, res)
+	if set := res.Cookie(rememberedSession); set == nil || set.MaxAge >= 0 {
+		t.Errorf("the answer set Keyring's cookie as %+v, want it taken back", set)
+	}
+}
+
+func TestTheCookieUnderItsNameFromBeforeHTTPSStillBringsTheSessionBack(t *testing.T) {
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_URL": "https://example.com"}))
+	createUser(t, client, "taylor@example.test")
+	res := rememberMe(t, browser(client, "Browser 1"))
+	set := res.Cookie("__Host-" + rememberedSession)
+	if set == nil {
+		t.Fatal("the sign in set no __Host-remembered_session cookie")
+	}
+	// Held under the name it had while the application was served over
+	// plain HTTP.
+	held := heldAfter(res)
+	held.cookies[rememberedSession] = set
+
+	back := lostSession(t, client, held, "Browser 1").GetJSON("/user/sessions").AssertOK()
+
+	// It moves to today's name.
+	open := carriedOn(t, client)
+	if moved := back.Cookie("__Host-" + rememberedSession); len(open) != 1 || moved == nil || moved.Value != open[0] {
+		t.Errorf("the answer set %+v, want __Host-remembered_session naming the record it's on, %v", moved, open)
+	}
+	if earlier := back.Cookie(rememberedSession); earlier == nil || earlier.MaxAge >= 0 {
+		t.Errorf("the answer set %+v under the earlier name, want it taken back", earlier)
+	}
+}
+
+func TestARecordCarriedOnFromThatEndedLongAfterSaysRevokedNotIdle(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Idle = time.Hour
+		cfg.Sessions.RememberIdle = 3 * time.Hour
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+	client.Travel(2 * time.Hour)
+	if !signedIn(t, lostSession(t, client, held, "Browser 1")) {
+		t.Fatal("the owner's browser didn't come back")
+	}
+
+	// Used again past RememberIdle since the record it names was last
+	// used: a reuse, which revokes that record.
+	client.Travel(2 * time.Hour)
+	assertSignedOut(t, lostSession(t, client, held, "Somewhere else").GetJSON("/user/sessions"))
+
+	// The record was revoked long after it was last used, but for the
+	// reuse, not for idling: sent again, it says revoked.
+	assertSignedOut(t, lostSession(t, client, held, "Somewhere else").GetJSON("/user/sessions"))
+	ended := loggedOf(t, client, "session_ended")
+	if meta := text(ended[len(ended)-1].Meta); meta != `{"reason":"revoked"}` {
+		t.Errorf("sending the cookies again ended with %s, want revoked", meta)
+	}
+}
+
+func TestAReuseIsSaidWhenTheSessionItMovedToHadTimedOut(t *testing.T) {
+	var reusedEvents []keyring.RememberMeReused[user]
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Idle = time.Hour
+		cfg.Sessions.RememberIdle = 3 * time.Hour
+	}), listening(&reusedEvents))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	held := heldAfter(rememberMe(t, b))
+	handle := ownHandle(t, b)
+	original := sessionRows(t, client)[0].ID
+	client.Travel(time.Hour)
+	owner := lostSession(t, client, held, "Browser 1")
+	if !signedIn(t, owner) {
+		t.Fatal("the owner's browser didn't come back")
+	}
+
+	// The session it was carried on to idles out, and ends.
+	client.Travel(3*time.Hour + time.Second)
+	assertSignedOut(t, owner.GetJSON("/user/sessions"))
+
+	// The cookies it was carried on from are still used twice.
+	assertSignedOut(t, lostSession(t, client, held, "Somewhere else").GetJSON("/user/sessions"))
+	if len(reusedEvents) != 1 || reusedEvents[0].Handle != handle {
+		t.Errorf("RememberMeReused was %+v, want it once, with the session's handle", reusedEvents)
+	}
+	if reason := endReasonOf(t, client, original); reason != "revoked" {
+		t.Errorf("the used record ended for %q, want revoked", reason)
+	}
+}
+
+func TestTheGuardsEmptiedCookieDoesntMarkAnOwnSignInRemembered(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
+		// Remembered, signed out, then signed in again without "remember
+		// me": the guard's answer empties its cookie.
+		route.Post("/sign-in-again", func(r *web.Request) *web.Response {
+			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
+			if err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Login(r, found, true); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Logout(r); err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Login(r, found, false); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	res := browser(client, "Browser 1").PostJSON("/sign-in-again", map[string]any{}).AssertNoContent()
+
+	if set := res.Cookie("remember_web"); set == nil || set.MaxAge >= 0 {
+		t.Fatalf("the guard's cookie is %+v, want it emptied", set)
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 || rows[0].Remembered {
+		t.Errorf("the records are %+v, want one that isn't remembered", rows)
+	}
+	if set := res.Cookie(rememberedSession); set != nil {
+		t.Errorf("the sign in set Keyring's cookie %+v without remember me", set)
 	}
 }
