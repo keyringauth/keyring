@@ -33,8 +33,6 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
-    "6, trust|trusting a device the challenge offers it, and a right code with trust marks the device trusted"
-    "6, trust|trusting a device trust asked for with the password counts once the code is right"
     "6, the new device email|the \"this wasn't me\" link the new device email carries a signed link to the device"
     "6, the new device email|the \"this wasn't me\" link the link opens a page that changes nothing"
     "6, the new device email|the \"this wasn't me\" link its button signs the device out, and sends whoever pressed it to log in"
