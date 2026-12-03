@@ -88,14 +88,15 @@ func iso8601(unix int64) string {
 // routes have them. Sessions are kept whatever the features, so ending them
 // is always there.
 //
-// Signing out everywhere else takes the session lock, as the PHP package's
-// block() does: it keeps this session while it signs the others out, and
+// Signing out everywhere else counts against the PHP package's
+// keyring-session-changes limits (limitSessionChanges), and takes the
+// session lock, as the PHP package's block() does: it keeps this session while it signs the others out, and
 // gives it a new ID, so of two sent with one session ID, a double click or
 // a stolen copy's and the owner's, the second finds the session the first
 // moved on, rather than ending the record the first moved it to.
 func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 	route.Delete("/user/sessions", k.endOtherSessions).
-		Middleware(BlockSession{}).
+		Middleware(limitSessionChanges[U]{}, BlockSession{}).
 		Name("keyring.sessions.destroy-others")
 	// Only something shaped like a handle gets as far as being looked for,
 	// or logged: anything else is the 404 of a route that doesn't match,

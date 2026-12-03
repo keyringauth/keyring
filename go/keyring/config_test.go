@@ -18,6 +18,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 	}{
 		{"Limits.PerAccount", "Limits.PerAccount", func(cfg *keyring.Config) { cfg.Limits.PerAccount = 0 }},
 		{"Limits.Consecutive", "Limits.Consecutive", func(cfg *keyring.Config) { cfg.Limits.Consecutive = -1 }},
+		{"Limits.SessionChanges", "Limits.SessionChanges", func(cfg *keyring.Config) { cfg.Limits.SessionChanges = -1 }},
+		{"Limits.SessionChangesPerUser", "Limits.SessionChangesPerUser", func(cfg *keyring.Config) { cfg.Limits.SessionChangesPerUser = -1 }},
 		{"Sessions.Max", "Sessions.Max", func(cfg *keyring.Config) { cfg.Sessions.Max = -1 }},
 		{"Sessions.Idle", "Sessions.Idle", func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond }},
 		{"Sessions.RememberIdle", "Sessions.RememberIdle", func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour }},
@@ -49,6 +51,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Sessions.Max, cfg.Sessions.Idle, cfg.Sessions.RememberIdle = 0, 0, 0
 		cfg.Limits.RememberNamesFor, cfg.EstablishedAfter, cfg.Devices.TrustFor = 0, 0, 0
 		cfg.SecurityLog.Refusals, cfg.SecurityLog.RefusalsPer = 0, 0
+		cfg.Limits.SessionChanges, cfg.Limits.SessionChangesPerUser = 0, 0
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)

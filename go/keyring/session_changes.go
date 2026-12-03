@@ -1,0 +1,176 @@
+package keyring
+
+import (
+	"crypto/md5"
+	"encoding/hex"
+	"net/http"
+	"strconv"
+	"time"
+
+	"go.laravel.com/auth"
+	"go.laravel.com/date"
+	"go.laravel.com/event"
+	"go.laravel.com/web"
+)
+
+// sessionChangesLimiter is the name of the PHP package's limiter on the
+// changes a signed-in session makes to the account.
+const sessionChangesLimiter = "keyring-session-changes"
+
+// limitSessionChanges is the PHP package's keyring-session-changes limiter,
+// as its keyring.throttle runs it: on signing out everywhere else, listed
+// after Config.ChangesMiddleware, so a request is counted only once the
+// session is accepted and the fresh verification asked for is there.
+//
+// They're what the owner reaches for when someone else is signed in, so
+// each session gets its own Limits.SessionChanges a minute, kept across the
+// records it moves to (by the record it started on), and the user
+// Limits.SessionChangesPerUser across all of them, so signing in again and
+// again doesn't buy more. A request on a record that has ended, which
+// AuthenticateSession has signed out already where it runs, draws on one
+// count for all such records of the user's, so it can't spend the
+// owner's.
+//
+// The counts are kept as Laravel's RateLimiter keeps them, a window that
+// starts at the first request, under the keys its throttle middleware
+// gives them. Every limit is checked before any is counted, as that
+// middleware does with several, and the answer is its: a 429 "Too Many
+// Attempts." with Retry-After and the X-RateLimit headers, after
+// RateLimited says so, which is how the refusal reaches the security log.
+// A request let through answers with the X-RateLimit headers of the limit
+// with the fewest left.
+type limitSessionChanges[U any] struct{}
+
+// sessionLimit is one of the limits a request counts against.
+type sessionLimit struct {
+	key string
+	max int64
+}
+
+func (limitSessionChanges[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	user := auth.User[U](r)
+	if user == nil {
+		return next(r)
+	}
+	k := From[U](r)
+
+	limits, err := k.sessionChangeLimits(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	for _, limit := range limits {
+		refused, err := tooManyAttempts(r, limit.key, limit.max)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if !refused {
+			continue
+		}
+
+		retryAfter, err := availableIn(r, limit.key)
+		if err != nil {
+			return web.Fail(err)
+		}
+		if err := event.Dispatch(r, RateLimited[U]{User: user, Limiter: sessionChangesLimiter, Route: r.Route().Name, RetryAfter: retryAfter}); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Fail(&tooManyChanges{limit: limit.max, retryAfter: retryAfter, at: date.Now(r).Unix()})
+	}
+
+	for _, limit := range limits {
+		if _, err := hit(r, limit.key, time.Minute); err != nil {
+			return web.Fail(err)
+		}
+	}
+
+	res := next(r)
+
+	for _, limit := range limits {
+		attempts, err := attemptsAt(r, limit.key)
+		if err != nil {
+			r.Report(err)
+
+			continue
+		}
+		remaining := max(limit.max-attempts, 0)
+		if reported, err := strconv.ParseInt(res.Header.Get("X-RateLimit-Remaining"), 10, 64); err == nil && reported <= remaining {
+			continue
+		}
+		res.Header.Set("X-RateLimit-Limit", strconv.FormatInt(limit.max, 10))
+		res.Header.Set("X-RateLimit-Remaining", strconv.FormatInt(remaining, 10))
+	}
+
+	return res
+}
+
+// sessionChangeLimits are the limits the request counts against, as the
+// PHP package's limiter picks them.
+func (k *Keyring[U]) sessionChangeLimits(r *web.Request, user *U) ([]sessionLimit, error) {
+	who := accountOf(k.config, user).key()
+	perSession, perUser := int64(k.config.Limits.SessionChanges), int64(k.config.Limits.SessionChangesPerUser)
+
+	var limits []sessionLimit
+	add := func(by string, max int64) {
+		if max > 0 {
+			limits = append(limits, sessionLimit{key: throttleKey(sessionChangesLimiter, by), max: max})
+		}
+	}
+
+	origin := "none"
+	if id := recordOf(r); id != "" {
+		record, err := findSession(r, id)
+		if err != nil {
+			return nil, err
+		}
+		now := unixNow(r)
+		if record == nil || record.RevokedAt != nil || record.ReplacedBy != nil || record.ExpiresAt <= now || record.idledOut(now, idleOf(k.config)) {
+			add(who+"|ended", perSession)
+
+			return limits, nil
+		}
+		origin = record.origin()
+	}
+
+	add(who+"|"+origin, perSession)
+	add(who, perUser)
+
+	return limits, nil
+}
+
+// throttleKey is the cache key Laravel's throttle middleware counts a named
+// limiter's limit under: md5 of the limiter's name and the limit's key.
+func throttleKey(limiter, by string) string {
+	sum := md5.Sum([]byte(limiter + by))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// tooManyChanges is a request a limit refused, answered as Laravel's
+// ThrottleRequestsException: a 429 with Retry-After, and the limit, none
+// remaining and when it resets in the X-RateLimit headers.
+type tooManyChanges struct {
+	limit      int64
+	retryAfter int64
+	at         int64
+}
+
+func (e *tooManyChanges) Error() string {
+	return "Too Many Attempts."
+}
+
+// StatusCode returns 429.
+func (e *tooManyChanges) StatusCode() int {
+	return http.StatusTooManyRequests
+}
+
+// Header returns the headers Laravel's throttle middleware refuses with.
+func (e *tooManyChanges) Header() http.Header {
+	return http.Header{
+		"Retry-After":           {strconv.FormatInt(e.retryAfter, 10)},
+		"X-Ratelimit-Limit":     {strconv.FormatInt(e.limit, 10)},
+		"X-Ratelimit-Remaining": {"0"},
+		"X-Ratelimit-Reset":     {strconv.FormatInt(e.at+e.retryAfter, 10)},
+	}
+}

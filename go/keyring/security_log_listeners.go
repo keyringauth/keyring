@@ -18,8 +18,7 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: RateLimited (a refusal of
-// rate_limited, once per limiter and route), AuthenticatorAdded and
+// them: AuthenticatorAdded and
 // AuthenticatorRemoved (with meta.name), RecoveryCodeUsed (meta.remaining)
 // and RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
 // device), DeviceRevoked (device_revoked or device_reported),
@@ -33,6 +32,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedSignIn),
 		laravel.ListenAtDispatch(k.loggedFailure),
 		laravel.ListenAtDispatch(k.loggedLockout),
+		laravel.ListenAtDispatch(k.loggedRateLimit),
 		laravel.ListenAtDispatch(k.loggedAccountLock),
 		laravel.ListenAtDispatch(k.loggedSignOut),
 		laravel.ListenAtDispatch(k.loggedNewDevice),
@@ -127,6 +127,22 @@ func (k *Keyring[U]) loggedLockout(ctx context.Context, e Lockout) error {
 	}
 
 	k.RecordRefusal(ctx, Entry[U]{Type: "locked_out", Factor: e.Factor, Meta: Meta{{"retry_after", retryAfter}}}, e.Factor, wait)
+
+	return nil
+}
+
+// loggedRateLimit logs a request a rate limit on Keyring's routes refused
+// as a refusal of rate_limited, with the limiter, the route's name and the
+// seconds until it lets one through in meta. A limit refuses every request
+// until it's waited out, and is logged once for that wait: per limiter and
+// route, for the account that's signed in or the IP address that asked.
+func (k *Keyring[U]) loggedRateLimit(ctx context.Context, e RateLimited[U]) error {
+	var route any
+	if e.Route != "" {
+		route = e.Route
+	}
+	entry := Entry[U]{Type: "rate_limited", User: e.User, Meta: Meta{{"limiter", e.Limiter}, {"route", route}, {"retry_after", e.RetryAfter}}}
+	k.RecordRefusal(ctx, entry, e.Limiter+"|"+e.Route, time.Duration(e.RetryAfter)*time.Second)
 
 	return nil
 }

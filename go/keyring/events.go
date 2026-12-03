@@ -111,6 +111,19 @@ type SessionsRevoked[U any] struct {
 	Count int
 }
 
+// RateLimited is dispatched when a rate limit on Keyring's routes refused a
+// request, as the PHP package's event: keyring-session-changes on signing
+// out everywhere else, so far. The sign-in limits have their own event
+// (Lockout). User is whoever is signed in, Route the name of the route that
+// was asked for, and RetryAfter how many seconds until a request would be
+// let through.
+type RateLimited[U any] struct {
+	User       *U
+	Limiter    string
+	Route      string
+	RetryAfter int64
+}
+
 // AccessRefused is dispatched when a signed-in user asked for something of
 // Keyring's that isn't theirs, or isn't there: ending a session whose
 // handle isn't one of their open sessions, say, which is answered with the

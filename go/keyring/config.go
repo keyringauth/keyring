@@ -101,8 +101,9 @@ type Config struct {
 }
 
 // Limits are the rate limits on signing in, as the PHP package's
-// keyring.limits. Register refuses a negative count or duration, and the
-// zeros noted below.
+// keyring.limits, and on signing out everywhere else, as its
+// keyring-session-changes limiter. Register refuses a negative count or
+// duration, and the zeros noted below.
 type Limits struct {
 	// PerAccount is how many sign-in attempts an account gets a minute,
 	// from browsers it hasn't signed in from and from those it has, each.
@@ -138,6 +139,16 @@ type Limits struct {
 	// LockAfter is how many locks in a day hold an account as if it had
 	// used its failures in a row up. Zero never does.
 	LockAfter int
+	// SessionChanges is how many times a minute one session may sign out
+	// everywhere else, kept across the records it moves to: the PHP
+	// package's keyring-session-changes limiter, six. A request on a
+	// session that has ended draws on one count of this many for all such
+	// sessions of the user's. Zero is no limit.
+	SessionChanges int
+	// SessionChangesPerUser is the same a minute from all the user's
+	// sessions together, thirty, so signing in again and again doesn't buy
+	// more. Zero is no limit.
+	SessionChangesPerUser int
 }
 
 // Sessions are the session registry's settings, as the PHP package's
@@ -301,13 +312,15 @@ func configFromEnv(env *config.Env) Config {
 		PendingLogins:       10 * time.Minute,
 		EstablishedAfter:    7 * 24 * time.Hour,
 		Limits: Limits{
-			PerAccount:           5,
-			PerIP:                20,
-			Consecutive:          100,
-			ConsecutiveElsewhere: 80,
-			RememberNamesFor:     30 * 24 * time.Hour,
-			LongestLock:          24 * time.Hour,
-			LongestIPLock:        15 * time.Minute,
+			PerAccount:            5,
+			PerIP:                 20,
+			Consecutive:           100,
+			ConsecutiveElsewhere:  80,
+			RememberNamesFor:      30 * 24 * time.Hour,
+			LongestLock:           24 * time.Hour,
+			LongestIPLock:         15 * time.Minute,
+			SessionChanges:        6,
+			SessionChangesPerUser: 30,
 		},
 		Sessions: Sessions{
 			Max:          100,
@@ -377,6 +390,7 @@ func (c Config) check() error {
 	for name, count := range map[string]int{
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
+		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
 		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
