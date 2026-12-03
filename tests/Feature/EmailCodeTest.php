@@ -990,7 +990,7 @@ describe('a sign-in link', function () {
         $mail = renderedMail(Notification::sent($this->user, VerificationCode::class)->sole()->toMail($this->user));
 
         expect($link)->toStartWith(route('keyring.login.link').'?token=')
-            ->and($mail['text'])->toContain("Your verification code is {$code}")->toContain($link)->toContain('only works in the browser where you started signing in')
+            ->and($mail['text'])->toContain("Your verification code is {$code}")->toContain($link)->toContain('only works in the browser where you started signing in. Anywhere else, type the code in that browser instead.')
             ->and($mail['html'])->toContain('>Sign in</a>')->toContain(e($link));
     });
 

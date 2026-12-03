@@ -49,7 +49,7 @@ class VerificationCode extends Notification
 
         if ($this->url !== null) {
             $message->action(__('Sign in'), $this->url)
-                ->line(__('The button only works in the browser where you started signing in. Anywhere else, type the code there instead.'));
+                ->line(__('The button only works in the browser where you started signing in. Anywhere else, type the code in that browser instead.'));
         }
 
         $message->line($this->enrolling
