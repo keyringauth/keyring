@@ -167,6 +167,14 @@ func WaitForSessionForTest(cleanup func(func()), wait time.Duration) {
 	cleanup(func() { waitForSession = previous })
 }
 
+// HoldingUserRowForTest runs change holding user's row, as a change to
+// their sessions does.
+func HoldingUserRowForTest[U any](ctx context.Context, user *U, change func(ctx context.Context) error) error {
+	var ended []endedRecord
+
+	return holdingUserRow(ctx, accountOf(From[U](ctx).config, user), &ended, change)
+}
+
 // EndOnDevicesForTest ends user's open sessions on devices, as signing a
 // device out does.
 func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {

@@ -375,3 +375,129 @@ func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
 		t.Errorf("records %v are open on the device", open)
 	}
 }
+
+func TestEndingOneSessionWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	record := recordOn(t, client, "Browser 1")
+
+	php.holdUser(id)
+	done := make(chan struct{})
+	var revoked bool
+	var err error
+	go func() {
+		defer close(done)
+		revoked, err = keyring.RevokeSessionForTest(client.Context(), &user{ID: id}, record)
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending the session didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil || !revoked {
+		t.Errorf("ending the session gave %t, %v", revoked, err)
+	}
+}
+
+func TestEndingSessionsOnADeviceWaitsForThePHPSidesRowLock(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	record := strings.Repeat("a", 40)
+	php.insertRecord(record, id, "device-1", client.Now().Unix())
+
+	php.holdUser(id)
+	done := make(chan struct{})
+	var err error
+	go func() {
+		defer close(done)
+		err = keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"})
+	}()
+	if !php.waitingOnALock(false, done) {
+		t.Error("ending the device's sessions didn't wait for the user's row")
+	}
+	php.exec("commit")
+	<-done
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason := endReasonOf(t, client, record); reason != "device_limit" {
+		t.Errorf("the record ended for %q, want device_limit", reason)
+	}
+}
+
+// lockTimeout is PostgreSQL's lock_timeout on ctx's connection.
+func lockTimeout(t testing.TB, ctx context.Context) string {
+	t.Helper()
+
+	timeout, err := db.SelectOne[string](ctx, "select current_setting('lock_timeout')")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return timeout
+}
+
+// The wait for the row is the row lock's alone: the transaction it runs
+// in is left as it was, a wait of its own included.
+func TestTheWaitForTheUsersRowIsPutBackOnceItIsLocked(t *testing.T) {
+	client, _ := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+
+	var during, after string
+	err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+			return err
+		}
+		err := keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(ctx context.Context) error {
+			during = lockTimeout(t, ctx)
+
+			return nil
+		})
+		after = lockTimeout(t, ctx)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if during != "7s" || after != "7s" {
+		t.Errorf("lock_timeout was %q while holding the row and %q after, want 7s as it was", during, after)
+	}
+}
+
+// A wait that runs out puts it back too. On PostgreSQL the failed lock
+// rolls the setting back with it; on MySQL the setting is the
+// connection's, and Keyring puts it back itself.
+func TestTheWaitForTheUsersRowIsPutBackWhenItRunsOut(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	keyring.WaitForUserRowForTest(t.Cleanup, 200*time.Millisecond)
+	id := createUser(t, client, "taylor@example.test")
+	php.holdUser(id)
+	t.Cleanup(func() { php.exec("rollback") })
+
+	var locked error
+	var after string
+	err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		if _, err := db.Exec(ctx, "select set_config('lock_timeout', '7s', true)"); err != nil {
+			return err
+		}
+		locked = keyring.HoldingUserRowForTest(ctx, &user{ID: id}, func(context.Context) error { return nil })
+		after = lockTimeout(t, ctx)
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if locked == nil || !strings.Contains(locked.Error(), "couldn't lock user") {
+		t.Errorf("holding the row gave %v, want it to run out", locked)
+	}
+	if after != "7s" {
+		t.Errorf("lock_timeout was %q after, want 7s as it was", after)
+	}
+}
