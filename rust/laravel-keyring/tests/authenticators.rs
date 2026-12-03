@@ -690,6 +690,39 @@ async fn renaming_and_choosing_the_default(app: Application) -> laravel::Result<
 }
 
 #[laravel::test(app = app)]
+async fn keeps_the_default_the_default_when_it_is_picked_again(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let first = totp(id, MORPH_CLASS).await?;
+    let second = totp(id, MORPH_CLASS).await?;
+    let yes = true;
+    db::query!("UPDATE keyring_authenticators SET is_default = {yes} WHERE id = {first}")
+        .update()
+        .await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{first}"),
+        json!({ "default": true }),
+    )
+    .await
+    .assert_ok();
+
+    let default = |row: String| async move {
+        db::query!("SELECT is_default FROM keyring_authenticators WHERE id = {row}")
+            .scalar::<bool>()
+            .await
+    };
+    assert_eq!(default(first).await?, Some(true));
+    assert_eq!(default(second).await?, Some(false));
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn someone_elses_authenticator_is_a_404_on_record(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
     let other = user("other@example.test").await?;
