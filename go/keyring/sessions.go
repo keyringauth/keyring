@@ -282,10 +282,14 @@ var waitForUserRow = 5 * time.Second
 // record, skips it once it has moved, and never sees the new one.
 //
 // The row is the one Config.SessionUserType names, as connection:table:
-// the user's ID in the id column of that table, on ctx's connection,
-// locked FOR UPDATE as Laravel's lockForUpdate() locks it, and waited for
-// waitForUserRow at most: past that, the change fails without running,
-// rather than going ahead without the lock. SQLite has no row locks (its
+// the user's ID in the id column of that table, on ctx's connection (see
+// lockUserRow for how it's locked), and waited for waitForUserRow at most:
+// past that, the change fails without running, rather than going ahead
+// without the lock. The PHP package waits as long as the database lets it
+// (no limit on PostgreSQL unless lock_timeout is set, 50 seconds on MySQL),
+// but here a request that waits past holdOwnerFor would carry on after the
+// owner's lock has expired under it, so it gives up first and answers with
+// a server error. SQLite has no row locks (its
 // writers take turns on the whole database), and a table that isn't there
 // is one the PHP side can't lock either, so on either change runs as it is,
 // with no transaction of its own (userTable).
@@ -317,22 +321,32 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 	return err
 }
 
-// lockUserRow locks the user's row in table for update, in the transaction
-// that's open, waiting waitForUserRow at most: PostgreSQL's lock_timeout
-// for the transaction, or MySQL's innodb_lock_wait_timeout for the
-// connection, put back as it was once the row is locked.
+// lockUserRow locks the user's row in table, in the transaction that's
+// open, waiting waitForUserRow at most: PostgreSQL's lock_timeout for the
+// transaction, or MySQL's innodb_lock_wait_timeout for the connection, put
+// back as it was once the row is locked.
+//
+// On PostgreSQL the lock is FOR NO KEY UPDATE, which Laravel Go's query
+// builder can't write, so it's raw SQL. It waits for the PHP package's
+// lockForUpdate() (FOR UPDATE) and for Keyring's own, as they wait for it,
+// but not for the FOR KEY SHARE that inserting a row with a foreign key to
+// the user takes: with FOR UPDATE, a long import of the user's rows still
+// open would hold up a sign in or a confirm until the wait ran out, and the
+// confirm would sign the user out, unable to move their session. MySQL has
+// nothing between, so there FOR UPDATE waits for such an insert as the PHP
+// package's does.
 func lockUserRow(ctx context.Context, table string, id int64) error {
 	wait := waitForUserRow
 	timedOut := func(err error) error {
 		return fmt.Errorf("keyring: couldn't lock user %d's row in %s, waiting %s at most: %w", id, table, wait, err)
 	}
-	locking := func() error {
-		_, err := db.Table(table).Where("id", "=", id).LockForUpdate().Pluck[int64](ctx, "id")
 
-		return err
-	}
+	if dialect := db.From(ctx).Dialect(); dialect == db.Postgres {
+		locking := func() error {
+			_, err := db.Exec(ctx, "select id from "+dialect.Quote(table)+" where id = ? for no key update", id)
 
-	if db.From(ctx).Dialect() == db.Postgres {
+			return err
+		}
 		was, err := db.SelectOne[string](ctx, "select current_setting('lock_timeout')")
 		if err != nil {
 			return err
@@ -350,6 +364,11 @@ func lockUserRow(ctx context.Context, table string, id int64) error {
 		return err
 	}
 
+	locking := func() error {
+		_, err := db.Table(table).Where("id", "=", id).LockForUpdate().Pluck[int64](ctx, "id")
+
+		return err
+	}
 	was, err := db.SelectOne[int64](ctx, "select cast(@@session.innodb_lock_wait_timeout as signed)")
 	if err != nil {
 		return err

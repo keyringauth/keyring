@@ -309,3 +309,27 @@ func TestAChangeFailsRatherThanGoingOnWithoutTheUsersRow(t *testing.T) {
 		t.Errorf("records %v are open, want the other browser's alone", open)
 	}
 }
+
+func TestAnOpenInsertReferringToTheUserHoldsUpNoSignInOrConfirm(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	keyring.WaitForUserRowForTest(t.Cleanup, time.Second)
+	id := createUser(t, client, "taylor@example.test")
+	php.exec("create table imports (id bigserial primary key, user_id bigint not null references users (id))")
+
+	// A long import of the user's rows, still open: each insert holds a
+	// key share lock on the user's row, as its foreign key needs.
+	php.exec("begin")
+	php.exec("insert into imports (user_id) values ($1)", id)
+	t.Cleanup(func() { php.exec("rollback") })
+
+	// Neither waits for it: the row lock is FOR NO KEY UPDATE. FOR UPDATE
+	// waits out the second, then the sign in fails, and the confirm signs
+	// the browser out, as it ends the record it couldn't move.
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+	if !signedIn(t, b) {
+		t.Error("the confirm signed the browser out")
+	}
+}
