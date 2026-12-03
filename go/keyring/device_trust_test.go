@@ -88,6 +88,23 @@ func TestTrustAskedForWithThePasswordCountsOnceTheCodeIsRight(t *testing.T) {
 	}
 }
 
+func TestTrustAndRememberMeAskedForWithPaddedWordsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	client.FreezeSecond()
+	userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	b.PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password, "remember": " On\u00ad\n", "trust": "\u200bYes\t"}).AssertStatus(202)
+	answer(b, "totp", code(client, 0)).AssertOK()
+
+	if until := trustedUntil(t, client)[deviceOn(t, client, "Browser 1")]; until == nil || !until.Equal(trustedFrom(client)) {
+		t.Errorf("the device is trusted until %v, want %v", until, trustedFrom(client))
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 || !rows[0].Remembered {
+		t.Errorf("the records are %+v, want one remembered", rows)
+	}
+}
+
 func TestTrustAskedForWithAWrongAnswerIsntKept(t *testing.T) {
 	client := newApp(t, quick(withDevices))
 	client.FreezeSecond()

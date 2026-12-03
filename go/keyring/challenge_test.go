@@ -937,6 +937,10 @@ func TestAnAnswerThatIsntACodeIsAValidationError(t *testing.T) {
 
 	b.PostJSON("/login/challenge/totp", map[string]any{}).AssertUnprocessable().
 		AssertJSONPath("errors.code.0", "The code field is required.")
+	// Nothing but what Laravel's TrimStrings trims, invisible characters
+	// included, is no code at all.
+	answer(b, "totp", "\u200b\u3000\u00ad\t").AssertUnprocessable().
+		AssertJSONPath("errors.code.0", "The code field is required.")
 	b.PostJSON("/login/challenge/totp", map[string]any{"code": 123456}).AssertUnprocessable().
 		AssertJSONPath("errors.code.0", "The code field must be a string.")
 	answer(b, "totp", strings.Repeat("1", 17)).AssertUnprocessable().
