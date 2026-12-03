@@ -140,6 +140,12 @@ func steppedUpKey(id string) string {
 // moved on from. Otherwise it stays, and its browser's next request finds
 // the record it's on ended. Nothing here is a contest: no record ends for
 // it, as moveRecord would end one.
+//
+// The new record was last used now, as resumeRecord's is: the request
+// moving it is a use, and the record it moved on from is the one
+// AuthenticateSession would note it on, so a copied last_activity_at would
+// have a session stepped up near its idle limit idle out moments later.
+// The PHP package and the Rust crate copy it.
 func moveRecordQuietly(ctx context.Context, owner account, record sessionRecord, ip, agent *string, now int64) (string, error) {
 	next := newRecordID()
 
@@ -167,9 +173,9 @@ func moveRecordQuietly(ctx context.Context, owner account, record sessionRecord,
 						assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
 						impersonator_id, impersonator_type, impersonator_session)
 					select ?, coalesce(origin, id), user_id, user_type, guard, device_id, assurance, ?, ?,
-						authenticated_at, last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
+						authenticated_at, ?, expires_at, remembered, impersonator_id, impersonator_type,
 						impersonator_session
-					from keyring_sessions where id = ?`, next, ip, agent, record.ID)
+					from keyring_sessions where id = ?`, next, ip, agent, now, record.ID)
 
 				return err == nil, err
 			})

@@ -1065,3 +1065,17 @@ func TestALockAndACriticalRiskRefuseAPasskeySignIn(t *testing.T) {
 		})
 	}
 }
+
+func TestASessionSteppedUpNearItsIdleLimitCarriesOnFromTheStepUp(t *testing.T) {
+	client, _, res := fingerprinted(t, func(cfg *keyring.Config) { cfg.Sessions.Idle = 10 * time.Minute })
+	client.FreezeSecond()
+	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
+
+	client.Travel(9 * time.Minute)
+	stolen.GetJSON("/user/sessions").AssertOK()
+	assertTypes(t, riskEntries(t, client), "risk_step_up")
+
+	// The step-up was a use of the session, on the record it moved to.
+	client.Travel(2 * time.Minute)
+	stolen.GetJSON("/user/sessions").AssertOK()
+}
