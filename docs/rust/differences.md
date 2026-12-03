@@ -135,7 +135,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - Its own `limits()`, a `FactorLimits`, replace those of the four of `per_ip`, `per_account`, `consecutive` and `consecutive_elsewhere` it gives, where a PHP `limits()` returns any limits at all.
 - Its sender's `new_authenticator()` returns the name, secret and `meta` to save, rather than an unsaved model.
 - Codes are kept in the default cache store, the one the rate limits use, as there's no `cache.limiter` to pick another.
-- The emailed code goes in Keyring's own plain-text and HTML email with the PHP package's wording, sent at once. `notifications.verification_code()` or `email_codes.mail_using` replaces it, the first before the second. A user with no address (`mail_address()` is `None`) is sent nothing.
+- The emailed code goes in Keyring's own plain-text and HTML email with the PHP package's wording, sent at once, rather than Laravel's mail template: the same lines, with the button as a link. `notifications.verification_code()` or `email_codes.mail_using` replaces it, the first before the second. A user with no address (`mail_address()` is `None`) is sent nothing.
 
 ### Passkeys and Attestation
 

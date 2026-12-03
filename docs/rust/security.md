@@ -69,7 +69,7 @@ There's no Octane here, but the same holds for laravel-rust's `memory` store: it
 
 ### Single-Use Codes
 
-As in the PHP package: a TOTP code can't be reused (each authenticator keeps the last step it accepted, under a row lock), a recovery code works once, an emailed code works once and only for the authenticator it was sent to, and a passkey challenge is answered once, in the session and in the cache. Codes and challenges are in the default cache store.
+As in the PHP package: a TOTP code can't be reused (each authenticator keeps the last step it accepted, under a row lock), a recovery code works once, an emailed code works once and only for the authenticator it was sent to (its [sign-in link](factors.md#signing-in-from-the-email) posts the code, so the two are used up together, and finishes only the sign in it was sent for, in the browser that holds it), and a passkey challenge is answered once, in the session and in the cache. Codes and challenges are in the default cache store.
 
 ### Second Factors and Step-Up
 
@@ -108,7 +108,7 @@ KeyringServiceProvider::<Users>::new().link_root_using(|| tenant_url());
 
 #### Tokens in Emailed Links
 
-As in the PHP package: the links' tokens and signatures are in the URL of the page they open, which changes nothing, and the page posts them in the body.
+As in the PHP package: the links' tokens and signatures are in the URL of the page they open, which changes nothing, and the page posts them in the body. An emailed code's sign-in link carries its code there, encrypted, works once, and lasts as long as its code and no longer than its sign in.
 
 ### Request Input
 

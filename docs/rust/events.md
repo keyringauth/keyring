@@ -116,7 +116,7 @@ Two differences: your own `auth.logout()` always gives `logged_out`, as there's 
 | `RateLimited<U>` | The `keyring-login-options`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. |
 | `EnrollmentRefused<U>` | A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or `password`. |
 | `AuthenticatorRemovalRefused<U>` | A sign-in method was kept: `last_factor` or `frozen`. |
-| `LinkRefused<U>` | An emailed link was refused: a reset link's token, a verification or "this wasn't me" link's signature, or an email change's link (`token`, `ended` or `unknown`). |
+| `LinkRefused<U>` | An emailed link was refused: a reset link's token, a verification or "this wasn't me" link's signature, an email change's link (`token`, `ended` or `unknown`), or a sign-in link Keyring didn't make (`sign_in_link`, `token`). |
 | `VerificationRefused<U>` | A verification was refused at the end, because a mandatory step hadn't run. It carries the `user` beside the attempt, and the skipped steps' short names. |
 
 None of these changes what the refused person sees, as in the PHP package. Keyring keeps no metrics of its own, so count from these events with a listener:

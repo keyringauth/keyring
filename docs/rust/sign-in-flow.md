@@ -113,6 +113,8 @@ Post the proof to `POST /login/challenge/{factor}`, with the PHP package's field
 
 Code factors send a code only when asked, by posting to `POST /login/challenge/{factor}/send`, which answers `code-sent`. Viewing or prefetching the page sends nothing. It answers `404` for a factor that sends none. The limits are the PHP package's: three codes per factor every ten minutes in each of three buckets ([`limits.codes`](configuration.md#pending-logins-timebox-and-rate-limits)), and a fourth request in a bucket gets a `429` on `code`.
 
+With [`EmailCodes::as_extra_step().with_link()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
+
 ## Finishing the Login
 
 When the requirement is met, Keyring does what the PHP package does: signs the user into the guard (with "remember me" if ticked), moves the browser to a new session ID, records what they proved, recognises or registers the [device](devices-and-sessions.md) and the session, dispatches `Authenticated`, answers the "was this you?" `alerts`, dispatches `NewDeviceSignedIn` if the device is new, and redirects to the intended URL or `home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
@@ -299,7 +301,7 @@ Every action that isn't a sign in or confirmation answers with `KeyringResponse:
 
 ## Pages
 
-Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change` and `device-report`. The props are in the [PHP docs](../sign-in-flow.md#pages).
+Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and, with [`with_link()`](factors.md#signing-in-from-the-email), `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages).
 
 With the crate's `inertia` feature, and for a request that ran laravel-rust's Inertia middleware, each page renders the Inertia component `auth/{name}`, such as `auth/login`. Otherwise Keyring renders the view `auth.{name}`, given the props as its data, and a view that doesn't exist is a `MissingPage` error naming what it would get. An Inertia component that doesn't exist isn't checked for.
 
@@ -334,6 +336,8 @@ The paths are the PHP package's. laravel-rust's routes have no names.
 | `GET` | `/login/challenge/{factor?}` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | Sends a code. |
+| `GET` | `/login/challenge/email-code/link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only with `with_link()`. |
+| `POST` | `/login/challenge/email-code/link` | That page's button: verifies the code, in the browser that started the sign in. Only with `with_link()`. |
 | `GET` | `/register` | The registration page. |
 | `POST` | `/register` | Creates an account. |
 | `POST` | `/logout` | Signs out. |
@@ -343,7 +347,7 @@ The registration routes exist only when `features.registration` is on, under the
 > [!NOTE]
 > Your default cache store must support locks.
 
-A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest) is redirected to `home`.
+A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest, but not the sign-in link's page) is redirected to `home`.
 
 ## Events
 
