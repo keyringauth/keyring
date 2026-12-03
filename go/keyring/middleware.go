@@ -55,7 +55,9 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // session takes effect on its next request, whatever the session driver:
 // one whose record has ended, expired, gone unused too long or isn't the
 // user's is signed out, and answered as signed out: a 401 the frontend
-// reads as such for JSON, or a redirect to the login page. A signed-in
+// reads as such for JSON, or a redirect to the login page, or for a page
+// visit to a page that also serves guests ([Sessions.ContinueAsGuest]), a
+// redirect back to that page, which it then gets as a guest. A signed-in
 // request carries on, noting that the session was
 // used (once a minute at most, so the table isn't written on every
 // request).
@@ -512,8 +514,10 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 // signedOutBy signs out a browser whose session ended, for reason, says so
 // with SessionEnded when a user was signed in, and answers it as the PHP
 // package's SignedOutResponse: a 401 naming the login page for JSON, or a
-// redirect to it with the signed-out status, with nothing the session
-// cached left in the browser. Only this browser is signed out
+// redirect to it with the signed-out status, or for a page visit to a page
+// that also serves guests ([Sessions.ContinueAsGuest]) a redirect back to
+// it (signedOutAnswer), with nothing the session cached left in the
+// browser. Only this browser is signed out
 // (signOutThisBrowser), as the PHP package's AuthenticateSession does: the
 // user's remember token stays, so their other remembered browsers do too.
 // A signed-in copy of a session Keyring gave a new ID while it was on its
@@ -566,20 +570,21 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 	if k.continuesAsGuest(r) {
 		url := r.FullURL()
 		r.Session().Flash("status", "signed-out")
-		if r.Header.Get("X-Inertia") != "" {
+		// As wantsJSON reads it, PHP's hasHeader(): there at all, empty too.
+		if len(r.Header.Values("X-Inertia")) > 0 {
 			res := web.Redirect(url)
 			loadInFull(res)
 
-			return clearSiteData(res)
+			return signedOutHeaders(res)
 		}
 
-		return clearSiteData(web.Redirect(url))
+		return signedOutHeaders(web.Redirect(url))
 	}
 
 	r.Session().Put("url.intended", intended)
 	login := k.loginURL(r)
 	if wantsJSON(r) {
-		return clearSiteData(web.JSON(struct {
+		return signedOutHeaders(web.JSON(struct {
 			Status   string `json:"status"`
 			Message  string `json:"message"`
 			Page     string `json:"page"`
@@ -587,7 +592,15 @@ func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Respo
 		}{"signed-out", signedOutMessage, "login", login}).WithStatus(http.StatusUnauthorized))
 	}
 
-	return clearSiteData(web.Redirect(login).With("status", "signed-out"))
+	return signedOutHeaders(web.Redirect(login).With("status", "signed-out"))
+}
+
+// signedOutHeaders are a signed-out answer's: nothing the session cached
+// left in the browser, and the answer itself kept by no cache, as
+// Keyring's own routes' answers aren't (SecurityHeaders). It answers any
+// route, the application's own too, and comes from no page of Keyring's.
+func signedOutHeaders(res *web.Response) *web.Response {
+	return clearSiteData(res).WithHeader("Cache-Control", "no-store, private")
 }
 
 // continuesAsGuest reports whether a signed-out request carries on as a

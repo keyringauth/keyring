@@ -39,9 +39,11 @@ type Config struct {
 	// that doesn't ask for JSON is then a 404. A JSON request still gets
 	// the page's name and props.
 	Pages bool
-	// Home is where a sign in goes once it's done, unless the browser was
-	// on its way somewhere else, and where a signed-in browser at a page
-	// for guests is sent. KEYRING_HOME sets it without code.
+	// Home is where a sign in, a confirm or a verified address goes once
+	// it's done, unless the browser was on its way somewhere else.
+	// KEYRING_HOME sets it without code. A signed-in browser at a page for
+	// guests goes where Laravel's guest middleware sends it instead (the
+	// route named dashboard, else home, else the site's root).
 	Home string
 	// Username is the field the login form sends the username in, and the
 	// field a refused sign in puts its message on. Register refuses an

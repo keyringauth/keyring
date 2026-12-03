@@ -147,6 +147,7 @@ func TestAPageVisitToAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t *testin
 	pageVisit(b).Get("/welcome?from=email").
 		AssertRedirect(site("/welcome?from=email")).
 		AssertHeader("Clear-Site-Data", `"cache", "storage"`).
+		AssertHeader("Cache-Control", "no-store, private").
 		AssertSessionMissing("url.intended")
 
 	pageVisit(b).Get("/welcome?from=email").AssertOK().
@@ -168,6 +169,7 @@ func TestAnInertiaVisitToAPageThatAlsoServesGuestsLoadsItInFull(t *testing.T) {
 		AssertConflict().
 		AssertHeader("X-Inertia-Location", site("/docs/install")).
 		AssertHeader("Clear-Site-Data", `"cache", "storage"`).
+		AssertHeader("Cache-Control", "no-store, private").
 		AssertHeaderMissing("Location")
 	if res.Body != "" {
 		t.Errorf("the 409 has a body: %q", res.Body)
@@ -177,6 +179,84 @@ func TestAnInertiaVisitToAPageThatAlsoServesGuestsLoadsItInFull(t *testing.T) {
 		AssertExactJSON(map[string]any{"user": nil, "status": "signed-out"})
 }
 
+func TestAnEmptyXInertiaHeaderIsAnInertiaVisit(t *testing.T) {
+	client := newApp(t, servingGuests(), webRoutes(guestPages), withInertia)
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	endSessions(t, client)
+
+	// There at all, as PHP's hasHeader() and wantsJSON read it.
+	pageVisit(b).WithHeader("X-Inertia", "").Get("/docs/install").
+		AssertConflict().
+		AssertHeader("X-Inertia-Location", site("/docs/install"))
+}
+
+func TestARememberedBrowserAtAPageThatAlsoServesGuestsIsAskedForAgainSignedOut(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		// lost signs the browser in with "remember me", then makes its
+		// session end, and returns the browser.
+		lost func(t *testing.T, client *laraveltest.Client) *laraveltest.Client
+		// keyrings is whether the browser holds Keyring's remember cookie
+		// as well as the guard's.
+		keyrings bool
+	}{
+		{"its record ended", func(t *testing.T, client *laraveltest.Client) *laraveltest.Client {
+			held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+			endSessions(t, client)
+
+			return lostSession(t, client, held, "Browser 1")
+		}, true},
+		{"the guard's cookie alone", func(t *testing.T, client *laraveltest.Client) *laraveltest.Client {
+			held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+			delete(held.cookies, rememberedSession)
+
+			return lostSession(t, client, held, "Browser 1")
+		}, false},
+		{"its password changed elsewhere", func(t *testing.T, client *laraveltest.Client) *laraveltest.Client {
+			// Its session still there: auth.Session lets it go.
+			b := browser(client, "Browser 1")
+			rememberMe(t, b)
+			if _, err := db.Table("users").Update(client.Context(), db.Values{"password": "$2y$04$" + strings.Repeat("a", 53)}); err != nil {
+				t.Fatal(err)
+			}
+
+			return b
+		}, true},
+		{"its cookies used again", func(t *testing.T, client *laraveltest.Client) *laraveltest.Client {
+			held := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+			if !signedIn(t, lostSession(t, client, held, "Browser 1")) {
+				t.Fatal("the owner's browser didn't come back")
+			}
+
+			return lostSession(t, client, held, "Somewhere else")
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client := newApp(t, servingGuests(), webRoutes(guestPages))
+			createUser(t, client, "taylor@example.test")
+			b := c.lost(t, client)
+
+			res := pageVisit(b).Get("/welcome").
+				AssertRedirect(site("/welcome")).
+				AssertHeader("Clear-Site-Data", `"cache", "storage"`)
+			// Every remember cookie the browser holds is taken back.
+			for _, name := range []string{rememberedSession, "remember_web"} {
+				if name == rememberedSession && !c.keyrings {
+					continue
+				}
+				if set := res.Cookie(name); set == nil || set.MaxAge >= 0 {
+					t.Errorf("the %s cookie was answered with %+v, want it taken back", name, set)
+				}
+			}
+
+			// Once: the page, as a guest, with nothing to bring back.
+			pageVisit(b).Get("/welcome").AssertOK().
+				AssertExactJSON(map[string]any{"user": nil, "status": "signed-out"})
+		})
+	}
+}
+
 func TestOnlyAPageVisitToAListedPageCarriesOnAsAGuest(t *testing.T) {
 	client := newApp(t, servingGuests(), webRoutes(guestPages))
 	createUser(t, client, "taylor@example.test")
@@ -184,13 +264,16 @@ func TestOnlyAPageVisitToAListedPageCarriesOnAsAGuest(t *testing.T) {
 	// A JSON request still gets the signed-out 401.
 	b := signedInBrowser(t, client, "Browser 1")
 	endSessions(t, client)
-	assertSignedOut(t, b.GetJSON("/welcome"))
+	res := b.GetJSON("/welcome")
+	assertSignedOut(t, res)
+	res.AssertHeader("Cache-Control", "no-store, private")
 
 	// A page not listed is sent to log in, keeping where it was going.
 	b = signedInBrowser(t, client, "Browser 2")
 	endSessions(t, client)
 	pageVisit(b).Get("/elsewhere").
 		AssertRedirect(site("/login")).
+		AssertHeader("Cache-Control", "no-store, private").
 		AssertSessionHas("url.intended", site("/elsewhere"))
 
 	// So is anything but a GET, a listed route's too.
