@@ -13,7 +13,7 @@ keywords = ["laravel", "authentication", "passkeys", "webauthn", "2fa"]
 categories = ["authentication", "web-programming"]
 # What the crate builds from. The tests and their fixtures, and the tool that
 # writes the fold table, stay in the repository.
-include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/README.md"]
+include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/README.md", "/LICENSE.md"]
 
 [dependencies]
 # Keyring needs the database, but laravel-rust refuses `database` without a
