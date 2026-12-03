@@ -1,9 +1,11 @@
 package keyringtest_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -291,4 +293,23 @@ func TestErrorsOfReadsWhatARefusalFlashedOrAnswered(t *testing.T) {
 	if flashed.First("password") != "" || len(flashed["email"]) != 1 {
 		t.Errorf("the form flashed %v", flashed)
 	}
+}
+
+// An impersonation started from a session ActingAs wrote carries on in
+// that session, but ActingAs signs each request in as the admin, who isn't
+// whom its record is for any more: Keyring signs it out with a 401.
+func TestActingAsAfterStartingAnImpersonationIsSignedOut(t *testing.T) {
+	k := keyring.New[user](func(cfg *keyring.Config) { cfg.Features.Impersonation = true })
+	client := newApp(t, k)
+	kt := keyringtest.New[user](t, client)
+	admin := createUser(t, client, email)
+	taylor := createUser(t, client, "other@example.test")
+	k.AllowImpersonationWhen(func(_ context.Context, impersonator, _ *user) bool { return impersonator.ID == admin.ID })
+
+	asJSON(kt.ActingAs(admin, keyringtest.Assurance(keyring.AAL2))).
+		PostJSON("/impersonate/"+strconv.FormatInt(taylor.ID, 10), map[string]any{}).
+		AssertOK().
+		AssertJSONPath("status", "impersonation-started")
+
+	asJSON(client.ActingAs(admin)).GetJSON("/aal1").AssertUnauthorized().AssertJSONPath("status", "signed-out")
 }

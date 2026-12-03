@@ -114,7 +114,7 @@ browser.PostJSON("/impersonate/"+strconv.FormatInt(user.ID, 10), map[string]any{
     AssertJSONPath("status", "impersonation-started")
 ```
 
-`admin` and `user` are users your test created, with your own `AllowImpersonationWhen` letting one impersonate the other. Later requests from the same browser carry on as the user, and `browser.DeleteJSON("/impersonate")` goes back to the admin. `kt.ActingAs(&admin, keyringtest.Assurance(keyring.AAL2))` can start one too, but every request it makes runs as the admin, so it can't carry on as the user. Step-up can't be met while impersonating, so a route behind `RequireAssurance` or `RequireFreshVerification` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh.
+`admin` and `user` are users your test created, with your own `AllowImpersonationWhen` letting one impersonate the other. Later requests from the same browser carry on as the user, and `browser.DeleteJSON("/impersonate")` goes back to the admin. `kt.ActingAs(&admin, keyringtest.Assurance(keyring.AAL2))` can start one too, but every request it makes runs as the admin, so it can't carry on as the user: once it's started, the session's record is the user's, so Keyring signs the next `ActingAs(&admin)` request out with a `401` (`signed-out`). Step-up can't be met while impersonating, so a route behind `RequireAssurance` or `RequireFreshVerification` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh.
 
 ## Faking Factors
 
@@ -187,7 +187,41 @@ Not available: Keyring for Go only checks `none` attestation so far, so there's 
 
 ## Identity Providers
 
-`keyringtest.FakeIdentityProvider` stands in for a provider, with really signed ID tokens. See [Single Sign-On](sso.md#testing).
+`keyringtest.FakeIdentityProvider` stands in for Google, Microsoft, GitHub or any OpenID Connect provider, through `httpclienttest`, with really signed ID tokens. `Register(name)` adds it to `SSO.Providers`, `Serve(t, client)` answers the application's requests to it, `SignIn` says who signs in, and `Approve` turns the URL Keyring sent the browser to into the callback the provider would send. [Single Sign-On](sso.md#testing) has a whole test.
+
+```go
+google := keyringtest.GoogleIdentityProvider("")
+// keyring.New[models.User](bootstrap.Keyring, google.Register("google")) in the app's packages
+google.Serve(t, client)
+
+b := client.NewBrowser().WithHeader("Accept", "application/json")
+authorize := b.GetJSON("/auth/google/redirect").JSON[map[string]any]()["url"].(string)
+b.Get(google.SignIn(map[string]any{"sub": "42"}).Approve(authorize))
+```
+
+Each option changes what it answers from then on, and returns the provider, so they chain:
+
+| Option | What It Does |
+|---|---|
+| `SignIn(claims)` | Who signs in next: the ID token's claims, or for GitHub the user its API answers with. |
+| `WithEmails(emails...)` | GitHub's list of the user's addresses (`email`, `primary`, `verified`, `visibility`), which its API answers `/user/emails` with. |
+| `SignedInAt(at)` | The user signed in there at `at`, so their ID tokens' `auth_time` says so, and they're let through on that session until a request asks for a new sign in (`prompt=login`, or a `max_age` they're past). Without it, the first `Approve` signs them in. `AuthenticatedAt()` says when they last did. |
+| `IgnoringReauthentication()` | Keeps them on that session even when a request asks for a new sign in, as a provider that ignores `prompt=login` and `max_age` would. |
+| `WithAuthTimeClaim()` | Has the fake Microsoft send `auth_time`, as an app registration with that optional claim has the real one do. The fake Google sends it only when the request's `claims` parameter asks, and every other fake always does. |
+| `WithClaims(claims)` | Adds claims to the next ID tokens, or replaces them. A `nil` value leaves one out. |
+| `WithHeader(header)` | Adds JOSE header parameters to the next ID tokens, or replaces them. A `nil` value leaves one out. |
+| `WithDiscovery(entries)` | Adds entries to the discovery document, or replaces them. A `nil` value leaves one out. |
+| `Expired()`, `Unsigned()`, `SignedWithPublicKeyAsSecret()`, `SignedWithUnpublishedKey()` | Next ID tokens that ran out an hour ago, say `"alg": "none"`, are "signed" with HS256 and the public key as the secret, or are signed with a key the key set doesn't list. |
+| `RotateKeys(retireOld)` | Signs with a new key from now on, which the key set lists too, and lists the old ones no longer with `retireOld`. |
+| `WithKeyIssuer(issuer)` | The `issuer` its keys name, as Microsoft's say which tenant's tokens each signs: `https://login.microsoftonline.com/{tenantid}/v2.0` for the fake Microsoft, nothing for the others. `nil` names none. |
+| `SendsIssuer()` | Sends RFC 9207's `iss` with every callback, and says so in discovery. |
+| `AuthMethods(methods...)` | The client authentication methods the token endpoint takes, and discovery lists: `client_secret_basic` and `client_secret_post` to start with. |
+| `FailExchange(status, error)` | Refuses every code at the token endpoint with this status and error. |
+| `Down()` | Answers discovery, the key set and GitHub's API with a `503`. |
+
+`Deny(url, error)` is the callback for a user who said no (`access_denied` when `error` is empty). `IDToken(claims)` is an ID token for those claims, signed as the next one would be, `JWKS()` the keys its key set lists, and `TokenIssuer()` the issuer its tokens come from. `DiscoveryFetches()` and `KeyFetches()` count how often Keyring read its discovery document and keys. The client it knows is `keyringtest.ClientID` with `keyringtest.ClientSecret`.
+
+`kt.Client()` is the `laraveltest` client the helpers were made for, and `kt.Keyring()` the application's `*keyring.Keyring`.
 
 `SSO.ResolveHosts` stands in for the PHP package's `HostResolver::fake()`: give it a function that answers each host's addresses, so a test can point a provider at a server of its own without DNS. Nil asks DNS.
 
