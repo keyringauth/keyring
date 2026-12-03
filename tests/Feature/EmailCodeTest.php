@@ -923,6 +923,28 @@ it('still sends a sign in\'s code through a subclass\'s own deliver() without a 
     Notification::assertNothingSent();
 });
 
+// With a link, the email needs the attempt, which deliver() isn't given, so
+// a subclass overrides deliverFor() to change it (UPGRADE.md says so).
+it('sends a sign in\'s email with a link itself, not through a subclass\'s deliver()', function () {
+    $factor = new class(true) extends EmailCode
+    {
+        /** @var list<string> */
+        public static array $delivered = [];
+
+        protected function deliver(Authenticatable&Model $user, Authenticator $authenticator, string $code): void
+        {
+            self::$delivered[] = $code;
+        }
+    };
+    Keyring::factors([Password::class, $factor->withLink(), RecoveryCodes::class]);
+    emailAuthenticator($this->user);
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->post(route('keyring.login.send', 'email-code'));
+
+    expect($factor::$delivered)->toBe([])
+        ->and(Notification::sent($this->user, VerificationCode::class)->sole()->url)->toContain('/login/challenge/email-code/link?token=');
+});
+
 // EmailCode::withLink(): a button in the email that does what typing the code
 // does, in the browser that started the sign in, and nowhere else.
 describe('a sign-in link', function () {
@@ -1211,6 +1233,25 @@ describe('a sign-in link', function () {
         'something else Keyring encrypted' => fn () => Crypt::encryptString(json_encode(['attempt', 'code'])),
         'a link missing its parts' => fn () => Crypt::encryptString(json_encode(['keyring-sign-in-link', 'attempt'])),
     ]);
+
+    it('still sends an app\'s own code email that takes no link', function () {
+        $own = new class('', 0) extends Illuminate\Notifications\Notification
+        {
+            public function __construct(public string $code, public int $minutes) {}
+
+            /** @return list<string> */
+            public function via(object $notifiable): array
+            {
+                return ['mail'];
+            }
+        };
+        Keyring::notifications(['verification_code' => $own::class]);
+
+        $this->post(route('keyring.login.send', 'email-code'))->assertSessionHasNoErrors();
+
+        $code = Notification::sent($this->user, $own::class)->sole()->code;
+        $this->post(route('keyring.login.verify', 'email-code'), ['code' => $code])->assertRedirect('/dashboard');
+    });
 
     it('is sent with the headers of a page an emailed link opens', function () {
         [$link, $code] = sentLink($this->user);
