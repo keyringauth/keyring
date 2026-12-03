@@ -35,9 +35,11 @@ export default function Security({ methods }: Props) {
 
   return (
     <SettingsLayout title="Sign-in methods">
-      {status === 'enroll-first' && !added ? (
+      {/* Once they've a second factor, why they were sent here is out of
+          date. Emailed codes don't count. */}
+      {status === 'enroll-first' ? !methods.hasSecondFactor && (
         <div role="alert" className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm">
-          Add a second way to sign in, such as a passkey or an authenticator app, before you carry on.
+          Add a second way to sign in, such as a passkey or an authenticator app, before you carry on. An emailed code doesn't count.
         </div>
       ) : (
         <StatusMessage />
