@@ -221,12 +221,13 @@ func keyedHash(key []byte, purpose, value string) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// How long a change to an owner's sessions holds their lock at most, and how
-// long another waits for it: as long as the session lock's.
-const (
-	holdOwnerFor = 10 * time.Second
-	waitForOwner = 10 * time.Second
-)
+// holdOwnerFor is how long a change to an owner's sessions holds their lock
+// at most, as long as the session lock's.
+const holdOwnerFor = 10 * time.Second
+
+// waitForOwner is how long another change waits for the owner's lock, as
+// long as the session lock's.
+var waitForOwner = 10 * time.Second
 
 // holding runs a change to which sessions the owner has while holding a
 // lock on the owner, so it and any other wait for each other, as the PHP
@@ -241,8 +242,7 @@ const (
 // ended is announced once the lock has gone, so no listener runs while it's
 // held.
 func holding(ctx context.Context, owner account, change func(ctx context.Context, ended *[]endedRecord) error) error {
-	sum := sha256.Sum256([]byte(owner.sessionKind + "|" + owner.sessionUserID()))
-	lock := cache.Lock(ctx, "keyring:sessions:"+hex.EncodeToString(sum[:]), holdOwnerFor)
+	lock := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
 
 	var ended []endedRecord
 	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
@@ -257,6 +257,13 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	}
 
 	return err
+}
+
+// ownerLockName is the name of the lock on the owner's sessions.
+func ownerLockName(owner account) string {
+	sum := sha256.Sum256([]byte(owner.sessionKind + "|" + owner.sessionUserID()))
+
+	return "keyring:sessions:" + hex.EncodeToString(sum[:])
 }
 
 // waitForUserRow is how long holdingUserRow waits for the user's row at

@@ -6,7 +6,10 @@ import (
 	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/config"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
 )
 
 // settled is a session that proved these just now, with the default
@@ -197,5 +200,53 @@ func TestTheStricterOfTwoRequirementsAsksForBoth(t *testing.T) {
 	}
 	if !aal2().same(aal2()) || aal2().same(aal2().freshlyProved()) {
 		t.Error("requirements aren't told apart by what they ask")
+	}
+}
+
+func TestALapsedLevelTakesTheOnesAboveAlong(t *testing.T) {
+	// AAL2 may go unused for less time than AAL3 here, so only taking AAL3
+	// along with it lapses AAL3 at once.
+	cfg := Config{Sessions: Sessions{Idle: 2 * time.Hour, Absolute: 30 * 24 * time.Hour}}
+	cfg.Sessions.Levels.AAL2 = LevelLimits{Idle: 10 * time.Minute}
+	cfg.Sessions.Levels.AAL3 = LevelLimits{Idle: time.Hour}
+	client := laraveltest.New(t, laravel.Options{Routes: laravel.Routes{
+		Web: func(route *routing.Router, _ *config.Config) {
+			route.Get("/touch", func(r *web.Request) *web.Response {
+				touchAssurance(r, cfg)
+
+				return web.JSON(lapsedLevels(r))
+			})
+		},
+	}})
+	client.FreezeSecond()
+	b := client.NewBrowser()
+
+	b.GetJSON("/touch").AssertOK().AssertExactJSON(map[string]any{})
+
+	client.Travel(11 * time.Minute)
+	now := float64(client.Now().Unix())
+	b.GetJSON("/touch").AssertOK().AssertExactJSON(map[string]any{"2": now, "3": now})
+}
+
+func TestAFreshVerificationAsksForSomethingTheUserHasWhenTheyHaveIt(t *testing.T) {
+	ctx := laraveltest.New(t, laravel.Options{}).Context()
+	k := &Keyring[struct{}]{config: Config{EstablishedAfter: 7 * 24 * time.Hour}}
+	password := authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true}
+	// An app added a moment ago without the password typed for it counts
+	// for nothing toward signing in yet, so neither the policy nor the
+	// strongest the account can give asks for it.
+	added := time.Now()
+	meta := `{"added_without_password":true}`
+	totp := authenticator{ID: "app", Factor: "totp", CreatedAt: &added, Meta: &meta}
+
+	required := k.freshRequirement(ctx, []authenticator{password, totp}, 0)
+	if !slices.Contains(required.Categories, possession) {
+		t.Errorf("for a password and a new app a fresh verification asks %+v, want something the user has", required)
+	}
+	if required.isMetBy([]verification{password.wouldProve(1)}) {
+		t.Error("the password alone is a fresh verification for a user with an app")
+	}
+	if !required.isMetBy([]verification{totp.wouldProve(1)}) {
+		t.Error("the app isn't a fresh verification")
 	}
 }

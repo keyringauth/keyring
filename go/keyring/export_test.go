@@ -2,8 +2,10 @@ package keyring
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"go.laravel.com/cache"
 	"go.laravel.com/web"
 )
 
@@ -103,4 +105,52 @@ func MoveRecordForTest[U any](ctx context.Context, user *U, id string) (string, 
 	moved, _, err := moveRecord(ctx, accountOf(From[U](ctx).config, user), id, unixNow(ctx))
 
 	return moved, err
+}
+
+// WaitForOwnerForTest has Keyring wait this long for the lock on an
+// owner's sessions, until the test ends.
+func WaitForOwnerForTest(cleanup func(func()), wait time.Duration) {
+	previous := waitForOwner
+	waitForOwner = wait
+	cleanup(func() { waitForOwner = previous })
+}
+
+// HoldOwnerForTest takes the lock on user's sessions, as another request
+// changing them holds it, and returns what lets it go.
+func HoldOwnerForTest[U any](ctx context.Context, user *U) (func(), error) {
+	lock := cache.Lock(ctx, ownerLockName(accountOf(From[U](ctx).config, user)), time.Minute)
+	held, err := lock.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !held {
+		return nil, errors.New("the lock on the user's sessions is held already")
+	}
+
+	return func() { _, _ = lock.Release(ctx) }, nil
+}
+
+// RevokeSessionForTest ends record id for user, as ending one session from
+// the sessions list does once it has found the record, and reports
+// whether it ended one.
+func RevokeSessionForTest[U any](ctx context.Context, user *U, id string) (bool, error) {
+	return revokeSession(ctx, accountOf(From[U](ctx).config, user), id, reasonRevoked, unixNow(ctx))
+}
+
+// BeginConfirmCarryingForTest starts a confirm on r for AAL2 that carries
+// the authenticator app totp, proved now, as a confirm half done with it
+// does (the app's answer comes with step 5 of the port).
+func BeginConfirmCarryingForTest[U any](r *web.Request, user *U, totp string) error {
+	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
+	_, err := From[U](r).beginConfirm(r, user, aal2(), []verification{app})
+
+	return err
+}
+
+// ConfirmStandsForTest reports whether a confirm by user is in progress on
+// r.
+func ConfirmStandsForTest[U any](r *web.Request, user *U) (bool, error) {
+	current, _, err := From[U](r).currentAttempt(r, purposeConfirm, idOf(user))
+
+	return current != nil, err
 }

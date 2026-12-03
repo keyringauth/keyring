@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
+	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
@@ -617,4 +619,166 @@ func TestAnotherUsersSessionCountsForNothing(t *testing.T) {
 	// Taylor's password, a moment ago, proves nothing about the user the
 	// route found some other way.
 	assertConfirmRequired(t, b.GetJSON("/as-someone-else"))
+}
+
+// confirmRoutes are routes of a test's own to start a confirm carrying an
+// authenticator app (POST /begin-carrying?totp=), and to ask whether a
+// confirm is in progress (GET /confirm-stands).
+func confirmRoutes(route *routing.Router) {
+	route.Post("/begin-carrying", func(r *web.Request) *web.Response {
+		if err := keyring.BeginConfirmCarryingForTest(r, auth.User[user](r), r.URL.Query().Get("totp")); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.NoContent()
+	})
+	route.Get("/confirm-stands", func(r *web.Request) *web.Response {
+		stands, err := keyring.ConfirmStandsForTest(r, auth.User[user](r))
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return web.JSON(map[string]any{"stands": stands})
+	})
+}
+
+// confirmStands reports whether the browser has a confirm in progress.
+func confirmStands(t testing.TB, b *laraveltest.Client) bool {
+	t.Helper()
+
+	return b.GetJSON("/confirm-stands").AssertOK().JSON[map[string]bool]()["stands"]
+}
+
+// setPassword gives the user this password.
+func setPassword(t testing.TB, client *laraveltest.Client, id int64, to string) {
+	t.Helper()
+
+	hashed, err := hash.Make(client.Context(), to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": hashed}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEndOnLapseLeavesASessionTheApplicationSignedInItselfAlone(t *testing.T) {
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.EndOnLapse = true
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
+
+	// It proved nothing Keyring saw, and signed in at no level, so there's
+	// no level to lapse.
+	client.Travel(time.Minute)
+	if !signedIn(t, b) {
+		t.Error("the application's own sign in ended as if a level had lapsed")
+	}
+}
+
+func TestAConfirmIsDroppedOnceAnAuthenticatorItCarriedIsRemoved(t *testing.T) {
+	client := steppingUp(t, quick(), confirmRoutes)
+	id := createUser(t, client, "taylor@example.test")
+	b, app := atAAL2(t, client, id)
+	b.PostJSON("/begin-carrying?totp="+app, map[string]any{}).AssertNoContent()
+	if !confirmStands(t, b) {
+		t.Fatal("the confirm doesn't stand")
+	}
+
+	if _, err := db.Table("keyring_authenticators").Where("id", "=", app).Delete(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if confirmStands(t, b) {
+		t.Error("the confirm still stands on an authenticator taken off the account")
+	}
+}
+
+func TestAConfirmIsForgottenOnceItsDone(t *testing.T) {
+	client := steppingUp(t, quick(), confirmRoutes)
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	client.Travel(stale)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+
+	if confirmStands(t, b) {
+		t.Error("the confirm is still in progress once done")
+	}
+	// An answer after it has nothing to count toward.
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).
+		AssertUnprocessable().
+		AssertJSONPath("errors.password.0", "Your sign in timed out. Please start again.")
+}
+
+func TestAConfirmWithNothingToConfirmWithIsForgotten(t *testing.T) {
+	client := steppingUp(t, quick(), confirmRoutes)
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
+
+	b.GetJSON("/confirm").AssertForbidden().AssertJSONPath("status", "enroll-first")
+
+	if confirmStands(t, b) {
+		t.Error("a confirm with nothing to offer is still in progress")
+	}
+}
+
+func TestTheConfirmPageCountsWrongAnswersAgainstTheAddressToo(t *testing.T) {
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerAccount = 100
+		cfg.Limits.PerIP = 3
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/confirm").AssertOK()
+
+	for range 3 {
+		b.PostJSON("/confirm/password", map[string]any{"password": wrong}).AssertUnprocessable()
+	}
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertTooManyRequests()
+}
+
+func TestTheConfirmPagesPasswordIsCheckedAsSigningInChecksIt(t *testing.T) {
+	client := steppingUp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+
+	// In NFC, whichever form it's typed in.
+	setPassword(t, client, id, "café au lait")
+	b := signedInBrowserWithPasswordAlone(t, client)
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": "café au lait"}).AssertOK()
+
+	// Bcrypt reads 72 bytes: more after them never passes on their start.
+	stored := strings.Repeat("correct horse battery staple ", 3)[:72]
+	setPassword(t, client, id, stored)
+	other := signedInBrowserWithPasswordAlone(t, client)
+	other.GetJSON("/confirm").AssertOK()
+	other.PostJSON("/confirm/password", map[string]any{"password": stored + "and more"}).AssertUnprocessable()
+	other.PostJSON("/confirm/password", map[string]any{"password": stored}).AssertOK()
+}
+
+func TestTheEnrollmentPageAskingForAConfirmItCantGetIsA403NotALoop(t *testing.T) {
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.EnrollmentURL = "/settings/security"
+	}), func(route *routing.Router) {
+		route.Middleware(keyring.RequireAssurance[user]{}).Get("/settings/security", noContent)
+	})
+	id := createUser(t, client, "taylor@example.test")
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"password": nil}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1").WithHeader("Accept", "text/html").WithoutRedirects()
+	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
+
+	// Elsewhere it's on to the enrollment page...
+	b.Get("/aal2").AssertRedirect(site("/settings/security"))
+	// ...but the enrollment page sending itself there would only loop.
+	b.Get("/settings/security").AssertForbidden()
 }

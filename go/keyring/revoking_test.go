@@ -335,6 +335,7 @@ func TestSigningOutEverywhereElseClosesTheWaysBackIn(t *testing.T) {
 		}
 	}
 	client.Travel(time.Minute)
+	before := client.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 
 	first.DeleteJSON("/user/sessions").AssertOK()
 
@@ -349,8 +350,9 @@ func TestSigningOutEverywhereElseClosesTheWaysBackIn(t *testing.T) {
 	type device struct {
 		ID           string     `db:"id"`
 		TrustedUntil *time.Time `db:"trusted_until"`
+		UpdatedAt    time.Time  `db:"updated_at"`
 	}
-	devices, err := db.Select[device](client.Context(), "select id, trusted_until from keyring_devices")
+	devices, err := db.Select[device](client.Context(), "select id, trusted_until, updated_at from keyring_devices")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +362,15 @@ func TestSigningOutEverywhereElseClosesTheWaysBackIn(t *testing.T) {
 	for _, d := range devices {
 		if (d.ID == kept) != (d.TrustedUntil != nil) {
 			t.Errorf("device %s is trusted until %v, want only this browser's still trusted", d.ID, d.TrustedUntil)
+		}
+		// Updated as Eloquent's update() touches updated_at, the one kept
+		// left as it was.
+		want := client.Now().UTC().Truncate(time.Second)
+		if d.ID == kept {
+			want = before
+		}
+		if !d.UpdatedAt.Equal(want) {
+			t.Errorf("device %s was updated at %v, want %v", d.ID, d.UpdatedAt, want)
 		}
 	}
 
@@ -867,5 +878,60 @@ func TestTheDevicesTrustEndsEvenWhenTheBrowsersCantBeForgotten(t *testing.T) {
 	// The other sessions ended all the same.
 	if open := carriedOn(t, client); len(open) != 1 {
 		t.Errorf("the records %v carry on, want this browser's new one alone", open)
+	}
+}
+
+func TestEndingARecordLeavesAnotherUsersAlone(t *testing.T) {
+	client := newApp(t, quick())
+	taylor := createUser(t, client, "taylor@example.test")
+	createUser(t, client, "stranger@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	theirs := browser(client, "Browser 2")
+	signIn(theirs, "stranger@example.test", password).AssertOK()
+	record := recordOn(t, client, "Browser 2")
+
+	// Ending one of Taylor's sessions finds the stranger's record, as one
+	// a record of Taylor's had been moved on to from elsewhere would. The
+	// PHP package's revoke() would end it; Keyring for Go doesn't.
+	ended, err := keyring.RevokeSessionForTest(client.Context(), &user{ID: taylor}, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended {
+		t.Error("the stranger's record ended for Taylor")
+	}
+	if reason := endReasonOf(t, client, record); reason != "" {
+		t.Errorf("the stranger's record ended for %q", reason)
+	}
+	if !signedIn(t, theirs) {
+		t.Error("the stranger was signed out")
+	}
+}
+
+func TestSigningOutEverywhereElseWaitsForTheLockOnTheUsersSessions(t *testing.T) {
+	keyring.WaitForOwnerForTest(t.Cleanup, 200*time.Millisecond)
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	other := signedInBrowser(t, client, "Browser 2")
+
+	// Another change to Taylor's sessions holds the lock throughout.
+	release, err := keyring.HoldOwnerForTest(client.Context(), &user{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	// Not a 423, which a Keyring client would take for a step-up to do.
+	b.DeleteJSON("/user/sessions").AssertStatus(500)
+	if !signedIn(t, other) {
+		t.Error("the other browser was signed out without the lock")
+	}
+
+	// Once it's free, signing out everywhere else goes ahead.
+	release()
+	other.DeleteJSON("/user/sessions").AssertOK()
+	if open := carriedOn(t, client); len(open) != 1 {
+		t.Errorf("the records %v carry on, want the second browser's new one alone", open)
 	}
 }
