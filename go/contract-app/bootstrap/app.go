@@ -15,6 +15,7 @@ import (
 	"github.com/keyringphp/keyring/go/keyring"
 	"github.com/keyringphp/keyring/go/keyring/useragent"
 
+	"app/actions"
 	"app/capture"
 	"app/clock"
 	"app/database/migrations"
@@ -36,7 +37,7 @@ func Options() laravel.Options {
 	return laravel.Options{
 		Env:      Env(),
 		Drivers:  []db.Driver{sqlite.Driver},
-		Packages: []laravel.Package{keyring.New[models.User](Keyring)},
+		Packages: []laravel.Package{keyring.New[models.User](Keyring).CreateUsersWith(actions.CreateNewUser{})},
 		Configure: func(cfg *config.Config, _ *config.Env) {
 			// A request on a moved clock mustn't sweep anybody else's
 			// session, as the PHP app turns the lottery off.
@@ -79,8 +80,11 @@ func Keyring(cfg *keyring.Config) {
 	// the same rows.
 	cfg.AuthenticatableType = `Workbench\App\Models\User`
 	cfg.SessionUserType = "sqlite:users"
-	// Every feature on, as in the PHP app.
+	// Every feature on, as in the PHP app, registration answering the same
+	// for every address (Registration.RevealTaken off).
 	cfg.Features.Devices = true
+	cfg.Features.Registration = true
+	cfg.Features.EmailVerification = true
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	cfg.Devices.Describe = func(agent string) string {
@@ -118,6 +122,10 @@ func Env() *config.Env {
 		// hook. Queued work, such as the security emails, runs at once.
 		"MAIL_MAILER":      "capture",
 		"QUEUE_CONNECTION": "sync",
+		// Times in whole seconds, as the PHP app writes them, for what
+		// Laravel Go writes itself: the address auth.ModelUsers marks
+		// verified, with its updated_at.
+		"DB_TIME_PRECISION": "0",
 	}
 	if database := vars["KEYRING_CONTRACT_DATABASE"]; database != "" {
 		set["DATABASE_URL"] = "sqlite:" + database

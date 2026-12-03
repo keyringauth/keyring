@@ -202,9 +202,13 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 
 	// Who the attempt is for: an account the name found that has a
 	// password, as the PHP package's Password::identify() finds nobody for
-	// a blank one. The limits above are the account's either way.
+	// a blank one, and that may be signed in here, as its VerifyFactor
+	// finds nobody for someone it keeps out (an address registered but not
+	// verified, from a browser that didn't follow its link): their right
+	// password is refused as a wrong one, and costs as much. The limits
+	// above are the account's either way.
 	var identified *U
-	if found != nil && passwordOf(found) != "" {
+	if found != nil && passwordOf(found) != "" && k.allowsSignIn(r, found) {
 		identified = found
 	}
 
@@ -390,11 +394,18 @@ func (e *lockedOutError) Unwrap() error {
 // queued is taken back. Once it's recorded the browser is signed in: a
 // listener that fails after that returns its error with the sign in done.
 func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, remember, trust bool) ([]Alert, error) {
+	// Someone the application keeps out, or whose address isn't verified
+	// where that keeps them out, is refused as a wrong password is, as the
+	// PHP package's SignIn::complete() refuses them.
+	if !k.allowsSignIn(r, user) {
+		return nil, &web.InputError{Fields: validation.Errors{{Field: k.config.Username, Messages: []string{"These credentials do not match our records."}}}}
+	}
+
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
 
-	device, ended, err := k.recordSignIn(r, user, owner, proved, level, remember, trust && earnedTrust(proved), previous)
+	device, ended, err := k.recordSignIn(r, user, owner, proved, level, remember, trust && k.earnedTrust(user, proved), previous)
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
@@ -430,6 +441,12 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err := event.Dispatch(r, signedIn); err != nil {
 		return nil, err
 	}
+	// Signing in from the browser that followed the verification link is
+	// what verifies the address, as the PHP package's listener on
+	// Authenticated does.
+	if err := k.verifyOnSignIn(r, user); err != nil {
+		return nil, err
+	}
 
 	// "Was this you?" for anything suspicious since the user last signed
 	// in. Flashed for the next page, JSON requests included, as the PHP
@@ -462,11 +479,10 @@ func (k *Keyring[U]) signOutFailedSignIn(r *web.Request, remember bool) error {
 // earnedTrust reports whether a sign in may mark the device trusted, once
 // the user asked for it, as the PHP package's SignIn::earnedTrust(): it
 // proved two categories, so a second factor enrolled later is never
-// skipped on a device that never proved one. The PHP package also asks
-// for a verified address where email verification is on, which comes with
-// step 8 of the port.
-func earnedTrust(proved []verification) bool {
-	return aal2().isMetBy(proved)
+// skipped on a device that never proved one, on an account whose address
+// is proven where email verification is on.
+func (k *Keyring[U]) earnedTrust(user *U, proved []verification) bool {
+	return aal2().isMetBy(proved) && k.addressVerified(user)
 }
 
 // recordSignIn signs the guard in and records the sign in: the device

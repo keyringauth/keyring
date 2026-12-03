@@ -230,9 +230,10 @@ func forgetPendingLogin(r *web.Request) {
 // currentAttempt is the attempt for purpose in the session, with its user,
 // unless it can't be read back (the key changed, or it isn't Keyring's),
 // it's for another purpose, it expired, it started under another guard,
-// its user is gone, their password or address changed since, or an
-// authenticator it proved is no longer on the account, as the PHP
-// package's AttemptStore::stillStands(). A confirm also has to be the
+// its user is gone, their password or address changed since, an
+// authenticator it proved is no longer on the account, or the user may no
+// longer be signed in (allowsSignIn), as the PHP package's
+// AttemptStore::stillStands(). A confirm also has to be the
 // signed-in user's: signedIn is their ID. One that doesn't stand is
 // forgotten, and nil is returned, as for one that expired.
 func (k *Keyring[U]) currentAttempt(r *web.Request, purpose string, signedIn int64) (*attempt, *U, error) {
@@ -277,6 +278,9 @@ func (k *Keyring[U]) storedAttempt(r *web.Request, purpose string, signedIn int6
 	}
 	if keeps, err := keepsItsAuthenticators(r, accountOf(k.config, user), kept.Verifications); err != nil || !keeps {
 		return nil, nil, err
+	}
+	if !k.allowsSignIn(r, user) {
+		return nil, nil, nil
 	}
 
 	return &kept, user, nil

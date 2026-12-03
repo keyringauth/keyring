@@ -271,12 +271,17 @@ func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error
 // statusMessages are the messages for the statuses Keyring answers with,
 // as the PHP package's lang/en/status.php has them.
 var statusMessages = map[string]string{
-	"device-reported":  "We've signed that device out. We recommend changing your password now.",
-	"device-revoked":   "That device has been signed out.",
-	"enroll-first":     enrollFirstMessage,
-	"session-revoked":  "That session has been signed out.",
-	"sessions-revoked": "You've been signed out everywhere else.",
-	"signed-out":       signedOutMessage,
+	"device-reported":        "We've signed that device out. We recommend changing your password now.",
+	"email-verified":         "Your email address is verified.",
+	"registered":             "Your account has been created. You can sign in once it's ready.",
+	"registration-received":  "Thanks for registering. We've emailed that address with what to do next.",
+	"sign-in-to-verify":      "Sign in to finish verifying your email address.",
+	"verification-link-sent": "We've emailed you a new verification link.",
+	"device-revoked":         "That device has been signed out.",
+	"enroll-first":           enrollFirstMessage,
+	"session-revoked":        "That session has been signed out.",
+	"sessions-revoked":       "You've been signed out everywhere else.",
+	"signed-out":             signedOutMessage,
 }
 
 // statusMessageOf is the flashed status as a message for a page to show,

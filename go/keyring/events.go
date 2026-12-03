@@ -207,9 +207,10 @@ type SessionsRevoked[U any] struct {
 // RateLimited is dispatched when a rate limit on Keyring's routes refused a
 // request, as the PHP package's event. Limiter names which:
 // keyring-session-changes on signing out everywhere else, from the
-// sessions or the devices list; keyring on Keyring's form buttons (so far
-// the "this wasn't me" page's); and keyring-pages on the pages emailed
-// links open (so far that one). The sign-in limits have their own event
+// sessions or the devices list; keyring on Keyring's form buttons
+// (registering, asking for another verification link, and the buttons of
+// the pages emailed links open); and keyring-pages on those pages (the
+// "this wasn't me" link's and the verification link's). The sign-in limits have their own event
 // (Lockout). User is whoever is signed in, or nil, Route the name of the
 // route that was asked for, and RetryAfter how many seconds until a
 // request would be let through.
@@ -223,8 +224,9 @@ type RateLimited[U any] struct {
 // AccessRefused is dispatched when a signed-in user asked for something of
 // Keyring's that isn't theirs, or isn't there: ending a session whose
 // handle isn't one of their open sessions, say, which is answered with the
-// 404 a missing one gets. Resource is what kind of thing it was, session
-// or device, and ID what the request named it by.
+// 404 a missing one gets, or a verification link that's someone else's,
+// answered with a 403. Resource is what kind of thing it was, session,
+// device or email_verification, and ID what the request named it by.
 type AccessRefused[U any] struct {
 	User     *U
 	Resource string
@@ -252,4 +254,19 @@ type LinkRefused[U any] struct {
 	User   *U
 	Link   string
 	Reason string
+}
+
+// Registered is dispatched once a user registered, as Laravel's event,
+// which Laravel Go's auth doesn't have. Where registration hides who has
+// an account it's dispatched after the answer, with the verification link,
+// so how long a free address took doesn't show.
+type Registered[U any] struct {
+	User *U
+}
+
+// Verified is dispatched once a user verified their address, with the
+// emailed link's button or by signing in from the browser that followed
+// it, as Laravel's event, which Laravel Go's auth doesn't have.
+type Verified[U any] struct {
+	User *U
 }

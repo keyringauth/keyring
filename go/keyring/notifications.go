@@ -25,7 +25,8 @@ import (
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
 // So far that's a sign in from a new device; each later step of the port
-// adds its own.
+// adds its own. Registering and verifying an address send emails of their
+// own, which aren't notices (AccountEmail).
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
@@ -61,6 +62,10 @@ type SecurityNotice struct {
 	URL string
 	// Contact is [Config.SupportContact]: a page's URL or an address.
 	Contact string
+	// addressProven is whether what it's about proves the address is the
+	// user's, so it goes to an address that isn't verified too: a password
+	// changed from a reset link, say.
+	addressProven bool
 }
 
 // noticeTexts are what each notice says, with the PHP package's wording.
@@ -177,9 +182,12 @@ func contactHref(contact string) string {
 // it's about: an email that can't be built or queued, or a count that
 // can't be kept, is reported. Nor does a panic anywhere in it, such as a
 // mailable whose Build panics as it's queued: it's reported, and whatever
-// it's about carries on. The PHP package also leaves out a user whose
-// address isn't verified, where the user type asks for verification, which
-// comes with email verification (step 8 of the port).
+// it's about carries on. A user whose address isn't verified, where
+// Features.EmailVerification is on, is sent nothing, unless what it's about
+// proves the address (addressProven), as the PHP package leaves out a
+// MustVerifyEmail user who hasn't verified theirs: anyone can register
+// someone else's address, and its owner shouldn't hear of an account that
+// isn't theirs.
 func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -188,6 +196,9 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 	}()
 
 	if slices.Contains(k.config.Notifications.Off, notice.Type) {
+		return
+	}
+	if !notice.addressProven && !k.addressVerified(user) {
 		return
 	}
 	to := recipientOf(user)

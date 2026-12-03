@@ -47,6 +47,12 @@ type Config struct {
 	// field a refused sign in puts its message on. Register refuses an
 	// empty one.
 	Username string
+	// Email is the field registration reads the address from, and the
+	// users table's column it's kept in, as the PHP package's
+	// keyring.email: the column an address is looked for in when someone
+	// registers, and the field a refusal about the address goes on. Register
+	// refuses an empty one while registration is on.
+	Email string
 	// Guard is the guard name each session's record keeps, as the PHP
 	// package keeps it. Laravel Go has one session guard, so it only names
 	// it.
@@ -112,14 +118,19 @@ type Config struct {
 	// you and you need help, contact us" when it's set. Empty leaves the
 	// line out.
 	SupportContact string
-	Notifications  Notifications
-	Factors        Factors
-	WebAuthn       WebAuthn
-	Limits         Limits
-	Sessions       Sessions
-	Devices        Devices
-	SecurityLog    SecurityLog
-	Features       Features
+	// VerificationLinkFor is how long an email verification link works, as
+	// Laravel's auth.verification.expire: an hour.
+	VerificationLinkFor time.Duration
+	Registration        Registration
+	Passwords           Passwords
+	Notifications       Notifications
+	Factors             Factors
+	WebAuthn            WebAuthn
+	Limits              Limits
+	Sessions            Sessions
+	Devices             Devices
+	SecurityLog         SecurityLog
+	Features            Features
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -238,8 +249,10 @@ type Limits struct {
 	SessionChangesPerUser int
 	// Forms is how many times a minute Keyring's form buttons may be
 	// pressed by one signed-in user: the PHP package's keyring limiter,
-	// six. It limits the button of the "this wasn't me" page so far, and
-	// the forms later steps of the port add. Zero is no limit.
+	// six. It limits asking for another verification link, the buttons of
+	// the pages emailed links open ("this wasn't me" and verifying the
+	// address), and the forms later steps of the port add. Zero is no
+	// limit.
 	Forms int
 	// LoginOptions is how many times a minute one IP address may ask for
 	// the options of a sign in with a passkey alone, the PHP package's
@@ -248,7 +261,7 @@ type Limits struct {
 	// is no limit.
 	LoginOptions int
 	// GuestForms is the same from one IP address while signed out (the
-	// "this wasn't me" button, and registering, asking for a reset link
+	// "this wasn't me" button, registering, and asking for a reset link
 	// and resetting once the port has them): the other half of the keyring
 	// limiter, six, as the Rust crate's limits.guest_forms. Zero is no
 	// limit.
@@ -260,11 +273,56 @@ type Limits struct {
 	// Notices is how many security emails of one type an account is sent
 	// every NoticesPer, however often what they're about happens: the PHP
 	// package's limits.notices, five. The security log still has every
-	// entry. Zero is no limit.
+	// entry. Registering counts the emails it sends an address the same
+	// way, and asking for another verification link draws on that count.
+	// Zero is no limit.
 	Notices int
 	// NoticesPer is how long Notices counts over, an hour. Register
 	// refuses less than a second while Notices is on.
 	NoticesPer time.Duration
+}
+
+// Registration is how registering answers, as the PHP package's
+// keyring.registration.
+type Registration struct {
+	// RevealTaken says on the form when an address is taken, and signs new
+	// users in straight away, rather than answering the same for every
+	// address, as the PHP package's reveal_taken. Off, as in the PHP
+	// package: the form then gives nothing away, and a new user signs in
+	// once they've followed the link emailed to them, which needs
+	// Features.EmailVerification.
+	RevealTaken bool
+}
+
+// Passwords are the rules for a new password, as the PHP package's
+// keyring.passwords: length over complexity, no composition rules,
+// breached and common passwords refused, and nothing cut short. See
+// [PasswordRules].
+type Passwords struct {
+	// MinWithMFA is how many characters a new password needs at least for
+	// a user with a second factor: 8. Register refuses fewer than 8.
+	MinWithMFA int
+	// MinWithoutMFA is how many it needs without one, and at registration:
+	// 15. Register refuses fewer than 8.
+	MinWithoutMFA int
+	// Max is how many characters it may have at most: 128. Under bcrypt,
+	// its 72 bytes come first.
+	Max int
+	// Uncompromised is whether a new password is looked for in Have I Been
+	// Pwned's breaches (only the first five characters of its SHA-1 are
+	// sent). Nil asks in production alone (APP_ENV=production), so local
+	// and test runs make no network calls, as the PHP package's null. One
+	// that couldn't be asked about passes, as Laravel's uncompromised()
+	// lets it, unless RefuseUnchecked.
+	Uncompromised *bool
+	// RefuseUnchecked refuses a new password Have I Been Pwned couldn't be
+	// asked about, rather than let it through, as the PHP package's
+	// refuse_unchecked.
+	RefuseUnchecked bool
+	// Context lists words a password mustn't be made up of: names of the
+	// organisation, its products and teams. The application's name
+	// (APP_NAME) and each user's name and address count without listing.
+	Context []string
 }
 
 // Notifications are the settings of the security emails Keyring sends, as
@@ -282,6 +340,12 @@ type Notifications struct {
 	// (SecurityNotice is a mail.Mailable). Don't set a recipient: Keyring
 	// addresses it to the user.
 	Mail func(ctx context.Context, notice SecurityNotice) mail.Mailable
+	// AccountMail builds the emails registering and verifying an address
+	// send, the verification link and the note to an address that already
+	// has an account, the application's own way, given the email. Nil is
+	// Keyring's own (AccountEmail is a mail.Mailable). Don't set a
+	// recipient: Keyring addresses it.
+	AccountMail func(ctx context.Context, email AccountEmail) mail.Mailable
 }
 
 // Sessions are the session registry's settings, as the PHP package's
@@ -462,6 +526,21 @@ type Features struct {
 	// long-lived cookie, and lists them. Off, as in the PHP package's
 	// config.
 	Devices bool
+	// Registration is GET and POST /register, through the application's
+	// [CreatesNewUsers], given with [Keyring.CreateUsersWith]. Unless
+	// Registration.RevealTaken is on, it needs EmailVerification too. Off,
+	// as the Rust crate starts it, where the PHP package's config turns it
+	// on: the application has to write its action first.
+	Registration bool
+	// EmailVerification is /email/verify and its emailed link, for a user
+	// type with an EmailVerifiedAt field (a *time.Time, time.Time or
+	// sql.NullTime) or an EmailVerified bool, as Laravel Go's auth reads
+	// them, whose users Keyring finds with an auth.Users that's an
+	// auth.EmailVerifier, as auth.ModelUsers is. It's what the PHP
+	// package's MustVerifyEmail is here: with it off, no user is held back
+	// for an address they haven't verified. Off, as the Rust crate starts
+	// it, where the PHP package's config turns it on.
+	EmailVerification bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
@@ -474,12 +553,19 @@ func configFromEnv(env *config.Env) Config {
 		Pages:               true,
 		Home:                env.String("KEYRING_HOME", "/dashboard"),
 		Username:            "email",
+		Email:               "email",
 		Guard:               "web",
 		AuthenticatableType: `App\Models\User`,
 		SessionUserType:     env.String("KEYRING_SESSION_USER_TYPE", connectionName(env)+":users"),
 		Timebox:             500 * time.Millisecond,
 		PendingLogins:       10 * time.Minute,
 		EstablishedAfter:    7 * 24 * time.Hour,
+		VerificationLinkFor: time.Hour,
+		Passwords: Passwords{
+			MinWithMFA:    8,
+			MinWithoutMFA: 15,
+			Max:           128,
+		},
 		Factors: Factors{
 			TotpWindow:    1,
 			RecoveryCodes: 8,
@@ -568,6 +654,14 @@ func connectionName(env *config.Env) string {
 	return "sqlite"
 }
 
+// hidesRegisteredAddresses reports whether registration answers the same
+// for an address that has an account and one that doesn't, as the PHP
+// package's hidesRegisteredAddresses(): it's on, and RevealTaken isn't. New
+// users then sign in once they've verified their address.
+func (c Config) hidesRegisteredAddresses() bool {
+	return c.Features.Registration && !c.Registration.RevealTaken
+}
+
 // check refuses settings that can't work, so a mistake stops the
 // application at startup rather than at the first sign in.
 func (c Config) check() error {
@@ -578,6 +672,30 @@ func (c Config) check() error {
 
 	if strings.TrimSpace(c.Username) == "" {
 		refuse("Username is %q, which would refuse every sign in for a field with no name: set the field the login form sends the username in, such as \"email\"", c.Username)
+	}
+	for name, min := range map[string]int{"Passwords.MinWithMFA": c.Passwords.MinWithMFA, "Passwords.MinWithoutMFA": c.Passwords.MinWithoutMFA} {
+		if min < ShortestPassword {
+			refuse("%s is %d. A password needs at least %d characters, so set it to %d or more", name, min, ShortestPassword, ShortestPassword)
+		}
+	}
+	if c.Passwords.Max < 0 {
+		refuse("Passwords.Max is %d: set it to zero for no limit, or a count above it", c.Passwords.Max)
+	}
+	if c.Features.Registration {
+		if strings.TrimSpace(c.Email) == "" {
+			refuse("Email is %q, but registration reads the address from it: set the field and column the address is in, such as \"email\"", c.Email)
+		}
+		if c.hidesRegisteredAddresses() {
+			if !c.Features.EmailVerification {
+				refuse("registration answers the same whether or not an address has an account, and new users sign in once they've verified theirs, which needs Features.EmailVerification: turn it on, or turn Registration.RevealTaken on to say when an address is taken and sign new users in straight away")
+			}
+			if slices.Contains(c.Notifications.Off, "already_registered") {
+				refuse("registration answers the same whether or not an address has an account, and mails an address that has one that someone tried, but Notifications.Off has \"already_registered\": take it out, or turn Registration.RevealTaken on")
+			}
+		}
+	}
+	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {
+		refuse("VerificationLinkFor is %s, which would send verification links that never work: set how long one works, such as an hour", c.VerificationLinkFor)
 	}
 	if c.Limits.PerAccount <= 0 {
 		refuse("Limits.PerAccount is %d, which would refuse every sign in: set how many attempts an account gets a minute, such as 5", c.Limits.PerAccount)

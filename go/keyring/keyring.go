@@ -20,6 +20,8 @@ package keyring
 import (
 	"context"
 	"errors"
+	"fmt"
+	"reflect"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -38,6 +40,8 @@ type Keyring[U any] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
+	// creator is the application's registration.
+	creator CreatesNewUsers[U]
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -81,7 +85,10 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	for _, change := range k.configure {
 		change(&cfg)
 	}
-	if err := errors.Join(checkUserType[U](), cfg.check()); err != nil {
+	if k.users == nil {
+		k.users = auth.ModelUsers[U]{Username: cfg.Username}
+	}
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg)); err != nil {
 		return err
 	}
 	if cfg.Factors.Passkeys {
@@ -92,9 +99,6 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		k.relying = relying
 	}
 	k.config = cfg
-	if k.users == nil {
-		k.users = auth.ModelUsers[U]{Username: cfg.Username}
-	}
 
 	app.Services(k)
 	app.Migrations(migrations.All...)
@@ -137,6 +141,11 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 func (k *Keyring[U]) Routes(route *routing.Router) {
 	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
 		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
+			if k.config.Features.Registration {
+				route.Get("/register", k.showRegister).Name("register")
+				route.Post("/register", k.storeRegistration).Middleware(limitForms[U]{}).Name("register.store")
+			}
+
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
 
@@ -171,7 +180,25 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			route.Post("/devices/{device}/report", k.reportDevice).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("keyring.devices.report.store")
 		}
 
+		// The link in a verification email, for whoever opens it: a browser
+		// that isn't signed in is sent to sign in, the link kept first where
+		// an unverified account can only sign in after following it. The
+		// page draws on the limit for such pages, then checks the link's
+		// signature, as the report link's does.
+		if k.config.Features.EmailVerification {
+			route.Get("/email/verify/{id}/{hash}", k.showVerificationPage).Middleware(limitPages[U]{}, validSignature[U]{}).Name("verification.verify")
+		}
+
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
+			// Asking to verify the address, the link's button, which posts
+			// its signature in the body, and another link. Refusing them
+			// while impersonating comes with step 13 of the port.
+			if k.config.Features.EmailVerification {
+				route.Get("/email/verify", k.showVerificationNotice).Name("verification.notice")
+				route.Post("/email/verify/{id}/{hash}", k.verifyEmail).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("verification.verify.store")
+				route.Post("/email/verification-notification", k.sendVerification).Middleware(limitForms[U]{}).Name("verification.send")
+			}
+
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
 			if k.config.Features.Devices {
 				route.Get("/user/devices", k.listDevices).Name("keyring.devices.index")
@@ -198,6 +225,27 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			})
 		})
 	})
+}
+
+// checkAccounts refuses features that are on without what they need from
+// the application, as the PHP package refuses them when they're first
+// used: registration without its action, and email verification for a
+// user type that has no verification, or users that can't record one.
+func (k *Keyring[U]) checkAccounts(cfg Config) error {
+	var problems []error
+	if cfg.Features.Registration && k.creator == nil {
+		problems = append(problems, errors.New("keyring: registration is on, so give Keyring the application's CreatesNewUsers with CreateUsersWith"))
+	}
+	if cfg.Features.EmailVerification {
+		if !verifiesEmails[U]() {
+			problems = append(problems, fmt.Errorf("keyring: email verification is on, but %s has no EmailVerifiedAt field (a *time.Time) or EmailVerified bool: add one", reflect.TypeFor[U]()))
+		}
+		if _, ok := k.users.(auth.EmailVerifier[U]); !ok {
+			problems = append(problems, fmt.Errorf("%w: %T has no MarkEmailAsVerified method, as auth.ModelUsers has", errNoEmailVerifier, k.users))
+		}
+	}
+
+	return errors.Join(problems...)
 }
 
 // Config returns Keyring's settings, as Register left them.
