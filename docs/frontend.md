@@ -59,7 +59,7 @@ Settings pages for sign-in methods, sessions, devices and the email address are 
 
 ## The Pages Emailed Links Open
 
-Four pages are where emailed links land: `reset-password`, `email-verification`, `email-change` and `device-report`. The link carries a token or a signature in its URL, and opening the page does nothing. Each page's form posts that secret in the body, to a URL without it:
+Five pages are where emailed links land: `reset-password`, `email-verification`, `email-change`, `device-report`, and `sign-in-link` once email codes [send a link](factors.md#signing-in-from-the-email). The link carries a token or a signature in its URL, and opening the page does nothing. Each page's form posts that secret in the body, to a URL without it:
 
 | Page | Post To | With |
 |---|---|---|
@@ -67,8 +67,9 @@ Four pages are where emailed links land: `reset-password`, `email-verification`,
 | `email-change` | its `url` prop | `token` |
 | `email-verification` | its `url` prop | `expires`, `signature` |
 | `device-report` | its `url` prop | `expires`, `signature` |
+| `sign-in-link` | its `url` prop, in the browser that started the sign in | `code` |
 
-The last three pages each have one button. In React, Inertia's `<Form>` component works:
+The last four pages each have one button. In React, Inertia's `<Form>` component works:
 
 ```tsx
 import { Form } from '@inertiajs/react'
@@ -84,6 +85,33 @@ export default function DeviceReport({ device, url, expires, signature }: { devi
 ```
 
 The `email-verification` page works the same way. The `email-change` page posts `{ token }` and reads `action` (`confirm` or `revert`) to choose its wording. Don't put the token or signature back in the URL you post to. Keyring reads them from the body only.
+
+The `sign-in-link` page has a button only in the browser that started the sign in. Anywhere else it asks for the code from the email to be typed where the sign in started, and once the link has ended it says so:
+
+```vue
+<script setup lang="ts">
+import { useForm } from '@inertiajs/vue3'
+
+const { code, sameBrowser, url, expiresAt } = defineProps<{ code: string | null, sameBrowser: boolean, url: string | null, expiresAt: string | null }>()
+const form = useForm({ code })
+</script>
+
+<template>
+  <!-- A failed post usually ends the link, so show its error in every branch. -->
+  <p v-if="form.errors.code">{{ form.errors.code }}</p>
+
+  <form v-if="sameBrowser" @submit.prevent="form.post(url!)">
+    <button :disabled="form.processing">Sign in</button>
+  </form>
+
+  <template v-else-if="expiresAt">
+    <p>This button only works in the browser where you started signing in. Type the code from the email in that browser instead.</p>
+    <p>If you didn't start signing in, don't type it anywhere, and change your password.</p>
+  </template>
+
+  <p v-else>This link has expired or has been used. Go back to where you started signing in, and send a new code from there.</p>
+</template>
+```
 
 These pages are sent with `Referrer-Policy: no-referrer`, since their address holds the secret. After a successful form, Keyring has Inertia load the next page in full, so the rest of your app sends a referrer again.
 
@@ -201,6 +229,8 @@ const { challenge } = defineProps<{ challenge: Challenge }>()
   </form>
 </template>
 ```
+
+`autocomplete="one-time-code"` lets the browser offer a code it has seen arrive, such as one from an email or a text message, and `inputmode="numeric"` brings up a number pad on phones. Whether a code is offered is up to the browser and the mail app, so the field must work without it. A recovery code has letters, so give the `recovery` factor a field without `inputmode`.
 
 A security key component usually calls `challenge.verifyKey()` as soon as it mounts, and shows a "try again" button in case the user dismisses the prompt. Under React's StrictMode, guard the call with a ref so the prompt opens only once.
 

@@ -6,6 +6,7 @@
     - [Password](#password)
     - [Authenticator Apps (TOTP)](#authenticator-apps-totp)
     - [Email Codes](#email-codes)
+        - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
@@ -116,6 +117,46 @@ Each code is sent only when the user asks (see [Sending Codes](sign-in-flow.md#s
 
 Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Once the guess limit is reached during enrollment, no code is sent until 15 minutes ([`enrollments.keep_for`](configuration.md#account-changes-and-enrollment)) after the first wrong guess. Guesses are counted per user, not per browser. The code is sent in Keyring's `verification_code` [notification](security-log-and-emails.md#emails-a-flow-needs), which `Keyring::notifications()` can replace.
 
+Some mail apps offer to copy a code from an email, or to fill it in on the page that asked for it. There's no standard or markup for this, and none of them publish what they look for, so it's their guess. Keyring's email gives them what they seem to need: `Your verification code is 48291374`, the code as one run of digits beside the word "code", and a plain-text part saying the same. No code is ever in an image. It isn't in the subject either: some apps look there too, but mail providers and apps keep subjects in their logs, which outlive the code. If you replace the notification, put the code in its body the same way, and give the code field on your challenge page `autocomplete="one-time-code"` and `inputmode="numeric"`, as the [factor component](frontend.md#factor-components) does.
+
+#### Signing In From the Email
+
+To put a button beside the code, so users can finish signing in from the email, add `withLink()`. It's off unless you do:
+
+```php
+Keyring::factors([Password::class, Totp::class, EmailCode::asExtraStep()->withLink()]);
+```
+
+The sign-in email then carries the code and a "Sign in" button. The button proves what the code proves, that the user can read the mailbox, so it's still `Category::Address` and never a factor, and [what turning email codes on means](#what-turning-email-codes-on-means) still holds. Step-up and enrollment emails carry the code alone.
+
+The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for. Nothing else is stored. It works while its code does: once, for the code's lifetime and no longer than the sign in's, and using either the link or the code uses up both. A newer code, running out of guesses or the end of the sign in ends it too.
+
+Opening the link changes nothing. It opens the `sign-in-link` page, which does one of two things:
+
+- **In the browser that started the sign in**, whose session holds it, the page has a button that posts the code. That finishes the sign in exactly as typing the code would, through the same [pipeline](sign-in-flow.md#the-verification-pipeline), rate limits, guess limit, events and security log entries.
+- **Anywhere else**, such as the mail app's own browser, a phone, or a mail scanner, the page asks for the code from the email to be typed where the sign in started. It finishes nothing, and it doesn't show the code: scanners keep the pages they open, and some publish them, while whoever opened the link has the email the code is in.
+
+So a mail scanner that opens every link signs nobody in and uses nothing up, and a link opened on another device never signs that device in. Nobody can approve a sign in from their inbox either: if someone with the password starts one, the owner would have to type the code into that person's browser. Say so on the page, as below.
+
+The link is built on `APP_URL`, or on [`Keyring::linkRootUsing()`](security.md#emailed-links) when you set it, like Keyring's other emailed links. The browser sends the session cookie only to the host it belongs to, so someone who signed in on another host, such as `www.example.com` with `APP_URL` set to `https://example.com`, or a tenant's subdomain, opens the link without the session that holds the sign in, and the page says it's the wrong browser. Make the link's root the host people sign in on, or share the session cookie across those hosts with `SESSION_DOMAIN`.
+
+The page receives these props:
+
+| Prop | |
+|---|---|
+| `code` | The code the button posts, while `sameBrowser` is true. Otherwise `null`. |
+| `sameBrowser` | Whether this browser holds the sign in the link was sent for. |
+| `url` | Where the button posts `code`, while `sameBrowser` is true. Otherwise `null`. |
+| `expiresAt` | When the link stops working, as an ISO 8601 date, or `null` once it can't sign in. It's `null` in a browser that has started signing in again since, too: the link's code can't finish the newer attempt. |
+
+What the page shows follows from them:
+
+- `sameBrowser`: a "Sign in" button that posts `{ code }` to `url`. The answer is the one [verifying](sign-in-flow.md#verifying) gives: the next page, the challenge for another factor, or an error on `code`.
+- An `expiresAt` without `sameBrowser`: "This button only works in the browser where you started signing in. Type the code from the email in that browser instead. If you didn't start signing in, don't type it anywhere, and change your password."
+- No `expiresAt`: "This link has expired or has been used. Go back to where you started signing in, and send a new code from there."
+
+The page's route is `GET /login/challenge/email-code/link` (`keyring.login.link`), and its button posts to `POST /login/challenge/email-code/link` (`keyring.login.link.store`). Both answer `404` until `withLink()` is on. See [The Pages Emailed Links Open](frontend.md#the-pages-emailed-links-open), and for a frontend Laravel doesn't serve, [Emailed Links](headless.md#emailed-links).
+
 #### What Turning Email Codes On Means
 
 An emailed code is a step at sign in, not a second factor. Its category is `Category::Address`, which counts toward no [assurance level](policies.md#assurance-levels). So for an account whose only methods are a password and an email code:
@@ -199,6 +240,8 @@ Add it to your factors:
 ```php
 Keyring::factors([Password::class, Totp::class, SmsCode::class]);
 ```
+
+`deliver()` sends every code: at sign in, at step-up, and to confirm enrollment, when `$authenticator->exists` is `false`. To send something that needs the sign in or step-up itself, such as a link to it, also override `deliverFor(Attempt $attempt, Authenticator $authenticator, string $code)`, which sends those two and calls `deliver()` unless you change it. `$attempt->purpose` says which it is, and `$attempt->user()` who it's for. `EmailCode::withLink()` works this way.
 
 Override `$length` (default `8`, at least `6`), `$ttl` (default `600`, at most `600`) and `$maxGuesses` (default `5`, wrong guesses per sign-in or enrollment). Keyring checks the first two when it resolves the factors, and a `LogicException` names the factor if they're outside those bounds (`CodeFactor::MIN_LENGTH` and `CodeFactor::MAX_TTL`).
 
@@ -317,7 +360,7 @@ Keyring::useAuthenticatorModel(Authenticator::class);
 |---|---|---|---|---|---|
 | `password` | `Password` | knowledge | yes | no | 40 |
 | `totp` | `Totp` | possession | no | yes | 60 |
-| `email-code` | `EmailCode::asExtraStep()` | address (not a factor) | no | yes, one | 30 |
+| `email-code` | `EmailCode::asExtraStep()`, with `->withLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
 | `recovery` | `RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `WebAuthn::passkeys()` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `WebAuthn::securityKeys()` | possession, plus inherence when the user was verified | no | yes | 90 |

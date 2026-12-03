@@ -171,6 +171,8 @@ Once an attempt reaches a factor's guess limit (five by default), verifying fail
 
 Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), counted across sign-ins, step-ups and enrollments. A fourth request gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
 
+With [`EmailCode::asExtraStep()->withLink()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
+
 ## Finishing the Login
 
 When the requirement is met, Keyring:
@@ -427,6 +429,7 @@ Keyring renders these pages:
 | `email-verification` | `email`, `url`, and `expires` and `signature` (posted in the body). See [Email Verification](protected-changes.md#email-verification). |
 | `email-change` | `action` (`confirm` or `revert`), `url`, and `token` (posted in the body). See [Protected Changes](protected-changes.md#the-emailed-links). |
 | `device-report` | `device`, `url`, and `expires` and `signature` (posted in the body). See [The "This Wasn't Me" Link](devices-and-sessions.md#the-this-wasnt-me-link). |
+| `sign-in-link` | `code`, `sameBrowser`, `url` and `expiresAt`. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 With Inertia, each page renders `auth/{name}`, such as `auth/login`. Without it, Keyring renders the Blade view `auth.{name}`, and Keyring doesn't ship views, so until you write one the page throws `Keyring\Exceptions\MissingPage`. Inertia only finds a missing component in the browser, unless `pages.ensure_pages_exist` in `config/inertia.php` is on.
 
@@ -453,7 +456,7 @@ Keyring::page('login', fn (array $props) => response()->view('marketing.login', 
 
 ## Routes
 
-The login and registration routes are for guests only, and `/logout` requires `auth:{guard}`.
+The login and registration routes are for guests only, apart from the sign-in link's page, and `/logout` requires `auth:{guard}`.
 
 | Method | URI | Name | Purpose |
 |---|---|---|---|
@@ -467,6 +470,8 @@ The login and registration routes are for guests only, and `/logout` requires `a
 | `GET` | `/login/challenge/{factor?}` | `keyring.login.challenge` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
+| `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an email code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. `404` until `withLink()` is on. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |

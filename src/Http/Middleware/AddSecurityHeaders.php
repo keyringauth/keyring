@@ -13,8 +13,8 @@ use Symfony\Component\HttpFoundation\Response;
  * The headers every Keyring response is sent with. Auth pages and responses
  * are never cached, are only ever read as the type they say they are, and
  * never pass their URL on to another site as a Referer: links from emails
- * (resets, verification, email changes, "this wasn't me") carry their token
- * or signature in it.
+ * (resets, verification, email changes, "this wasn't me", sign-in links)
+ * carry their token or signature in it.
  *
  * The app itself still gets the Referer. A single-page app keeps the policy
  * of the page it loaded on, so sending none at all from the login page would
@@ -47,6 +47,7 @@ class AddSecurityHeaders
         'keyring.email.confirm' => 'keyring.email.confirm.store',
         'keyring.email.revert' => 'keyring.email.revert.store',
         'keyring.devices.report' => 'keyring.devices.report.store',
+        'keyring.login.link' => 'keyring.login.link.store',
     ];
 
     public function handle(Request $request, Closure $next): Response
