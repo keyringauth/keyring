@@ -465,9 +465,11 @@ type identifiedPasskey struct {
 
 // identifyPasskey finds whose passkey an answer is from, as the PHP
 // package's identify(): the confirmed passkey with the answer's credential
-// ID, and its user, loaded. One stored under another user type than
-// Config.AuthenticatableType belongs to another kind of account, and one
-// whose user can't be loaded is nobody's.
+// ID, and its user, loaded with Find, as the PHP package loads an
+// authenticator's owner (FindForLogin is for a name someone typed). One
+// stored under another user type than Config.AuthenticatableType belongs
+// to another kind of account, and one whose user can't be loaded is
+// nobody's.
 func (k *Keyring[U]) identifyPasskey(r *web.Request, answer *webauthn.Assertion) (*authenticator, *U, error) {
 	rows, err := db.Table("keyring_authenticators").
 		Select("id", "authenticatable_type", "authenticatable_id", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").

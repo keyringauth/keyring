@@ -42,6 +42,9 @@ type virtualPasskey struct {
 	origin string
 	// countStaysZero sends 0 each time, as a synced passkey does.
 	countStaysZero bool
+	// rpID is the relying party it says it signed for, when it isn't the
+	// options' rpId, as a passkey made for another site would.
+	rpID string
 }
 
 const (
@@ -120,6 +123,9 @@ func (p *virtualPasskey) assert(t testing.TB, options map[string]any, change ...
 		p.counter++
 	}
 	rpID, _ := options["rpId"].(string)
+	if p.rpID != "" {
+		rpID = p.rpID
+	}
 	hash := sha256.Sum256([]byte(rpID))
 	authData := slices.Concat(hash[:], []byte{p.flags}, binary.BigEndian.AppendUint32(nil, p.counter))
 	clientHash := sha256.Sum256(clientData)
@@ -506,7 +512,8 @@ func TestAnAnswerThatFailsACheckIsRefused(t *testing.T) {
 		"for another origin":            {key: func(k *virtualPasskey) { k.origin = "https://evil.example" }},
 		"from inside another page":      {data: func(d map[string]any) { d["crossOrigin"] = true }},
 		"under another page":            {data: func(d map[string]any) { d["topOrigin"] = "https://evil.example" }},
-		"for another relying party":     {data: func(d map[string]any) { d["type"] = "webauthn.create" }},
+		"of a registration's type":      {data: func(d map[string]any) { d["type"] = "webauthn.create" }},
+		"for another relying party":     {key: func(k *virtualPasskey) { k.rpID = "evil.example" }},
 		"without the user verified":     {key: func(k *virtualPasskey) { k.flags = flagPresent }},
 		"without the user present":      {key: func(k *virtualPasskey) { k.flags = flagVerified }},
 		"backed up but not eligible":    {key: func(k *virtualPasskey) { k.flags |= flagBackedUp }},
@@ -557,10 +564,14 @@ func TestAnAnswerThatIsntAPublicKeyCredentialIsRefused(t *testing.T) {
 		"with no response":                 func(c map[string]any) { delete(c, "response") },
 		"with an attestation in its stead": func(c map[string]any) { c["response"].(map[string]any)["attestationObject"] = "AA" },
 	} {
-		credential := key.assert(t, loginOptions(t, b))
-		change(credential)
-		refusedPasskey(t, signInWithPasskey(b, credential))
-		_ = name
+		t.Run(name, func(t *testing.T) {
+			credential := key.assert(t, loginOptions(t, b))
+			change(credential)
+			refusedPasskey(t, signInWithPasskey(b, credential))
+			if signedIn(t, b) {
+				t.Error("it signed in")
+			}
+		})
 	}
 
 	// The JSON in a string is read as the JSON itself.
@@ -613,6 +624,156 @@ func TestAPasskeyAlonesFailuresAreCappedRefusalsOnTheAccount(t *testing.T) {
 	}
 	if got := len(events(t, client)); got != 4+8 {
 		t.Errorf("the log has %d entries, want 12", got)
+	}
+}
+
+// Limits.PerIP refuses a passkey alone as the PHP package's
+// EnsureNotThrottled does, before VerifyFactor: nothing is looked at, so
+// the options the browser holds are neither taken from its session nor
+// spent, and they still answer once the address may try again.
+func TestThePerIPLimitRefusesAPasskeyAloneBeforeItsOptionsAreTaken(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.PerIP = 1 }))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	row := key.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+	key.origin = "https://evil.example"
+	refusedPasskey(t, signInWithPasskey(b, key.assert(t, loginOptions(t, b))))
+	key.origin = "http://localhost"
+
+	options := loginOptions(t, b)
+	signInWithPasskey(b, key.assert(t, options)).AssertStatus(429).
+		AssertExactJSON(map[string]any{
+			"message": "Too many login attempts. Please try again in 60 seconds.",
+			"errors":  map[string]any{"credential": []any{"Too many login attempts. Please try again in 60 seconds."}},
+		})
+
+	if signedIn(t, b) {
+		t.Fatal("it signed in past the limit")
+	}
+	logged := events(t, client)
+	assertTypes(t, logged, "factor_failed", "locked_out")
+	if lockout := logged[1]; *lockout.Factor != "passkey" || lockout.AuthenticatableID != nil {
+		t.Errorf("the lockout is logged as %+v", lockout)
+	}
+	if stored, _ := storedPasskey(t, client, row); stored.SignCount != 0 || stored.LastUsedAt != nil {
+		t.Errorf("the refused answer moved the passkey on: %+v", stored)
+	}
+
+	client.Travel(61 * time.Second)
+	signInWithPasskey(b, key.assert(t, options)).AssertOK().AssertJSONPath("status", "authenticated")
+}
+
+// A policy asking more than the passkey proved goes on to the challenge,
+// as after a password: on a new session ID, with the attempt saved, and
+// remember me and trust asked for with the passkey kept for the end.
+func TestAPolicyAskingMoreThanAPasskeyProvesGoesOnToTheChallenge(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	client.FreezeSecond()
+	// A password and a passkey, which a passkey alone doesn't meet.
+	keyring.RequireIncludingForTest(t.Cleanup, 2, "knowledge")
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	row := key.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+	options := loginOptions(t, b)
+	before := copyOf(t, client, b.GetJSON("/login").AssertOK().Cookie(sessionCookie(client)), "Browser 1")
+
+	b.PostJSON("/login/passkey", map[string]any{"credential": key.assert(t, options), "remember": true, "trust": true}).
+		AssertStatus(202).
+		AssertJSONPath("status", "challenge").
+		AssertJSONPath("page", "challenge")
+
+	if signedIn(t, b) {
+		t.Fatal("a passkey alone met a policy asking for something known")
+	}
+	// The passkey counted, and the attempt waits on the challenge with it.
+	if stored, _ := storedPasskey(t, client, row); stored.SignCount != 1 {
+		t.Errorf("the passkey's count is %d", stored.SignCount)
+	}
+	assertTypes(t, events(t, client))
+
+	// The session from before the passkey has no part in it: it moved to
+	// a new ID, so an answer on the old one is refused unread.
+	before.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
+	before.PostJSON("/login/challenge/password", map[string]any{"password": password}).AssertStatus(419)
+
+	// The attempt was saved with the passkey on it, and what was asked for
+	// with it: the password finishes it, remembered and trusted.
+	b.GetJSON("/login/challenge").AssertOK().AssertJSONPath("props.factor", "password")
+	b.PostJSON("/login/challenge/password", map[string]any{"password": password}).AssertOK().AssertJSONPath("status", "authenticated")
+	if meta := *loggedOf(t, client, "signed_in")[0].Meta; meta != `{"factors":["passkey","password"]}` {
+		t.Errorf("the sign in's meta is %s", meta)
+	}
+	if rows := sessionRows(t, client); len(rows) != 1 || !rows[0].Remembered {
+		t.Errorf("the records are %+v, want one remembered", rows)
+	}
+	if until := trustedUntil(t, client)[deviceOn(t, client, "Browser 1")]; until == nil {
+		t.Error("the device isn't trusted")
+	}
+}
+
+// Remember me and trust posted with a passkey alone are kept, and a
+// verified passkey is two factors, so it earns the trust a password alone
+// never does.
+func TestRememberMeAndTrustComeWithAPasskeyAlone(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	key.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+
+	res := b.PostJSON("/login/passkey", map[string]any{"credential": key.assert(t, loginOptions(t, b)), "remember": true, "trust": true}).
+		AssertOK().AssertJSONPath("status", "authenticated")
+
+	rows := sessionRows(t, client)
+	if len(rows) != 1 || !rows[0].Remembered {
+		t.Fatalf("the records are %+v, want one remembered", rows)
+	}
+	if set := res.Cookie(rememberedSession); set == nil || set.Value != rows[0].ID || res.Cookie("remember_web") == nil {
+		t.Errorf("the remember cookies are %+v, %+v", set, res.Cookie("remember_web"))
+	}
+	if until := trustedUntil(t, client)[deviceOn(t, client, "Browser 1")]; until == nil || !until.Equal(trustedFrom(client)) {
+		t.Errorf("the device is trusted until %v, want %v", until, trustedFrom(client))
+	}
+
+	// Without them, neither.
+	other := browser(client, "Browser 2")
+	res = signInWithPasskey(other, key.assert(t, loginOptions(t, other))).AssertOK()
+	if res.Cookie(rememberedSession) != nil || res.Cookie("remember_web") != nil {
+		t.Error("a passkey without remember me set a remember cookie")
+	}
+	if until := trustedUntil(t, client)[deviceOn(t, client, "Browser 2")]; until != nil {
+		t.Errorf("the second device is trusted until %v, though nobody asked", until)
+	}
+}
+
+// A passkey whose user is gone is nobody's: refused as a key nobody added,
+// with the failure on no account, and the passkey left as it was.
+func TestAPasskeyWhoseUserIsGoneIsNobodys(t *testing.T) {
+	client := newApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	row := key.add(t, client, id, nil)
+	if _, err := db.Table("users").Where("id", "=", id).Delete(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	refusedPasskey(t, signInWithPasskey(b, key.assert(t, loginOptions(t, b))))
+
+	if signedIn(t, b) {
+		t.Error("it signed in")
+	}
+	logged := events(t, client)
+	assertTypes(t, logged, "factor_failed")
+	if logged[0].AuthenticatableID != nil {
+		t.Errorf("the failure is logged as %+v", logged[0])
+	}
+	if stored, _ := storedPasskey(t, client, row); stored.SignCount != 0 || stored.LastUsedAt != nil {
+		t.Errorf("the passkey moved on: %+v", stored)
 	}
 }
 
@@ -1050,6 +1211,9 @@ func TestOriginsAndAnIDThatCantMatchStopTheApplicationBooting(t *testing.T) {
 			cfg.WebAuthn.RelyingPartyID, cfg.WebAuthn.Origins = "example.com", []string{"https://notexample.com"}
 		}},
 		"a negative timeout for a page": {configure: func(cfg *keyring.Config) { cfg.WebAuthn.Timeout = -time.Second }},
+		"a host with no ASCII form": {configure: func(cfg *keyring.Config) {
+			cfg.WebAuthn.RelyingPartyID, cfg.WebAuthn.Origins = "xn--zz.example", []string{"https://xn--zz.example"}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := quick()
@@ -1073,6 +1237,10 @@ func TestOriginsABrowserCouldAnswerFromBoot(t *testing.T) {
 			cfg.WebAuthn.RelyingPartyID, cfg.WebAuthn.Origins = "example.org", []string{"https://login.example.org:8443"}
 		},
 		"anything, with passkeys off": func(cfg *keyring.Config) { cfg.Factors.Passkeys, cfg.WebAuthn.Origins = false, []string{"nonsense"} },
+		// A browser sends the ASCII form, which the origin is taken in.
+		"a Unicode origin under its ASCII ID": func(cfg *keyring.Config) {
+			cfg.WebAuthn.RelyingPartyID, cfg.WebAuthn.Origins = "xn--bcher-kva.example", []string{"https://bücher.example"}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := quick()
