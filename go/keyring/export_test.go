@@ -432,6 +432,13 @@ func EndParkedByForTest[U any](ctx context.Context, user *U, id string) (int, er
 	return count, err
 }
 
+// SaveDetourForTest saves url in the session as where the user was going
+// when a password change was asked of them, as the PHP package's Detours
+// would on a session the two share, whatever page it is.
+func SaveDetourForTest[U any](r *web.Request, user *U, url string) {
+	r.Session().Put(passwordChangeDetour, detour{URL: url, User: From[U](r).detourOwnerOf(user), At: unixNow(r)})
+}
+
 // RevokeOthersForTest ends every one of the user's open sessions but
 // except, as revoked, as signing out everywhere else does, and returns how
 // many ended.

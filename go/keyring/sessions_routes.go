@@ -351,12 +351,5 @@ func statusMessageOf(r *web.Request) any {
 // package's StatusResponse: the status and its message for JSON, or back
 // to the page the browser came from with the status flashed.
 func statusAnswer(r *web.Request, status string) *web.Response {
-	if wantsJSON(r) {
-		return web.JSON(struct {
-			Status  string `json:"status"`
-			Message string `json:"message"`
-		}{status, statusMessages[status]})
-	}
-
-	return web.Back().With("status", status)
+	return statusResponse(r, status, nil, "")
 }

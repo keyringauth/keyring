@@ -777,23 +777,26 @@ var statusPages = []struct{ route, page string }{
 }
 
 // statusResponse answers an action that's done with its status, as the PHP
-// package's StatusResponse with a redirect: for JSON, the status, its
-// message, the name of Keyring's page the redirect goes to (when it's
-// one), the redirect and the data, in that order; a browser goes there
-// with the status flashed, the data flashed under keyring.result,
-// encrypted.
+// package's StatusResponse: for JSON, the status, its message, the name of
+// Keyring's page the redirect goes to (when it's one), the redirect (when
+// there's one) and the data, in that order; a browser goes there, or back
+// without a redirect, with the status flashed, and the data flashed under
+// keyring.result, encrypted whatever the session driver.
 func statusResponse(r *web.Request, status string, data ordered, redirect string) *web.Response {
 	if wantsJSON(r) {
 		answer := ordered{{"status", status}, {"message", statusMessages[status]}}
-		for _, page := range statusPages {
-			if routed, err := urls.Route(r, page.route); err == nil && routed == redirect {
-				answer = append(answer, MetaField{"page", page.page})
+		if redirect != "" {
+			for _, page := range statusPages {
+				if routed, err := urls.Route(r, page.route); err == nil && routed == redirect {
+					answer = append(answer, MetaField{"page", page.page})
 
-				break
+					break
+				}
 			}
+			answer = append(answer, MetaField{"redirect", redirect})
 		}
 
-		return web.JSON(append(append(answer, MetaField{"redirect", redirect}), data...))
+		return web.JSON(append(answer, data...))
 	}
 
 	if len(data) > 0 {
@@ -806,6 +809,10 @@ func statusResponse(r *web.Request, status string, data ordered, redirect string
 			return web.Fail(err)
 		}
 		r.Session().Flash(resultKey, encrypted)
+	}
+
+	if redirect == "" {
+		return web.Back().With("status", status)
 	}
 
 	return web.Redirect(redirect).With("status", status)

@@ -257,7 +257,7 @@ func (k *Keyring[U]) signOutDevice(r *web.Request) *web.Response {
 			return web.Fail(err)
 		}
 
-		return statusRedirect(r, "device-revoked", "login", k.loginURL(r))
+		return statusAnswerTo(r, "device-revoked", k.loginURL(r))
 	}
 
 	return statusAnswer(r, "device-revoked")
@@ -304,23 +304,6 @@ func (k *Keyring[U]) revokeDevice(ctx context.Context, user *U, owner account, d
 	}
 
 	return event.Dispatch(ctx, DeviceRevoked[U]{User: user, Device: device.event(), Reported: reported})
-}
-
-// statusRedirect answers an action that's done with its status, sending
-// the browser on to one of Keyring's pages, as the PHP package's
-// StatusResponse with a redirect: the status, its message, the page's name
-// and its URL for JSON, or a redirect there with the status flashed.
-func statusRedirect(r *web.Request, status, page, redirect string) *web.Response {
-	if wantsJSON(r) {
-		return web.JSON(struct {
-			Status   string `json:"status"`
-			Message  string `json:"message"`
-			Page     string `json:"page"`
-			Redirect string `json:"redirect"`
-		}{status, statusMessages[status], page, redirect})
-	}
-
-	return web.Redirect(redirect).With("status", status)
 }
 
 // The signed "this wasn't me" link a new device's email carries, as the
@@ -492,5 +475,5 @@ func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 		}
 	}
 
-	return statusRedirect(r, "device-reported", "login", k.loginURL(r))
+	return statusAnswerTo(r, "device-reported", k.loginURL(r))
 }

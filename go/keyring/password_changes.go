@@ -188,21 +188,9 @@ func booleanRule(value any) (chosen, ok bool) {
 
 // statusAnswerTo is statusAnswer going on to redirect, when there's one,
 // as the PHP package's StatusResponse with a redirect: JSON names it, and
-// a browser is sent there rather than back.
+// the Keyring page it is, and a browser is sent there rather than back.
 func statusAnswerTo(r *web.Request, status, redirect string) *web.Response {
-	if redirect == "" {
-		return statusAnswer(r, status)
-	}
-
-	if wantsJSON(r) {
-		return web.JSON(struct {
-			Status   string `json:"status"`
-			Message  string `json:"message"`
-			Redirect string `json:"redirect"`
-		}{status, statusMessages[status], redirect})
-	}
-
-	return web.Redirect(redirect).With("status", status)
+	return statusResponse(r, status, nil, redirect)
 }
 
 // changeTo saves the new password the signed-in user chose, through the

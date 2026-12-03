@@ -11,7 +11,6 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
-	"go.laravel.com/crypt"
 	"go.laravel.com/event"
 	"go.laravel.com/routing"
 	"go.laravel.com/validation"
@@ -102,23 +101,7 @@ const resultKey = "keyring.result"
 // with the status flashed, and the data flashed under keyring.result,
 // encrypted whatever the session driver.
 func statusWith(r *web.Request, status string, data ordered) *web.Response {
-	if wantsJSON(r) {
-		return web.JSON(append(ordered{{"status", status}, {"message", statusMessages[status]}}, data...))
-	}
-
-	if len(data) > 0 {
-		encoded, err := json.Marshal(data)
-		if err != nil {
-			return web.Fail(err)
-		}
-		encrypted, err := crypt.EncryptString(r, string(encoded))
-		if err != nil {
-			return web.Fail(err)
-		}
-		r.Session().Flash(resultKey, encrypted)
-	}
-
-	return web.Back().With("status", status)
+	return statusResponse(r, status, data, "")
 }
 
 // present is an authenticator as a page that manages sign-in methods shows

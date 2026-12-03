@@ -172,7 +172,7 @@ func (k *Keyring[U]) resetPassword(r *web.Request) *web.Response {
 		return web.Fail(invalidOn(k.config.Email, invalidResetToken))
 	}
 
-	return statusRedirect(r, "password-reset", "login", k.loginURL(r))
+	return statusAnswerTo(r, "password-reset", k.loginURL(r))
 }
 
 // resetByAddress resets the password of the account with the address,

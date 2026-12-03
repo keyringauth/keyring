@@ -105,7 +105,7 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 			return web.Fail(err)
 		}
 
-		return statusRedirect(r, "registration-received", "login", k.loginURL(r))
+		return statusAnswerTo(r, "registration-received", k.loginURL(r))
 	}
 
 	user, err := k.registerOpenly(r)
@@ -130,7 +130,7 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 	// A user the application keeps out goes to sign in instead, as the PHP
 	// package's signsInAfterRegistering().
 	if !k.allowsSignIn(r, user) {
-		return statusRedirect(r, "registered", "login", k.loginURL(r))
+		return statusAnswerTo(r, "registered", k.loginURL(r))
 	}
 
 	// They just chose their password, which counts as knowing it.

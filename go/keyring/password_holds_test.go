@@ -329,6 +329,31 @@ func TestAnInertiaVisitIsCarriedOnTo(t *testing.T) {
 	b.PutJSON("/user/password", changing(password, fresh)).AssertJSONPath("redirect", site("/billing"))
 }
 
+// Carried on to one of Keyring's pages, the answer names it, as the PHP
+// package's StatusResponse does for a frontend whose pages aren't at
+// Keyring's URLs.
+// Keyring saves none of its own pages, but the PHP package sharing the
+// session might have saved one.
+func TestCarryingOnToKeyringsPageNamesIt(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		cfg.PasswordChangeURL = "/settings/password"
+	}), webRoutes(func(route *routing.Router) {
+		route.Post("/save-login", func(r *web.Request) *web.Response {
+			keyring.SaveDetourForTest(r, auth.User[user](r), site("/login"))
+
+			return web.NoContent()
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.PostJSON("/save-login", map[string]any{}).AssertNoContent()
+	hold(t, client, "")
+
+	b.PutJSON("/user/password", changing(password, fresh)).AssertOK().
+		AssertJSONPath("page", "login").
+		AssertJSONPath("redirect", site("/login"))
+}
+
 func TestAPageSavedIsntCarriedOnToAfterAnHourOrForAnotherAccountOrUnheld(t *testing.T) {
 	t.Run("an hour on", func(t *testing.T) {
 		client := holding(t)
