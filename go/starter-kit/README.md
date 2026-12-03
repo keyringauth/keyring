@@ -9,7 +9,7 @@ A [Laravel for Go](https://laravel.com/go) application with Inertia, React 19, T
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
 
-<!-- TODO(docs): link the Go docs (docs/go/*) in place of the package's source and `go doc` once they're written, as the Rust kit links docs/rust/*. -->
+Keyring for Go's documentation is in [`docs/go`](../../docs/go/README.md).
 
 ## Setting Up
 
@@ -36,7 +36,7 @@ Email goes to the log: to the terminal `go run .` is in, and to `storage/logs` (
 
 ## Signing Up and In
 
-Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified.
+Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/go/sign-in-flow.md#registration) explain why.
 
 Once you're in, the app asks you to add a second factor, a passkey or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
@@ -65,7 +65,7 @@ resources/
 tests/               tests.go starts the app; feature/ tests who reaches the dashboard and settings
 ```
 
-Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. Each page's props are the same as the PHP package's and the Rust crate's, as the [frontend docs](../../docs/frontend.md) describe, and Keyring's settings are documented on `keyring.Config` (`go doc github.com/keyringphp/keyring/go/keyring Config`).
+Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. Each page's props are the same as the PHP package's and the Rust crate's. The [frontend docs](../../docs/go/frontend.md) and [Pages](../../docs/go/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/go/configuration.md) Keyring's settings.
 
 The app's own routes are in `routes/web.go`:
 
@@ -82,9 +82,9 @@ The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()
 
 ### Requiring a Second Factor
 
-Every user needs a second factor: a passkey or an authenticator app. Recovery codes and emailed codes don't count. `bootstrap/app.go` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `EnrollmentURL`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
+Every user needs a second factor: a passkey or an authenticator app. Recovery codes and emailed codes don't count. `bootstrap/app.go` appends Keyring's `RequireEnrollment` (the PHP package's `keyring.enrolled`) to the `web` group, and a signed-in user without one is sent to `/settings/security`, Keyring's `EnrollmentURL`, from any page but Keyring's own, signing out and verifying their address. The page says why (the `enroll-first` status). Once they've added one, Keyring's answer carries the page they were going to as `continue`, and the page offers it as a "Continue" link once the recovery codes it showed are saved, as [Carrying On Afterwards](../../docs/go/policies.md#carrying-on-afterwards) describes. A JSON request from the app's pages that gets the `403` `{ "status": "enroll-first", "redirect" }` goes there too.
 
-It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3). Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one, and a password alone is enough for the rest. See `go doc github.com/keyringphp/keyring/go/keyring RequireEnrollment` for its options.
+It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.3.3), and Keyring's own `keyring:install` prints it whenever there's a second factor to set up. Set `REQUIRE_SECOND_FACTOR=false` to make it optional: Keyring then asks for the second factor of whoever has one, and a password alone is enough for the rest. See [Requiring a Second Factor](../../docs/go/policies.md#requiring-a-second-factor) for `RequireEnrollment`'s options.
 
 ### Factors
 
@@ -117,7 +117,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 - **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
 - **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
 - **The schedule.** Keyring schedules `keyring:prune` every day at 03:00 UTC (`PruneAt`), to delete old devices, ended sessions, email changes, security log entries, sign-in changes and lifted password holds, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./app schedule:run`, or keep `./app schedule:work` running. Set `Sessions.SweepEvery` in `bootstrap/app.go` to have it run `keyring:sweep` too, which announces every session that ends.
-- **Behind a proxy or load balancer,** list it in `m.Proxies` in the `Middleware` function in `bootstrap/app.go`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks.
+- **Behind a proxy or load balancer,** list it in `m.Proxies` in the `Middleware` function in `bootstrap/app.go`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [A Shared Lock Store](../../docs/go/security.md#a-shared-lock-store) says.
 - **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
 
 ## Checks
