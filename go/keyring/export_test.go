@@ -20,6 +20,17 @@ func KeyedHashForTest(key []byte, purpose, value string) string {
 	return hashed
 }
 
+// ReservedHashForTest is the address's keyed hash as an email change keeps
+// the address it replaced (previous_value_hash), with the current key.
+func ReservedHashForTest(ctx context.Context, address string) string {
+	hashes, err := reservedHashes(ctx, address)
+	if err != nil {
+		panic(err)
+	}
+
+	return hashes[0]
+}
+
 // SignInForTest signs user in on r with the password proved, as a sign in
 // Keyring completes does, for a route of a test's own.
 func SignInForTest[U any](r *web.Request, user *U) error {

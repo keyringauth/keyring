@@ -188,7 +188,12 @@ type Config struct {
 	// protected with Features.UpdatePasswords and the address (Email) with
 	// Features.EmailChanges. Empty, as in the PHP package's config.
 	Protected []string
-	Features  Features
+	// GuardChangesManually says the application calls
+	// [Keyring.GuardChanges] itself before every write of a user, for users
+	// that aren't Laravel Go models. Without it, Register refuses a user
+	// type with no Updating hook while any attribute is protected. Off.
+	GuardChangesManually bool
+	Features             Features
 	// codeFactors are the settings of the application's own code factors
 	// (Keyring.AddCodeFactor), as Register found them.
 	codeFactors []codeSettings

@@ -362,9 +362,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 // the application, as the PHP package refuses them when they're first
 // used: registration and the password flows without their actions, and
 // email verification for a user type that has no verification, or users
-// that can't record one.
+// that can't record one; and protected attributes nothing guards, as the
+// PHP package's HasKeyring guards them on its own (checkProtection).
 func (k *Keyring[U]) checkAccounts(cfg Config) error {
-	var problems []error
+	problems := []error{checkProtection[U](cfg)}
 	if cfg.Features.Registration && k.creator == nil {
 		problems = append(problems, errors.New("keyring: registration is on, so give Keyring the application's CreatesNewUsers with CreateUsersWith"))
 	}

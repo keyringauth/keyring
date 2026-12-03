@@ -38,6 +38,12 @@ type user struct {
 	UpdatedAt       *time.Time
 }
 
+// Updating guards each save of a user, as an application's user model
+// does with Keyring installed.
+func (u *user) Updating(ctx context.Context, values db.Values) error {
+	return keyring.From[user](ctx).GuardChanges(ctx, u, values)
+}
+
 // password is every test user's password.
 const password = "correct horse battery staple"
 
