@@ -297,7 +297,6 @@ A route handler does the same in Next.js. It doesn't get the connection's addres
 ```ts
 // app/backend/[...path]/route.ts
 const laravel = process.env.LARAVEL_URL! // where the proxy reaches Laravel
-const site = new URL(process.env.SITE_URL!) // https://example.com
 
 // Set below, or the connection's own: never passed on from the browser.
 const dropped = [
@@ -306,6 +305,9 @@ const dropped = [
 ]
 
 async function proxy(request: Request): Promise<Response> {
+  // Read here, not as the module loads: `next build` loads it without the
+  // environment a container only gets when it starts.
+  const site = new URL(process.env.SITE_URL!) // https://example.com
   const url = new URL(request.url)
 
   // Accept, X-Requested-With, Cookie, X-XSRF-TOKEN and the rest, as the browser sent them.
