@@ -193,13 +193,14 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 }
 
 // consecutiveFor returns the failures in a row the factor allows, or nil
-// when nothing counts them: no cap, and no LockAfter to hold one either.
+// when nothing counts them: no cap, and no LockAfter to hold it either,
+// which only holds a factor that can start a sign in.
 // A browser the account hasn't signed in from may make
 // ConsecutiveElsewhere of them, but only with devices on, as the PHP
 // package's Throttle::consecutive(): without them no browser is known, so
 // nothing is kept back for the owner's and the whole cap is shared.
 func consecutiveFor(settings Limits, devices bool, factor string, owner *account, known bool) *failureCount {
-	if settings.Consecutive <= 0 && settings.LockAfter <= 0 {
+	if settings.Consecutive <= 0 && (settings.LockAfter <= 0 || !startsSignIn(factor)) {
 		return nil
 	}
 

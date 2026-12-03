@@ -272,3 +272,36 @@ func TestFailuresInARowAtTheConfirmCountOnTheAppAsSigningIns(t *testing.T) {
 		t.Errorf("a second factor's failures were logged as %+v", locked)
 	}
 }
+
+func TestWithoutACapASecondFactorsFailuresInARowArentCounted(t *testing.T) {
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerAccount = 100
+		cfg.Limits.Consecutive = 0
+		cfg.Limits.LockAfter = 1
+	}))
+	userWithApp(t, client, "taylor@example.test")
+	b := atAAL2WithApp(t, client, "Browser 1")
+	client.Travel(stale)
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+
+	confirmWith(b, "totp", "000000").AssertUnprocessable()
+	stranger := browser(client, "Browser 2")
+	passwordStep(t, stranger, "taylor@example.test")
+	answer(stranger, "totp", "000000").AssertUnprocessable()
+
+	// LockAfter holds only a factor that can start a sign in, so there's
+	// nothing to count them toward.
+	counted, err := db.Table("keyring_failure_counts").Where("factor", "=", "totp").Count(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counted != 0 {
+		t.Errorf("the app has %d rows of failures in a row, want none", counted)
+	}
+
+	// The password's are still counted, for LockAfter to hold.
+	confirmWith(b, "password", wrong).AssertUnprocessable()
+	if counted, err := db.Table("keyring_failure_counts").Where("factor", "=", "password").Count(client.Context()); err != nil || counted != 1 {
+		t.Errorf("the password has %d rows of failures in a row (%v), want one", counted, err)
+	}
+}
