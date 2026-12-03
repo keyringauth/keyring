@@ -10,6 +10,10 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 Two new routes, `keyring.login.link` (`GET /login/challenge/email-code/link`) and `keyring.login.link.store` (`POST /login/challenge/email-code/link`), serve the [sign-in link](docs/factors.md#signing-in-from-the-email) that `EmailCode::asExtraStep()->withLink()` adds to the email code's email. Both answer `404` until you turn it on, so nothing changes for you until then. When you do, add a `sign-in-link` page, as [The Pages Emailed Links Open](docs/frontend.md#the-pages-emailed-links-open) shows. A frontend Laravel doesn't serve needs one at that path, and a CORS list that names Keyring's paths one by one already covers it with `login/*`.
 
+If you copied `routes/keyring.php` into your app, copy both routes into it too, with their names and the `RequireSignInLinks` middleware, before you turn the link on. Without `keyring.login.link`, sending the code fails while building the link, and the user gets an error at the email code step.
+
+If you extend `EmailCode` and override `deliver()`, that still sends every code until you turn the link on. With it on, a sign-in email goes out through `deliverFor()`, which has the sign in the link is for, so override `deliverFor()` too. See [Writing a Code Factor](docs/factors.md#writing-a-code-factor).
+
 ### The Email Code Email
 
 The `verification_code` email's first line changed, so a mail app can find the code: it's `Your verification code is :code`, with the code as one run of digits, where it was `Your verification code is:` followed by the code in groups of four. If you translated `Your verification code is:` in a `lang/*.json` file, translate `Your verification code is :code` instead, keeping `:code` as it is. The subject is unchanged. A notification of your own is left alone.
