@@ -24,6 +24,7 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Sessions.Idle", "Sessions.Idle", func(cfg *keyring.Config) { cfg.Sessions.Idle = 500 * time.Millisecond }},
 		{"Sessions.RememberIdle", "Sessions.RememberIdle", func(cfg *keyring.Config) { cfg.Sessions.RememberIdle = -time.Hour }},
 		{"Sessions.Absolute", "Sessions.Absolute", func(cfg *keyring.Config) { cfg.Sessions.Absolute = 0 }},
+		{"Sessions.RememberGrace", "Sessions.RememberGrace", func(cfg *keyring.Config) { cfg.Sessions.RememberGrace = -time.Second }},
 		{"PendingLogins", "PendingLogins", func(cfg *keyring.Config) { cfg.PendingLogins = 0 }},
 		{"EstablishedAfter", "EstablishedAfter", func(cfg *keyring.Config) { cfg.EstablishedAfter = -time.Hour }},
 		{"Limits.RememberNamesFor", "Limits.RememberNamesFor", func(cfg *keyring.Config) { cfg.Limits.RememberNamesFor = -time.Hour }},

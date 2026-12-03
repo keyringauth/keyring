@@ -271,6 +271,19 @@ type Sessions struct {
 	// time (cfg.Sessions.Levels.AAL2.Idle = ...): assigning cfg.Sessions or
 	// cfg.Sessions.Levels whole leaves the rest zero.
 	Levels Levels
+	// RememberCookie names the cookie that ties "remember me" to the
+	// session it was ticked for, as the PHP package's
+	// sessions.remember_cookie. Empty is remembered_session, with the
+	// __Host- or __Secure- prefix wherever the application is served over
+	// HTTPS, as the device cookie is named.
+	RememberCookie string
+	// RememberGrace is how long after "remember me" brought a session back
+	// the browser's other requests, sent with the same cookies alongside
+	// the one that used them, still join it, as the PHP package's
+	// sessions.remember_grace: 10 seconds. Past it, or from another
+	// browser, the cookies used again end the session for both. Zero lets
+	// none join. Register refuses a negative one.
+	RememberGrace time.Duration
 	// EndOnLapse ends a session once the level it signed in at runs out,
 	// rather than carrying it on at a lower one, as NIST SP 800-63B-4 words
 	// it (Sec. 5.2) and the PHP package's sessions.end_on_lapse does. A
@@ -429,6 +442,7 @@ func configFromEnv(env *config.Env) Config {
 			Middleware:   true,
 			// As the PHP package's sessions.overlapping_requests.
 			OverlappingRequests: true,
+			RememberGrace:       10 * time.Second,
 			Levels: Levels{
 				AAL2: LevelLimits{Idle: time.Hour, Absolute: 24 * time.Hour},
 				AAL3: LevelLimits{Idle: 15 * time.Minute, Absolute: 12 * time.Hour},
@@ -550,6 +564,7 @@ func (c Config) check() error {
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,
 		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Devices.TrustFor": c.Devices.TrustFor,
+		"Sessions.RememberGrace": c.Sessions.RememberGrace,
 	} {
 		if d < 0 {
 			refuse("%s is %s: set it to zero or longer", name, d)

@@ -345,3 +345,14 @@ func (k *Keyring[U]) noticedNewDevice(ctx context.Context, e NewDeviceSignedIn[U
 
 	return nil
 }
+
+// noticedUnrecordedDevice emails the user the same notice about a browser
+// the account hadn't used, when "remember me" brought a session back on
+// one it had no room to record, as the PHP package's
+// SendSecurityNotifications::unrecordedDevice(): with no "this wasn't me"
+// link, as there's no device for it to sign out.
+func (k *Keyring[U]) noticedUnrecordedDevice(ctx context.Context, e UnrecordedDeviceSignedIn[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "new_device"})
+
+	return nil
+}

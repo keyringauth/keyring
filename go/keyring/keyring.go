@@ -90,7 +90,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
-	app.Listeners(laravel.ListenAtDispatch(k.noticedNewDevice))
+	app.Listeners(laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
@@ -100,7 +100,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// The session lock for routes that list BlockSession, taken before
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.
-		placeSessionLock(&m.Web, cfg.Sessions.OverlappingRequests)
+		placeSessionLock(&m.Web, cfg.Sessions.OverlappingRequests, cfg.Sessions.RememberCookie)
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{})
 		}

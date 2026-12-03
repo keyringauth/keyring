@@ -19,8 +19,7 @@ import (
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
 // them: AuthenticatorAdded and
-// AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
-// device), RememberMeReused and SessionResumed, the email changes, PasswordChanged,
+// AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, the email changes, PasswordChanged,
 // PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
 // (RecordOrFail), CloneSuspected, RiskAssessed, the other refusals
 // (EnrollmentRefused, AuthenticatorRemovalRefused,
@@ -38,6 +37,9 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedSessionEnd),
 		laravel.ListenAtDispatch(k.loggedConfirm),
 		laravel.ListenAtDispatch(k.loggedContest),
+		laravel.ListenAtDispatch(k.loggedResume),
+		laravel.ListenAtDispatch(k.loggedReuse),
+		laravel.ListenAtDispatch(k.loggedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.loggedRevocation),
 		laravel.ListenAtDispatch(k.loggedAccessRefusal),
 		laravel.ListenAtDispatch(k.loggedDeviceRevoke),
@@ -61,14 +63,63 @@ func (k *Keyring[U]) loggedContest(ctx context.Context, e SessionContested[U]) e
 	if e.DeviceID != nil {
 		entry.DeviceID = *e.DeviceID
 	}
-	var named any
-	if e.UserAgent != nil {
-		if name := k.describeDevice(ctx, *e.UserAgent); name != "" {
-			named = name
-		}
-	}
-	entry.Meta = Meta{{"device", named}}
+	entry.Meta = Meta{{"device", k.nameOf(ctx, e.UserAgent)}}
 	k.Record(ctx, entry)
+
+	return nil
+}
+
+// loggedResume logs a session "remember me" brought back as
+// session_resumed, on the device it's on now. It proved nothing, so it's
+// its own type and not a sign in.
+func (k *Keyring[U]) loggedResume(ctx context.Context, e SessionResumed[U]) error {
+	entry := Entry[U]{Type: "session_resumed", User: e.User}
+	if e.DeviceID != nil {
+		entry.DeviceID = *e.DeviceID
+	}
+	k.Record(ctx, entry)
+
+	return nil
+}
+
+// loggedReuse logs "remember me" cookies used twice as remember_me_reused,
+// on the ended record's device, with its browser's name in meta.device
+// (null for one Keyring can't name). The entry's own address and browser
+// are the request that brought the used cookies.
+func (k *Keyring[U]) loggedReuse(ctx context.Context, e RememberMeReused[U]) error {
+	entry := Entry[U]{Type: "remember_me_reused", User: e.User}
+	if e.DeviceID != nil {
+		entry.DeviceID = *e.DeviceID
+	}
+	entry.Meta = Meta{{"device", k.nameOf(ctx, e.UserAgent)}}
+	k.Record(ctx, entry)
+
+	return nil
+}
+
+// loggedUnrecordedDevice logs a session "remember me" brought back on a
+// browser the account hadn't used, and had no room to record, as
+// new_device on no device, with the browser's name in meta.device (null
+// for one Keyring can't name).
+func (k *Keyring[U]) loggedUnrecordedDevice(ctx context.Context, e UnrecordedDeviceSignedIn[U]) error {
+	var named any
+	if e.DeviceName != "" {
+		named = e.DeviceName
+	}
+	k.Record(ctx, Entry[U]{Type: "new_device", User: e.User, Meta: Meta{{"device", named}}})
+
+	return nil
+}
+
+// nameOf is a stored user agent's name for people, or nil for none or one
+// Keyring can't name, for an entry's meta.
+func (k *Keyring[U]) nameOf(ctx context.Context, agent *string) any {
+	if agent == nil {
+		return nil
+	}
+	if name := k.describeDevice(ctx, *agent); name != "" {
+		return name
+	}
 
 	return nil
 }

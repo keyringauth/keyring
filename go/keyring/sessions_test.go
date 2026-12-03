@@ -201,21 +201,25 @@ func TestAnotherUsersRecordIsSignedOut(t *testing.T) {
 	}
 }
 
-func TestARecordThatMovedOnIsSignedOutAsRevoked(t *testing.T) {
+func TestARecordThatMovedOnIsSignedOutAsReused(t *testing.T) {
 	client := newApp(t, quick())
 	createUser(t, client, "taylor@example.test")
 	b := signedInBrowser(t, client, "Browser 1")
 	record := sessionRows(t, client)[0].ID
 
-	// "Remember me" carried it on to another record: until step 6 tells
-	// the browser that did from a copy, neither carries on.
+	// "Remember me" carried it on to another record, which is gone: this
+	// browser isn't the one that did, and there's nothing left to end
+	// where it went, so nothing is said of a reuse.
 	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"replaced_by": "another-record", "replaced_at": client.Now().Unix()}); err != nil {
 		t.Fatal(err)
 	}
 
 	assertSignedOut(t, b.GetJSON("/user/sessions"))
-	if reason := endReasonOf(t, client, record); reason != "revoked" {
-		t.Errorf("the record ended as %q, want revoked", reason)
+	if reason := endReasonOf(t, client, record); reason != "reused" {
+		t.Errorf("the record ended as %q, want reused", reason)
+	}
+	if said := loggedOf(t, client, "remember_me_reused"); len(said) != 0 {
+		t.Errorf("a reuse was said with nothing ended: %+v", said)
 	}
 	if signedIn(t, b) {
 		t.Error("the browser on a record that moved on is still signed in")
@@ -464,7 +468,7 @@ func ownRememberedSignIn(route *routing.Router) {
 	})
 }
 
-func TestARememberCookiesSignInIsSignedOutRatherThanRecordedAfresh(t *testing.T) {
+func TestTheGuardsRememberCookieWithoutKeyringsIsSignedOutRatherThanRecordedAfresh(t *testing.T) {
 	client := newApp(t, quick(), webRoutes(ownRememberedSignIn))
 	createUser(t, client, "taylor@example.test")
 	b := rememberedBrowser(t, client)
@@ -521,22 +525,26 @@ func TestSigningOutEndsTheRecordAndTheSessionEvenWhenTheGuardFails(t *testing.T)
 	}
 }
 
-func TestARememberCookiesSignInIsSignedOutEvenWhenTheGuardFails(t *testing.T) {
+func TestARememberCookiesSignInIsSignedOutWithoutTheGuardsSignOut(t *testing.T) {
 	client := newApp(t, quick(), withBrokenRememberTokens(), webRoutes(ownRememberedSignIn))
 	id := createUser(t, client, "taylor@example.test")
 	rememberUser(t, client, id)
 	b := rememberedBrowser(t, client)
 
-	// The guard can't save the new remember token as it signs the browser
-	// out.
-	res := b.GetJSON("/user/sessions").AssertStatus(500)
+	// The guard would fail to save a new remember token, but signing this
+	// browser out alone doesn't ask it for one.
+	res := b.GetJSON("/user/sessions")
+	assertSignedOut(t, res)
 
-	// The session it was signed in on is saved signed out all the same,
-	// not taken up by the next request as a sign in of its own.
+	// The session it was signed in on is saved signed out, not taken up by
+	// the next request as a sign in of its own.
 	session := copyOf(t, client, res.Cookie(sessionCookie(client)), "Browser 1")
 	session.GetJSON("/user/sessions").AssertUnauthorized()
 	if rows := sessionRows(t, client); len(rows) != 1 {
 		t.Errorf("there are %d records, want the remembered sign in's alone", len(rows))
+	}
+	if token := rememberToken(t, client, id); token != "a-remember-token" {
+		t.Errorf("the remember token is %q, want it as it was", token)
 	}
 }
 

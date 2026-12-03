@@ -52,9 +52,18 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // signs out a session whose level it signed in at has run out, for idle or
 // expired.
 //
+// A browser auth.Session's remember cookie signed back in is carried on
+// by "remember me" (remember.go): the session Keyring's own cookie names
+// comes back on a new record, or the browser is signed out. A record
+// "remember me" carried on from that's used again, as a cookie or a
+// session still on it, ends the session for both browsers, as reused.
+// Every session that ends here signs out this browser alone: the user's
+// remember token, and so their other remembered browsers, stay.
+//
 // A session that signed in some other way, the application's own
 // auth.Login, is given a record of its own when the request that signed it
-// in is done. One the application signed out itself, with auth.Logout, has
+// in is done. One that ticked "remember me" gets Keyring's cookie
+// next to the guard's. One the application signed out itself, with auth.Logout, has
 // its record ended as logged_out, as the PHP package's listener on
 // Laravel's Logout event ends it.
 //
@@ -100,10 +109,22 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 	return withCookieJar(r, func(r *web.Request) *web.Response {
 		// Read first: a guard that lets the user go empties the session.
 		recorded := recordOf(r)
+		registered := ""
 
-		return auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
-			return m.handle(r, next, recorded)
+		res := auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
+			return m.handle(r, next, recorded, &registered)
 		})
+
+		// The application's own auth.Login that ticked "remember me" gets
+		// Keyring's cookie next to the guard's, which the guard only puts
+		// on the response.
+		if registered != "" && recordOf(r) == registered && queuesGuardsRememberCookie(res) {
+			if err := From[U](r).rememberRegistered(r, registered); err != nil {
+				return web.Fail(err)
+			}
+		}
+
+		return res
 	})
 }
 
@@ -144,7 +165,7 @@ func hasGuard(r *web.Request) (has bool) {
 	return true
 }
 
-func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string) *web.Response {
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string, registered *string) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
 
@@ -158,6 +179,9 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 				return web.Fail(err)
 			}
 			r.Session().Forget(sessionKey)
+			if err := k.forgetRemembered(r); err != nil {
+				return web.Fail(err)
+			}
 
 			return k.signedOutAnswer(r, k.intendedURL(r))
 		}
@@ -178,6 +202,7 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 
 				return web.Fail(err)
 			}
+			*registered = recordOf(r)
 		}
 
 		return res
@@ -186,13 +211,16 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 	id := recordOf(r)
 	if id == "" {
 		// A signed-in session with no record that was moved to a new ID
-		// before Keyring could look at it: a "remember me" cookie brought
-		// the browser back and auth.Session signed it in. Carrying such a
-		// session on to the record it was issued with comes with step 6 of
-		// the port. Until then it's signed out rather than given a whole
-		// new window, so a session that ended can't come back that way.
+		// before Keyring could look at it: auth.Session's remember cookie
+		// brought the browser back and signed it in. "Remember me" carries
+		// on the session Keyring's cookie names, or signs the browser out,
+		// so a session that ended can't come back with a whole new window.
 		if len(r.Session().Destroyed()) > 0 {
-			return k.signedOutBy(r, reasonRevoked)
+			if res := k.resume(r, user, true); res != nil {
+				return res
+			}
+
+			return k.carryOn(r, next)
 		}
 
 		// Otherwise it signed in with no record, as sessions from before
@@ -220,6 +248,12 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return k.signedOutBy(r, reasonRevoked)
 	}
 	if reason := k.ended(*record, accountOf(k.config, user), now); reason != "" {
+		// Still open on a record "remember me" has carried on from, so this
+		// isn't the browser that did.
+		if reason == reasonReplaced {
+			return k.reusedBy(r, user, *record)
+		}
+
 		return k.signedOutBy(r, reason)
 	}
 
@@ -256,6 +290,12 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
 			return web.Fail(err)
 		}
+		// Unless it's signed in again since, on a record of its own.
+		if recordOf(r) == "" {
+			if err := k.forgetRemembered(r); err != nil {
+				return web.Fail(err)
+			}
+		}
 	}
 
 	return res
@@ -263,12 +303,14 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 
 // ended is why this user can't carry on with the record, or "" when they
 // can, as the PHP package's AuthenticateSession::ended() decides.
+// reasonReplaced is a record "remember me" has carried on from.
 func (k *Keyring[U]) ended(record sessionRecord, owner account, now int64) endReason {
 	idle := idleOf(k.config)
 
 	switch {
 	// Revoked for timing out, as the sweep does, says so, as the same
-	// visit would had nothing swept it first.
+	// visit would had nothing swept it first. Not a record "remember me"
+	// carried on from, which is revoked for a reuse.
 	case record.ReplacedBy == nil && record.timedOut(idle):
 		if record.ExpiresAt <= *record.RevokedAt {
 			return reasonExpired
@@ -281,11 +323,12 @@ func (k *Keyring[U]) ended(record sessionRecord, owner account, now int64) endRe
 		return reasonExpired
 	case !record.belongsTo(owner):
 		return reasonOtherUser
-	// A record "remember me" has carried on from. Telling the browser that
-	// did from a copy of its cookies comes with step 6 of the port; until
-	// then neither carries on.
+	// One "remember me" carried on from, which moves without ending: the
+	// browser still on it isn't the one that carried on. A record a confirm
+	// or signing out everywhere else moved on from has ended as well, and
+	// is caught above.
 	case record.ReplacedBy != nil:
-		return reasonRevoked
+		return reasonReplaced
 	case record.idledOut(now, idle):
 		return reasonIdle
 	}
@@ -351,18 +394,33 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 }
 
 // signedOutBy signs out a browser whose session ended, for reason, says so
-// with SessionEnded when a user was signed in, and answers it as the PHP package's SignedOutResponse: a 401 naming the login
-// page for JSON, or a redirect to it with the signed-out status, with
-// nothing the session cached left in the browser.
+// with SessionEnded when a user was signed in, and answers it as the PHP
+// package's SignedOutResponse: a 401 naming the login page for JSON, or a
+// redirect to it with the signed-out status, with nothing the session
+// cached left in the browser. Only this browser is signed out
+// (signOutThisBrowser), as the PHP package's AuthenticateSession does: the
+// user's remember token stays, so their other remembered browsers do too.
 func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response {
+	return k.signedOutSaying(r, reason, nil)
+}
+
+// signedOutSaying is signedOutBy, running say once the browser is signed
+// out and before SessionEnded, for an event that's said first in the PHP
+// package, where a listener that fails mustn't keep the browser signed in.
+func (k *Keyring[U]) signedOutSaying(r *web.Request, reason endReason, say func() error) *web.Response {
 	intended := k.intendedURL(r)
 	user := auth.User[U](r)
-	signOut := k.signOut
+	signOut := k.signOutThisBrowser
 	if isCopyOfReplaced(r) {
 		signOut = k.signOutCopy
 	}
 	if err := signOut(r, reason); err != nil {
 		return web.Fail(err)
+	}
+	if say != nil {
+		if err := say(); err != nil {
+			return web.Fail(err)
+		}
 	}
 	if user != nil {
 		if err := event.Dispatch(r, SessionEnded[U]{User: user, Reason: string(reason)}); err != nil {

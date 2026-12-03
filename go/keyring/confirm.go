@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"errors"
 	"net/http"
 
 	"go.laravel.com/auth"
@@ -178,10 +179,13 @@ func (k *Keyring[U]) rotateSession(r *web.Request, user *U) error {
 	if id := recordOf(r); id != "" {
 		moved, contested, err = moveRecord(r, owner, id, now)
 	}
+	var bound error
 	if moved != "" {
-		r.Session().Put(sessionKey, moved)
+		// The browser's "remember me" moves to the new record with it.
+		bound = k.rebindMoved(r, moved)
 	}
 	r.Session().Regenerate()
+	err = errors.Join(err, bound)
 
 	if err != nil {
 		if id := recordOf(r); id != "" {

@@ -217,13 +217,16 @@ func (o *overlap) storedNothing(id string) bool {
 // and takes off the cookies of one whose session isn't saved: the session's,
 // its XSRF-TOKEN and the remember cookie, any of which would put the browser
 // back in the session from before.
-type noteSessionStart struct{}
+type noteSessionStart struct {
+	// rememberCookie is Sessions.RememberCookie.
+	rememberCookie string
+}
 
-func (noteSessionStart) Handle(r *web.Request, next web.Next) *web.Response {
+func (n noteSessionStart) Handle(r *web.Request, next web.Next) *web.Response {
 	o := &overlap{started: unixNow(r)}
 	res := next(r.WithContext(context.WithValue(r.Context(), overlapKey{}, o)))
 	if o.isSkipped() {
-		takeOffCookies(res, sessionCookies(r))
+		takeOffCookies(res, sessionCookies(r, n.rememberCookie))
 	}
 
 	return res
@@ -231,11 +234,15 @@ func (noteSessionStart) Handle(r *web.Request, next web.Next) *web.Response {
 
 // sessionCookies are the cookies an answer to a request sent with a replaced
 // session mustn't give the browser, as the PHP package's
-// ReplacedSessions::cookies(): the session's own, its XSRF-TOKEN, and
-// auth.Session's remember cookie. Keyring's own remember cookie joins them
-// with "remember me" (step 6 of the port).
-func sessionCookies(r *web.Request) []string {
-	return []string{config.From(r).Session.Cookie, "XSRF-TOKEN", rememberCookie}
+// ReplacedSessions::cookies(): the session's own, its XSRF-TOKEN,
+// auth.Session's remember cookie, and Keyring's (named by configured,
+// Sessions.RememberCookie), under today's name and the one from before the
+// application was served over HTTPS.
+func sessionCookies(r *web.Request, configured string) []string {
+	cfg := config.From(r)
+	keyrings := keyringRememberCookie(cfg, configured)
+
+	return slices.Compact([]string{cfg.Session.Cookie, "XSRF-TOKEN", rememberCookie, keyrings, unprefixed(keyrings)})
 }
 
 // rememberCookie is auth.Session's remember cookie, which package auth
@@ -667,7 +674,7 @@ func skipping(ctx context.Context) bool {
 // wrapped (a cookie session has none: not sending its cookie is not saving
 // it), and lookUpReplacedSession just after it. It reports where
 // StartSession now is, or -1.
-func watchSessionStart(stack *web.Stack) int {
+func watchSessionStart(stack *web.Stack, rememberCookie string) int {
 	at := slices.IndexFunc(*stack, startsSession)
 	if at < 0 {
 		return -1
@@ -688,7 +695,7 @@ func watchSessionStart(stack *web.Stack) int {
 	}
 
 	*stack = slices.Insert(*stack, at+1, web.Middleware(lookUpReplacedSession{unwatched: &atomic.Bool{}}))
-	*stack = slices.Insert(*stack, at, web.Middleware(noteSessionStart{}))
+	*stack = slices.Insert(*stack, at, web.Middleware(noteSessionStart{rememberCookie: rememberCookie}))
 
 	return at + 1
 }

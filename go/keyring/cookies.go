@@ -3,6 +3,7 @@ package keyring
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,14 @@ func (j *cookieJar) queue(c *http.Cookie) {
 		}
 	}
 	j.cookies = append(j.cookies, c)
+}
+
+// unqueue takes back a cookie queued under the name, if one was.
+func (j *cookieJar) unqueue(name string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	j.cookies = slices.DeleteFunc(j.cookies, func(c *http.Cookie) bool { return c.Name == name })
 }
 
 // attach sets the cookies queued on res.
@@ -86,6 +95,44 @@ func queueCookie(r *web.Request, name, value string, lifetime time.Duration) err
 	}
 
 	return nil
+}
+
+// forgetCookie has the browser drop a cookie of Keyring's, under whichever
+// names it sent it, as the PHP package's Cookies::forget(): one queued
+// earlier in the request is taken back, and one the browser holds is
+// expired, made as the one that set it was, since a prefixed cookie is
+// only dropped by a response as Secure as that one. Like queueCookie, it
+// fails on a request with no jar, unless there's nothing to forget.
+func forgetCookie(r *web.Request, name string) error {
+	earlier := unprefixed(name)
+	held := r.CookieValue(name) != ""
+	heldEarlier := earlier != name && r.CookieValue(earlier) != ""
+
+	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
+	if !ok {
+		if held || heldEarlier {
+			return errNoCookieJar
+		}
+
+		return nil
+	}
+
+	jar.unqueue(name)
+	if held {
+		jar.queue(expired(makeCookie(r, name, "", 0)))
+	}
+	if heldEarlier {
+		jar.queue(cookie.Forget(earlier))
+	}
+
+	return nil
+}
+
+// expired is c, made to be dropped at once.
+func expired(c *http.Cookie) *http.Cookie {
+	c.MaxAge = -1
+
+	return c
 }
 
 var errNoCookieJar = web.Errorf(http.StatusInternalServerError, "keyring: Keyring's cookies can't be given to the browser: AuthenticateSession isn't running on this route, so add it to the web group")

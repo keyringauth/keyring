@@ -179,14 +179,13 @@ func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
 
 	// "Remember me" was ticked with the password, and is on the attempt;
 	// "don't ask again on this device" (the trust field) can be ticked
-	// with any right answer, and is kept on it (answerAttempt). Remember
-	// me comes with step 6 of the port.
+	// with any right answer, and is kept on it (answerAttempt).
 	complete, res := k.checkAnswer(r, user, pending, factor, verify, k.challengeURL(r))
 	if !complete {
 		return res
 	}
 
-	alerts, err := k.completeSignIn(r, user, pending.Verifications, pending.Device.Trust)
+	alerts, err := k.completeSignIn(r, user, pending.Verifications, pending.Remember, pending.Device.Trust)
 	if err != nil {
 		return web.Fail(err)
 	}

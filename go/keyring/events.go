@@ -101,7 +101,8 @@ type LoggedOut[U any] struct {
 
 // SessionEnded is dispatched when Keyring signed a session out on its own:
 // it was revoked, timed out, or isn't the user's any more. Reason is
-// revoked, expired, idle or other_user, as the PHP package's event has it.
+// revoked, expired, idle, other_user or reused, as the PHP package's event
+// has it.
 // Signing out on purpose is LoggedOut.
 type SessionEnded[U any] struct {
 	User   *U
@@ -131,6 +132,51 @@ type SessionContested[U any] struct {
 	Handles   []string
 	DeviceID  *string
 	UserAgent *string
+}
+
+// SessionResumed is dispatched when "remember me" brought back a session
+// whose browser had lost it, as the PHP package's event: the browser is
+// signed in again with nothing proved, on a new record of the same session
+// (the record it was on moved, as the cookie works once). Handle is what
+// the sessions list calls the session, the same as before it was resumed
+// (Handles has one per application key, the current key's first), and
+// DeviceID, IP and UserAgent are the new record's, this request's.
+type SessionResumed[U any] struct {
+	User      *U
+	Handle    string
+	Handles   []string
+	DeviceID  *string
+	IP        *string
+	UserAgent *string
+}
+
+// RememberMeReused is dispatched when the "remember me" cookies of a
+// session were used again after they had brought it back, from another
+// browser or too late to be one of the same browser's requests sent
+// alongside, as the PHP package's event. Two browsers held the same
+// cookies, and nothing says which is the owner's, so the session was
+// ended for both, as reused. Handle is what the sessions list called the
+// session (Handles has one per application key, the current key's first),
+// and DeviceID and UserAgent are those of the record that ended: whoever
+// used the cookies first.
+type RememberMeReused[U any] struct {
+	User      *U
+	Handle    string
+	Handles   []string
+	DeviceID  *string
+	UserAgent *string
+}
+
+// UnrecordedDeviceSignedIn is dispatched when "remember me" brought a
+// session back on a browser the account hadn't used, while the account is
+// at Devices.Limit, as the PHP package's event: the cookies proved
+// nothing, so they never make room for a device, and the session is on
+// none. Handle is the session's, and DeviceName the browser's name for
+// people, or "".
+type UnrecordedDeviceSignedIn[U any] struct {
+	User       *U
+	Handle     string
+	DeviceName string
 }
 
 // SessionsRevoked is dispatched once the user ended sessions of their own

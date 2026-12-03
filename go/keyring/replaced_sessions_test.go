@@ -64,7 +64,7 @@ func sentTogether(t testing.TB, client *laraveltest.Client, id string, send func
 func assertKeptNoCookies(t testing.TB, client *laraveltest.Client, res *webtest.Response) {
 	t.Helper()
 
-	for _, name := range []string{sessionCookie(client), "XSRF-TOKEN", "remember_web"} {
+	for _, name := range []string{sessionCookie(client), "XSRF-TOKEN", "remember_web", "remembered_session"} {
 		if set := res.Cookie(name); set != nil {
 			t.Errorf("the answer to the request sent alongside set the %s cookie", name)
 		}

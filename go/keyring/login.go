@@ -82,7 +82,7 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 
 	// Trust asked for with a password that was enough is never earned:
 	// it proved one factor.
-	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.trust)
+	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.remember, asked.trust)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -383,19 +383,21 @@ func (e *lockedOutError) Unwrap() error {
 // browser's device is recorded (and trusted, when the user asked to trust
 // it and the sign in earned it), then the session is recorded in the
 // registry at the level what was proved reaches, and a record the browser
-// was on before ends. It returns the sign in's "was this you?" alerts, which
+// was on before ends. With "remember me" ticked (remember), auth.Session
+// gives the browser its remember cookie, and Keyring its own, naming the
+// record, which is kept as remembered. It returns the sign in's "was this you?" alerts, which
 // it also flashes as keyring.alerts.
 //
 // If signing the guard in or recording the sign in fails, the record (if
 // it was made) is ended and the browser signed out before the error is
 // returned. Once it's recorded the browser is signed in: a listener that
 // fails after that returns its error with the sign in done.
-func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, trust bool) ([]Alert, error) {
+func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, remember, trust bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
 
-	device, ended, err := k.recordSignIn(r, user, owner, proved, level, trust && earnedTrust(proved), previous)
+	device, ended, err := k.recordSignIn(r, user, owner, proved, level, remember, trust && earnedTrust(proved), previous)
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
@@ -461,13 +463,14 @@ func earnedTrust(proved []verification) bool {
 // (trusted when trust says so), the session's record, and the end of the
 // one the browser was on. It reports whether the user changed meanwhile,
 // which ends the sign in.
-func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, trust bool, previous string) (*signedInDevice, bool, error) {
+func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, remember, trust bool, previous string) (*signedInDevice, bool, error) {
 	// auth.Login gives the session a new ID, so one an attacker planted
-	// stops working. "Remember me" comes with step 6 of the port. The ID
-	// the browser sent is remembered as replaced first, so a request sent
-	// alongside can't find it gone without finding it remembered.
+	// stops working, and with "remember me" the browser auth.Session's
+	// remember cookie. The ID the browser sent is remembered as replaced
+	// first, so a request sent alongside can't find it gone without
+	// finding it remembered.
 	replaceSession(r)
-	if err := auth.Login(r, user, false); err != nil {
+	if err := auth.Login(r, user, remember); err != nil {
 		return nil, false, err
 	}
 	resetAssurance(r, proved)
@@ -479,15 +482,16 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 
 	now := unixNow(r)
 	started := startedSession{
-		owner:     owner,
-		guard:     k.config.Guard,
-		assurance: level,
-		ip:        recordedIP(r),
-		userAgent: storedUserAgent(r.Header.Get("User-Agent")),
-		now:       now,
-		expiresAt: now + seconds(k.config.Sessions.Absolute),
-		max:       k.config.Sessions.Max,
-		idle:      idleOf(k.config),
+		owner:      owner,
+		guard:      k.config.Guard,
+		assurance:  level,
+		ip:         recordedIP(r),
+		userAgent:  storedUserAgent(r.Header.Get("User-Agent")),
+		now:        now,
+		expiresAt:  now + seconds(k.config.Sessions.Absolute),
+		max:        k.config.Sessions.Max,
+		idle:       idleOf(k.config),
+		remembered: remember,
 	}
 	if device != nil {
 		started.deviceID = &device.id
@@ -496,7 +500,9 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	if err != nil {
 		return nil, false, err
 	}
-	r.Session().Put(sessionKey, id)
+	if err := k.bindRecord(r, id, remember, started.expiresAt); err != nil {
+		return nil, false, err
+	}
 
 	// A browser that signs in while it's on a record leaves it, so nothing
 	// is left listed with nobody on it.
@@ -563,14 +569,15 @@ func keepsItsAuthenticators(r *web.Request, owner account, proved []verification
 
 // signOut signs the browser out: it ends its record for reason, then
 // auth.Logout, which gives the user a new remember token and moves the
-// browser to a new, empty session with a new CSRF token. The browser is
-// signed out whatever happens to the record, as in the PHP package's
-// SignIn::out(): a record that can't be ended is returned as the error,
-// never left signed in for the next request to take up.
+// browser to a new, empty session with a new CSRF token, and takes both
+// remember cookies back. The browser is signed out whatever happens to the
+// record, as in the PHP package's SignIn::out(): a record that can't be
+// ended is returned as the error, never left signed in for the next
+// request to take up.
 //
-// Laravel Go has no way to sign one browser out alone (Laravel's
-// logoutCurrentDevice()), so the user's other remembered browsers are
-// signed out with it.
+// As the PHP package's Auth::logout(), the new remember token signs the
+// user's other remembered browsers out too. A session that ended signs
+// out this browser alone (signOutThisBrowser).
 func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 	// Before the record ends, which would sign out a copy of a cookie
 	// session sent alongside, and before the session is emptied.
@@ -590,7 +597,7 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 		r.Session().Invalidate()
 	}
 
-	return errors.Join(ended, loggedOut)
+	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
 }
 
 // logOut is auth.Logout, with a panic returned as an error, so the session

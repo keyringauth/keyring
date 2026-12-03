@@ -161,6 +161,11 @@ const (
 	reasonExpired             endReason = "expired"
 	reasonOtherUser           endReason = "other_user"
 	reasonContested           endReason = "contested"
+	reasonReused              endReason = "reused"
+
+	// reasonReplaced is no reason a record ends for: ended gives it for a
+	// record "remember me" carried on from, which ends as reused.
+	reasonReplaced endReason = "replaced"
 )
 
 // startedSession is a new record's details, from the sign-in request.

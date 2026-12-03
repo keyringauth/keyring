@@ -22,7 +22,7 @@ func KeyedHashForTest(key []byte, purpose, value string) string {
 // SignInForTest signs user in on r with the password proved, as a sign in
 // Keyring completes does, for a route of a test's own.
 func SignInForTest[U any](r *web.Request, user *U) error {
-	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)}, false)
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)}, false, false)
 
 	return err
 }
@@ -32,7 +32,7 @@ func SignInForTest[U any](r *web.Request, user *U) error {
 // challenge does, for a route of a test's own.
 func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
-	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, false)
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, false, false)
 
 	return err
 }

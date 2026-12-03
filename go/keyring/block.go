@@ -181,9 +181,9 @@ func sessionIDOf(r *web.Request) sentSession {
 // overlap a new session ID too (watchSessionStart), with the lock between
 // noteSessionStart and StartSession, so a request is noted as it arrives,
 // before it waits for the lock.
-func placeSessionLock(stack *web.Stack, overlapping bool) {
+func placeSessionLock(stack *web.Stack, overlapping bool, rememberCookie string) {
 	if overlapping {
-		if at := watchSessionStart(stack); at >= 0 {
+		if at := watchSessionStart(stack, rememberCookie); at >= 0 {
 			*stack = slices.Insert(*stack, at, web.Middleware(sessionLock{}))
 
 			return
