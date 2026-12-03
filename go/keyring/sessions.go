@@ -253,10 +253,28 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	lock := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
 
 	var ended []endedRecord
+	var changed error
+	ran := false
 	err := lock.BlockRun(ctx, waitForOwner, func(ctx context.Context) error {
-		return change(ctx, &ended)
+		ran = true
+		changed = change(ctx, &ended)
+
+		return nil
 	})
 	announce(ctx, ended)
+
+	// Once the change has run, its own result stands, as the session
+	// lock's route does (sessionLock): what it changed is done, and a lock
+	// that wasn't let go expires. Taken for the change failing, a sign in
+	// would answer 500 with its record left open, and a move would end the
+	// session it had just moved.
+	if ran {
+		if err != nil {
+			laravel.Report(ctx, fmt.Errorf("keyring: couldn't let go of the lock on the user's sessions: %w", err))
+		}
+
+		return changed
+	}
 
 	// Laravel answers its own lock timeout with a 423, which a Keyring
 	// client reads as a step-up the request needs.

@@ -213,3 +213,41 @@ func TestARouteThatBlocksTheSessionFailsWhereNothingTakesTheLock(t *testing.T) {
 	}
 	client.AssertReported(keyring.ErrNoSessionLockForTest)
 }
+
+// failingOwnerRelease is the memory store, but letting go of the lock on a
+// user's sessions reports a failure, though it lets go, so the next change
+// needn't wait for it to expire.
+type failingOwnerRelease struct {
+	*cache.MemoryStore
+}
+
+func (s failingOwnerRelease) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	if strings.Contains(name, "keyring:sessions:") {
+		_, _ = s.MemoryStore.ReleaseLock(ctx, name, owner)
+
+		return false, errReleaseFailed
+	}
+
+	return s.MemoryStore.ReleaseLock(ctx, name, owner)
+}
+
+func TestAChangeToTheUsersSessionsStandsWhenTheirLockCantBeLetGo(t *testing.T) {
+	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = failingOwnerRelease{cache.NewMemoryStore()}
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	// The sign in is done, and so is the confirm's move to a new record:
+	// both answer as they would, and the failures are reported.
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+	if !signedIn(t, b) {
+		t.Error("the browser isn't signed in")
+	}
+	if open := carriedOn(t, client); len(open) != 1 {
+		t.Errorf("the open records are %v, want the one the confirm moved the session to", open)
+	}
+	client.AssertReported(errReleaseFailed)
+}
