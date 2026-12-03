@@ -107,7 +107,7 @@ Any provider with a discovery document works with `keyring.OIDCProvider`, given 
 | `SSO.RequestFor` | 10 minutes | How long a user sent to a provider has to come back. Each browser keeps up to five at once. |
 | `SSO.CacheFor` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. |
 | `SSO.Store` | The default store | The cache store for them, by name. |
-| `SSO.ResolveHosts` | DNS | Every address a host name has, for the private-address check. A test gives one of its own, as the PHP package's `HostResolver::fake()`. |
+| `SSO.ResolveHosts` | DNS | Every address a host name has, for the private-address check. A test gives one of its own, as the PHP package's `HostResolver::fake()`. The token and key requests also check the address they actually connect to, through the system's DNS, so a name `ResolveHosts` calls public that really resolves to a private address is refused: set `PrivateEndpoints` for that provider instead. |
 
 Each `SSOProvider` has the PHP package's options as fields:
 
