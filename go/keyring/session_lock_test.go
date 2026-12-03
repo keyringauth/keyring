@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // sessionIDAt is the ID of the session a request was answered on.

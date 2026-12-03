@@ -21,8 +21,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/totp"
+	"keyringauth.com/go/webauthn"
 )
 
 // Setting up a new sign-in method, as the PHP package's Enrollable factors

@@ -15,7 +15,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	"keyringauth.com/go/totp"
 )
 
 // Authenticators is a keyring_authenticators row to add for a user with

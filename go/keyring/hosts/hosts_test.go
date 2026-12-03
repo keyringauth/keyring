@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/hosts"
+	"keyringauth.com/go/hosts"
 )
 
 func TestOnlyHTTPSOrPlainHTTPToThisMachineIsSecure(t *testing.T) {

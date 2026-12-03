@@ -18,8 +18,8 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/schema"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/webauthn"
 )
 
 // keyring:import, as the Rust crate's tests/console.rs and

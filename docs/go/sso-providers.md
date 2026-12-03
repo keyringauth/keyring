@@ -136,7 +136,7 @@ import (
 
 	"go.laravel.com/httpclient"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // The issuer of every Discord link: never change it once users have linked

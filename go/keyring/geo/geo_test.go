@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/geo"
+	"keyringauth.com/go/geo"
 )
 
 func TestDistancesAreTheOnesPHPWorksOut(t *testing.T) {

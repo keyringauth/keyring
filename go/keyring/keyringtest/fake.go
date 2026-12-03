@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
+	"keyringauth.com/go/internal/faked"
 )
 
 // Fake decides factor checks in tests without real codes or signatures,

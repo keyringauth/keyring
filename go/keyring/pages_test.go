@@ -15,7 +15,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // withInertia adds Inertia's middleware to the web group, sharing nothing

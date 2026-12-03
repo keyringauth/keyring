@@ -1,6 +1,6 @@
 # Laravel for Go
 
-Keyring has an early implementation for [Laravel for Go](https://laravel.com/go): the `github.com/keyringphp/keyring/go/keyring` package in [`go/`](../go/keyring/). It shares no code with the PHP package, but it shares a database and the [HTTP contract suite](../contract/README.md), so the routes, JSON and status codes are the same.
+Keyring has an early implementation for [Laravel for Go](https://laravel.com/go): the `keyringauth.com/go` package in [`go/`](../go/keyring/). It shares no code with the PHP package, but it shares a database and the [HTTP contract suite](../contract/README.md), so the routes, JSON and status codes are the same.
 
 Its documentation is its own set of pages, one for each of the PHP ones: start at [Keyring for Go](go/README.md). [Differences From PHP](go/differences.md) lists everything the Go port does differently, or doesn't do yet.
 

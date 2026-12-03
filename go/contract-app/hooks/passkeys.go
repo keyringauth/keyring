@@ -9,8 +9,8 @@ import (
 	"go.laravel.com/validation"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/webauthn"
 
 	"app/models"
 )

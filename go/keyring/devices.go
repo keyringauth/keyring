@@ -19,7 +19,7 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/useragent"
+	"keyringauth.com/go/useragent"
 )
 
 // The browsers each account signs in from, as the PHP package's

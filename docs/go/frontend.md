@@ -121,7 +121,7 @@ import (
     "go.laravel.com/inertia"
     "go.laravel.com/web"
 
-    "github.com/keyringphp/keyring/go/keyring"
+    keyring "keyringauth.com/go"
 
     "app/models"
 )

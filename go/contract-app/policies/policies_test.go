@@ -8,7 +8,7 @@ import (
 	laravel "go.laravel.com"
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/models"
 )

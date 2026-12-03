@@ -3,7 +3,7 @@ package useragent_test
 import (
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/useragent"
+	"keyringauth.com/go/useragent"
 )
 
 func TestDescribeNamesTheBrowserAndPlatform(t *testing.T) {

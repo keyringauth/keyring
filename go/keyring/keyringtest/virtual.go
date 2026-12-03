@@ -23,8 +23,8 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/webauthn"
 )
 
 // VirtualAuthenticator is a software WebAuthn authenticator for tests, as

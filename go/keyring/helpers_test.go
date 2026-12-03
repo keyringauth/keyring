@@ -22,7 +22,7 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // user is the application's user, as a new Laravel application's model

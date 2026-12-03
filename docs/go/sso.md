@@ -346,8 +346,8 @@ Keyring for Go doesn't export the pieces its own drivers are built on, the PHP p
 
 Two leaf packages do what Keyring's drivers do, for drivers that need it:
 
-- `github.com/keyringphp/keyring/go/keyring/jose` checks an ID token as Keyring does (`jose.Parse`, then the token's `SignedBy` against a provider's key).
-- `github.com/keyringphp/keyring/go/keyring/hosts` makes Keyring's address checks: `hosts.IsSecure`, `IsLocal`, `SameHost`, `IsInward` and `IsPublic`, for requests your driver makes itself. `IsInward` looks a name up once, so give your client's `net.Dialer` a `Control` that refuses an address `IsPublic` doesn't take, as Keyring's own requests do, or a name that resolves elsewhere when it's connected to gets through.
+- `keyringauth.com/go/jose` checks an ID token as Keyring does (`jose.Parse`, then the token's `SignedBy` against a provider's key).
+- `keyringauth.com/go/hosts` makes Keyring's address checks: `hosts.IsSecure`, `IsLocal`, `SameHost`, `IsInward` and `IsPublic`, for requests your driver makes itself. `IsInward` looks a name up once, so give your client's `net.Dialer` a `Control` that refuses an address `IsPublic` doesn't take, as Keyring's own requests do, or a name that resolves elsewhere when it's connected to gets through.
 
 See [Differences From PHP](differences.md#single-sign-on).
 

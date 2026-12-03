@@ -20,7 +20,7 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Protected attributes through a user model's real Updating hook, as an

@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/mailtest"
 	"go.laravel.com/str"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Changes to sign-in methods as they meet what else goes on: what fails

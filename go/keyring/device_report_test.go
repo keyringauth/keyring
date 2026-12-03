@@ -17,7 +17,7 @@ import (
 	"go.laravel.com/mailtest"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // linkIn is the path and query of the "this wasn't me" link in the last of

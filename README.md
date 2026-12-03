@@ -21,7 +21,7 @@ Every way a user can prove who they are is a **factor**. Users may hold as many 
 
 Keyring also runs on [Laravel for Rust](docs/rust/README.md): the early `laravel-keyring` crate in `rust/` shares the PHP package's tables and HTTP contract, and there's a [starter kit](rust/starter-kit/README.md) with Inertia and React to start from.
 
-It runs on [Laravel for Go](docs/go/README.md) too: the early `github.com/keyringphp/keyring/go/keyring` package in `go/` shares the same tables and HTTP contract, and there's a [starter kit](go/starter-kit/README.md) with Inertia and React to start from.
+It runs on [Laravel for Go](docs/go/README.md) too: the early `keyringauth.com/go` package in `go/` shares the same tables and HTTP contract, and there's a [starter kit](go/starter-kit/README.md) with Inertia and React to start from.
 
 > [!NOTE]
 > Keyring is new and hasn't been production-tested yet. Until 1.0, a minor release may change the public API. See [What's Stable](#whats-stable) for details.

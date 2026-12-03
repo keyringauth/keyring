@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/webauthn"
 )
 
 func TestAFreezesWaitIsSaidAsCarbonSaysItRoundedUp(t *testing.T) {

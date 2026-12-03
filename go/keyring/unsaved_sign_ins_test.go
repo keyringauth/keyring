@@ -15,7 +15,7 @@ import (
 	"go.laravel.com/session"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // failingStore is a session store that can't write while failing is set,

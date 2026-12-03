@@ -7,7 +7,7 @@ import (
 
 	"go.laravel.com/db"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // User is a user of the contract app, as a new Laravel application's is,

@@ -13,8 +13,8 @@ import (
 	"go.laravel.com/mail"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring/totp"
-	"github.com/keyringphp/keyring/go/keyring/webauthn"
+	"keyringauth.com/go/totp"
+	"keyringauth.com/go/webauthn"
 )
 
 // Config is Keyring's settings, with the defaults of the PHP package's

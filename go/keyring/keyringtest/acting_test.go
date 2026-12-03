@@ -13,9 +13,9 @@ import (
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/keyringtest"
+	"keyringauth.com/go/totp"
 )
 
 // Acting as a session that proved something, the factory, TOTP codes, the

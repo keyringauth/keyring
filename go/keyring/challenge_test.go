@@ -21,8 +21,8 @@ import (
 	"go.laravel.com/str"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/totp"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/totp"
 )
 
 // The challenge at sign in: a password, then an authenticator app's code

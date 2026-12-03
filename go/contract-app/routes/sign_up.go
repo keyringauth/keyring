@@ -12,7 +12,7 @@ import (
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/factors"
 	"app/models"

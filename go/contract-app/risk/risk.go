@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Header names the signals a request asks for, separated by commas.

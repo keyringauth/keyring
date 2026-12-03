@@ -114,7 +114,7 @@ It's asked once per request, so it may call an API. An error is reported, and th
 `Devices.Describe` names a browser from its user agent your own way, as `Keyring::describeDevicesUsing()`, wherever Keyring names one (a device, the sessions list, the security log, the security emails and `SessionFingerprintChanged`). The contract app names its own client and falls back on Keyring's reading, `useragent.Describe`:
 
 ```go
-import "github.com/keyringphp/keyring/go/keyring/useragent"
+import "keyringauth.com/go/useragent"
 
 cfg.Devices.Describe = func(agent string) string {
 	if strings.Contains(agent, "AcmeApp/") {

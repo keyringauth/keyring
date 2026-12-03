@@ -27,10 +27,10 @@ bun run build
 go run .
 ```
 
-To add Keyring to an application of your own, depend on this repository's `go/keyring` module, pinned to a commit:
+To add Keyring to an application of your own, add the `keyringauth.com/go` module:
 
 ```bash
-go get github.com/keyringphp/keyring/go/keyring@<commit>
+go get keyringauth.com/go@latest
 ```
 
 Then list Keyring in your packages, with the actions for the features you turn on:
@@ -95,7 +95,7 @@ import (
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 
 	"app/models"
 )

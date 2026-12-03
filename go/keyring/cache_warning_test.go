@@ -6,7 +6,7 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // warnings counts the lines the capture holds that warn of a per-process

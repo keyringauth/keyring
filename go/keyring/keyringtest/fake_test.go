@@ -8,9 +8,9 @@ import (
 
 	"go.laravel.com/laraveltest"
 
-	"github.com/keyringphp/keyring/go/keyring"
-	"github.com/keyringphp/keyring/go/keyring/internal/faked"
-	"github.com/keyringphp/keyring/go/keyring/keyringtest"
+	keyring "keyringauth.com/go"
+	"keyringauth.com/go/internal/faked"
+	"keyringauth.com/go/keyringtest"
 )
 
 // The fake: factor checks a test decides, and the assertions on what was

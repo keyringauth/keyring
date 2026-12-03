@@ -16,7 +16,7 @@ import (
 	"go.laravel.com/mailtest"
 	"go.laravel.com/webtest"
 
-	"github.com/keyringphp/keyring/go/keyring"
+	keyring "keyringauth.com/go"
 )
 
 // Sign-in links (EmailCodes.Link): a button in the sign-in email that does
