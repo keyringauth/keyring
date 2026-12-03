@@ -61,6 +61,7 @@ Keyring handles the requests, and you build the pages. With Inertia it renders `
 | `email-verification` | With `Features::emailVerification()`. The verification link opens it, with one button. Only needed if you set `registration.reveal_taken`. |
 | `email-change` | With `Features::emailChanges()`. The confirm and undo links open it. |
 | `device-report` | With `Features::devices()`. The "this wasn't me" link opens it. |
+| `sign-in-link` | With `EmailCode::asExtraStep()->withLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 The login form posts `email`, `password` and an optional `remember` field to `/login`:
 

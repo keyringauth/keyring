@@ -194,6 +194,8 @@
         "keyring.impersonation.store": "POST /impersonate/{user}",
         "keyring.login.challenge": "GET /login/challenge/{factor?}",
         "keyring.login.factor": "POST /login/{factor}",
+        "keyring.login.link": "GET /login/challenge/email-code/link",
+        "keyring.login.link.store": "POST /login/challenge/email-code/link",
         "keyring.login.options": "GET /login/{factor}/options",
         "keyring.login.send": "POST /login/challenge/{factor}/send",
         "keyring.login.verify": "POST /login/challenge/{factor}",
