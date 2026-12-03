@@ -211,6 +211,7 @@ func TestANewDevicePastTheLimitTakesThePlaceOfTheOldest(t *testing.T) {
 
 func TestWithDevicesOffTheBrowserIsGivenProofOfItsSignIn(t *testing.T) {
 	client := newApp(t, quick())
+	client.FreezeSecond()
 	id := createUser(t, client, "taylor@example.test")
 
 	res := signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertOK()

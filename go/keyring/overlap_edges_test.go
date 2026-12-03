@@ -103,6 +103,28 @@ func TestAStoreRegisteredByNameIsntReportedAsUnwrapped(t *testing.T) {
 	}
 }
 
+func TestAnOrdinaryCookieSessionIsntReportedAsUnwrapped(t *testing.T) {
+	var reported atomic.Int32
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"SESSION_DRIVER": "cookie"}),
+		laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+			options.Errors.Report = func(_ context.Context, err error) {
+				if errors.Is(err, keyring.ErrStoreUnwatchedForTest) {
+					reported.Add(1)
+				}
+			}
+		}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	b.GetJSON("/login").AssertOK()
+	signIn(b, "taylor@example.test", password).AssertOK()
+	b.GetJSON("/user/sessions").AssertOK()
+	b.GetJSON("/user/sessions").AssertOK()
+
+	if n := reported.Load(); n != 0 {
+		t.Errorf("an ordinary cookie session was reported %d times as one Keyring can't wrap", n)
+	}
+}
+
 func TestARouteThatBlocksTheSessionFailsOnACookieWithNoIDInIt(t *testing.T) {
 	client := newApp(t, quick(), webRoutes(counting))
 	b := browser(client, "Browser 1")
