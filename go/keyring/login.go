@@ -106,21 +106,16 @@ func (k *Keyring[U]) credentials(r *web.Request) (string, string, ticked, error)
 		return "", "", ticked{}, err
 	}
 
-	field := func(name string) string {
-		value, _ := input[name].(string)
-
-		return value
-	}
-	username, password := field(k.config.Username), field("password")
+	// Trimmed as Laravel's TrimStrings trims it, the password aside.
+	username, password := stringField(input, k.config.Username), stringField(input, "password")
 
 	// As the PHP package's Password::identificationRules(): required, and
-	// max:255, counted in characters once Laravel's TrimStrings has trimmed
-	// it.
+	// max:255, counted in characters.
 	var errs validation.Errors
-	switch trimmed := strings.TrimSpace(username); {
-	case trimmed == "":
+	switch {
+	case username == "":
 		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field is required."}})
-	case utf8.RuneCountInString(trimmed) > 255:
+	case utf8.RuneCountInString(username) > 255:
 		errs = append(errs, validation.FieldError{Field: k.config.Username, Messages: []string{"The " + k.config.Username + " field must not be greater than 255 characters."}})
 	}
 	if password == "" {
@@ -142,7 +137,7 @@ func boolean(value any) bool {
 	case float64:
 		return value == 1
 	case string:
-		return slices.Contains([]string{"1", "true", "on", "yes"}, strings.ToLower(value))
+		return slices.Contains([]string{"1", "true", "on", "yes"}, strings.ToLower(laravelTrimmed(value)))
 	}
 
 	return false

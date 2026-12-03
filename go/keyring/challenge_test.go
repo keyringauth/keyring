@@ -908,6 +908,26 @@ func TestAnAnswerThatIsntACodeIsAValidationError(t *testing.T) {
 	}
 }
 
+func TestCodesAreTrimmedAsLaravelTrimsThemBeforeTheyreCounted(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	codes, _ := addRecoveryCodes(t, client, id)
+
+	// Longer than 16 characters with what's around it, which Laravel's
+	// TrimStrings takes off first, a zero-width space included.
+	first := browser(client, "Browser 1")
+	passwordStep(t, first, "taylor@example.test")
+	answer(first, "totp", strings.Repeat(" ", 20)+"\u200b"+code(client, 0)+"\t").AssertOK().
+		AssertJSONPath("status", "authenticated")
+
+	// And longer than 64.
+	second := browser(client, "Browser 2")
+	passwordStep(t, second, "taylor@example.test")
+	second.PostJSON("/login/challenge/recovery", map[string]any{"code": strings.Repeat(" ", 70) + codes[0] + "\ufeff"}).AssertOK().
+		AssertJSONPath("status", "authenticated")
+}
+
 func TestAFactorTheUserHasntGotGoesBackToTheDefault(t *testing.T) {
 	client := newApp(t, quick())
 	client.FreezeSecond()

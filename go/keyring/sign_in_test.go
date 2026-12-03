@@ -121,6 +121,24 @@ func TestTheAddressIsMatchedWithoutRegardToCaseOrSpaces(t *testing.T) {
 		AssertJSONPath("status", "authenticated")
 }
 
+func TestTheAddressIsTrimmedAsLaravelTrimsItAndAPasswordIsnt(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+
+	// Laravel's TrimStrings takes invisible characters off too, such as a
+	// zero-width space pasted with the address.
+	signIn(browser(client, "Browser 1"), "\u200btaylor@example.test\ufeff", password).
+		AssertOK().
+		AssertJSONPath("status", "authenticated")
+	signIn(browser(client, "Browser 2"), "\u200b\u00a0", password).
+		AssertStatus(422).
+		AssertJSONPath("errors.email.0", "The email field is required.")
+
+	signIn(browser(client, "Browser 3"), "taylor@example.test", " "+password+" ").
+		AssertStatus(422).
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+}
+
 func TestAWrongPasswordAndANameNobodyHasGetTheSameAnswerAfterTheSameWait(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) {
 		cfg.Timebox = 150 * time.Millisecond

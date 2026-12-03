@@ -129,6 +129,14 @@ func TestTheButtonSignsTheDeviceOutAndSendsWhoeverPressedItToLogIn(t *testing.T)
 	again.Post(path, url.Values{"expires": {expires}, "signature": {signature}}).AssertRedirect("http://example.com/login")
 }
 
+func TestTheButtonsFieldsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
+	client, _, _, link := reported(t)
+	path, expires, signature := parts(t, link)
+
+	press(browser(client, "Phone"), path, " "+expires+"\n", "\u200b"+signature+" ").AssertOK().
+		AssertJSONPath("status", "device-reported")
+}
+
 func TestPressingItAgainChangesNothingMore(t *testing.T) {
 	client, id, _, link := reported(t)
 	path, expires, signature := parts(t, link)

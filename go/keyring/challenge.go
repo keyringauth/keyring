@@ -463,8 +463,11 @@ func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, shown authent
 // stringField is a field of the input as a string, or "".
 func stringField(input map[string]any, name string) string {
 	value, _ := input[name].(string)
+	if slices.Contains(untrimmed, name) {
+		return value
+	}
 
-	return value
+	return laravelTrimmed(value)
 }
 
 // requiredString refuses a field that's missing or isn't a string, as
@@ -474,7 +477,7 @@ func requiredString(input map[string]any, field string) error {
 	case string:
 		// Laravel's TrimStrings leaves passwords as they are, and trims
 		// the rest.
-		if field == "password" && value != "" || strings.TrimSpace(value) != "" {
+		if slices.Contains(untrimmed, field) && value != "" || laravelTrimmed(value) != "" {
 			return nil
 		}
 	case nil:
