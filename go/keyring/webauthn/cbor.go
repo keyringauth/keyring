@@ -4,6 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"math/big"
+	"strconv"
 )
 
 // The little of CBOR (RFC 8949) WebAuthn needs: COSE keys, attestation
@@ -216,6 +218,7 @@ func (d *cborDecoder) value(depth int) (any, error) {
 		return items, nil
 	case 5:
 		pairs := cborMap{}
+		seen := map[string]bool{}
 		for i := uint64(0); indefinite || i < argument; i++ {
 			if indefinite {
 				done, err := d.isBreak()
@@ -228,10 +231,16 @@ func (d *cborDecoder) value(depth int) (any, error) {
 			} else if i >= uint64(len(d.data)-d.at) {
 				return nil, errCBOR
 			}
+			start := d.at
 			key, err := d.value(depth + 1)
 			if err != nil {
 				return nil, err
 			}
+			identity := keyIdentity(key, d.data[start:d.at])
+			if seen[identity] {
+				return nil, errDuplicateKey
+			}
+			seen[identity] = true
 			value, err := d.value(depth + 1)
 			if err != nil {
 				return nil, err
@@ -245,31 +254,65 @@ func (d *cborDecoder) value(depth int) (any, error) {
 		return d.value(depth + 1)
 	}
 
-	// Major type 7: simple values and floats.
-	switch {
-	case indefinite:
-		return nil, errCBOR
-	case argument == 20:
-		return false, nil
-	case argument == 21:
-		return true, nil
-	case argument == 22:
-		return nil, nil
-	case argument == 23:
-		return cborUndefined{}, nil
-	}
-
+	// Major type 7: simple values and floats. False, true, null and
+	// undefined are 20 to 23 in the initial byte alone; a simple value in
+	// the byte after it is 32 or over, as RFC 8949 and spomky-labs/cbor-php
+	// have it, so f8 14 isn't false but CBOR that isn't well formed.
 	switch info {
+	case 20:
+		return false, nil
+	case 21:
+		return true, nil
+	case 22:
+		return nil, nil
+	case 23:
+		return cborUndefined{}, nil
+	case 24:
+		if argument < 32 {
+			return nil, errCBOR
+		}
 	case 25:
 		return halfFloat(uint16(argument)), nil
 	case 26:
 		return float64(math.Float32frombits(uint32(argument))), nil
 	case 27:
 		return math.Float64frombits(argument), nil
+	case 31:
+		// A break where a value should be.
+		return nil, errCBOR
 	}
 
 	// Another simple value, which nothing here gives a meaning to.
 	return argument, nil
+}
+
+// errDuplicateKey is a CBOR map with a key in it twice, which
+// spomky-labs/cbor-php refuses.
+var errDuplicateKey = errors.New("webauthn: a CBOR map with a key in it twice")
+
+// keyIdentity is where a map key lands in the PHP array cbor-php turns the
+// map into: an integer, text or bytes by what they normalize to (an
+// integer as its digits, which PHP keeps as an integer offset, as it does
+// text of the same digits), anything else by how it was encoded, after a
+// NUL no normalized key starts with. cbor-php refuses two keys that land
+// together: the same key twice when they're of one major type, and the
+// pair as ambiguous when the map is normalized, which WebAuthn does with
+// every map it reads, when they aren't.
+func keyIdentity(key any, encoded []byte) string {
+	switch key := key.(type) {
+	case int64:
+		return strconv.FormatInt(key, 10)
+	case uint64:
+		return strconv.FormatUint(key, 10)
+	case bigNegative:
+		return "-" + new(big.Int).Add(new(big.Int).SetUint64(uint64(key)), big.NewInt(1)).String()
+	case string:
+		return key
+	case []byte:
+		return string(key)
+	}
+
+	return "\x00" + string(encoded)
 }
 
 // halfFloat is an IEEE 754 half-precision float as a float64.

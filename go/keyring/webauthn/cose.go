@@ -56,6 +56,13 @@ func AlgorithmName(algorithm int64) string {
 // PHP package's Ceremonies::SHORTEST_RSA_KEY: what RFC 8812 asks of RS256.
 const ShortestRSAKey = 2048
 
+// LongestRSAKey is the longest RSA key read, in bits, as cose-lib's
+// RsaKeyValidator::MAXIMUM_MODULUS_LENGTH, which every RSA algorithm of
+// that library checks before it computes anything: what RFC 8230 expects
+// implementations to cope with. Checking a signature costs more the longer
+// the key, and the key is the sender's when it's registered.
+const LongestRSAKey = 16384
+
 // errKey is a public key that can't be read, or isn't one the algorithm
 // it names can check.
 var errKey = errors.New("webauthn: a public key that can't be read")
@@ -86,8 +93,8 @@ func ES256Key(x, y []byte) []byte {
 // raw uncompressed P-256 point, 65 bytes starting 0x04), which is taken as
 // an ES256 key. The key has to name its algorithm, and be a key that
 // algorithm checks: an EC2 key on P-256 for ES256, an OKP key on Ed25519
-// for EdDSA, an RSA key for RS256. A key with any other algorithm is read,
-// but can't check anything.
+// for EdDSA, an RSA key of at most LongestRSAKey bits for RS256. A key
+// with any other algorithm is read, but can't check anything.
 func ParsePublicKey(cose []byte) (PublicKey, error) {
 	if len(cose) == 65 && cose[0] == 0x04 {
 		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), cose)
@@ -123,6 +130,9 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 
 		return b
 	}
+	// A type or curve by its number, as an integer or text, or by its
+	// name, as cose-lib's TYPE_NAME_* and curve names: "OKP", "EC" (not
+	// "EC2"), "RSA" and "oct".
 	is := func(value any, number int64, name string) bool {
 		if text, ok := value.(string); ok && text == name {
 			return true
@@ -136,7 +146,7 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 	switch algorithm {
 	case ES256:
 		x, y := bytesAt(-2), bytesAt(-3)
-		if !is(kty, 2, "EC2") || !is(crv, 1, "P-256") || len(x) != 32 || len(y) != 32 {
+		if !is(kty, 2, "EC") || !is(crv, 1, "P-256") || len(x) != 32 || len(y) != 32 {
 			return PublicKey{}, errKey
 		}
 		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), slices.Concat([]byte{0x04}, x, y))
@@ -155,7 +165,7 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 	case RS256:
 		n, e := bytesAt(-1), bytesAt(-2)
 		modulus := new(big.Int).SetBytes(n)
-		if !is(kty, 3, "RSA") || modulus.Sign() == 0 || len(e) == 0 || len(e) > 4 {
+		if !is(kty, 3, "RSA") || modulus.Sign() == 0 || modulus.BitLen() > LongestRSAKey || len(e) == 0 || len(e) > 4 {
 			return PublicKey{}, errKey
 		}
 		exponent := int(new(big.Int).SetBytes(e).Int64())
@@ -165,7 +175,7 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 
 	// A key type the PHP package reads, with an algorithm nothing here
 	// checks: it's known by its number, and verifies nothing.
-	if !is(kty, 1, "OKP") && !is(kty, 2, "EC2") && !is(kty, 3, "RSA") && !is(kty, 4, "oct") {
+	if !is(kty, 1, "OKP") && !is(kty, 2, "EC") && !is(kty, 3, "RSA") && !is(kty, 4, "oct") {
 		return PublicKey{}, errKey
 	}
 

@@ -28,6 +28,9 @@ func TestCBORIsDecoded(t *testing.T) {
 		"a double float":      {[]byte{0xfb, 0x3f, 0xf8, 0, 0, 0, 0, 0, 0}, 1.5},
 		"a tagged value":      {[]byte{0xc1, 0x01}, int64(1)},
 		"another simple type": {[]byte{0xf8, 0x20}, uint64(32)},
+		"a low simple type":   {[]byte{0xf3}, uint64(19)},
+		// 20 as a half float's bits is a number, not false.
+		"a half float of 20's bits": {[]byte{0xf9, 0x00, 0x14}, math.Ldexp(20, -24)},
 	} {
 		got, err := decodeAllCBOR(c.data)
 		if err != nil || got != c.want {
@@ -61,6 +64,9 @@ func TestCBORThatIsntWellFormedIsRefused(t *testing.T) {
 		"reserved information":    {0x1c},
 		"an indefinite int":       {0x1f},
 		"a mixed chunk":           {0x7f, 0x41, 'a', 0xff},
+		"false in a second byte":  {0xf8, 0x14},
+		"a simple value under 32": {0xf8, 0x1f},
+		"a break as a value":      {0x81, 0xff},
 		"an unfinished chunk":     {0x5f, 0x41, 'a'},
 		"a long count, no items":  {0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
 		"a map missing its value": {0xa1, 0x01},
@@ -71,6 +77,47 @@ func TestCBORThatIsntWellFormedIsRefused(t *testing.T) {
 		if got, err := decodeAllCBOR(data); err == nil {
 			t.Errorf("%s: %#v", name, got)
 		}
+	}
+}
+
+func TestKeyTypesAreNamedAsCoseLibNamesThem(t *testing.T) {
+	point := newKey(t, ES256).cose(t)
+	x, y := point[10:42], point[45:]
+	named := func(kty string) []byte {
+		return slices.Concat([]byte{0xa5, 0x01, 0x60 | byte(len(kty))}, []byte(kty), []byte{0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}, x, []byte{0x22, 0x58, 0x20}, y)
+	}
+
+	// cose-lib's TYPE_NAME_EC2 is "EC".
+	if parsed, err := ParsePublicKey(named("EC")); err != nil || parsed.Algorithm != ES256 {
+		t.Errorf("EC: %#v, %v", parsed, err)
+	}
+	if parsed, err := ParsePublicKey(named("EC2")); !errors.Is(err, errKey) {
+		t.Errorf("EC2: %#v, %v", parsed, err)
+	}
+	// And with an algorithm nothing here checks.
+	if _, err := ParsePublicKey([]byte{0xa2, 0x01, 0x62, 'E', 'C', 0x03, 0x38, 0x22}); err != nil {
+		t.Errorf("an EC ES384 key: %v", err)
+	}
+	if _, err := ParsePublicKey([]byte{0xa2, 0x01, 0x63, 'E', 'C', '2', 0x03, 0x38, 0x22}); !errors.Is(err, errKey) {
+		t.Errorf("an EC2 ES384 key: %v", err)
+	}
+}
+
+// cose-lib's RsaKeyValidator refuses a modulus over 16384 bits before it
+// computes anything with it.
+func TestAnRSAKeyLongerThanCoseLibTakesIsRefused(t *testing.T) {
+	rsaKey := func(bits int) []byte {
+		n := make([]byte, bits/8)
+		n[0], n[len(n)-1] = 0x80, 0x01
+
+		return slices.Concat([]byte{0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, byte(len(n) >> 8), byte(len(n))}, n, []byte{0x21, 0x43, 1, 0, 1})
+	}
+
+	if parsed, err := ParsePublicKey(rsaKey(LongestRSAKey)); err != nil || parsed.RSABits() != LongestRSAKey {
+		t.Errorf("a %d bit key: %v", LongestRSAKey, err)
+	}
+	if parsed, err := ParsePublicKey(rsaKey(LongestRSAKey + 8)); !errors.Is(err, errKey) {
+		t.Errorf("a %d bit key: %#v, %v", LongestRSAKey+8, parsed, err)
 	}
 }
 
@@ -173,5 +220,64 @@ func TestBase64IsReadAsWebauthnLibReadsIt(t *testing.T) {
 	}
 	if _, ok := decodeStrict("AQ="); ok {
 		t.Error("short padding is read")
+	}
+
+	// ParagonIE refuses a line break as any character outside the
+	// alphabet, where Go's decoders skip it.
+	for _, encoded := range []string{"AQID\nBA", "AQID\r\nBA", "\nAQID", "AQID\r"} {
+		if got, ok := DecodeNoPadding(encoded); ok {
+			t.Errorf("DecodeNoPadding read %q as %v", encoded, got)
+		}
+		if got, ok := decodeStrict(encoded); ok {
+			t.Errorf("decodeStrict read %q as %v", encoded, got)
+		}
+		if got, ok := DecodeAny(encoded); ok {
+			t.Errorf("DecodeAny read %q as %v", encoded, got)
+		}
+	}
+	if _, ok := decodeStrict("AQ==\n"); ok {
+		t.Error("decodeStrict read padding before a line break")
+	}
+}
+
+// spomky-labs/cbor-php refuses a map with a key in it twice, and two keys
+// that land on one PHP array offset (1 and "1"), which WebAuthn's maps
+// would otherwise let a sender use to show one reader one value and
+// another reader another.
+func TestAMapWithAKeyInItTwiceIsRefused(t *testing.T) {
+	es256 := newKey(t, ES256).cose(t)
+	if _, err := ParsePublicKey(slices.Concat([]byte{0xa6, 0x03, 0x26}, es256[1:])); !errors.Is(err, errKey) {
+		t.Errorf("a COSE key with its alg twice: %v", err)
+	}
+
+	for name, data := range map[string][]byte{
+		"an int twice":                 {0xa2, 0x01, 0x01, 0x01, 0x02},
+		"a negative twice":             {0xa2, 0x20, 0x01, 0x20, 0x02},
+		"text twice":                   {0xa2, 0x61, 'a', 0x01, 0x61, 'a', 0x02},
+		"an int and its digits":        {0xa2, 0x01, 0x01, 0x61, '1', 0x02},
+		"a negative and its text":      {0xa2, 0x20, 0x01, 0x62, '-', '1', 0x02},
+		"bytes and the same text":      {0xa2, 0x41, 'a', 0x01, 0x61, 'a', 0x02},
+		"an int twice, written longer": {0xa2, 0x01, 0x01, 0x18, 0x01, 0x02},
+		"false twice":                  {0xa2, 0xf4, 0x01, 0xf4, 0x02},
+		"twice in an indefinite map":   {0xbf, 0x01, 0x01, 0x01, 0x02, 0xff},
+		"twice in a nested map":        {0xa1, 0x01, 0xa2, 0x01, 0x01, 0x01, 0x02},
+		// The same alg twice, as the COSE key's sixth pair.
+		"a COSE key's alg twice": slices.Concat([]byte{0xa6, 0x03, 0x26}, es256[1:]),
+	} {
+		if got, err := decodeAllCBOR(data); err == nil {
+			t.Errorf("%s: %#v", name, got)
+		}
+	}
+
+	// Keys that only look alike are different keys.
+	for name, data := range map[string][]byte{
+		"1 and 01":        {0xa2, 0x01, 0x01, 0x62, '0', '1', 0x02},
+		"1 and -1":        {0xa2, 0x01, 0x01, 0x20, 0x02},
+		"false and true":  {0xa2, 0xf4, 0x01, 0xf5, 0x02},
+		"one key per map": {0x82, 0xa1, 0x01, 0x01, 0xa1, 0x01, 0x02},
+	} {
+		if _, err := decodeAllCBOR(data); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
