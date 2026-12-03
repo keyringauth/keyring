@@ -22,7 +22,7 @@ export default function EmailChange({ action, url, token }: Props) {
     <AuthLayout
       title={confirm ? 'Confirm the email change' : 'Undo the email change'}
       description={confirm
-        ? 'Confirm the change to the email address you sign in with. It applies once every address we emailed has confirmed it.'
+        ? 'Confirm the change to the email address you sign in with.'
         : 'Didn’t change your email address? Undo the change, and your account goes back to this address.'}
     >
       <Form action={url} method="post" transform={data => ({ ...data, token })} className="grid gap-4">
