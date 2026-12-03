@@ -28,12 +28,13 @@ bun run build
 cargo run
 ```
 
-To add Keyring to an application of your own, depend on this repository, pinned to a commit:
+To add Keyring to an application of your own, add the crate from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database, the same driver as laravel-rust's `database-*` feature.
+
 
 ```toml
 [dependencies]
 laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
 Then add the provider, with your user provider and the actions for the features you turn on:
@@ -156,7 +157,7 @@ The test helpers are behind the crate's `testing` feature. Add it to your dev-de
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["testing"] }
+laravel-keyring = { version = "0.1", features = ["testing", "postgres"] }
 ```
 
 `InteractsWithKeyring` adds `with_assurance`, `verified_with` and `with_proofs` to laravel-rust's `TestRequest`, and `testing::instant_timebox(&app)` skips the timing delay on failed checks. `KeyringConformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).

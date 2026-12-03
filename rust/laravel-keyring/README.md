@@ -2,16 +2,17 @@
 
 Keyring for [Laravel for Rust](https://crates.io/crates/laravel-rust): signing in with a password and other factors, and a registry of where each user is signed in. It's the Rust implementation of the PHP package in this repository. The two share no code, and share a database: the crate's migrations are the PHP package's tables, and the HTTP contract suite in [`contract/`](../../contract/README.md) holds both to the same behaviour.
 
-**Early.** It covers nearly all of the PHP package and passes the whole contract suite: passwords, passkeys and security keys, authenticator apps, recovery and emailed codes, single sign-on, step-up, sessions and devices, impersonation, and the events, security log and emails around them. What's left is in [Not Ported Yet](#not-ported-yet). It isn't on crates.io yet, and its API will change before 1.0.
+**Early.** It covers nearly all of the PHP package and passes the whole contract suite: passwords, passkeys and security keys, authenticator apps, recovery and emailed codes, single sign-on, step-up, sessions and devices, impersonation, and the events, security log and emails around them. What's left is in [Not Ported Yet](#not-ported-yet). It's on crates.io, and its API will change before 1.0.
 
 ## Getting Started
 
-The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, depend on this repository, pinned to a commit:
+The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, add it from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database, the same driver as laravel-rust's `database-*` feature.
+
 
 ```toml
 [dependencies]
 laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
 Then follow [Installation](../../docs/rust/installation.md). The [documentation](../../docs/rust/README.md) has a page for each page of the PHP docs, and [Differences From PHP](../../docs/rust/differences.md) lists what the crate does differently.

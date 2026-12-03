@@ -14,7 +14,7 @@
 
 This page covers adding the `laravel-keyring` crate to a Laravel for Rust application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The crate is version 0.1.0 and early. It isn't on crates.io yet, so an application depends on this repository, pinned to a commit, and its API will change before 1.0.
+The crate is version 0.1.0 and early. It's on crates.io, and its API will change before 1.0.
 
 ## Requirements
 
@@ -28,15 +28,16 @@ There's no `sodium` requirement: the crate can't verify Ed25519 keys, so it only
 
 ## Installing Keyring
 
-Depend on this repository, pinned to a commit, along with laravel-rust and a database driver:
+Depend on the crate from crates.io, along with laravel-rust and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database, the same driver as laravel-rust's `database-*` feature.
+
 
 ```toml
 [dependencies]
 laravel-rust = { version = "=0.1.6", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
-Leave out `features = ["inertia"]` if your pages aren't Inertia components.
+Leave out `"inertia"` if your pages aren't Inertia components.
 
 Then add `KeyringServiceProvider` for your user provider, register that provider as a service, and register the session guard for it:
 
