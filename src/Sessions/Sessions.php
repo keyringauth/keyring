@@ -825,7 +825,9 @@ class Sessions
      * and saves later) is signed out when it's next used. The old record
      * names the new one, so a "remember me" cookie used up before the swap
      * can still be followed to the session it became (latest). The new
-     * record keeps the old one's origin, so the session keeps its handle.
+     * record keeps the old one's origin, so the session keeps its handle,
+     * and counts as used now, as this request is using it, unless it had
+     * idled out.
      *
      * When the old record has moved on without this request, another
      * request holding it swapped it first, and the record it moved to is
@@ -877,7 +879,12 @@ class Sessions
             return false;
         }
 
-        $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), ...$changes]);
+        // This request uses the session, so the new record does: the old
+        // one, where the request's use would otherwise be noted, is revoked.
+        // Not one that idled out, which a route outside the session
+        // middleware can still move: that would bring it back.
+        $now = now()->getTimestamp();
+        $current = $session->with(['id' => Str::random(40), 'origin' => $session->origin(), 'lastActivityAt' => $this->idledOut($session, $now) ? $session->lastActivityAt : $now, ...$changes]);
 
         // Noted before the record is stored, so a request stepping up
         // alongside never finds it unmarked. One whose swap fails leaves a
