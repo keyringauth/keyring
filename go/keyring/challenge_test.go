@@ -744,6 +744,47 @@ func TestAnotherUsersAppCantBeAimedAt(t *testing.T) {
 	answer(taylor, "totp", code(client, 0)).AssertOK()
 }
 
+func TestWithTwoAppsAnAnswerNamingNeitherIsntCheckedAgainstEither(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id, first := userWithApp(t, client, "taylor@example.test")
+	// The same secret on both, so a code checked against either would be
+	// right.
+	addApp(t, client, id, appSecret, "sha1")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+
+	// No doubt which is meant with one, but with two an ID that's neither
+	// isn't taken to mean the first.
+	b.PostJSON("/login/challenge/totp", map[string]any{"code": code(client, 0), "authenticator": "neither"}).AssertUnprocessable().
+		AssertJSONPath("errors.code.0", "That didn't work. Check it and try again.")
+	if signedIn(t, b) {
+		t.Fatal("an answer naming neither app signed in")
+	}
+
+	b.PostJSON("/login/challenge/totp", map[string]any{"code": code(client, 0), "authenticator": first}).AssertOK().
+		AssertJSONPath("status", "authenticated")
+}
+
+func TestSigningInAgainForgetsTheSignInHalfDoneFirst(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	userWithApp(t, client, "taylor@example.test")
+	createUser(t, client, "other@example.test")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+
+	// A wrong password for someone else: the half done sign in is gone
+	// all the same, so the app's code can't finish it.
+	signIn(b, "other@example.test", wrong).AssertUnprocessable()
+
+	b.GetJSON("/login/challenge").AssertUnprocessable().AssertJSONPath("page", "login")
+	answer(b, "totp", code(client, 0)).AssertUnprocessable().AssertJSONPath("page", "login")
+	if signedIn(t, b) {
+		t.Error("the sign in half done before signed in")
+	}
+}
+
 func TestACopyOfTheSessionFromBeforeThePasswordHasNoPendingLogin(t *testing.T) {
 	client := newApp(t, quick())
 	client.FreezeSecond()

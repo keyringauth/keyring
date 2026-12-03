@@ -81,6 +81,55 @@ func TestWrongPasswordsOnTheConfirmPageCountTowardTheSameCapAsSigningIn(t *testi
 	}
 }
 
+func TestClearingTheAccountStartsTheConfirmPagesMinuteOver(t *testing.T) {
+	client := steppingUp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/confirm").AssertOK()
+
+	for range 5 {
+		b.PostJSON("/confirm/password", map[string]any{"password": wrong}).AssertUnprocessable()
+	}
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertTooManyRequests()
+
+	// The password's minute is counted under the mark the account was last
+	// cleared under, as at sign in, so a password reset starts it over.
+	clearAccount(t, client, "taylor@example.test")
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+}
+
+func TestLockAfterHoldsThePasswordOnTheConfirmPage(t *testing.T) {
+	client := steppingUp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerIP = 0
+		cfg.Limits.PerAccount = 3
+		cfg.Limits.Consecutive = 0
+		cfg.Limits.LockAfter = 2
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.GetJSON("/confirm").AssertOK()
+
+	// Two lockouts in a day.
+	for range 2 {
+		for range 3 {
+			b.PostJSON("/confirm/password", map[string]any{"password": wrong}).AssertUnprocessable()
+		}
+		b.PostJSON("/confirm/password", map[string]any{"password": wrong}).AssertTooManyRequests()
+		client.Travel(5 * time.Minute)
+		b.GetJSON("/confirm").AssertOK()
+	}
+
+	// Past the lock, the account is held until it's cleared.
+	client.Travel(10 * time.Minute)
+	b.GetJSON("/confirm").AssertOK()
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).
+		AssertTooManyRequests().
+		AssertJSONPath("errors.password.0", "Too many failed attempts. Reset your password to sign in again.")
+
+	clearAccount(t, client, "taylor@example.test")
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK()
+}
+
 func TestAConfirmTheRecordMovedOnFromIsEndedForBoth(t *testing.T) {
 	var moveFirst atomic.Bool
 	// Another request holding the same session moves its record on first,

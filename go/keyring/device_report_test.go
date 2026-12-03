@@ -93,6 +93,15 @@ func TestTheLinkOpensAPageThatChangesNothing(t *testing.T) {
 	}
 }
 
+func TestTheLinksPageSendsNoRefererToAnyoneAndItsButtonsAnswerDoes(t *testing.T) {
+	client, _, _, link := reported(t)
+	path, expires, signature := parts(t, link)
+
+	// Its URL carries the signature.
+	browser(client, "Phone").GetJSON(link).AssertOK().AssertHeader("Referrer-Policy", "no-referrer")
+	press(browser(client, "Phone"), path, expires, signature).AssertOK().AssertHeader("Referrer-Policy", "same-origin")
+}
+
 func TestTheButtonSignsTheDeviceOutAndSendsWhoeverPressedItToLogIn(t *testing.T) {
 	client, id, b, link := reported(t)
 	path, expires, signature := parts(t, link)
