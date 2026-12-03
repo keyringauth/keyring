@@ -18,7 +18,7 @@ export default function SettingsLayout({ title, children }: { title: string, chi
       <h1 className="text-2xl font-semibold">Settings</h1>
 
       <div className="mt-6 flex flex-col gap-8 md:flex-row">
-        <nav className="flex shrink-0 flex-row gap-1 overflow-x-auto md:w-48 md:flex-col">
+        <nav className="flex shrink-0 flex-row flex-wrap gap-1 md:w-48 md:flex-col">
           {navigation.map(item => (
             <Link
               key={item.href}

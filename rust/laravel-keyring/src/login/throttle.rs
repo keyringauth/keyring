@@ -221,6 +221,11 @@ pub(crate) fn limits_for_factor(
         None => format!("name:{typed}"),
     };
     let suffix = if known { "|known" } else { "" };
+    let (account_kind, consecutive_kind) = if known {
+        ("account-known", "consecutive-known")
+    } else {
+        ("account", "consecutive")
+    };
 
     let mut limits = Vec::new();
 
@@ -234,7 +239,7 @@ pub(crate) fn limits_for_factor(
     limits.push(Limit {
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{factor}|account|typed:{typed}{suffix}"),
+            format!("{factor}|{account_kind}|typed:{typed}"),
             settings.per_account,
             true,
         )
@@ -242,7 +247,7 @@ pub(crate) fn limits_for_factor(
 
     if let Some(consecutive) = &consecutive {
         limits.push(Limit {
-            key: format!("{factor}|consecutive|typed:{typed}{suffix}"),
+            key: format!("{factor}|{consecutive_kind}|typed:{typed}"),
             max: consecutive.share.map_or(u64::MAX, u64::from),
             decay: settings.remember_names_for,
             kind: Kind::Name,
@@ -257,7 +262,7 @@ pub(crate) fn limits_for_factor(
         unowned: account.is_none(),
         hold_after: settings.lock_after,
         ..Limit::per_minute(
-            format!("{factor}|account|{name}|cleared|{cleared}{suffix}"),
+            format!("{factor}|{account_kind}|{name}|cleared|{cleared}"),
             settings.per_account,
             false,
         )
@@ -364,6 +369,7 @@ pub(crate) fn challenge_limits(
         String::new()
     };
     let suffix = if known { "|known" } else { "" };
+    let bucket = if known { "account-known" } else { "account" };
     let hold_after = settings.lock_after.filter(|_| factor.starts_sign_in());
     let mut limits = Vec::new();
 
@@ -377,7 +383,7 @@ pub(crate) fn challenge_limits(
     limits.push(Limit {
         hold_after,
         ..Limit::per_minute(
-            format!("{key}|account|{name}{since}{suffix}"),
+            format!("{key}|{bucket}|{name}{since}"),
             settings.per_account,
             false,
         )
@@ -544,8 +550,8 @@ where
 
     // A second factor's limits aren't under the mark, and nobody types a
     // name for one, so its keys can be cleared where they are.
-    for suffix in ["", "|known"] {
-        let limit = format!("{factor}|account|{name}{suffix}");
+    for bucket in ["account", "account-known"] {
+        let limit = format!("{factor}|{bucket}|{name}");
 
         for key in [
             key(&limit),
@@ -1339,6 +1345,35 @@ mod tests {
     }
 
     #[test]
+    fn a_known_browsers_answers_count_under_the_known_kind() {
+        let settings = KeyringConfig::default().limits;
+        let account = Account {
+            id: 7,
+            kind: "App\\Models\\User".into(),
+            session_kind: "sqlite:users".into(),
+        };
+
+        let limits = challenge_limits(
+            &settings,
+            &Factor::Totp,
+            "127.0.0.1".parse().unwrap(),
+            &account,
+            Some("01jabc"),
+            true,
+            "",
+        );
+
+        assert_eq!(
+            keys(&limits),
+            [
+                ("totp|ip|127.0.0.1|account|user:App\\Models\\User:7", false),
+                ("totp|account-known|user:App\\Models\\User:7", false),
+                ("totp|consecutive|known", false),
+            ]
+        );
+    }
+
+    #[test]
     fn an_answer_aimed_at_no_authenticator_counts_no_failure_in_a_row() {
         let settings = KeyringConfig::default().limits;
         let account = Account {
@@ -1385,10 +1420,10 @@ mod tests {
                     "password|ip|127.0.0.1|account|user:App\\Models\\User:7",
                     false
                 ),
-                ("password|account|typed:taylor@example.com|known", false),
-                ("password|consecutive|typed:taylor@example.com|known", false),
+                ("password|account-known|typed:taylor@example.com", false),
+                ("password|consecutive-known|typed:taylor@example.com", false),
                 (
-                    "password|account|user:App\\Models\\User:7|cleared||known",
+                    "password|account-known|user:App\\Models\\User:7|cleared|",
                     true
                 ),
                 ("password|consecutive|known", true),

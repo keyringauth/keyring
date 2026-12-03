@@ -216,8 +216,9 @@ pub struct KeyringConfig {
 
 /// How Keyring renders its pages (`login`, `challenge`, `confirm`,
 /// `register`, `forgot-password`, `reset-password`, `verify-email`,
-/// `email-verification`, `email-change` and `device-report`), as the PHP
-/// package's `pages` setting and `Keyring::page()`.
+/// `email-verification`, `email-change`, `sign-in-link` and
+/// `device-report`), as the PHP package's `pages` setting and
+/// `Keyring::page()`.
 ///
 /// A JSON request gets the page's name and props, `{ "page", "props" }`,
 /// for a frontend to render. Any other request gets the page as an Inertia
@@ -1361,6 +1362,9 @@ pub struct EmailCodes {
     /// [`Notifications::verification_code`], which can capture what it
     /// needs, goes before this.
     pub mail_using: Option<fn(&crate::notifications::VerificationCode) -> laravel::mail::Message>,
+    /// Whether a sign in's email also carries a "Sign in" button beside the
+    /// code, as the PHP package's `withLink()`. Off unless it's set.
+    pub link: bool,
 }
 
 impl EmailCodes {
@@ -1372,7 +1376,24 @@ impl EmailCodes {
             expire_after: Duration::from_secs(10 * 60),
             max_guesses: 5,
             mail_using: None,
+            link: false,
         }
+    }
+
+    /// Put a button beside the code in the sign-in email, as the PHP
+    /// package's `withLink()`. Pressed in the browser that's signing in, it
+    /// does what typing the code would. Opened anywhere else, it asks for
+    /// the code from the email to be typed where the sign in started.
+    /// Step-up and enrollment emails carry the code alone.
+    #[must_use]
+    pub fn with_link(mut self) -> Self {
+        self.link = true;
+        self
+    }
+
+    /// Whether the sign-in email carries the link, so its routes are there.
+    pub(crate) fn sends_links(config: &KeyringConfig) -> bool {
+        config.email_codes.as_ref().is_some_and(|email| email.link)
     }
 }
 
@@ -1468,9 +1489,10 @@ pub struct Limits {
     /// for a reset link, resetting the password): the other half of the
     /// `keyring` limiter, six a minute. `None` for no limit.
     pub guest_forms: Option<u32>,
-    /// Opening an emailed link's page (the email verification link and a
-    /// device report's), from one IP address: the PHP package's `keyring-pages` limiter, sixty a
-    /// minute. `None` for no limit.
+    /// Opening an emailed link's page (the email verification link's, an
+    /// email change's, a device report's and an emailed code's sign-in
+    /// link's), from one IP address: the PHP package's `keyring-pages`
+    /// limiter, sixty a minute. `None` for no limit.
     pub pages: Option<u32>,
 }
 

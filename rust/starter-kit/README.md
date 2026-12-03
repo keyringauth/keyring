@@ -5,7 +5,7 @@ A [Laravel for Rust](https://crates.io/crates/laravel-rust) application with Ine
 - Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code, a passkey or a security key.
 - Settings for the name and email address (changing it confirms the new address first), the password, sign-in methods (passkeys, security keys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), and sessions and devices.
-- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, and "this wasn't me" for a new device.
+- The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, "this wasn't me" for a new device, and the sign-in link beside an emailed code, which it sends once `email_codes` has `with_link()`.
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
 
@@ -37,7 +37,7 @@ Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`.
 
 Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/rust/sign-in-flow.md#registration) explain why.
 
-Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
+Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page, unless you tick "Don't ask again on this device" there: `policy` in `src/lib.rs` lets that browser sign in with the password alone for 30 days (Keyring's `devices.trust_for`), and the sessions page marks it trusted. Trust does nothing without a policy that reads it, as [Trusted Devices](../../docs/rust/devices-and-sessions.md#trusted-devices) says. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
 ## How It's Structured
 
@@ -121,7 +121,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
 cargo clippy --all-targets -- -D warnings
-cargo test             # tests/: guests, unverified users, the second factor and fresh verification on the app's routes
+cargo test             # tests/: guests, unverified users, the second factor, trusted devices and fresh verification on the app's routes
 ```
 
 In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.

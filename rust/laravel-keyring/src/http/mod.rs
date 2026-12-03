@@ -23,11 +23,13 @@ mod register;
 mod respond;
 mod session;
 mod sessions;
+mod sign_in_link;
 mod sso;
 mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
+use laravel::http::middleware::LimitBody;
 use laravel::http::{IntoResponse, Method, Redirect, Request, Response};
 use laravel::notification::ReceivesMail;
 use laravel::routing::Router;
@@ -144,6 +146,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::GET, "/login/challenge/{factor?}"),
     (Method::POST, "/login/challenge/{factor}"),
     (Method::POST, "/login/challenge/{factor}/send"),
+    (Method::POST, headers::SIGN_IN_LINK),
     (Method::GET, "/confirm/{factor?}"),
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
@@ -229,6 +232,7 @@ where
 {
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
+    let sign_in_links = crate::config::EmailCodes::sends_links(config);
     // Under `prefix` and on `domain`, which every URL Keyring makes for
     // one of these follows.
     let group = route.prefix(&crate::urls::path_in(&config.prefix, "/"));
@@ -236,6 +240,11 @@ where
         Some(host) => group.domain(&host),
         None => group,
     };
+
+    // The routes that take a passkey's answer, which is a few kilobytes,
+    // read no more than that: one near laravel-rust's 2 MB limit costs many
+    // times its size to decode.
+    let answers = LimitBody::bytes(login::passkeys::MOST_ANSWER_BYTES);
 
     group.middleware(SecurityHeaders).group(|route| {
         if features.registration {
@@ -256,18 +265,30 @@ where
         // the application's own first factors among them, these two, which
         // answer `404` for anything else.
         route.get("/login/passkey/options", passkey::options::<P::User>);
-        route.post("/login/passkey", passkey::store::<P>);
+        route
+            .post("/login/passkey", passkey::store::<P>)
+            .middleware(answers);
         route.get("/login/{factor}/options", primary::options::<P::User>);
         route.post("/login/{factor}", primary::store::<P>);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
-        route.post("/login/challenge/{factor}", challenge::verify::<P>);
+        route
+            .post("/login/challenge/{factor}", challenge::verify::<P>)
+            .middleware(answers);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
+        // The button on the page a sign-in link opens: the code, verified
+        // as typing it would be. Only while the emails carry the link, as
+        // the PHP package's `RequireSignInLinks` answers `404` until then.
+        if sign_in_links {
+            route.post(headers::SIGN_IN_LINK, challenge::link_verify::<P>);
+        }
         // The same challenge machinery, for a signed-in user confirming it's
         // them. A browser impersonating someone can't prove anything as
         // them.
         route.middleware(RefuseWhileImpersonating).group(|route| {
             route.get("/confirm/{factor?}", challenge::confirm_show::<P>);
-            route.post("/confirm/{factor}", challenge::confirm_verify::<P>);
+            route
+                .post("/confirm/{factor}", challenge::confirm_verify::<P>)
+                .middleware(answers);
             route.post("/confirm/{factor}/send", challenge::confirm_send::<P>);
         });
         route.post("/logout", destroy::<P::User>);
@@ -298,10 +319,12 @@ where
                 // both are `{factor}`.
                 if features.manage_authenticators {
                     route.post("/user/authenticators/{factor}", authenticators::store::<P>);
-                    route.post(
-                        "/user/authenticators/{factor}/confirm",
-                        authenticators::confirm::<P>,
-                    );
+                    route
+                        .post(
+                            "/user/authenticators/{factor}/confirm",
+                            authenticators::confirm::<P>,
+                        )
+                        .middleware(answers);
                     route.post(
                         "/user/authenticators/{factor}/proof-options",
                         authenticators::proof_options::<P>,
@@ -368,6 +391,13 @@ where
         if features.devices {
             route.get(headers::DEVICE_REPORT, devices::page_for_link::<P::User>);
             route.post(headers::DEVICE_REPORT, devices::report::<P>);
+        }
+
+        // The link in an emailed code's email, when it sends one, for
+        // anyone who opens it, signed in or not. Its page changes nothing;
+        // its button posts the code to the route above.
+        if sign_in_links {
+            route.get(headers::SIGN_IN_LINK, sign_in_link::page_for_link::<P>);
         }
 
         // The verification link is often opened signed out, so its page
@@ -978,6 +1008,7 @@ mod tests {
                 "/login/challenge/{factor?}",
                 "/login/challenge/{factor}",
                 "/login/challenge/{factor}/send",
+                "/login/challenge/email-code/link",
                 "/confirm/{factor?}",
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",

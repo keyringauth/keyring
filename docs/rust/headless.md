@@ -95,7 +95,7 @@ Keyring builds emailed links from `APP_URL`. Start them at the frontend instead,
 KeyringServiceProvider::<Users>::new().link_root_using(|| "https://app.example.com".to_owned());
 ```
 
-The frontend then serves the pages those links open, at Keyring's paths, and passes them on as the [PHP guide](../headless.md#the-pages-emailed-links-open) shows.
+The frontend then serves the pages those links open, at Keyring's paths, and passes them on as the [PHP guide](../headless.md#the-pages-emailed-links-open) shows. That includes an emailed code's [sign-in link](factors.md#signing-in-from-the-email), at `/login/challenge/email-code/link`, once `with_link()` is on.
 
 ### Single Sign-On
 

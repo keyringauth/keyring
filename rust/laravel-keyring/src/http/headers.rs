@@ -14,6 +14,7 @@ pub(super) const EMAIL_CONFIRM_FORM: &str = "/email-changes/{change}/confirm";
 pub(super) const EMAIL_REVERT_PAGE: &str = "/email-changes/{change}/revert/{token}";
 pub(super) const EMAIL_REVERT_FORM: &str = "/email-changes/{change}/revert";
 pub(super) const DEVICE_REPORT: &str = "/devices/{device}/report";
+pub(super) const SIGN_IN_LINK: &str = crate::codes::LINK_PATH;
 
 /// A route, by its method and URI.
 type Route = (Method, &'static str);
@@ -32,6 +33,7 @@ const EMAILED_LINKS: &[(Route, Route)] = &[
         (Method::POST, EMAIL_REVERT_FORM),
     ),
     ((Method::GET, DEVICE_REPORT), (Method::POST, DEVICE_REPORT)),
+    ((Method::GET, SIGN_IN_LINK), (Method::POST, SIGN_IN_LINK)),
 ];
 
 /// Auth pages and answers are never cached, are only read as the type they

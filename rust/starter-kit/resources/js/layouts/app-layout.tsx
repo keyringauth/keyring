@@ -34,8 +34,9 @@ export default function AppLayout({ title, children }: { title: string, children
           </nav>
 
           <div className="ml-auto flex items-center gap-4 text-sm">
-            <span className="text-muted">{auth.user?.name}</span>
-            <Link href="/logout" method="post" as="button" className="hover:underline">Sign out</Link>
+            {/* On a phone there's only room to sign out. */}
+            <span className="hidden text-muted sm:inline">{auth.user?.name}</span>
+            <Link href="/logout" method="post" as="button" className="whitespace-nowrap hover:underline">Sign out</Link>
           </div>
         </div>
       </header>

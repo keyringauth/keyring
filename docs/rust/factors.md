@@ -6,6 +6,7 @@
     - [Password](#password)
     - [Authenticator Apps (TOTP)](#authenticator-apps-totp)
     - [Email Codes](#email-codes)
+        - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
@@ -131,6 +132,24 @@ Each code is sent only when the client asks (see [Sending Codes](sign-in-flow.md
 
 Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Five wrong codes stop the enrollment for 15 minutes from the first, counted by user. The code goes out at once, in Keyring's own email with the PHP package's wording, to the user's `mail_address()`. `notifications.verification_code()` or `email_codes.mail_using` replaces it (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). A user with no address is sent nothing.
 
+As in the [PHP docs](../factors.md#email-codes), the email's first line is `Your verification code is 48291374`: the code as one run of digits beside the word "code", in the plain-text part and the HTML alike, which is what mail apps that offer to copy a code or fill it in seem to look for. It's never in the subject, which mail providers and apps keep in their logs. If you replace the email, put the code in its body the same way.
+
+#### Signing In From the Email
+
+`with_link()` puts a "Sign in" button beside the code in a sign in's email, as the PHP package's `withLink()`. It's off unless you add it:
+
+```rust
+use laravel_keyring::config::EmailCodes;
+
+keyring.email_codes = Some(EmailCodes::as_extra_step().with_link());
+```
+
+It works as the [PHP docs](../factors.md#signing-in-from-the-email) describe. The button proves what the code proves, so it's still `Category::Address`, never a factor. Step-up and enrollment emails carry the code alone. The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, in the PHP package's format. Only the token's format matches: laravel-rust keeps the code's record as JSON in the cache and Laravel keeps it PHP-serialized, so a link opens on the side that sent it. Nothing else is stored: it works once, while its code does and no longer than its sign in, and using either the link or the code uses up both.
+
+Opening the link changes nothing. It opens the `sign-in-link` page, with the props `code`, `sameBrowser`, `url` and `expiresAt`. In the browser that started the sign in, its button posts `{ code }` to `url`, `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would, through the same pipeline, rate limits, guess limit, events and security log. Anywhere else the page shows no code and finishes nothing, and asks for the code from the email to be typed where the sign in started.
+
+The link is built on `APP_URL`, or on `link_root_using()`, like Keyring's other emailed links, so make that the host people sign in on: the session cookie only goes back to its own host. The two routes are only registered with `with_link()`, so both answer `404` until then. Your own email, from `notifications.verification_code()` or `email_codes.mail_using`, gets the link as `VerificationCode::url`.
+
 #### What Turning Email Codes On Means
 
 An emailed code is a step at sign in, not a second factor, exactly as in the PHP package. Its category is `Category::Address`, which counts toward no [assurance level](policies.md#assurance-levels). So for an account whose only methods are a password and an email code:
@@ -205,6 +224,8 @@ laravel::Application::configure().with_providers(|providers| {
 });
 ```
 
+`deliver()` sends every code: at sign in, at step-up, and to confirm enrollment, when `to.enrolling` is `true`. To send something that needs the sign in or step-up itself, such as a link to it, also implement `deliver_for()`, as a PHP subclass's `deliverFor()`. It's given a `codes::Attempt` (`id`, `purpose` and `expires_at`) and sends those two, calling `deliver()` unless you change it.
+
 `length` (default 8, at least 6), `expire_after` (default ten minutes, at most ten) and `max_guesses` (default 5) set the factor's own. A code of more than 18 digits, or a factor allowing no wrong guesses, also stops the application booting, beyond the PHP package's bounds.
 
 A code factor counts as possession, so a password and a code are AAL2 and the first one comes with recovery codes. `categories([...])` says what it proves instead, as a subclass's own `categories()`, and `limits(FactorLimits { .. })` gives its answers limits of their own, as a subclass's own `limits()`:
@@ -235,7 +256,7 @@ Beginning an enrollment of a code factor (`POST /user/authenticators/{factor}`) 
 
 ## Writing Any Other Factor
 
-Any other second factor is a `SecondFactor`, given something that implements `ChecksProofs`, and optionally `Enrolls` so users can add it:
+Any other second factor is a `SecondFactor`, given something that implements `ChecksProofs`, and optionally `Enrolls` so users can add it. The 64 KB body limit of the [passkey routes](passkeys.md#signing-in-without-a-username) also applies to your factors on `POST /login/challenge/{factor}`, `POST /confirm/{factor}` and `POST /user/authenticators/{factor}/confirm`:
 
 ```rust
 use laravel::http::Request;
@@ -366,7 +387,7 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 |---|---|---|---|---|---|
 | `password` | `factors.password` | knowledge | yes | no | 40 |
 | `totp` | `factors.totp` | possession | no | yes | 60 |
-| `email-code` | `email_codes` | address (not a factor) | no | yes, one | 30 |
+| `email-code` | `email_codes`, with `with_link()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
 | `recovery` | `factors.recovery_codes` | possession | no | yes, one set | 0 |
 | `passkey` | `factors.passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `webauthn.security_keys` | possession, plus inherence when the user was verified | no | yes | 90 |

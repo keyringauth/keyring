@@ -769,7 +769,8 @@ pub struct RateLimited<U> {
 /// `verification.verify.store`, `signature` or `expired`), or an email
 /// change's link (`email_change_confirm` or `email_change_revert`: `token`
 /// for a wrong one, `ended` for the right one to a change that's over, and
-/// `unknown` for a change that doesn't exist).
+/// `unknown` for a change that doesn't exist), or an emailed code's sign-in
+/// link (`sign_in_link`, `token` for one Keyring didn't make).
 #[derive(Clone)]
 pub struct LinkRefused<U> {
     pub link: String,

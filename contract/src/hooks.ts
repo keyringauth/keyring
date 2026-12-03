@@ -195,17 +195,14 @@ export async function partnerToken(user: Pick<User, 'email'>): Promise<string> {
 export const CODE_SUBJECT = 'Your verification code'
 
 /**
- * The code in a verification code email, without any spaces it's shown
- * with: the digits after "code is" in its text body or its HTML one, as
- * the PHP package writes it, or the bold digits the Rust crate still uses.
+ * The code in a verification code email: the digits after "code is" in its
+ * text body or its HTML one, as `Your verification code is 12345678`.
  */
 export function codeIn(mail: SentMail): string | null {
   const match = (mail.text ?? '').match(/code is (\d+)/)
     ?? (mail.html ?? '').match(/code is (\d+)/)
-    ?? (mail.text ?? '').match(/\*\*(\d[\d ]*\d)\*\*/)
-    ?? (mail.html ?? '').match(/<strong>(\d[\d ]*\d)<\/strong>/)
 
-  return match ? match[1]!.replaceAll(' ', '') : null
+  return match ? match[1]! : null
 }
 
 /**

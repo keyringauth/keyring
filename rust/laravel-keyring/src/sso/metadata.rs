@@ -6,7 +6,7 @@
 //! with it. A token signed with a key Keyring hasn't seen sends it back for
 //! the keys again, but only once every [`REFETCH_EVERY`] for each provider.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use laravel::http::client::{self, Client};
@@ -50,22 +50,27 @@ impl Metadata {
             return Ok(document);
         }
 
-        let document = fetch(url).await?;
+        let document = fetch(&http(), url).await?;
         check(&document)?;
         self.put(&key, &document).await?;
 
         Ok(document)
     }
 
-    /// The keys the provider signs with, as published at this URL.
-    pub(crate) async fn keys(&self, url: &str) -> laravel::Result<Vec<Map<String, Value>>> {
+    /// The keys the provider signs with, as published at this URL, read
+    /// with `client`.
+    pub(crate) async fn keys(
+        &self,
+        client: &Client,
+        url: &str,
+    ) -> laravel::Result<Vec<Map<String, Value>>> {
         let key = keys_key(url);
 
         if let Some(keys) = self.cached::<Vec<Map<String, Value>>>(&key).await {
             return Ok(keys);
         }
 
-        let keys = fetch_keys(url).await?;
+        let keys = fetch_keys(client, url).await?;
         self.put(&key, &keys).await?;
 
         Ok(keys)
@@ -75,6 +80,7 @@ impl Metadata {
     /// again too recently to ask once more.
     pub(crate) async fn refresh_keys(
         &self,
+        client: &Client,
         url: &str,
     ) -> laravel::Result<Option<Vec<Map<String, Value>>>> {
         let refetched = format!("keyring:sso:refetched:{}", digest(url));
@@ -92,7 +98,7 @@ impl Metadata {
             return Ok(None);
         }
 
-        let keys = fetch_keys(url).await?;
+        let keys = fetch_keys(client, url).await?;
         self.put(&keys_key(url), &keys).await?;
 
         Ok(Some(keys))
@@ -145,8 +151,49 @@ pub fn http() -> Client {
         })
 }
 
-/// The JSON object at the URL, which has to be HTTPS.
-pub(crate) async fn fetch(url: &str) -> laravel::Result<Map<String, Value>> {
+/// [`http()`] for a request Keyring makes to a provider's endpoint that has
+/// to stay on the public internet, or `None` when the URL is
+/// [inward](is_inward). The name is looked up once, for the check, and the
+/// client connects only to the addresses it found rather than looking it up
+/// again, so a name that answers with a public address for the check and a
+/// private one for the request (DNS rebinding) can't move the request. A
+/// name with a dot that didn't resolve is given no addresses, so its request
+/// fails.
+///
+/// A proxy (`HTTPS_PROXY`) looks the name up for itself, so behind one the
+/// addresses aren't held to: what the proxy can reach is the proxy's to
+/// limit.
+pub(crate) async fn public_http(url: &str) -> Option<Client> {
+    public_http_with(url, lookup).await
+}
+
+/// [`public_http`], resolving names with `resolve`.
+async fn public_http_with(
+    url: &str,
+    resolve: impl AsyncFnOnce(&str) -> Vec<IpAddr>,
+) -> Option<Client> {
+    let addresses = public_addresses_with(url, resolve).await?;
+
+    Some(match url::Url::parse(url).ok()?.host() {
+        Some(url::Host::Domain(host)) => pinned(http(), host, &addresses),
+        _ => http(),
+    })
+}
+
+/// The client, connecting to `host` only at these addresses, on the port
+/// the URL names or its scheme's own.
+fn pinned(client: Client, host: &str, addresses: &[IpAddr]) -> Client {
+    let host = host.to_owned();
+    let addresses: Vec<SocketAddr> = addresses
+        .iter()
+        .map(|address| SocketAddr::new(*address, 0))
+        .collect();
+
+    client.configure_transport(move |transport| transport.resolve_to_addrs(&host, &addresses))
+}
+
+/// The JSON object at the URL, which has to be HTTPS, read with `client`.
+pub(crate) async fn fetch(client: &Client, url: &str) -> laravel::Result<Map<String, Value>> {
     if !is_secure(url, true) {
         return Err(SsoFailed::because(
             SsoFailure::Unavailable,
@@ -162,7 +209,7 @@ pub(crate) async fn fetch(url: &str) -> laravel::Result<Map<String, Value>> {
         )
     };
 
-    let response = http()
+    let response = client
         .get(url)
         .accept_json()
         .send()
@@ -184,8 +231,8 @@ pub(crate) async fn fetch(url: &str) -> laravel::Result<Map<String, Value>> {
     }
 }
 
-async fn fetch_keys(url: &str) -> laravel::Result<Vec<Map<String, Value>>> {
-    let keys: Vec<Map<String, Value>> = match fetch(url).await?.remove("keys") {
+async fn fetch_keys(client: &Client, url: &str) -> laravel::Result<Vec<Map<String, Value>>> {
+    let keys: Vec<Map<String, Value>> = match fetch(client, url).await?.remove("keys") {
         Some(Value::Array(keys)) => keys
             .into_iter()
             .filter_map(|key| match key {
@@ -273,29 +320,43 @@ fn host(url: &str) -> String {
 /// The URL parser reads an IPv4 address written some other way (`0x7f.1`,
 /// `2130706433`) as the address it is, decodes a percent-encoded host and
 /// converts a Unicode one to punycode, so the host checked is the one the
-/// client would reach. This can't stop DNS rebinding: the client resolves
-/// the name again for itself.
+/// client would reach. On its own this can't stop DNS rebinding, as a
+/// client that looks the name up again may be given another address:
+/// Keyring's own requests to a provider's endpoints connect only to the
+/// addresses this checked (see [`public_http`]).
 pub async fn is_inward(url: &str) -> bool {
-    is_inward_with(url, async |host| {
-        match tokio::net::lookup_host((host, 443)).await {
-            Ok(found) => found.map(|address| address.ip()).collect(),
-            Err(_) => Vec::new(),
-        }
-    })
-    .await
+    is_inward_with(url, lookup).await
+}
+
+/// Every address the name has, or none when it can't be resolved.
+async fn lookup(host: &str) -> Vec<IpAddr> {
+    match tokio::net::lookup_host((host, 443)).await {
+        Ok(found) => found.map(|address| address.ip()).collect(),
+        Err(_) => Vec::new(),
+    }
 }
 
 /// [`is_inward`], resolving names with `resolve`: every address a name has,
 /// or none when it can't be resolved.
 async fn is_inward_with(url: &str, resolve: impl AsyncFnOnce(&str) -> Vec<IpAddr>) -> bool {
+    public_addresses_with(url, resolve).await.is_none()
+}
+
+/// The addresses the URL's host resolved to, every one of them public, or
+/// `None` when it's [inward](is_inward): none for an IP address, which isn't
+/// looked up, or a name with a dot that doesn't resolve.
+async fn public_addresses_with(
+    url: &str,
+    resolve: impl AsyncFnOnce(&str) -> Vec<IpAddr>,
+) -> Option<Vec<IpAddr>> {
     let Ok(parsed) = url::Url::parse(url) else {
-        return true;
+        return None;
     };
 
     match parsed.host() {
-        None => true,
-        Some(url::Host::Ipv4(address)) => !is_public(IpAddr::V4(address)),
-        Some(url::Host::Ipv6(address)) => !is_public(IpAddr::V6(address)),
+        None => None,
+        Some(url::Host::Ipv4(address)) => is_public(IpAddr::V4(address)).then(Vec::new),
+        Some(url::Host::Ipv6(address)) => is_public(IpAddr::V6(address)).then(Vec::new),
         Some(url::Host::Domain(domain)) => {
             let domain = domain.trim_end_matches('.').to_lowercase();
 
@@ -306,16 +367,19 @@ async fn is_inward_with(url: &str, resolve: impl AsyncFnOnce(&str) -> Vec<IpAddr
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
             {
-                return true;
+                return None;
             }
 
             let addresses = resolve(&domain).await;
 
             if addresses.is_empty() {
-                return !domain.contains('.');
+                return domain.contains('.').then(Vec::new);
             }
 
-            addresses.into_iter().any(|address| !is_public(address))
+            addresses
+                .iter()
+                .all(|address| is_public(*address))
+                .then_some(addresses)
         }
     }
 }
@@ -379,6 +443,11 @@ pub(crate) fn is_public(address: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
@@ -500,5 +569,127 @@ mod tests {
         assert!(!inward("https://idp.example.com/x").await);
         // A name with a dot that doesn't resolve fails when it's fetched.
         assert!(!inward("https://nothing-here.example/x").await);
+    }
+
+    #[tokio::test]
+    async fn an_inward_url_gets_no_client() {
+        let resolve = async |host: &str| -> Vec<IpAddr> {
+            match host {
+                "metadata.example.com" => vec!["169.254.169.254".parse().unwrap()],
+                "idp.example.com" => vec!["93.184.216.34".parse().unwrap()],
+                _ => Vec::new(),
+            }
+        };
+
+        for url in [
+            "https://127.0.0.1/keys",
+            "https://10.0.0.1/keys",
+            "https://metadata.example.com/keys",
+        ] {
+            assert!(
+                public_http_with(url, resolve).await.is_none(),
+                "{url} got a client"
+            );
+        }
+
+        assert!(
+            public_http_with("https://idp.example.com/keys", resolve)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_name_is_looked_up_once_and_held_to_what_it_answered() {
+        // A name that answers with a public address for the check, and with
+        // this machine for any lookup after it.
+        let lookups = std::cell::Cell::new(0);
+        let rebinding = async |_: &str| -> Vec<IpAddr> {
+            lookups.set(lookups.get() + 1);
+
+            if lookups.get() == 1 {
+                vec!["93.184.216.34".parse().unwrap()]
+            } else {
+                vec!["127.0.0.1".parse().unwrap()]
+            }
+        };
+
+        assert_eq!(
+            public_addresses_with("https://idp.example.com/keys", rebinding).await,
+            Some(vec!["93.184.216.34".parse::<IpAddr>().unwrap()])
+        );
+        assert_eq!(lookups.get(), 1);
+
+        // An IP address isn't looked up, and a name with a dot that didn't
+        // resolve is held to no addresses at all.
+        assert_eq!(
+            public_addresses_with("https://8.8.8.8/keys", async |_: &str| unreachable!()).await,
+            Some(Vec::new())
+        );
+        assert_eq!(
+            public_addresses_with("https://nothing-here.example/x", async |_: &str| Vec::new())
+                .await,
+            Some(Vec::new())
+        );
+    }
+
+    fn app() -> laravel::Application {
+        laravel::Application::configure()
+            .for_testing(env!("CARGO_MANIFEST_DIR"))
+            .create()
+    }
+
+    /// A server on this machine that answers every request with an empty
+    /// JSON object, and counts them.
+    fn serve() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("its address").port();
+        let reached = Arc::new(AtomicUsize::new(0));
+        let seen = reached.clone();
+
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().expect("the stream"));
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    line.clear();
+                }
+                seen.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            }
+        });
+
+        (port, reached)
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_pinned_client_connects_only_to_the_addresses_it_was_given(
+        _app: laravel::Application,
+    ) {
+        // No DNS answers for `.invalid`, so only the pin reaches the server.
+        let (port, reached) = serve();
+        let response = pinned(
+            http(),
+            "idp.keyring.invalid",
+            &["127.0.0.1".parse().unwrap()],
+        )
+        .get(format!("http://idp.keyring.invalid:{port}/keys"))
+        .send()
+        .await
+        .expect("the pinned address");
+        assert!(response.successful());
+        assert_eq!(reached.load(Ordering::SeqCst), 1);
+
+        // `localhost` would resolve to the server, but held to no addresses
+        // the client connects nowhere rather than looking it up again.
+        let (port, reached) = serve();
+        let refused = pinned(http(), "localhost", &[])
+            .get(format!("http://localhost:{port}/keys"))
+            .send()
+            .await;
+        assert!(refused.is_err());
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
     }
 }

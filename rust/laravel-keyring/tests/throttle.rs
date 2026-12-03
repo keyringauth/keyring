@@ -389,6 +389,82 @@ async fn each_kind_of_browsers_success_clears_only_its_own_failures_in_a_row(
     Ok(())
 }
 
+/// Three failures in a row under a name from any browser, with the
+/// per-minute limits out of the way.
+fn names_in_a_row() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_ip = None;
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(3);
+        keyring.limits.consecutive_elsewhere = None;
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A known browser's failures under a name are counted apart from everyone
+// else's, in a key a typed name can't spell.
+#[laravel::test(app = names_in_a_row)]
+async fn a_names_count_from_its_known_browsers_is_apart_from_a_name_typed_to_look_like_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = known_browser(&app).await;
+    let mut stranger = Browser::new(&app, "Browser 2");
+
+    for _ in 0..3 {
+        stranger
+            .sign_in("taylor@example.test|known", WRONG)
+            .await
+            .assert_unprocessable();
+    }
+
+    let answer = owner.sign_in("taylor@example.test", WRONG).await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        message(answer),
+        "These credentials do not match our records."
+    );
+
+    Ok(())
+}
+
+/// Five attempts a minute for an account, with the failures in a row out
+/// of the way.
+fn names_per_minute() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_ip = None;
+        keyring.limits.per_account = 5;
+        keyring.limits.consecutive = Some(100);
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = names_per_minute)]
+async fn a_names_per_minute_count_from_its_known_browsers_is_apart_from_a_name_typed_to_look_like_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut owner = known_browser(&app).await;
+    let mut stranger = Browser::new(&app, "Browser 2");
+
+    for _ in 0..5 {
+        stranger.sign_in("taylor@example.test|known", WRONG).await;
+    }
+
+    let answer = owner.sign_in("taylor@example.test", WRONG).await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        message(answer),
+        "These credentials do not match our records."
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = known_browsers)]
 async fn signing_out_everywhere_else_forgets_the_accounts_browsers(
     app: Application,

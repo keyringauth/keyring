@@ -10,8 +10,10 @@ use laravel::session::Session;
 use super::config;
 use super::detours::matches_pattern;
 use super::respond::{path_of, request_path};
+use crate::account::Account;
 use crate::config::KeyringConfig;
 use crate::login::{Requirement, authenticators, keyring};
+use crate::passwords::holds;
 use crate::user::IntegerId;
 
 /// Sends a signed-in user who hasn't set up what a requirement needs to
@@ -33,7 +35,9 @@ use crate::user::IntegerId;
 /// enroll: Keyring's own (adding and confirming authenticators, confirming,
 /// devices, sessions, single sign-on), signing out, verifying their email,
 /// changing their password, the `enrollment_url` page itself, and the paths
-/// in `enrollment_except`.
+/// in `enrollment_except`. So is `password_change_url` while the user has
+/// to choose a new password, as that keeps them off every other page, this
+/// one's included.
 ///
 /// [`new`](Self::new) asks for AAL2; [`requiring`](Self::requiring) for any
 /// requirement, as `keyring.enrolled:aal3` or
@@ -147,6 +151,10 @@ where
             return Ok(next.run(request).await);
         };
 
+        if changes_held_password(&request, &session, &config, &user).await? {
+            return Ok(next.run(request).await);
+        }
+
         // Whoever is impersonating the user can't add anything for them.
         if crate::impersonation::active(&session) {
             return Ok(next.run(request).await);
@@ -176,6 +184,33 @@ where
             Some(&self.requirement),
         )
     }
+}
+
+/// Whether this is `password_change_url` and the user has to choose a new
+/// password, as the PHP package's `changesHeldPassword()`. The hold sends
+/// every other page there, the enrollment page included, so sending them
+/// on to that would go round in a loop.
+async fn changes_held_password<U>(
+    request: &Request,
+    session: &Session,
+    config: &KeyringConfig,
+    user: &U,
+) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let path = request_path(request);
+
+    if !config
+        .password_change_url
+        .as_deref()
+        .is_some_and(|url| path == path_of(url))
+    {
+        return Ok(false);
+    }
+
+    holds::holds_session(user, &Account::of(user, config)?, session).await
 }
 
 /// The routes users still need, as the PHP package's `$except` names them:

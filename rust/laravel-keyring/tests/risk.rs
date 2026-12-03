@@ -846,6 +846,45 @@ async fn a_session_in_another_browser_forgets_what_it_proved(
     Ok(())
 }
 
+fn fingerprint_on_the_cache() -> Application {
+    with_config(
+        vec![Arc::new(SessionFingerprintChanged::default())],
+        |keyring| keyring.sessions.driver = "cache".to_owned(),
+    )
+}
+
+/// A session used 119 minutes after it last was, one minute short of the
+/// two hour idle limit, from another browser, and two minutes later again.
+async fn steps_up_near_the_idle_limit(app: &Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(app, SAFARI);
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let mut copy = stolen(app, &browser, FIREFOX);
+
+    app.travel(Duration::from_secs(119 * 60));
+    copy.get("/user/sessions").await.assert_ok();
+    assert_eq!(risk_entries().await?.len(), 1);
+
+    app.travel(Duration::from_secs(2 * 60));
+    copy.get("/user/sessions").await.assert_ok();
+
+    Ok(())
+}
+
+// The step-up's request uses the session, so its new record starts its
+// idle time over, as resuming a remembered session does.
+#[laravel::test(app = fingerprint)]
+async fn a_request_step_up_counts_as_using_the_session(app: Application) -> laravel::Result<()> {
+    steps_up_near_the_idle_limit(&app).await
+}
+
+#[laravel::test(app = fingerprint_on_the_cache)]
+async fn a_request_step_up_counts_as_using_the_session_on_the_cache(
+    app: Application,
+) -> laravel::Result<()> {
+    steps_up_near_the_idle_limit(&app).await
+}
+
 fn fingerprint_ends_on_lapse() -> Application {
     with_config(
         vec![Arc::new(SessionFingerprintChanged::default())],

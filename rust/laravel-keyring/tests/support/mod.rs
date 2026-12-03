@@ -16,7 +16,7 @@ use laravel::container::Inject;
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::hash::PasswordHash;
-use laravel::http::{Request, StatusCode};
+use laravel::http::{IntoResponse, Json, Request, StatusCode};
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::validation::InvalidInput;
@@ -508,18 +508,26 @@ async fn own_logout(auth: Auth<User>) -> laravel::Result<StatusCode> {
 
 /// Change the pending login in the session, as someone with the application
 /// key could: `{ "field": "guard", "value": "api" }` sets a field of it,
-/// `{ "garbage": true }` puts something else in its place, and
-/// `{ "tamper": true }` flips a character of its ciphertext.
+/// `{ "garbage": true }` puts something else in its place,
+/// `{ "tamper": true }` flips a character of its ciphertext, and
+/// `{ "restore": "..." }` puts back one `"read": true` answered with, as an
+/// earlier copy of the session sent back would.
 async fn rewrite_pending(
     session: laravel::session::Session,
     request: Request,
-) -> laravel::Result<StatusCode> {
+) -> laravel::Result<laravel::http::Response> {
     const KEY: &str = "keyring.attempt.login";
 
     let input: Value = request.parse()?;
     let payload: String = session.get(KEY).expect("a pending login");
 
-    if input["garbage"].as_bool() == Some(true) {
+    if input["read"].as_bool() == Some(true) {
+        return Ok(Json(json!({ "pending": payload })).into_response());
+    }
+
+    if let Some(earlier) = input["restore"].as_str() {
+        session.put(KEY, earlier.to_owned());
+    } else if input["garbage"].as_bool() == Some(true) {
         session.put(KEY, "not a pending login".to_owned());
     } else if input["tamper"].as_bool() == Some(true) {
         let mut tampered = payload.into_bytes();
@@ -532,7 +540,7 @@ async fn rewrite_pending(
         session.put(KEY, laravel::crypt::encrypt(&pending)?);
     }
 
-    Ok(StatusCode::NO_CONTENT)
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// A user with no password, who only the application's own sign in

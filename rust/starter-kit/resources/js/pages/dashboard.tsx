@@ -12,7 +12,7 @@ export default function Dashboard() {
         <StatusMessage />
         <h1 className="text-2xl font-semibold">Dashboard</h1>
         <p className="text-muted">
-          You're signed in as {auth.user?.email}. Add a passkey or an authenticator app in{' '}
+          You're signed in as {auth.user?.email}. Manage how you sign in, such as passkeys and authenticator apps, in{' '}
           <TextLink href="/settings/security">your sign-in methods</TextLink>.
         </p>
       </div>

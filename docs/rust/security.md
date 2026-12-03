@@ -43,9 +43,11 @@ The crate makes the PHP package's guarantees, held to the same routes, answers a
 
 As in the PHP package. A refused sign in takes at least `timebox` (500 ms), a wrong password and an unknown account get the same answer, and a password hash still runs for an unknown address. Passwords are put in NFC form before they're checked.
 
+An OpenID Connect provider's token endpoint, key set and userinfo endpoint have to be on public addresses, as in the PHP package, and here the request connects only to the addresses that were checked, so DNS rebinding can't point it at the server's own network in between. Behind a proxy (`HTTPS_PROXY`), the proxy resolves the name again. See [Security Notes](sso.md#security-notes).
+
 ### Rate Limiting
 
-The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them. A second factor's limits are counted under its own keys.
+The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them, under keys a typed name can't spell: `{factor}|consecutive-known|typed:{name}` for their failures in a row under a name, and `{factor}|account-known|{account}` for their per-minute counts and locks, where everyone else's are `{factor}|consecutive|typed:{name}` and `{factor}|account|{account}`. A second factor's limits are counted under its own keys.
 
 laravel-rust's limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are settings in `limits`, not limiters you redefine.
 
@@ -69,7 +71,7 @@ There's no Octane here, but the same holds for laravel-rust's `memory` store: it
 
 ### Single-Use Codes
 
-As in the PHP package: a TOTP code can't be reused (each authenticator keeps the last step it accepted, under a row lock), a recovery code works once, an emailed code works once and only for the authenticator it was sent to, and a passkey challenge is answered once, in the session and in the cache. Codes and challenges are in the default cache store.
+As in the PHP package: a TOTP code can't be reused (each authenticator keeps the last step it accepted, under a row lock), a recovery code works once, an emailed code works once and only for the authenticator it was sent to (its [sign-in link](factors.md#signing-in-from-the-email) posts the code, so the two are used up together, and finishes only the sign in it was sent for, in the browser that holds it), and a passkey challenge is answered once, in the session and in the cache. Codes and challenges are in the default cache store.
 
 ### Second Factors and Step-Up
 
@@ -108,11 +110,13 @@ KeyringServiceProvider::<Users>::new().link_root_using(|| tenant_url());
 
 #### Tokens in Emailed Links
 
-As in the PHP package: the links' tokens and signatures are in the URL of the page they open, which changes nothing, and the page posts them in the body.
+As in the PHP package: the links' tokens and signatures are in the URL of the page they open, which changes nothing, and the page posts them in the body. An emailed code's sign-in link carries its code there, encrypted, works once, and lasts as long as its code and no longer than its sign in.
 
 ### Request Input
 
 As in the PHP package: Keyring reads its fields from the body, as a form or as JSON, and ignores the query string.
+
+The routes that take a passkey or security key's answer read a body of up to 64 KB rather than laravel-rust's 2 MB, and answer a larger one with a `413`, as decoding a crafted answer takes many times its size in memory. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
 
 ### Storage
 

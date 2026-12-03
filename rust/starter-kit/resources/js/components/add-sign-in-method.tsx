@@ -15,7 +15,7 @@ const descriptions: Record<string, string> = {
   passkey: 'Sign in with your fingerprint, face or screen lock, without a password.',
   'security-key': 'A key you plug in or tap, as a second step.',
   totp: 'A code from an app such as 1Password or Google Authenticator, as a second step.',
-  'email-code': 'A code emailed to you, as an extra step when you sign in.',
+  'email-code': "A code emailed to you. It isn't a second factor: sign-in only asks for it while you have no passkey or authenticator app.",
   recovery: 'Codes to get back in if you lose your other methods.',
 }
 

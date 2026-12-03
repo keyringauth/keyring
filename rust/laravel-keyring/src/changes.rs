@@ -865,7 +865,9 @@ async fn refuse_access<U: Authenticatable>(user: &U, id: &str) -> laravel::Error
 /// the PHP package's `update()`. Renaming one the account counts on is
 /// refused while the account is frozen, unless `ignore_freeze` says
 /// otherwise: a session could give the owner's key a name that makes it
-/// look like the one to remove. Choosing the default always works.
+/// look like the one to remove. Choosing the default always works. The
+/// authenticator is read again under the user's lock, as it is now: one
+/// removed since it was loaded is a `404`.
 pub(crate) async fn update<U>(
     user: &U,
     authenticator: &Authenticator,
@@ -882,6 +884,15 @@ where
 
     let updated = holding(&account, || async {
         let all = load(user, config).await?;
+
+        // As it is now, under the lock: one removed since it was loaded
+        // would otherwise take the default from the others and keep none.
+        let Some(authenticator) = all
+            .iter()
+            .find(|current| !current.is_virtual() && current.id == authenticator.id)
+        else {
+            return Err(laravel::abort(404));
+        };
 
         if let Some(name) = &name
             && name != &authenticator.name
@@ -932,16 +943,16 @@ where
         })
         .await?;
 
-        Ok(Ok(()))
+        Ok(Ok(authenticator.clone()))
     })
     .await?;
 
-    updated?;
+    let authenticator = updated?;
 
     Ok(Authenticator {
         name: name.unwrap_or_else(|| authenticator.name.clone()),
         is_default: default.unwrap_or(authenticator.is_default),
-        ..authenticator.clone()
+        ..authenticator
     })
 }
 
@@ -1401,6 +1412,105 @@ mod tests {
 
         assert!(waited, "the change waited for the row lock on the user");
         changed?;
+
+        Ok(())
+    }
+
+    /// A user of the test's own, with no password.
+    #[derive(Clone)]
+    struct Owner(i64);
+
+    impl Authenticatable for Owner {
+        type Id = i64;
+
+        fn auth_id(&self) -> i64 {
+            self.0
+        }
+
+        fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> {
+            None
+        }
+
+        fn remember_token(&self) -> Option<&str> {
+            None
+        }
+    }
+
+    /// Give the owner an authenticator app, the default or not. Returns its
+    /// ID.
+    async fn app_for(owner: &Owner, default: bool) -> laravel::Result<String> {
+        let row = laravel::str::ulid().to_string().to_lowercase();
+        let (id, kind, now) = (owner.0, "App\\Models\\User", laravel::now());
+        let secret = laravel::crypt::encrypt_string("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")?;
+        let meta = json!({ "algorithm": "sha1" });
+
+        db::query!(
+            "INSERT INTO keyring_authenticators
+                (id, authenticatable_type, authenticatable_id, factor, name, secret, meta,
+                    is_default, confirmed_at, created_at, updated_at)
+            VALUES ({row}, {kind}, {id}, 'totp', 'Authenticator app', {secret}, {meta},
+                {default}, {now}, {now}, {now})"
+        )
+        .insert()
+        .await?;
+
+        Ok(row)
+    }
+
+    async fn is_default(id: &str) -> laravel::Result<Option<bool>> {
+        db::query!("SELECT is_default FROM keyring_authenticators WHERE id = {id}")
+            .scalar::<bool>()
+            .await
+    }
+
+    // As the PHP package's test of the same name: another request made the
+    // second the default after this one loaded the first.
+    #[laravel::test(app = shared)]
+    async fn keeps_a_default_when_another_was_picked_after_the_authenticator_was_loaded(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let config = KeyringConfig::default();
+        let owner = Owner(test_support::fresh_id());
+        let first = app_for(&owner, true).await?;
+        let second = app_for(&owner, false).await?;
+        let stale = owned(&owner, &first, &config).await?.expect("the first");
+
+        let fresh = owned(&owner, &second, &config).await?.expect("the second");
+        update(&owner, &fresh, None, Some(true), false, &config)
+            .await
+            .map_err(|_| laravel::abort(500))?;
+        let updated = update(&owner, &stale, None, Some(true), false, &config)
+            .await
+            .map_err(|_| laravel::abort(500))?;
+
+        assert!(updated.is_default);
+        assert_eq!(is_default(&first).await?, Some(true));
+        assert_eq!(is_default(&second).await?, Some(false));
+
+        Ok(())
+    }
+
+    // Removed by another request after this one loaded it: making it the
+    // default would take the default from the one left and keep none.
+    #[laravel::test(app = shared)]
+    async fn a_default_is_kept_when_one_removed_since_it_was_loaded_is_picked(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let config = KeyringConfig::default();
+        let owner = Owner(test_support::fresh_id());
+        let first = app_for(&owner, true).await?;
+        let second = app_for(&owner, false).await?;
+        let stale = owned(&owner, &second, &config).await?.expect("the second");
+
+        db::query!("DELETE FROM keyring_authenticators WHERE id = {second}")
+            .delete()
+            .await?;
+        let refused = update(&owner, &stale, None, Some(true), false, &config).await;
+
+        assert!(matches!(refused, Err(Refused::Error(_))));
+        assert_eq!(is_default(&first).await?, Some(true));
 
         Ok(())
     }
