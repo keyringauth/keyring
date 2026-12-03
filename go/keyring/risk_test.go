@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
+	"go.laravel.com/routing"
 	"go.laravel.com/web"
 	"go.laravel.com/webtest"
 
@@ -1137,4 +1139,283 @@ func TestEnforcingNoRiskTakesItAsNothingFound(t *testing.T) {
 		t.Errorf("%d holds", count)
 	}
 	assertTypes(t, riskEntries(t, client), "risk_password_change")
+}
+
+func TestAConfirmStartedBeforeTheSessionMovedBrowserKeepsNoProofs(t *testing.T) {
+	client := steppingUp(t, quick().RiskSignals(keyring.SessionFingerprintChanged{}))
+	id := createUser(t, client, "taylor@example.test")
+	b := browser(client, safariOnMac)
+	signIn(b, "taylor@example.test", password).AssertOK()
+	addApp(t, client, id, appSecret, "sha1")
+	assertConfirmRequired(t, b.GetJSON("/aal2"))
+	b.GetJSON("/confirm").AssertOK()
+
+	moved := b.WithHeader("User-Agent", firefoxOnWindows)
+	moved.GetJSON("/user/sessions").AssertOK()
+	assertConfirmRequired(t, moved.GetJSON("/aal2"))
+	// The app alone, with the password the session proved forgotten.
+	moved.PostJSON("/confirm/totp", map[string]any{"code": code(client, 0)}).AssertStatus(202).
+		AssertJSONPath("status", "challenge").AssertJSONPath("page", "confirm")
+
+	assertConfirmRequired(t, moved.GetJSON("/aal2"))
+}
+
+// fingerprintedRecord is the record of fingerprinted's sign in, its
+// address, and its user.
+func fingerprintedRecord(t testing.TB, client *laraveltest.Client) (string, string, *user) {
+	t.Helper()
+
+	row := sessionRows(t, client)[0]
+
+	return row.ID, text(row.IP), &user{ID: must(strconv.ParseInt(row.UserID, 10, 64))}
+}
+
+func TestARecordARotationMovedToIsntJoinedAfterTheOldOnesBrowserChangedUnderIt(t *testing.T) {
+	client, _, _ := fingerprinted(t)
+	record, ip, taylor := fingerprintedRecord(t, client)
+	if _, err := keyring.MoveRecordForTest(client.Context(), taylor, record); err != nil {
+		t.Fatal(err)
+	}
+	// A request that only noted a new browser, as an answer that doesn't
+	// step up does, after the rotation read the record: the rotation's
+	// record has the browser from before, which this one no longer has.
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_agent": firefoxOnWindows}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The record's own address and browser: only the mark tells them apart.
+	stays, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, safariOnMac)
+	if err != nil || stays != "" {
+		t.Errorf("%q, %v", stays, err)
+	}
+}
+
+func TestARecordAStepUpMovedToWithTheSameBrowserIsntJoined(t *testing.T) {
+	client, _, _ := fingerprinted(t)
+	record, ip, taylor := fingerprintedRecord(t, client)
+	// A signal of the application's own that fires on the same address and
+	// browser, as "arrived without its device cookie" would.
+	first, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, safariOnMac)
+	if err != nil || first == "" {
+		t.Fatalf("%q, %v", first, err)
+	}
+
+	// Stepped up, but to nothing that differs from the record it moved on
+	// from: no change a request alongside could have been sent with.
+	stays, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, safariOnMac)
+	if err != nil || stays != "" {
+		t.Errorf("%q, %v", stays, err)
+	}
+}
+
+func TestARecordMovedToFromOneStillOpenIsntJoined(t *testing.T) {
+	client, _, _ := fingerprinted(t)
+	record, ip, taylor := fingerprintedRecord(t, client)
+	first, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, firefoxOnWindows)
+	if err != nil || first == "" {
+		t.Fatalf("%q, %v", first, err)
+	}
+	// Left open, as "remember me" carrying a record on leaves the one it
+	// moved on from.
+	if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"revoked_at": nil}); err != nil {
+		t.Fatal(err)
+	}
+
+	stays, err := keyring.MoveRecordQuietlyForTest(client.Context(), taylor, record, ip, firefoxOnWindows)
+	if err != nil || stays != "" {
+		t.Errorf("%q, %v", stays, err)
+	}
+}
+
+func TestAnAnswerThatDoesntStepUpNotesTheNewBrowserSoItIsntAnsweredTwice(t *testing.T) {
+	notify := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
+		return keyring.Action{Notify: risk.IsElevated()}
+	}
+	client := newApp(t, quick().RespondToRisk(notify).RiskSignals(keyring.SessionFingerprintChanged{}))
+	createUser(t, client, "taylor@example.test")
+	res := signIn(browser(client, safariOnMac), "taylor@example.test", password).AssertOK()
+	stolen := copyOf(t, client, res.Cookie(sessionCookie(client)), firefoxOnWindows)
+
+	stolen.GetJSON("/user/sessions").AssertOK()
+	stolen.GetJSON("/user/sessions").AssertOK()
+
+	assertTypes(t, riskEntries(t, client), "risk_notified")
+	if rows := sessionRows(t, client); len(rows) != 1 || text(rows[0].UserAgent) != firefoxOnWindows {
+		t.Errorf("%+v", rows)
+	}
+}
+
+func TestSigningOutEverywhereOnARequestSignsThisBrowserOutToo(t *testing.T) {
+	revoke := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
+		return keyring.Action{RevokeSessions: risk.IsElevated()}
+	}
+	client := newApp(t, quick().RespondToRisk(revoke).RiskSignals(found{signal: "request", score: 60, asked: true, at: []keyring.Checkpoint{keyring.CheckpointRequest}}))
+	createUser(t, client, "taylor@example.test")
+	other := browser(client, "Browser 1")
+	signIn(other, "taylor@example.test", password).AssertOK()
+	b := browser(client, "Browser 2")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	b.WithHeader(asking, "request").GetJSON("/user/sessions").AssertStatus(401)
+
+	if signedIn(t, b) || signedIn(t, other) {
+		t.Error("a browser is still signed in")
+	}
+}
+
+// The session keeps only the first 500 characters of its user agent, so
+// it's what the request's first 500 name that counts, not a longer tail.
+func TestTheFingerprintComparesTheRequestsUserAgentTrimmedAsTheSessionKeepsIt(t *testing.T) {
+	reauthenticate := func(_ context.Context, risk *keyring.Risk, _ keyring.Checkpoint) keyring.Action {
+		return keyring.Action{Reauthenticate: risk.IsElevated()}
+	}
+	long := firefoxOnWindows + " " + strings.Repeat("x", 500)
+	client := newApp(t, quick().RespondToRisk(reauthenticate).RiskSignals(keyring.SessionFingerprintChanged{}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, long)
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	b.WithHeader("User-Agent", long[:500]+" Edg/1").GetJSON("/user/sessions").AssertOK()
+	b.WithHeader("User-Agent", safariOnMac).GetJSON("/user/sessions").AssertStatus(401)
+}
+
+func TestBreachedPasswordOnlyAsksWhenAPasswordWasProved(t *testing.T) {
+	client := newApp(t, quick().RiskSignals(keyring.BreachedPassword{}))
+	fake := httpclienttest.New(client).PreventStrayRequests()
+	_, suffix := rangeOf(password)
+	fake.Respond("api.pwnedpasswords.com/range/*", httpclienttest.Text(padded(suffix+":3")))
+	id := createUser(t, client, "taylor@example.test")
+	p := newPasskey(t)
+	p.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+
+	// A passkey alone, with a password sent beside it that it didn't prove.
+	b.PostJSON("/login/passkey", map[string]any{"credential": p.assert(t, loginOptions(t, b)), "password": password}).AssertOK()
+
+	if count, _ := db.Table("keyring_password_holds").Count(client.Context()); count != 0 {
+		t.Errorf("%d holds", count)
+	}
+	assertTypes(t, riskEntries(t, client))
+}
+
+func TestARiskLockIsKeptInTheStoreRiskStoreNames(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Risk.Store = "database" }).
+		RiskSignals(found{signal: "lock", score: 1}).
+		RespondToRisk(func(context.Context, *keyring.Risk, keyring.Checkpoint) keyring.Action {
+			return keyring.Action{LockFor: time.Hour}
+		}))
+	if err := cache.CreateTables(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	id := createUser(t, client, "taylor@example.test")
+	key := keyring.RiskLockKeyForTest(`App\Models\User`, id)
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertOK()
+
+	if held, _ := cache.Has(client.Context(), key); held {
+		t.Error("the lock is in the default store")
+	}
+	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || !held {
+		t.Fatalf("the named store holds no lock: %v", err)
+	}
+	signIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertUnprocessable()
+
+	if err := keyring.From[user](client.Context()).Unlock(client.Context(), taylor(t, client)); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := cache.Named(client.Context(), "database").Has(client.Context(), key); err != nil || held {
+		t.Errorf("the lock is still there: %v", err)
+	}
+}
+
+// ownRiskLock is the application's own risk lock check, dangerously in
+// place of StepEnsureNotRiskLocked.
+type ownRiskLock struct{}
+
+func (ownRiskLock) Handle(r *web.Request, c *keyring.StepContext[user]) error {
+	c.RiskLockChecked = true
+	if c.Attempt.Purpose != keyring.PurposeLogin {
+		return nil
+	}
+	locked, err := keyring.From[user](r).IsRiskLocked(r, c.User)
+	if locked {
+		c.Fail()
+	}
+
+	return err
+}
+
+// ownRiskAssessment is the application's own risk step, in place of
+// StepAssessRisk, built as AssessmentOf's doc says.
+type ownRiskAssessment struct{ ran *int }
+
+func (s ownRiskAssessment) Handle(r *web.Request, c *keyring.StepContext[user]) error {
+	if c.Attempt.Purpose != keyring.PurposeLogin || c.Attempt.Risk != nil {
+		return nil
+	}
+	*s.ran++
+	k := keyring.From[user](r)
+	risk, err := k.Assess(k.AssessmentOf(r, c))
+	if err != nil {
+		return err
+	}
+	action, err := k.Enforce(r, c.User, risk, keyring.CheckpointLogin)
+	if err != nil {
+		return err
+	}
+	c.Attempt.Risk, c.Attempt.StepUp = risk, action.StepUp
+	if action.Deny {
+		c.Fail()
+	}
+
+	return nil
+}
+
+func TestStepsOfTheApplicationsOwnCanLockAndAssessAsKeyringsDo(t *testing.T) {
+	ran := 0
+	seen := &seenRisks{}
+	client := newApp(t, quick().
+		RiskSignals(found{signal: "medium", score: 30, asked: true}, found{signal: "critical", score: 90, asked: true}).
+		RespondToRisk(seen.respond).
+		Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] {
+			return steps.DangerouslyReplace(keyring.StepEnsureNotRiskLocked, ownRiskLock{}).Replace(keyring.StepAssessRisk, ownRiskAssessment{&ran})
+		}))
+	id, _ := userWithApp(t, client, "taylor@example.test")
+
+	// A medium risk asks for the app, once per sign in.
+	b := browser(client, "Browser 1").WithHeader(asking, "medium")
+	passwordStep(t, b, "taylor@example.test")
+	answer(b, "totp", code(client, 0)).AssertOK()
+	if ran != 1 || !slices.Equal(seen.last(t), []string{"medium"}) {
+		t.Errorf("ran %d times, found %v", ran, seen.last(t))
+	}
+	assertTypes(t, riskEntries(t, client), "risk_step_up")
+
+	// A critical one is refused.
+	signIn(browser(client, "Browser 2").WithHeader(asking, "critical"), "taylor@example.test", password).AssertUnprocessable()
+
+	// And a lock refuses the next.
+	lockOut(t, client, id)
+	signIn(browser(client, "Browser 3"), "taylor@example.test", password).AssertUnprocessable()
+}
+
+func TestAnApplicationCanAssessARequestOfItsOwn(t *testing.T) {
+	// A checkpoint of the application's own, which Keyring never runs.
+	const export keyring.Checkpoint = "export"
+	client := newApp(t, quick().RiskSignals(found{signal: "mine", score: 40, at: []keyring.Checkpoint{export}}), webRoutes(func(route *routing.Router) {
+		route.Get("/assess", func(r *web.Request) *web.Response {
+			k := keyring.From[user](r)
+			risk, err := k.Assess(k.NewAssessment(r, auth.User[user](r), export))
+			if err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(map[string]any{"score": risk.Score, "reasons": risk.Reasons()})
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	signIn(b, "taylor@example.test", password).AssertOK()
+
+	b.GetJSON("/assess").AssertOK().AssertExactJSON(map[string]any{"score": 40, "reasons": []any{"mine found."}})
 }
