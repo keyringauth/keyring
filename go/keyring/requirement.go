@@ -42,11 +42,33 @@ type verification struct {
 	Authenticator     *string  `json:"authenticator"`
 	Categories        []string `json:"categories"`
 	PhishingResistant bool     `json:"phishing_resistant"`
-	// At is when it was proved, in Unix seconds.
+	// At is when it was checked, in Unix seconds, which assurance levels
+	// and their lapses go by.
 	At          int64 `json:"at"`
 	DeviceBound bool  `json:"device_bound"`
 	Attested    bool  `json:"attested"`
+	// AuthenticatedAt is when the user really proved it, for a factor that
+	// hears of one earlier than At: a link to an identity provider whose ID
+	// token says, with auth_time, that the user signed in there an hour ago
+	// and was let straight through this time. Freshness goes by it, so a
+	// sign in nobody typed anything for isn't a recent verification. A
+	// pointer to unknownProvedAt when the factor should have heard when and
+	// didn't, so it never counts as recent; nil when it's At. As the PHP
+	// package's Verification::$authenticatedAt.
+	AuthenticatedAt *int64 `json:"authenticated_at,omitempty"`
+	// ProviderAMR and ProviderACR are what an identity provider said, with
+	// "amr" and "acr" in its ID token, about how the user signed in there:
+	// its claim, kept for an application that reports it on, never
+	// Keyring's own. They count toward nothing.
+	ProviderAMR []string `json:"provider_amr,omitempty"`
+	ProviderACR *string  `json:"provider_acr,omitempty"`
 }
+
+// unknownProvedAt is the AuthenticatedAt of a verification whose factor
+// should have heard when the user proved it and didn't, as the PHP
+// package's Verification::UNKNOWN: it still counts toward the session's
+// level from At, and never toward a fresh verification.
+const unknownProvedAt int64 = 0
 
 // passwordProof is the password, proved now.
 func passwordProof(ctx context.Context) verification {
@@ -155,13 +177,15 @@ func (r requirement) counted(verifications []verification) []verification {
 }
 
 // recent is the verifications whose time is known, when the requirement
-// asks for a fresh proof.
+// asks for a fresh proof, as the PHP package's Requirement::freshlyProved()
+// reads provedAtIfKnown(): not a link to an identity provider whose sign
+// ins are never fresh.
 func (r requirement) recent(verifications []verification) []verification {
 	if !r.Fresh {
 		return verifications
 	}
 
-	return slices.DeleteFunc(slices.Clone(verifications), func(v verification) bool { return v.At == 0 })
+	return slices.DeleteFunc(slices.Clone(verifications), func(v verification) bool { return v.provedAt() == unknownProvedAt })
 }
 
 func (r requirement) standsIn(v verification) bool {
@@ -254,6 +278,11 @@ type authenticator struct {
 	// hint is how an emailed code's sign-in method shows the address it
 	// goes to (Keyring.hinted), or "".
 	hint string
+	// freshness is how much a link to an identity provider counts toward a
+	// fresh verification: its provider's, read as it's loaded, or "" when
+	// that provider isn't configured or can't be built, as the PHP
+	// package's SingleSignOn::freshnessOf() reads it.
+	freshness SSOFreshness
 }
 
 // categories is what verifying it proves, as the PHP package's factors'
@@ -305,6 +334,9 @@ var factorCategories = map[string][]string{
 	// A passkey that verified the user; one that didn't is possession
 	// alone (authenticator.categories).
 	"passkey": {possession, inherence},
+	// A link to an identity provider stands in for the password, so it's
+	// the same kind of proof, while Factors.SingleSignOn is on.
+	"sso": {knowledge},
 }
 
 // errAuthenticatableType is returned when keyring_authenticators has rows
@@ -378,6 +410,10 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 		row.proves = slices.Clone(proves)
 	}
 	_, row.sendsCodes = cfg.codeSettingsOf(row.Factor)
+	if row.Factor == "sso" && known {
+		provider, _ := metaValue(row.Meta, "provider").(string)
+		row.freshness = cfg.SSO.freshnessOf(provider)
+	}
 
 	return row.authenticator
 }
@@ -410,8 +446,47 @@ func (a authenticator) wouldProve(now int64) verification {
 		id := a.ID
 		v.Authenticator = &id
 	}
+	// A link whose sign ins are never fresh, or whose provider isn't
+	// configured, proves a time nobody knows, as the PHP package's
+	// SingleSignOn::wouldProve(): it counts toward the level alone.
+	if a.Factor == "sso" && (a.freshness == "" || a.freshness == Never) {
+		unknown := unknownProvedAt
+		v.AuthenticatedAt = &unknown
+	}
 
 	return v
+}
+
+// confirms reports whether the confirm page can offer a link to an
+// identity provider, as the PHP package's SingleSignOn::confirms(): its
+// provider is configured and can be built.
+func (a authenticator) confirms() bool {
+	return a.Factor == "sso" && a.freshness != ""
+}
+
+// answers reports whether a challenge (purposeLogin) or a step-up
+// (purposeConfirm) could ask for the authenticator, as the PHP package's
+// UserKeyring::answers(): anything but a link to an identity provider,
+// whose proof is who it identified, except that a step-up can send the
+// user back to the provider of a link it confirms with.
+func (a authenticator) answers(purpose string) bool {
+	return answersChallenges(a.Factor) || purpose == purposeConfirm && a.confirms()
+}
+
+// answering is the authenticators a page for the purpose could ask for.
+func answering(authenticators []authenticator, purpose string) []authenticator {
+	return slices.DeleteFunc(slices.Clone(authenticators), func(a authenticator) bool { return !a.answers(purpose) })
+}
+
+// freshlyProvable is the authenticators without what can never count
+// toward a fresh verification, as the PHP package's
+// UserKeyring::freshlyProvable(): a link whose sign ins are never fresh.
+func freshlyProvable(ctx context.Context, authenticators []authenticator) []authenticator {
+	now := unixNow(ctx)
+
+	return slices.DeleteFunc(slices.Clone(authenticators), func(a authenticator) bool {
+		return a.wouldProve(now).provedAt() == unknownProvedAt
+	})
 }
 
 // isFactor reports whether it's a stored factor, rather than the password,

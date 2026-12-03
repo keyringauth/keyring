@@ -173,7 +173,10 @@ type Config struct {
 	Devices             Devices
 	Risk                RiskSettings
 	SecurityLog         SecurityLog
-	Features            Features
+	// SSO is single sign-on's identity providers, for
+	// Factors.SingleSignOn.
+	SSO      SSO
+	Features Features
 	// codeFactors are the settings of the application's own code factors
 	// (Keyring.AddCodeFactor), as Register found them.
 	codeFactors []codeSettings
@@ -221,6 +224,16 @@ type Factors struct {
 	// can't sign in until they're back, since skipping it would let them
 	// in on less.
 	EmailCodes *EmailCodes
+	// SingleSignOn is signing in with an identity provider from
+	// [Config.SSO], linking an account there and confirming a step-up
+	// through it: the PHP package's SingleSignOn factor. Its routes are
+	// only there while SSO.Providers lists a provider too, and linking (POST
+	// /user/authenticators/sso) needs Features.ManageAuthenticators. Off,
+	// as the Rust crate's features.sso, since it needs a provider. A user
+	// with a link (one a PHP application made, say) is then refused at sign
+	// in, as one with any factor Keyring can't check is, rather than let in
+	// on less.
+	SingleSignOn bool
 }
 
 // WebAuthn is how passkeys are checked, as the PHP package's
@@ -788,6 +801,10 @@ func configFromEnv(env *config.Env) Config {
 		Features: Features{
 			SecurityLog: true,
 		},
+		SSO: SSO{
+			RequestFor: 10 * time.Minute,
+			CacheFor:   time.Hour,
+		},
 	}
 }
 
@@ -952,6 +969,21 @@ func (c Config) check() error {
 		}
 		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
+		}
+	}
+	if c.Factors.SingleSignOn {
+		if c.SSO.RequestFor < time.Second {
+			refuse("SSO.RequestFor is %s, which would end every sign in with an identity provider before the user came back: set how long they have, such as 10 minutes", c.SSO.RequestFor)
+		}
+		if c.SSO.CacheFor < 0 {
+			refuse("SSO.CacheFor is %s: set it to zero or longer", c.SSO.CacheFor)
+		}
+		seen := map[string]bool{}
+		for _, provider := range c.SSO.Providers {
+			if seen[provider.Name] {
+				refuse("SSO.Providers has %q twice, but each provider's name is its own: its routes and its links go by it", provider.Name)
+			}
+			seen[provider.Name] = true
 		}
 	}
 	for _, route := range c.Sessions.ContinueAsGuest {

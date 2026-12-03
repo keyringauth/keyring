@@ -276,7 +276,7 @@ func withRecoveryCodesIf(required requirement, verifications []verification) []v
 // page couldn't meet it with what the account has, where the user would
 // prove what they can and be stuck.
 func (k *Keyring[U]) require(r *web.Request, user *U, authenticators []authenticator, required requirement, proved []verification) (*web.Response, error) {
-	if !canConfirm(r, required, proved, authenticators) {
+	if !canConfirm(r, required, proved, answering(authenticators, purposeConfirm)) {
 		return k.enrollFirst(r, user, "", &required), nil
 	}
 
@@ -325,9 +325,9 @@ func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator,
 // it, and about one nothing is known of. The stricter answer stands, so a
 // policy that asks more of a new device is heard here, and one that asks
 // less of a trusted device gets no discount. Each is brought down to what
-// the account can prove, as if it said IfEnrolled. Every factor Keyring
-// for Go has can be proved recently; a single sign-on link whose sign ins
-// are never fresh (step 12) will be left out.
+// the account can prove, as if it said IfEnrolled. Only what can be proved
+// recently counts: a single sign-on link whose sign ins are never fresh is
+// left out.
 func (k *Keyring[U]) freshRequirement(r *web.Request, user *U, authenticators []authenticator, level int) (requirement, error) {
 	here := unknownAttempt()
 	device, err := k.deviceOf(r, accountOf(k.config, user))
@@ -346,7 +346,10 @@ func freshWith(ctx context.Context, cfg Config, authenticators []authenticator, 
 	if len(asked) == 0 {
 		asked = []requirement{aal2().ifEnrolled()}
 	}
-	keyring := withoutFallbacks(authenticators)
+	// Only what a confirm can prove recently: a link whose sign ins are
+	// never fresh can't, so a user with one and a second factor, and no
+	// password, gives the second factor alone.
+	keyring := freshlyProvable(ctx, withoutFallbacks(authenticators))
 	policy := applyPolicy(ctx, cfg, asked[0], authenticators, true)
 	for _, other := range asked[1:] {
 		policy = policy.atLeast(applyPolicy(ctx, cfg, other, authenticators, true))
@@ -411,8 +414,8 @@ func canConfirm(ctx context.Context, required requirement, proved []verification
 }
 
 // askable is what each authenticator the confirm page can ask for would
-// prove. Every factor Keyring for Go has answers a challenge; a single
-// sign-on link (step 12) only answers one on a step-up.
+// prove. The callers give the authenticators that answer the purpose
+// (answering): a single sign-on link only answers a step-up.
 func askable(ctx context.Context, authenticators []authenticator) []verification {
 	now := unixNow(ctx)
 	var verifications []verification

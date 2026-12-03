@@ -219,7 +219,18 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Get("/login/passkey/options", k.showPasskeyOptions).Middleware(limitLoginOptions[U]{}, BlockSession{}).Name("keyring.login.options")
 				route.Post("/login/passkey", k.loginWithPasskey).Middleware(BlockSession{}).Name("keyring.login.factor")
 			}
+
+			// Signing in with an identity provider, while
+			// Factors.SingleSignOn is on and a provider is configured.
+			k.ssoGuestRoutes(route)
 		})
+
+		// Where an identity provider sends the user back to, to sign in,
+		// to link an account and to confirm a step-up, so each provider has
+		// one redirect URI to register. What it's for decides who may
+		// finish it, so the callback runs the guest or signed-in
+		// middleware (and Config.ChangesMiddleware for a link) itself.
+		k.ssoCallbackRoutes(route)
 
 		// The "this wasn't me" link in a new device's email, for whoever
 		// opens it, signed in or not. The page draws on the limit for such
@@ -267,6 +278,9 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Post("/{factor}/send", k.sendConfirmCode).Middleware(BlockSession{}).Name("keyring.confirm.send")
 				route.Post("/{factor}", k.verifyConfirm).Middleware(BlockSession{}).Name("keyring.confirm.verify")
 			})
+			// Confirming by signing in again at the provider of a link the
+			// confirm page offers.
+			k.ssoSignedInRoutes(route)
 
 			// Changing how someone signs in needs what Config.ChangesMiddleware
 			// asks, a recent verification unless the application says

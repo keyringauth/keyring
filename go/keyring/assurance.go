@@ -40,10 +40,14 @@ const (
 )
 
 // provedAt is when the user really proved it, which is what freshness goes
-// by. It's when it was checked for every factor Keyring for Go has: a
-// single sign-on link (step 12 of the port) can say it was earlier, as the
-// PHP package's Verification::provedAt() reads authenticated_at.
+// by, as the PHP package's Verification::provedAt(): AuthenticatedAt,
+// unless that's later than when it was checked. unknownProvedAt when
+// that's unknown.
 func (v verification) provedAt() int64 {
+	if v.AuthenticatedAt != nil && *v.AuthenticatedAt < v.At {
+		return *v.AuthenticatedAt
+	}
+
 	return v.At
 }
 

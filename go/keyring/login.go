@@ -35,7 +35,7 @@ func (k *Keyring[U]) showLogin(r *web.Request) *web.Response {
 		"status": statusMessageOf(r),
 		// The identity providers to offer buttons for, once single sign-on
 		// is on.
-		"providers": []any{},
+		"providers": k.ssoProviders(r),
 	})
 }
 

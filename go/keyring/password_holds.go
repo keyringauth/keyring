@@ -293,7 +293,7 @@ type RequirePasswordChange[U any] struct{}
 // passwordChangeExcept are the routes a held user still needs, as the PHP
 // package's RequirePasswordChange::$except. A browser impersonating
 // someone isn't held either (step 13 of the port), nor is an identity
-// provider's callback for a confirm (step 12).
+// provider's callback for a confirm (confirmsAtProvider).
 var passwordChangeExcept = []string{"user-password.update", "keyring.confirm.*", "keyring.sso.confirm", "logout", "verification.*"}
 
 // Handle lets the request through, unless its user is held.
@@ -303,7 +303,7 @@ func (RequirePasswordChange[U]) Handle(r *web.Request, next web.Next) *web.Respo
 	}
 	user := auth.User[U](r)
 	k := From[U](r)
-	if user == nil || k.passwordChangeExcepted(r) {
+	if user == nil || k.passwordChangeExcepted(r) || k.confirmsAtProvider(r, user) {
 		return next(r)
 	}
 
@@ -337,6 +337,32 @@ func (k *Keyring[U]) passwordChangeExcepted(r *web.Request) bool {
 	}
 
 	return k.config.PasswordChangeURL != "" && r.Is(pathOf(k.config.PasswordChangeURL))
+}
+
+// confirmsAtProvider reports whether this is an identity provider's
+// callback for a confirm this browser started, as the PHP package's
+// RequirePasswordChange::confirmsAtProvider(). One whose request expired
+// is let through too, as is one this browser has no request for while a
+// confirm is in progress, which the callback takes for a confirm: none of
+// them can finish, and the callback only answers them with a failure that
+// sends the user back to the confirm page. Its callback for a link stays
+// held, as starting one is: a link is a new sign-in method, and the
+// password that might have let someone in is still the one they have.
+func (k *Keyring[U]) confirmsAtProvider(r *web.Request, user *U) bool {
+	if !r.RouteIs("keyring.sso.callback") {
+		return false
+	}
+	state, ok := callbackQuery(r.URL.RawQuery).String("state")
+	if !ok || state == "" {
+		return false
+	}
+
+	if pending := peekPendingSSO(r, state); pending != nil {
+		return pending.Purpose == ssoConfirm
+	}
+	current, _, err := k.currentAttempt(r, purposeConfirm, idOf(user))
+
+	return err == nil && current != nil
 }
 
 // passwordChangeRequired is the PHP package's
@@ -491,7 +517,7 @@ func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) (string, er
 	if err != nil {
 		return "", err
 	}
-	if canConfirm(r, required, nil, withoutFallbacks(managedOf(authenticators))) {
+	if canConfirm(r, required, nil, answering(withoutFallbacks(managedOf(authenticators)), purposeConfirm)) {
 		return saved.URL, nil
 	}
 	r.Session().Put(key, raw)

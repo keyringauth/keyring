@@ -80,6 +80,11 @@ func validAnswer(cfg Config, factor string, input map[string]any) error {
 	if factor == "passkey" {
 		return requiredCredential(input)
 	}
+	// A link's answer is the provider's callback, with no field of its
+	// own, as the PHP package's SingleSignOn::rules() asks for none.
+	if factor == "sso" {
+		return nil
+	}
 
 	field := errorKeyOf(factor)
 	if err := requiredString(input, field); err != nil {

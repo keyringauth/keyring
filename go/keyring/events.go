@@ -416,3 +416,25 @@ type RiskAssessed[U any] struct {
 	Action     Action
 	Checkpoint Checkpoint
 }
+
+// ProviderIdentityAccepted is dispatched when an identity provider's
+// account was accepted as the user's link, as the PHP package's event: for
+// a sign in or a confirm once the account it vouched for matched the
+// link, and for a link once it was added or brought up to date. Purpose
+// is login, confirm or link. It carries everything the provider said, such
+// as how the user signed in there (Identity.AMR and Identity.ACR), which
+// Keyring counts toward nothing.
+//
+// It fires as the provider's proof is accepted, before the rest of the
+// sign in: a second factor may still be asked for, or a risk lock or the
+// account's limits refuse it. Authenticated or Confirmed says the whole
+// attempt is done. An account nobody linked fires nothing. The identity's
+// request has its state, nonce and code verifier left out, and its claims
+// the ID token's nonce, at_hash and c_hash, as the PHP package's queued
+// copy has them, since an event can outlive the request.
+type ProviderIdentityAccepted[U any] struct {
+	User            *U
+	AuthenticatorID string
+	Identity        Identity
+	Purpose         string
+}

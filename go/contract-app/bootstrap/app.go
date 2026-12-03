@@ -129,6 +129,16 @@ func Keyring(cfg *keyring.Config) {
 	// Locations from Cloudflare's headers, which only the risk tests send,
 	// as the PHP app's HeaderLocator.
 	cfg.Devices.Locator = keyring.CloudflareLocator()
+	// The fake identity provider the suite serves (contract/src/idp.ts),
+	// as an OpenID Connect provider named "contract", as the PHP app has
+	// it. Its issuer is on 127.0.0.1, which Keyring lets use plain HTTP and
+	// fetch from.
+	cfg.Factors.SingleSignOn = true
+	if issuer := os.Getenv("KEYRING_CONTRACT_IDP"); issuer != "" {
+		contract := keyring.OIDCProvider("contract", issuer, "keyring-contract", "contract-secret")
+		contract.Label = "Contract"
+		cfg.SSO.Providers = []keyring.SSOProvider{contract}
+	}
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {
 			return "Contract App"

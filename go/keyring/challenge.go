@@ -74,6 +74,18 @@ func errorKeyOf(factor string) string {
 	return "code"
 }
 
+// errorKeyOf is the field a refusal for a factor goes on, as errorKeyOf,
+// but for a link to an identity provider, whose problems show on the
+// login page's username field, as the PHP package's
+// SingleSignOn::errorKey().
+func (k *Keyring[U]) errorKeyOf(factor string) string {
+	if factor == "sso" {
+		return k.config.Username
+	}
+
+	return errorKeyOf(factor)
+}
+
 // Messages the challenge pages answer with, as the PHP package's.
 const (
 	expiredMessage      = "Your sign in timed out. Please start again."
@@ -104,7 +116,7 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *pending.Requirement, pending.Verifications, authenticators)
+	options := usefulFor(r, *pending.Requirement, pending.Verifications, answering(authenticators, purposeLogin))
 
 	// Nothing the user has can finish it, such as a second factor taken off
 	// the account meanwhile, and coming back here would only loop.
@@ -179,6 +191,14 @@ func (k *Keyring[U]) challengeFor(ctx context.Context, shown *attempt, chosen au
 	if chosen.Factor == "passkey" {
 		return k.passkeyChallenge(shown, authenticators)
 	}
+	if chosen.Factor == "sso" {
+		r, _ := ctx.(*web.Request)
+		if r == nil {
+			return []any{}, nil
+		}
+
+		return k.ssoChallenge(r, chosen)
+	}
 	if settings, ok := k.config.codeSettingsOf(chosen.Factor); ok {
 		return codeChallenge(ctx, settings, *shown)
 	}
@@ -246,6 +266,13 @@ func (k *Keyring[U]) checkAnswer(r *web.Request, user *U, current *attempt, fact
 		return false, web.Fail(err)
 	}
 
+	return k.checkAnswerWith(r, user, current, factor, verify, back, input, "")
+}
+
+// checkAnswerWith is checkAnswer with the input given, a refusal sent to
+// refusedTo with its errors for a browser when that's set: an identity
+// provider's callback, which the browser didn't come from a form for.
+func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, factor string, verify challengeVerifier[U], back string, input map[string]any, refusedTo string) (bool, *web.Response) {
 	box := startTimebox(k.config.Timebox)
 	done, err := k.answerAttempt(r, user, current, factor, verify, input)
 	if err != nil || done.refused != nil {
@@ -270,7 +297,7 @@ func (k *Keyring[U]) checkAnswer(r *web.Request, user *U, current *attempt, fact
 			}
 		}
 
-		return false, web.Fail(k.refusedOn(r, factor, errorKeyOf(factor), *done.refused, message))
+		return false, failedTo(r, refusedTo, k.refusedOn(r, factor, k.errorKeyOf(factor), *done.refused, message))
 	case !done.complete:
 		// A factor was just proved, so whoever planted or copied the old
 		// session ID mustn't share the progress.
@@ -310,6 +337,11 @@ func (a authenticator) presented() map[string]any {
 	}
 	if a.Factor == "email-code" {
 		presented["hint"] = a.hint
+	}
+	// A link says which provider and address it is, as the PHP package's
+	// SingleSignOn::present().
+	if a.Factor == "sso" {
+		presented["provider"], presented["email"] = metaValue(a.Meta, "provider"), metaValue(a.Meta, "email")
 	}
 
 	return presented
@@ -389,7 +421,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	// refusing keeps the account's counts counting.
 	var shown *authenticator
 	if !confirming.Exhausted {
-		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, authenticators)
+		options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, confirming.Purpose))
 		if found, ok := pick(*confirming, options, factor, stringField(input, "authenticator"), true); ok {
 			shown = &found
 		}

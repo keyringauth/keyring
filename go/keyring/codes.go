@@ -317,7 +317,7 @@ func (c Config) categoriesOf(factor string) ([]string, bool) {
 	if settings, ok := c.codeSettingsOf(factor); ok {
 		return settings.categories, true
 	}
-	if factor == "passkey" && !c.Factors.Passkeys {
+	if factor == "passkey" && !c.Factors.Passkeys || factor == "sso" && !c.Factors.SingleSignOn {
 		return factorCategories[factor], false
 	}
 	categories, ok := factorCategories[factor]

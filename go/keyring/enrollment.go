@@ -157,13 +157,16 @@ func claimEnrollment(ctx context.Context, kept enrollment) (bool, error) {
 // enrollable reports whether users can add the factor here: an
 // authenticator app, recovery codes, passkeys while Factors.Passkeys is on,
 // emailed codes while Factors.EmailCodes is, and the application's own code
-// factors. Single sign-on comes with step 12 of the port.
+// factors, and links to identity providers while Factors.SingleSignOn is
+// on, which their callback confirms.
 func (k *Keyring[U]) enrollable(factor string) bool {
 	switch factor {
 	case "totp", "recovery":
 		return true
 	case "passkey":
 		return k.config.Factors.Passkeys
+	case "sso":
+		return k.config.Factors.SingleSignOn
 	}
 	_, sends := k.config.codeSettingsOf(factor)
 
@@ -198,6 +201,9 @@ func (k *Keyring[U]) AllowsEnrollment(ctx context.Context, user *U) bool {
 type begun struct {
 	props ordered
 	state map[string]any
+	// id is the enrollment's ID when beginning it had to know it, as
+	// linking an identity provider does, to send it there; "" for a new one.
+	id string
 }
 
 // beginEnrollment begins adding the factor, as each of the PHP package's
@@ -218,6 +224,9 @@ func (k *Keyring[U]) beginEnrollment(r *web.Request, user *U, factor string, inp
 	}
 	if settings, ok := k.config.codeSettingsOf(factor); ok {
 		return k.beginCode(r, user, settings, input)
+	}
+	if factor == "sso" {
+		return k.beginSSO(r, user, input)
 	}
 
 	return begun{}, fmt.Errorf("keyring: there's no enrolling the %s factor", factor)
@@ -638,11 +647,16 @@ func validateConfirm(cfg Config, factor string, input map[string]any) error {
 	return nil
 }
 
+// newEnrollmentID is a new enrollment's ID, 40 random characters.
+func newEnrollmentID() string {
+	return str.Random(40)
+}
+
 // newEnrollment is an enrollment of the factor for the owner, with the
 // state given, good for EnrollmentsFor.
 func (k *Keyring[U]) newEnrollment(ctx context.Context, factor, owner string, state map[string]any) enrollment {
 	return enrollment{
-		ID:        str.Random(40),
+		ID:        newEnrollmentID(),
 		Factor:    factor,
 		State:     state,
 		ExpiresAt: unixNow(ctx) + seconds(k.config.EnrollmentsFor),

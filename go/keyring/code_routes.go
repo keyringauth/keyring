@@ -79,7 +79,7 @@ func (k *Keyring[U]) sendFor(r *web.Request, user *U, current *attempt, signedIn
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *current.Requirement, current.Verifications, authenticators)
+	options := usefulFor(r, *current.Requirement, current.Verifications, answering(authenticators, current.Purpose))
 	to, ok := pick(*current, options, factor, stringField(input, "authenticator"), true)
 	if !ok {
 		return web.Abort(http.StatusNotFound)

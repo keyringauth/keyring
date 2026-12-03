@@ -45,7 +45,7 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	options := usefulFor(r, *confirming.Requirement, confirming.Verifications, authenticators)
+	options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, purposeConfirm))
 
 	// With nothing to confirm with, coming back here would only loop.
 	// Once enrolled, they carry on to the page the confirm was for, if
@@ -138,7 +138,7 @@ func (k *Keyring[U]) expired(r *web.Request, user *U, message string) *web.Respo
 	}
 
 	field := k.config.Username
-	if options := usefulFor(r, *confirming.Requirement, confirming.Verifications, authenticators); len(options) > 0 {
+	if options := usefulFor(r, *confirming.Requirement, confirming.Verifications, answering(authenticators, purposeConfirm)); len(options) > 0 {
 		next, _ := choose(confirming, options, "", "")
 		field = errorKeyOf(next.Factor)
 	}

@@ -140,6 +140,11 @@ func (a authenticator) present() ordered {
 	if a.Factor == "email-code" {
 		presented = append(presented, MetaField{"hint", a.hint})
 	}
+	// A link says which provider it's at and the address it had there
+	// last, as the PHP package's SingleSignOn::present().
+	if a.Factor == "sso" {
+		presented = append(presented, MetaField{"provider", metaValue(a.Meta, "provider")}, MetaField{"email", metaValue(a.Meta, "email")})
+	}
 
 	return presented
 }
@@ -258,7 +263,11 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 	}
 	started.state[enrollmentProved] = proved
 	started.state[enrollmentPasswordConfirmed] = passwordConfirmed
-	if err := putEnrollment(r, k.newEnrollment(r, factor, k.enrollmentOwner(user), started.state)); err != nil {
+	kept := k.newEnrollment(r, factor, k.enrollmentOwner(user), started.state)
+	if started.id != "" {
+		kept.ID = started.id
+	}
+	if err := putEnrollment(r, kept); err != nil {
 		return web.Fail(err)
 	}
 
@@ -302,7 +311,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	// Only one this user began: what it remembers was given by them.
 	kept := currentEnrollment(r, factor, k.enrollmentOwner(user))
 	if kept == nil {
-		return web.Fail(invalidOn(errorKeyOf(factor), enrollmentExpiredMessage))
+		return web.Fail(invalidOn(k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}
 
 	input, err := r.Bind[map[string]any]()
@@ -322,7 +331,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	new, err := k.confirmEnrollment(r, factor, *kept, input, all)
 	if _, refused := errors.AsType[*web.InputError](err); refused || err == nil && new == nil {
 		if err == nil {
-			err = invalidOn(errorKeyOf(factor), invalidMessage)
+			err = invalidOn(k.errorKeyOf(factor), invalidMessage)
 		}
 
 		return web.Fail(errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "invalid"}), err))
@@ -338,7 +347,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if !claimed {
-		return web.Fail(invalidOn(errorKeyOf(factor), enrollmentExpiredMessage))
+		return web.Fail(invalidOn(k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}
 
 	signOutOthers, _ := booleanRule(input["sign_out_others"])
@@ -425,10 +434,17 @@ func (k *Keyring[U]) afterAdding(r *web.Request, user *U, saved authenticator, s
 // ID and record, and the record's level goes up to what the session has
 // proved now.
 func (k *Keyring[U]) enrolled(r *web.Request, user *U, saved authenticator) error {
+	return k.enrolledWith(r, user, saved.wouldProve(unixNow(r)))
+}
+
+// enrolledWith is enrolled with what adding the method proved, for a
+// factor that knows better than now: a link to an identity provider that
+// let the user straight through on an old session there.
+func (k *Keyring[U]) enrolledWith(r *web.Request, user *U, proved verification) error {
 	if err := k.rotateSession(r, user); err != nil {
 		return err
 	}
-	recordAssurance(r, []verification{saved.wouldProve(unixNow(r))})
+	recordAssurance(r, []verification{proved})
 
 	if id := recordOf(r); id != "" {
 		counted, err := k.provedBy(r, user)
@@ -787,8 +803,9 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 		methods.Authenticators = append(methods.Authenticators, method)
 	}
 	if k.config.Features.ManageAuthenticators && k.AllowsEnrollment(ctx, user) {
-		for _, factor := range append([]string{"passkey", "totp", "recovery"}, k.config.codeFactorKeys()...) {
-			if !k.enrollable(factor) {
+		for _, factor := range append([]string{"passkey", "totp", "recovery"}, append(k.config.codeFactorKeys(), "sso")...) {
+			// A link to an identity provider, once there's one to link.
+			if !k.enrollable(factor) || factor == "sso" && !k.config.ssoRoutes() {
 				continue
 			}
 			// Recovery codes back up a factor, so they're offered to an

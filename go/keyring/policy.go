@@ -200,6 +200,17 @@ type Verification struct {
 	Attested          bool
 	// At is when it was proved, or the zero time when that isn't known.
 	At time.Time
+	// AuthenticatedAt is when the user really proved it, for a factor that
+	// hears of one earlier than At: a link to an identity provider whose
+	// ID token said, with auth_time, when the user signed in there. Nil
+	// when it's At, and a pointer to the zero time when the factor should
+	// have heard and didn't, so it never counts as recent.
+	AuthenticatedAt *time.Time
+	// ProviderAMR and ProviderACR are what an identity provider said of
+	// how the user signed in there, its "amr" and "acr": its claim, which
+	// Keyring counts toward nothing.
+	ProviderAMR []string
+	ProviderACR string
 }
 
 func verificationOf(v verification) Verification {
@@ -209,6 +220,17 @@ func verificationOf(v verification) Verification {
 	}
 	if v.At != 0 {
 		public.At = time.Unix(v.At, 0).UTC()
+	}
+	if v.AuthenticatedAt != nil {
+		at := time.Time{}
+		if *v.AuthenticatedAt != unknownProvedAt {
+			at = time.Unix(*v.AuthenticatedAt, 0).UTC()
+		}
+		public.AuthenticatedAt = &at
+	}
+	public.ProviderAMR = slices.Clone(v.ProviderAMR)
+	if v.ProviderACR != nil {
+		public.ProviderACR = *v.ProviderACR
 	}
 
 	return public
@@ -222,6 +244,18 @@ func (v Verification) internal() verification {
 	}
 	if !v.At.IsZero() {
 		kept.At = v.At.Unix()
+	}
+	if v.AuthenticatedAt != nil {
+		at := unknownProvedAt
+		if !v.AuthenticatedAt.IsZero() {
+			at = v.AuthenticatedAt.Unix()
+		}
+		kept.AuthenticatedAt = &at
+	}
+	kept.ProviderAMR = slices.Clone(v.ProviderAMR)
+	if v.ProviderACR != "" {
+		acr := v.ProviderACR
+		kept.ProviderACR = &acr
 	}
 
 	return kept
