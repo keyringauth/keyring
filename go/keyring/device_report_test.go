@@ -366,12 +366,14 @@ func TestTheLinksPagesAndButtonAreLimited(t *testing.T) {
 	path, expires, signature := parts(t, link)
 	stranger := browser(client, "Phone")
 
+	// A refused signature is counted, as the PHP package's limiter runs
+	// first, then turned away.
 	stranger.GetJSON(link).AssertOK()
-	stranger.GetJSON(link).AssertOK()
-	stranger.GetJSON(link).AssertStatus(429).AssertHeader("Retry-After", "60")
-	// A refused signature is turned away before it's counted.
 	stranger.GetJSON(path).AssertForbidden()
+	stranger.GetJSON(link).AssertStatus(429).AssertHeader("Retry-After", "60")
+	stranger.GetJSON(path).AssertStatus(429)
 
+	// The button too.
 	press(stranger, path, expires, strings.Repeat("0", 64)).AssertForbidden()
 	press(stranger, path, expires, signature).AssertStatus(429)
 

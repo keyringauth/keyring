@@ -139,11 +139,14 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 		})
 
 		// The "this wasn't me" link in a new device's email, for whoever
-		// opens it, signed in or not. The page checks the link's signature,
-		// then draws on the limit for such pages; the button draws on the
-		// forms' limit, then checks the signature its body posts.
+		// opens it, signed in or not. The page draws on the limit for such
+		// pages, then checks the link's signature, as Laravel's middleware
+		// priority sorts the PHP package's throttle:keyring-pages ahead of
+		// keyring.signed, so a refused signature is counted too; the button
+		// draws on the forms' limit, then checks the signature its body
+		// posts.
 		if k.config.Features.Devices {
-			route.Get("/devices/{device}/report", k.showDeviceReport).Middleware(validSignature[U]{}, limitPages[U]{}).Name("keyring.devices.report")
+			route.Get("/devices/{device}/report", k.showDeviceReport).Middleware(limitPages[U]{}, validSignature[U]{}).Name("keyring.devices.report")
 			route.Post("/devices/{device}/report", k.reportDevice).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("keyring.devices.report.store")
 		}
 
