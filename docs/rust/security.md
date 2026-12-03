@@ -43,6 +43,8 @@ The crate makes the PHP package's guarantees, held to the same routes, answers a
 
 As in the PHP package. A refused sign in takes at least `timebox` (500 ms), a wrong password and an unknown account get the same answer, and a password hash still runs for an unknown address. Passwords are put in NFC form before they're checked.
 
+An OpenID Connect provider's token endpoint, key set and userinfo endpoint have to be on public addresses, as in the PHP package, and here the request connects only to the addresses that were checked, so DNS rebinding can't point it at the server's own network in between. Behind a proxy (`HTTPS_PROXY`), the proxy resolves the name again. See [Security Notes](sso.md#security-notes).
+
 ### Rate Limiting
 
 The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them, under keys a typed name can't spell: `{factor}|consecutive-known|typed:{name}` for their failures in a row under a name, and `{factor}|account-known|{account}` for their per-minute counts and locks, where everyone else's are `{factor}|consecutive|typed:{name}` and `{factor}|account|{account}`. A second factor's limits are counted under its own keys.
