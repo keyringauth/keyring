@@ -64,7 +64,9 @@ export default function Security({ methods }: Props) {
           title="Sign-in methods"
           description={methods.hasSecondFactor ? 'Your account asks for a second factor when you sign in with your password.' : 'Add a passkey or a second factor to keep your account safe.'}
         />
-        {methods.frozen && (
+        {/* Only while the freeze holds one of their methods: a brand-new
+            account can be frozen with nothing to freeze. */}
+        {methods.frozen && methods.authenticators.some(a => a.frozen) && (
           <p className="text-sm text-muted">{methods.frozen.message} (until {formatDate(methods.frozen.until)})</p>
         )}
         <SignInMethods authenticators={methods.authenticators} />
