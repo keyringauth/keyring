@@ -7,11 +7,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.laravel.com/cache"
@@ -38,9 +42,12 @@ import (
 // A change that counts or finds an owner's sessions before it changes them
 // (starting one kept to Sessions.Max, ending all of them on some devices)
 // runs under a lock on the owner, as the PHP package's Sessions::holding()
-// runs them under a row lock on the user. See holding. Ending one record
-// by its ID (endSession) doesn't take it: it's one update that only ends a
-// record still open, so there's nothing for another change to miss.
+// runs them under a row lock on the user. See holding. Those changes, and
+// moving a record to a new one, also lock the user's row as the PHP
+// package does, so they and the PHP side's wait for each other on a shared
+// database: see holdingUserRow. Ending one record by its ID (endSession)
+// doesn't take either: it's one update that only ends a record still open,
+// so there's nothing for another change to miss.
 
 // sessionKey is the session key that holds the ID of the browser's record:
 // the PHP package's Sessions::KEY.
@@ -252,13 +259,175 @@ func holding(ctx context.Context, owner account, change func(ctx context.Context
 	return err
 }
 
+// waitForUserRow is how long holdingUserRow waits for the user's row at
+// most: well within holdOwnerFor, so the change still has time to run under
+// the owner's lock once it has the row. Whole seconds, as MySQL counts
+// them.
+var waitForUserRow = 5 * time.Second
+
+// holdingUserRow runs change in a transaction that first locks the user's
+// row for update, as the PHP package's RowLock::hold($user) does under
+// Sessions::holding(). holding's cache lock keeps Keyring for Go's own
+// changes apart; only the row lock keeps them apart from the PHP side's,
+// when the two serve the same users on one database. Without it, a session
+// moving to a new record here while the PHP side signs out everywhere could
+// end up open on PostgreSQL: the PHP side's locking read waits on the old
+// record, skips it once it has moved, and never sees the new one.
+//
+// The row is the one Config.SessionUserType names, as connection:table:
+// the user's ID in the id column of that table, on ctx's connection,
+// locked FOR UPDATE as Laravel's lockForUpdate() locks it, and waited for
+// waitForUserRow at most: past that, the change fails without running,
+// rather than going ahead without the lock. SQLite has no row locks (its
+// writers take turns on the whole database), and a table that isn't there
+// is one the PHP side can't lock either, so on either change runs as it is,
+// with no transaction of its own (userTable).
+//
+// What change ends is announced once the owner's lock goes (holding), after
+// the commit. When the transaction rolls back, the records change noted as
+// ended are taken off ended again, as their ends rolled back with it.
+func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, change func(ctx context.Context) error) error {
+	table, err := userTable(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if table == "" {
+		return change(ctx)
+	}
+
+	before := len(*ended)
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := lockUserRow(ctx, table, owner.id); err != nil {
+			return err
+		}
+
+		return change(ctx)
+	})
+	if err != nil {
+		*ended = (*ended)[:before]
+	}
+
+	return err
+}
+
+// lockUserRow locks the user's row in table for update, in the transaction
+// that's open, waiting waitForUserRow at most: PostgreSQL's lock_timeout
+// for the transaction, or MySQL's innodb_lock_wait_timeout for the
+// connection, put back as it was once the row is locked.
+func lockUserRow(ctx context.Context, table string, id int64) error {
+	wait := waitForUserRow
+	timedOut := func(err error) error {
+		return fmt.Errorf("keyring: couldn't lock user %d's row in %s, waiting %s at most: %w", id, table, wait, err)
+	}
+	locking := func() error {
+		_, err := db.Table(table).Where("id", "=", id).LockForUpdate().Pluck[int64](ctx, "id")
+
+		return err
+	}
+
+	if db.From(ctx).Dialect() == db.Postgres {
+		was, err := db.SelectOne[string](ctx, "select current_setting('lock_timeout')")
+		if err != nil {
+			return err
+		}
+		if _, err := db.Exec(ctx, "select set_config('lock_timeout', ?, true)", strconv.FormatInt(wait.Milliseconds(), 10)); err != nil {
+			return err
+		}
+		// A lock that timed out aborts the transaction, which rolls back the
+		// setting with it.
+		if err := locking(); err != nil {
+			return timedOut(err)
+		}
+		_, err = db.Exec(ctx, "select set_config('lock_timeout', ?, true)", was)
+
+		return err
+	}
+
+	was, err := db.SelectOne[int64](ctx, "select cast(@@session.innodb_lock_wait_timeout as signed)")
+	if err != nil {
+		return err
+	}
+	if _, err := db.Exec(ctx, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(max(int64(wait/time.Second), 1), 10)); err != nil {
+		return err
+	}
+	// A lock that timed out leaves the transaction open, and the setting
+	// outlives it, so it's put back either way.
+	locked := locking()
+	_, putBack := db.Exec(ctx, "set session innodb_lock_wait_timeout = "+strconv.FormatInt(was, 10))
+	if locked != nil {
+		return timedOut(locked)
+	}
+
+	return putBack
+}
+
+// userTableKey names a table userTable has looked for: the table, on one
+// pool of connections.
+type userTableKey struct {
+	pool  *sql.DB
+	table string
+}
+
+// userTables are the tables userTable has found, for the whole process. A
+// table that wasn't there is looked for again each time, so one made after
+// the application started is locked from then on. missingTables are those
+// it has warned were missing, so each is warned of once a process.
+var userTables, missingTables sync.Map
+
+// userTable is the table holdingUserRow locks the user's row in, or "" when
+// it locks none: on SQLite, for a Config.SessionUserType that names no
+// table, or for a table that isn't there, which is warned of once, the
+// first time it's found missing.
+func userTable(ctx context.Context, owner account) (string, error) {
+	_, table, ok := strings.Cut(owner.sessionKind, ":")
+	if !ok || table == "" {
+		return "", nil
+	}
+	conn := db.From(ctx)
+	if conn.Dialect() == db.SQLite {
+		return "", nil
+	}
+
+	key := userTableKey{pool: conn.Pool(), table: table}
+	if _, found := userTables.Load(key); found {
+		return table, nil
+	}
+
+	exists, err := conn.Schema().HasTable(ctx, table)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		if _, warned := missingTables.LoadOrStore(key, true); !warned {
+			slog.Default().WarnContext(ctx, fmt.Sprintf("Keyring found no table %s on the database, which Config.SessionUserType %q names, so it doesn't lock the user's row as the PHP package does: if the PHP package serves these users on this database, its changes to their sessions won't wait for Keyring's.", table, owner.sessionKind),
+				slog.Group(logGroup, slog.String("table", table)))
+		}
+
+		return "", nil
+	}
+	userTables.Store(key, true)
+
+	return table, nil
+}
+
 // startSession records a session that just signed in, and returns the
 // record's ID, keeping the account to Sessions.Max sessions as the PHP
 // package's Sessions::register() does: past that, whichever has gone unused
 // longest ends, for session_limit. Two sign ins at once take turns under
-// the owner's lock, so neither counts the sessions without the other's. A
-// revocation that fails takes the record back, so it doesn't count toward
-// the limit, and the sign in fails with it.
+// the owner's lock, so neither counts the sessions without the other's.
+//
+// With Sessions.Max on, the record is stored and the others counted
+// holding the user's row too (holdingUserRow), as the PHP package's
+// register() does, so a sign in on each side at once can't each count the
+// sessions without the other's. Without a limit, the PHP package stores the
+// record as it is, and so does this.
+//
+// A revocation that fails takes the whole sign in with it. Holding the
+// row, the transaction rolls back, the new record and the revocations
+// included, and nothing is announced. Without it (SQLite, or a user table
+// that isn't there) the record is taken back, so it doesn't count toward
+// the limit, and the sessions ended before the failure stay ended and are
+// announced.
 func startSession(ctx context.Context, started startedSession) (string, error) {
 	if err := ensureOneUserType(ctx, started.owner, started.now); err != nil {
 		return "", err
@@ -266,38 +435,49 @@ func startSession(ctx context.Context, started startedSession) (string, error) {
 
 	id := newRecordID()
 	err := holding(ctx, started.owner, func(ctx context.Context, ended *[]endedRecord) error {
-		err := db.Table("keyring_sessions").Insert(ctx, db.Values{
-			"id":               id,
-			"user_id":          started.owner.sessionUserID(),
-			"user_type":        started.owner.sessionKind,
-			"guard":            started.guard,
-			"device_id":        started.deviceID,
-			"assurance":        started.assurance,
-			"ip":               started.ip,
-			"user_agent":       started.userAgent,
-			"authenticated_at": started.now,
-			"last_activity_at": started.now,
-			"expires_at":       started.expiresAt,
-			"remembered":       started.remembered,
+		if started.max <= 0 {
+			return insertSession(ctx, id, started)
+		}
+
+		return holdingUserRow(ctx, started.owner, ended, func(ctx context.Context) error {
+			if err := insertSession(ctx, id, started); err != nil {
+				return err
+			}
+
+			if err := keepTo(ctx, started.owner, id, started.max, started.idle, started.now, ended); err != nil {
+				// A failure here is left to the one already being returned.
+				_, _ = db.Table("keyring_sessions").Where("id", "=", id).Delete(ctx)
+
+				return err
+			}
+
+			return nil
 		})
-		if err != nil || started.max <= 0 {
-			return err
-		}
-
-		if err := keepTo(ctx, started.owner, id, started.max, started.idle, started.now, ended); err != nil {
-			// A failure here is left to the one already being returned.
-			_, _ = db.Table("keyring_sessions").Where("id", "=", id).Delete(ctx)
-
-			return err
-		}
-
-		return nil
 	})
 	if err != nil {
 		return "", err
 	}
 
 	return id, nil
+}
+
+// insertSession stores a new record with this ID for a session that just
+// signed in.
+func insertSession(ctx context.Context, id string, started startedSession) error {
+	return db.Table("keyring_sessions").Insert(ctx, db.Values{
+		"id":               id,
+		"user_id":          started.owner.sessionUserID(),
+		"user_type":        started.owner.sessionKind,
+		"guard":            started.guard,
+		"device_id":        started.deviceID,
+		"assurance":        started.assurance,
+		"ip":               started.ip,
+		"user_agent":       started.userAgent,
+		"authenticated_at": started.now,
+		"last_activity_at": started.now,
+		"expires_at":       started.expiresAt,
+		"remembered":       started.remembered,
+	})
 }
 
 // ensureOneUserType fails closed when the user has an open session that
@@ -487,21 +667,23 @@ func activeSessions(ctx context.Context, owner account, now int64, idle idleLimi
 }
 
 // endOnDevices ends the owner's open sessions on the devices given, for
-// reason.
+// reason, holding the user's row as the PHP package's revokeDevice() does.
 func endOnDevices(ctx context.Context, owner account, devices []string, reason endReason, now int64) error {
 	if len(devices) == 0 {
 		return nil
 	}
 
 	return holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
-		return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-			return db.Table("keyring_sessions").
-				Where("user_id", "=", owner.sessionUserID()).
-				WhereIn("device_id", devices).
-				WhereNull("revoked_at").
-				WhereNull("replaced_by").
-				Pluck[string](ctx, "id")
-		}, reason, now, ended)
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
+				return db.Table("keyring_sessions").
+					Where("user_id", "=", owner.sessionUserID()).
+					WhereIn("device_id", devices).
+					WhereNull("revoked_at").
+					WhereNull("replaced_by").
+					Pluck[string](ctx, "id")
+			}, reason, now, ended)
+		})
 	})
 }
 
@@ -544,8 +726,10 @@ func announce(ctx context.Context, ended []endedRecord) {
 }
 
 func announceOne(ctx context.Context, ended endedRecord) error {
+	// One whose end rolled back isn't ended, and one that moved carried on
+	// where it went.
 	record, err := findSession(ctx, ended.id)
-	if err != nil || record == nil || record.ReplacedBy != nil {
+	if err != nil || record == nil || record.RevokedAt == nil || record.ReplacedBy != nil {
 		return err
 	}
 
@@ -615,6 +799,11 @@ func elevateSession(ctx context.Context, id string, level int) error {
 // ID, so a copy of the session from before now (an older cookie, a request
 // that overlapped and saves later) is signed out when it's next used.
 //
+// The swap holds the user's row as well (holdingUserRow), as the PHP
+// package's reregister() does, so a sign out everywhere on the PHP side
+// either ends the old record before it moves, or waits and ends the new
+// one.
+//
 // When the record had ended or moved on without this request, another
 // request holding the same session swapped or ended it first. Nothing says
 // which of the two is the owner's, so wherever the record went ends, with
@@ -627,25 +816,34 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		next := newRecordID()
-		swapped, err := db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
-			result, err := db.Exec(ctx, `update keyring_sessions set replaced_by = ?, replaced_at = ?, revoked_at = ?
-				where id = ? and revoked_at is null and replaced_by is null`, next, now, now, id)
-			if err != nil {
-				return false, err
-			}
-			if rows, err := result.RowsAffected(); err != nil || rows != 1 {
-				return false, err
-			}
+		var swapped bool
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			var err error
+			swapped, err = db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
+				result, err := db.Exec(ctx, `update keyring_sessions set replaced_by = ?, replaced_at = ?, revoked_at = ?
+					where id = ? and revoked_at is null and replaced_by is null`,
+					next, now, now, id)
+				if err != nil {
+					return false, err
+				}
+				if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+					return false, err
+				}
 
-			_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
-					assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
-					impersonator_id, impersonator_type, impersonator_session)
-				select ?, coalesce(origin, id), user_id, user_type, guard, device_id, assurance, ip, user_agent,
-					authenticated_at, last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
-					impersonator_session
-				from keyring_sessions where id = ?`, next, id)
+				movingRecord(ctx)
 
-			return err == nil, err
+				_, err = db.Exec(ctx, `insert into keyring_sessions (id, origin, user_id, user_type, guard, device_id,
+						assurance, ip, user_agent, authenticated_at, last_activity_at, expires_at, remembered,
+						impersonator_id, impersonator_type, impersonator_session)
+					select ?, coalesce(origin, id), user_id, user_type, guard, device_id, assurance, ip, user_agent,
+						authenticated_at, last_activity_at, expires_at, remembered, impersonator_id, impersonator_type,
+						impersonator_session
+					from keyring_sessions where id = ?`, next, id)
+
+				return err == nil, err
+			})
+
+			return err
 		})
 		if err != nil {
 			return err
@@ -679,7 +877,11 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 	return moved, contested, err
 }
 
-// endRecordFor ends a record as contested, noting it for holding to
+// movingRecord runs in moveRecord once the old record names the new one,
+// before the new one is stored, for a test to act meanwhile.
+var movingRecord = func(context.Context) {}
+
+// endContested ends a record as contested, noting it for holding to
 // announce.
 func endContested(ctx context.Context, id string, now int64, ended *[]endedRecord) (bool, error) {
 	done, err := endRecord(ctx, id, reasonContested, now)
@@ -745,41 +947,45 @@ var revokingLatest = func(context.Context) {}
 // it to another record since it was listed. It reports whether a record
 // ended here.
 //
-// Holding the owner's lock, none of Keyring's moves can land between
-// finding the latest record and ending it. One that moved anyway, from a
-// process whose cache doesn't share the lock, is followed: ending it
-// changes nothing once it has moved, so the latest is looked for again. A
-// record that isn't the owner's is never ended.
+// Holding the owner's lock and the user's row, as the PHP package's
+// revoke() holds the row, none of Keyring's moves, nor the PHP side's, can
+// land between finding the latest record and ending it. One that moved
+// anyway, from a process whose cache doesn't share the lock, is followed:
+// ending it changes nothing once it has moved, so the latest is looked for
+// again. A record that isn't the owner's is never ended.
 func revokeSession(ctx context.Context, owner account, id string, reason endReason, now int64) (bool, error) {
 	revoked := false
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
-		for range rounds {
-			latest, err := latestRecord(ctx, id)
-			if err != nil || latest == nil || !latest.belongsTo(owner) {
-				return err
-			}
-			if latest.RevokedAt != nil && latest.ReplacedBy == nil {
-				return nil
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			revoked = false
+			for range rounds {
+				latest, err := latestRecord(ctx, id)
+				if err != nil || latest == nil || !latest.belongsTo(owner) {
+					return err
+				}
+				if latest.RevokedAt != nil && latest.ReplacedBy == nil {
+					return nil
+				}
+
+				revokingLatest(ctx)
+
+				done, err := endRecord(ctx, latest.ID, reason, now)
+				if err != nil {
+					return err
+				}
+				if done {
+					*ended = append(*ended, endedRecord{id: latest.ID, reason: reason, at: now})
+					revoked = true
+
+					return nil
+				}
 			}
 
-			revokingLatest(ctx)
-
-			done, err := endRecord(ctx, latest.ID, reason, now)
-			if err != nil {
-				return err
-			}
-			if done {
-				*ended = append(*ended, endedRecord{id: latest.ID, reason: reason, at: now})
-				revoked = true
-
-				return nil
-			}
-		}
-
-		return nil
+			return nil
+		})
 	})
 
-	return revoked, err
+	return revoked && err == nil, err
 }
 
 // revokingFound runs in revokeOthers each time it has found the records to
@@ -794,21 +1000,26 @@ var revokingFound = func(context.Context) {}
 // sharing the table under a type that doesn't match would otherwise keep
 // its sessions open. Each is announced once the owner's lock has gone.
 //
-// Under the owner's lock, so a move to a new record can't slip in between
-// finding a record and ending it; what moves anyway is found again where
-// it went (endWhileFound).
+// Under the owner's lock, and holding the user's row as the PHP package's
+// signOutEverywhere() does, so a move to a new record, here or on the PHP
+// side, can't slip in between finding a record and ending it; what moves
+// anyway is found again where it went (endWhileFound). Holding the row, a
+// failure part way rolls back what ended before it, as the PHP package's
+// database registry does.
 func revokeOthers(ctx context.Context, owner account, except string, reason endReason, now int64) (int, error) {
 	count := 0
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		before := len(*ended)
 		defer func() { count = len(*ended) - before }()
 
-		return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
-			ids, err := openSessionIDs(ctx, owner, except)
-			revokingFound(ctx)
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
+				ids, err := openSessionIDs(ctx, owner, except)
+				revokingFound(ctx)
 
-			return ids, err
-		}, reason, now, ended)
+				return ids, err
+			}, reason, now, ended)
+		})
 	})
 
 	return count, err

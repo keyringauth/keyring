@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"time"
 
 	"go.laravel.com/web"
 )
@@ -76,4 +77,21 @@ func OnRevokingFoundForTest(cleanup func(func()), f func(ctx context.Context)) {
 	previous := revokingFound
 	revokingFound = f
 	cleanup(func() { revokingFound = previous })
+}
+
+// OnMovingRecordForTest runs f each time moving a record to a new one has
+// marked the old one moved, before storing the new one, until the test
+// ends.
+func OnMovingRecordForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := movingRecord
+	movingRecord = f
+	cleanup(func() { movingRecord = previous })
+}
+
+// WaitForUserRowForTest has Keyring wait this long for a user's row, until
+// the test ends.
+func WaitForUserRowForTest(cleanup func(func()), wait time.Duration) {
+	previous := waitForUserRow
+	waitForUserRow = wait
+	cleanup(func() { waitForUserRow = previous })
 }

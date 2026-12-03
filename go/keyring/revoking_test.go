@@ -434,6 +434,10 @@ func TestAFailedSignOutEverywhereStillGivesANewRememberTokenAndMovesOn(t *testin
 	}
 }
 
+// On SQLite, which locks no user's row, what ended before the failure stays
+// ended, and is announced. On PostgreSQL the revocation holds the user's
+// row in a transaction, as the PHP package's database registry does, and
+// the failure rolls it back whole: nothing ended, so nothing is announced.
 func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
 	var announced []keyring.RegisteredSessionEnded
 	client := newApp(t, quick(), announcements(&announced))
@@ -452,12 +456,19 @@ func TestWhatWasEndedBeforeAFailureIsStillAnnounced(t *testing.T) {
 	first := min(others[0], others[1])
 	ended := 0
 	for _, row := range sessionRows(t, client) {
-		if row.ID == first && (row.AnnouncedAt == nil || *row.AnnouncedAt != client.Now().Unix()) {
+		if row.ID == first && onSQLite() && (row.AnnouncedAt == nil || *row.AnnouncedAt != client.Now().Unix()) {
 			t.Errorf("the record that ended is %+v, want it noted as announced", row)
 		}
 		if row.EndReason != nil && *row.EndReason == "signed_out_everywhere" {
 			ended++
 		}
+	}
+	if !onSQLite() {
+		if ended != 0 || len(announced) != 0 {
+			t.Errorf("%d records ended and %+v were announced, want the failure to roll them all back", ended, announced)
+		}
+
+		return
 	}
 	if ended != 1 {
 		t.Errorf("%d records ended, want the one before the failure", ended)

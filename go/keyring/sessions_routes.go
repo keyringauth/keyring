@@ -186,9 +186,11 @@ func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
 // ID, or "" for none) for reason, gives them a new remember token, and
 // stops trusting their devices, but the one except is on, as the PHP
 // package's Sessions::signOutEverywhere(). Each of those happens whether
-// or not the ones before it failed: the sessions that ended stay ended, and
-// the ways back in close as they would have. The revocation's failure is
-// the one returned. It returns how many sessions ended.
+// or not the ones before it failed: the ways back in close as they would
+// have, and the sessions that ended stay ended, unless the revocation held
+// the user's row, whose transaction rolls back whole, as the PHP package's
+// database registry does (revokeOthers). The revocation's failure is the
+// one returned. It returns how many sessions ended.
 //
 // The PHP package also cancels an email change waiting for confirmation,
 // which comes with email changes (step 13 of the port).
