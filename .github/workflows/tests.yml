@@ -3,7 +3,10 @@ name: tests
 on:
   push:
     branches: [main]
+  # Drafts run nothing: the jobs start when a pull request is opened ready,
+  # or marked ready for review, and on every push to one after that.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Nothing here writes to the repository.
 permissions:
@@ -16,6 +19,7 @@ concurrency:
 
 jobs:
   tests:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -69,6 +73,7 @@ jobs:
 
   # The oldest versions composer.json allows, so its floors stay true.
   lowest:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     name: tests (lowest dependencies)
     steps:
@@ -96,6 +101,7 @@ jobs:
           KEYRING_TEST_LOWEST: 1
 
   databases:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -142,6 +148,7 @@ jobs:
       - run: vendor/bin/pest --testsuite=Concurrency
 
   js:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     defaults:
       run:
