@@ -260,6 +260,16 @@ it('renames and picks the default', function () {
         ->and($second->fresh()->is_default)->toBeTrue();
 });
 
+it('keeps the default the default when it is picked again', function () {
+    $first = Authenticator::factory()->totp()->default()->for($this->user, 'authenticatable')->create();
+    $second = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+
+    $this->patchJson(route('keyring.authenticators.update', $first->id), ['default' => true])->assertOk();
+
+    expect($first->fresh()->is_default)->toBeTrue()
+        ->and($second->fresh()->is_default)->toBeFalse();
+});
+
 it('cannot touch someone else\'s authenticators', function () {
     $other = User::create(['name' => 'Other', 'email' => 'other@example.com', 'password' => 'password', 'email_verified_at' => now()]);
     $theirs = Authenticator::factory()->totp()->for($other, 'authenticatable')->create();

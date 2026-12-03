@@ -369,9 +369,11 @@ class AuthenticatorChanges
                 $this->ensureMayLose($user, $keyring, [$authenticator], $ignoreFreeze);
             }
 
+            // Not its own copy: unset there and saved, then set here, it
+            // would look unchanged here and not be saved back.
             if ($changes['default'] ?? false) {
                 $keyring->all()
-                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default)
+                    ->filter(fn (Authenticator $other) => $other->exists && $other->is_default && $other->isNot($authenticator))
                     ->each(fn (Authenticator $other) => $other->forceFill(['is_default' => false])->save());
             }
 
