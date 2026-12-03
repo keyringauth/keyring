@@ -212,6 +212,7 @@ jobs:
   # held to the files of the HTTP contract it passes so far, served by its
   # own contract app.
   rust:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -252,6 +253,7 @@ jobs:
   # where SQLite runs one writer at a time, so the locks Keyring takes for
   # those races only show here.
   rust-databases:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
