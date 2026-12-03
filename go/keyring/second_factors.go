@@ -469,6 +469,11 @@ func decrypted(ctx context.Context, row spendableRow) spendable {
 // something on it, so a test can send another request in between.
 var aboutToConsume = func(context.Context) {}
 
+// spending runs inside the transaction that spends something on an
+// authenticator, once its row is locked and read, so a test can start
+// another request on the row while this one holds it.
+var spending = func(context.Context) {}
+
 // consumeAuthenticator uses up something single use on a confirmed
 // authenticator, as the PHP package's Factor::consume() does under its
 // RowLock: spend gets the row as it stands now, and returns it as it's to
@@ -506,6 +511,8 @@ func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) 
 		if err != nil || len(rows) == 0 {
 			return false, err
 		}
+
+		spending(ctx)
 
 		before := decrypted(ctx, rows[0])
 		after, ok, err := spend(before)

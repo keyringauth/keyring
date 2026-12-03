@@ -193,6 +193,15 @@ func OnConsumingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	cleanup(func() { aboutToConsume = previous })
 }
 
+// OnSpendingForTest runs f each time a code is being spent on an
+// authenticator's row, inside the transaction holding the row, until the
+// test ends.
+func OnSpendingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := spending
+	spending = f
+	cleanup(func() { spending = previous })
+}
+
 // RequireForTest makes the policy every sign in is asked from now on, until
 // the test ends: an assurance level's requirement, brought down to what the
 // user can prove when ifEnrolled.

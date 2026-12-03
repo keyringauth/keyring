@@ -469,6 +469,58 @@ func TestTwoBrowsersWithTheSameRecoveryCodeAtOnceCantBothSignIn(t *testing.T) {
 	}
 }
 
+func TestTwoSignInsSpendingOneCodeInOverlappingTransactionsCantBothPass(t *testing.T) {
+	for _, factor := range []string{"totp", "recovery"} {
+		t.Run(factor, func(t *testing.T) {
+			// Each request's transaction is a real one, committed as it
+			// goes, on PostgreSQL.
+			client, php := sharedApp(t, quick())
+			client.FreezeSecond()
+			id, _ := userWithApp(t, client, "taylor@example.test")
+			codes, _ := addRecoveryCodes(t, client, id)
+			right := code(client, 0)
+			if factor == "recovery" {
+				right = codes[0]
+			}
+			first, second := browser(client, "Browser 1"), browser(client, "Browser 2")
+			passwordStep(t, first, "taylor@example.test")
+			passwordStep(t, second, "taylor@example.test")
+
+			// The first holds the row inside its transaction, the code read
+			// but not spent yet, while the second starts on the same code.
+			holding, release := make(chan struct{}), make(chan struct{})
+			var held atomic.Bool
+			keyring.OnSpendingForTest(t.Cleanup, func(context.Context) {
+				if held.CompareAndSwap(false, true) {
+					close(holding)
+					<-release
+				}
+			})
+
+			firstDone, secondDone := make(chan *webtest.Response, 1), make(chan *webtest.Response, 1)
+			go func() { firstDone <- answer(first, factor, right) }()
+			select {
+			case <-holding:
+			case <-time.After(10 * time.Second):
+				close(release)
+				t.Fatal("the first answer never reached its transaction")
+			}
+			go func() { secondDone <- answer(second, factor, right) }()
+			waited := php.waitingOnALock(false, nil)
+			close(release)
+
+			(<-firstDone).AssertOK()
+			(<-secondDone).AssertUnprocessable()
+			if !waited {
+				t.Error("the second answer didn't wait for the first's row")
+			}
+			if signedIn(t, second) {
+				t.Error("both browsers signed in with one code")
+			}
+		})
+	}
+}
+
 func TestTheLastRecoveryCodeSignsInAndLeavesASetThatProvesNothing(t *testing.T) {
 	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.RecoveryCodes = 1 }))
 	client.FreezeSecond()
@@ -942,6 +994,23 @@ func TestAnAnswerAtSignInMeetsThePolicyAsItIsByThen(t *testing.T) {
 		AssertJSONPath("page", "challenge")
 	if signedIn(t, b) {
 		t.Error("a sign in finished on the requirement it had at the password")
+	}
+}
+
+func TestAnAuthenticatorKeyringCantCheckAddedMidSignInRefusesTheAnswer(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+
+	// The PHP side adds a passkey while the sign in waits for the app.
+	addPasskey(t, client, id)
+
+	answer(b, "totp", code(client, 0)).AssertUnprocessable().
+		AssertJSONPath("errors.code.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+	if signedIn(t, b) {
+		t.Error("a sign in skipped a factor Keyring can't check")
 	}
 }
 
