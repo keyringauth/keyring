@@ -31,7 +31,10 @@ func Web(route *routing.Router, _ *config.Config) {
 			return web.Redirect("/settings/profile")
 		})
 		route.Get("/settings/profile", settings.Profile).Name("profile.edit")
-		route.Patch("/settings/profile", settings.UpdateProfile).Name("profile.update")
+		// Only the user changes their profile: an admin impersonating them
+		// is refused, as on Keyring's own routes that change the account.
+		route.Patch("/settings/profile", settings.UpdateProfile).Name("profile.update").
+			Middleware(keyring.RefuseWhileImpersonating{})
 
 		// Pages that change how the user signs in ask for a recent
 		// verification as they load, so the requests they make to
