@@ -77,6 +77,7 @@ Keyring handles the requests, and you build the pages. It renders them as the In
 | `email-verification` | With `Features.EmailVerification`. The verification link opens it, with one button. Only needed if you set `Registration.RevealTaken`. |
 | `email-change` | With `Features.EmailChanges`. The confirm and undo links open it. |
 | `device-report` | With `Features.Devices`. The "this wasn't me" link opens it. |
+| `sign-in-link` | With `keyring.EmailCodesAsExtraStep().WithLink()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 The login form posts `email`, `password` and an optional `remember` field to `/login`. Signed-in users go to `Home`, which is `/dashboard` by default (`KEYRING_HOME`). Every page's props are in [Pages](sign-in-flow.md#pages), and they're the PHP package's.
 

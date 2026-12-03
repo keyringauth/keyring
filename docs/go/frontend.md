@@ -54,7 +54,7 @@ The starter kit's `resources/js/pages/auth` has every page Keyring renders, and 
 
 ## The Pages Emailed Links Open
 
-As in the [PHP docs](../frontend.md#the-pages-emailed-links-open): `email-verification`, `email-change` and `device-report` each get their link's values as props, and post them back in the body.
+As in the [PHP docs](../frontend.md#the-pages-emailed-links-open): `email-verification`, `email-change` and `device-report` each get their link's values as props, and post them back in the body. So does `sign-in-link`, once emailed codes [send a link](factors.md#signing-in-from-the-email), in the browser that started the sign in: its button posts `{ code }` to its `url` prop. Anywhere else it has no button, and asks for the code from the email to be typed where the sign in started. The [PHP docs](../frontend.md#the-pages-emailed-links-open) show the page. The starter kit has no `sign-in-link` page, as it doesn't turn the link on.
 
 ## The Challenge Page
 

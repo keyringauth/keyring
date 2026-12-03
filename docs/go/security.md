@@ -75,6 +75,8 @@ As in the PHP package: a TOTP code can't be reused (each authenticator keeps the
 
 Each cache keeps its values its own way, so a code a PHP application sent is checked only by that application, even on a store both share.
 
+An emailed code's [sign-in link](factors.md#signing-in-from-the-email) carries its code, encrypted with `APP_KEY` together with the sign in it was sent for, and nothing about the link is stored. It finishes only that sign in, only in the browser whose session holds it, by posting the code as typing it would, so it shares the code's single use, expiry, guess limit and rate limits. Anywhere else, its page finishes nothing and doesn't show the code. So a scanner opening it signs nobody in or keeps a working code, another device isn't signed in, and the owner can't approve from their inbox a sign in someone else started with the password. The link works once, for as long as its code does, and no longer than its sign in.
+
 ### Second Factors and Step-Up
 
 As in the PHP package, with one tightening: `RequireAssurance[U]{Level: keyring.AAL1}` takes no recovery code alone, where the PHP package's `keyring:aal1` does. A recovery code stands in for a lost factor beside another one, never as the whole of what's asked.

@@ -192,6 +192,7 @@ See [Single Sign-On](sso.md).
 | `Factors.TotpAlgorithm` | `totp.SHA1` | The digest a new authenticator app makes its codes with. |
 | `Factors.RecoveryCodes` | 8 | How many codes a new set has. |
 | `Factors.EmailCodes` | `nil` | Emailed codes, as `keyring.EmailCodesAsExtraStep()`. See [Email Codes](factors.md#email-codes). |
+| `Factors.EmailCodes.Link` | `false` | A "Sign in" button beside the code in the sign-in email, as `keyring.EmailCodesAsExtraStep().WithLink()`. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 `AllowEnrollmentWhen()` on the `*Keyring` decides who may add a sign-in method. See [Managing Authenticators](authenticators.md).
 

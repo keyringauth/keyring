@@ -6,6 +6,7 @@
     - [Password](#password)
     - [Authenticator Apps (TOTP)](#authenticator-apps-totp)
     - [Email Codes](#email-codes)
+        - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
@@ -121,6 +122,46 @@ Each code is sent only when the client asks (see [Sending Codes](sign-in-flow.md
 
 Enrolling sends a code to the current address. A user has at most one, and enrolling again replaces it. Five wrong codes stop the enrollment for `Config.EnrollmentsFor` (15 minutes) from the first, counted by user. The code goes out at once, with the mailer, in Keyring's own email (`keyring.VerificationCode`) with the PHP package's wording. `EmailCodes.Mail` replaces it (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)). `Register` refuses emailed codes with `verification_code` in `Notifications.Off`.
 
+Some mail apps offer to copy a code from an email, or to fill it in on the page that asked for it. There's no standard or markup for this, and none of them publish what they look for, so it's their guess. Keyring's email gives them what they seem to need, as the PHP package's does: `Your verification code is 48291374`, the code as one run of digits beside the word "code", and a plain-text part saying the same. No code is ever in an image. It isn't in the subject either: some apps look there too, but mail providers and apps keep subjects in their logs, which outlive the code. If you replace the email, put the code in its body the same way, and give the code field on your challenge page `autocomplete="one-time-code"` and `inputmode="numeric"`, as the [factor component](frontend.md#factor-components) does.
+
+#### Signing In From the Email
+
+To put a button beside the code, so users can finish signing in from the email, use `WithLink()`, as the PHP package's `EmailCode::asExtraStep()->withLink()`. It's off unless you do:
+
+```go
+cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep().WithLink()
+```
+
+`WithLink()` sets `EmailCodes.Link`, which you can also set yourself. The sign-in email then carries the code and a "Sign in" button. The button proves what the code proves, that the user can read the mailbox, so it's still `keyring.Address` and never a factor, and [what turning email codes on means](#what-turning-email-codes-on-means) still holds. Step-up and enrollment emails carry the code alone.
+
+The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, as the PHP package seals it, so a link either side sends opens on the other with the same `APP_KEY` (the code itself is checked by the side that sent it, as [codes are](#email-codes)). Nothing else is stored. It works while its code does: once, for the code's lifetime and no longer than the sign in's, and using either the link or the code uses up both. A newer code, running out of guesses or the end of the sign in ends it too.
+
+Opening the link changes nothing. It opens the `sign-in-link` page, which does one of two things:
+
+- **In the browser that started the sign in**, whose session holds it, the page has a button that posts the code. That finishes the sign in exactly as typing the code would, through the same pipeline, rate limits, guess limit, events and security log entries.
+- **Anywhere else**, such as the mail app's own browser, a phone, or a mail scanner, the page asks for the code from the email to be typed where the sign in started. It finishes nothing, and it doesn't show the code: scanners keep the pages they open, and some publish them, while whoever opened the link has the email the code is in.
+
+So a mail scanner that opens every link signs nobody in and uses nothing up, and a link opened on another device never signs that device in. Nobody can approve a sign in from their inbox either: if someone with the password starts one, the owner would have to type the code into that person's browser. Say so on the page, as below.
+
+The link is built on `APP_URL`, or on [`Config.LinkRoot`](security.md#emailed-links) when you set it, like Keyring's other emailed links. The browser sends the session cookie only to the host it belongs to, so someone who signed in on another host, such as `www.example.com` with `APP_URL` set to `https://example.com`, or a tenant's subdomain, opens the link without the session that holds the sign in, and the page says it's the wrong browser. Make the link's root the host people sign in on, or share the session cookie across those hosts with `SESSION_DOMAIN`.
+
+The page receives the PHP package's props:
+
+| Prop | |
+|---|---|
+| `code` | The code the button posts, while `sameBrowser` is true. Otherwise `null`. |
+| `sameBrowser` | Whether this browser holds the sign in the link was sent for. |
+| `url` | Where the button posts `code`, while `sameBrowser` is true. Otherwise `null`. |
+| `expiresAt` | When the link stops working, as an ISO 8601 date, or `null` once it can't sign in. It's `null` in a browser that has started signing in again since, too: the link's code can't finish the newer attempt. |
+
+What the page shows follows from them:
+
+- `sameBrowser`: a "Sign in" button that posts `{ code }` to `url`. The answer is the one [verifying](sign-in-flow.md#verifying) gives: the next page, the challenge for another factor, or an error on `code`.
+- An `expiresAt` without `sameBrowser`: "This button only works in the browser where you started signing in. Type the code from the email in that browser instead. If you didn't start signing in, don't type it anywhere, and change your password."
+- No `expiresAt`: "This link has expired or has been used. Go back to where you started signing in, and send a new code from there."
+
+The page's route is `GET /login/challenge/email-code/link` (`keyring.login.link`), and its button posts to `POST /login/challenge/email-code/link` (`keyring.login.link.store`). Both are only there while `EmailCodes.Link` is on, a `404` otherwise. The page is counted by `Limits.Pages`, as the other pages emailed links open, and the button by the challenge's own limits. A token Keyring didn't make is logged as `link_refused`, with `link` `sign_in_link` (see [The Security Log](security-log-and-emails.md)). See [The Pages Emailed Links Open](frontend.md#the-pages-emailed-links-open), and for a frontend Keyring doesn't serve, [Emailed Links](headless.md#emailed-links). The [starter kit](../../go/starter-kit/README.md) doesn't turn the link on, and has no `sign-in-link` page.
+
 #### What Turning Email Codes On Means
 
 An emailed code is a step at sign in, not a second factor, exactly as in the PHP package. Its category is `keyring.Address`, which counts toward no [assurance level](policies.md#assurance-levels). So for an account whose only methods are a password and an email code:
@@ -228,6 +269,8 @@ A code factor counts as possession, so a password and a code are AAL2 and the fi
 
 Beginning an enrollment of a code factor (`POST /user/authenticators/{factor}`) is limited by `Limits.Forms`, where the PHP package doesn't limit it. Its sends are limited per account alone, as in the PHP package: whoever is signed in chooses the number. If texts cost you money, limit them by number and by IP address in your `Deliver` too.
 
+`Deliver` sends every code: at sign in, at step-up, and to confirm enrollment, when `to.Enrolling` is true. To send something that needs the sign in or step-up itself, such as a link to it, also implement `keyring.SendsCodesFor[U]`, as overriding the PHP package's `deliverFor()` does. Its `DeliverFor(ctx, attempt, user, to, code)` then sends those two, and `Deliver` only the enrollment's. The `keyring.CodeAttempt` says which it is (`Purpose`, `login` or `confirm`), its `ID`, which every copy of the session shares, and when it ends (`ExpiresAt`). Emailed codes' [sign-in link](#signing-in-from-the-email) works this way.
+
 ### Collecting Details at Enrollment
 
 A sender that also implements `keyring.MakesCodeAuthenticators[U]` collects something such as a phone number when the user adds the factor, as overriding `newAuthenticator` does. Whatever its `NewAuthenticator` returns in `Secret` (encrypted at rest), `Meta` and `Name` is saved once the enrollment is confirmed. Keyring doesn't validate the request, so validate it there and refuse it with a `*web.InputError`. `Deliver` then reads the number from `to.Secret`. Because codes go to that address, confirming the enrollment proves the user can receive them.
@@ -293,7 +336,7 @@ The PHP package's contracts, and what Keyring for Go has of them:
 | `PrimaryFactor` | `keyring.PrimaryFactor[U]`, given something that implements `keyring.IdentifiesUsers[U]`, to `Keyring.AddPrimaryFactor`. See [Primary Factors](#primary-factors). |
 | `DiscoverableFactor` | `keyring.DiscoversUsers`, served at `GET /login/{factor}/options`. |
 | `Enrollable` | Code factors and Keyring's own factors only. |
-| `SendsCodes` | `keyring.SendsCodes[U]`, given as a `CodeFactor`'s `Sender`. |
+| `SendsCodes` | `keyring.SendsCodes[U]`, given as a `CodeFactor`'s `Sender`, and `keyring.SendsCodesFor[U]` for `deliverFor()`. |
 
 ## Showing a Factor in the Frontend
 
@@ -311,7 +354,7 @@ Not available: there are no Eloquent models, so there's no `useAuthenticatorMode
 |---|---|---|---|---|---|
 | `password` | None | knowledge | yes | no | 40 |
 | `totp` | `Factors.Totp*` | possession | no | yes | 60 |
-| `email-code` | `Factors.EmailCodes` | address (not a factor) | no | yes, one | 30 |
+| `email-code` | `Factors.EmailCodes`, with `.WithLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
 | `recovery` | `Factors.RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `Factors.Passkeys` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `sso` | `Factors.SingleSignOn` | knowledge | yes, from the provider's callback | yes, one per linked account | 30 |
@@ -327,6 +370,7 @@ A code factor of your own is a struct, rather than a class with methods to overr
 | `key` | `CodeFactor.Key`. |
 | `categories($authenticator)` | Possession, or the address with `SentToAnAddress`. |
 | `deliver(...)` | `SendsCodes[U].Deliver`. |
+| `deliverFor(...)` | `SendsCodesFor[U].DeliverFor`, which the sender may also implement. |
 | `newAuthenticator(...)` | `MakesCodeAuthenticators[U].NewAuthenticator`. |
 | `length`, `expireAfter`, `maxGuesses` | `Length`, `ExpireAfter`, `MaxGuesses`. |
 | `multiple()` | `OnePerUser` set for `false`. |

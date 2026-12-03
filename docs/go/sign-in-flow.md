@@ -123,6 +123,8 @@ A wrong answer doesn't save the attempt, where the PHP package saves it. The gue
 
 Code factors send a code only when asked, by posting to `POST /login/challenge/{factor}/send`, which answers `code-sent`. Viewing or prefetching the page sends nothing. It answers `404` for a factor that sends none. The limits are the PHP package's: three codes per factor every ten minutes in each of three buckets ([`Limits.Codes` and `Limits.CodesPer`](configuration.md#pending-logins-timebox-and-rate-limits)), and a fourth request in a bucket gets a `429` on `code`. The code goes out in the request, so a sender's error is the request's `500`, with the new code already kept.
 
+With [`EmailCodesAsExtraStep().WithLink()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
+
 ## Finishing the Login
 
 When the requirement is met, Keyring does what the PHP package does: signs the user in with `auth.Login` (with "remember me" if ticked), moves the browser to a new session ID, records what they proved, recognises or registers the [device](devices-and-sessions.md) and the session, dispatches `Authenticated`, answers the "was this you?" `alerts`, dispatches `NewDeviceSignedIn` if the device is new, and redirects to the intended URL or `Config.Home`. A JSON request gets `200` with `{"status": "authenticated", "redirect": "...", "alerts": [...]}`.
@@ -340,7 +342,7 @@ See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts) for shari
 
 ## Pages
 
-Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change` and `device-report`. The props are in the [PHP docs](../sign-in-flow.md#pages).
+Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages), and `sign-in-link`'s in [Signing In From the Email](factors.md#signing-in-from-the-email).
 
 Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel Go's `inertia.Render`. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
 
@@ -365,6 +367,8 @@ The paths and names are the PHP package's. They go in the web group, under `Conf
 | `GET` | `/login/challenge/{factor?}` | `keyring.login.challenge` | The challenge page. |
 | `POST` | `/login/challenge/{factor}` | `keyring.login.verify` | Verifies the next factor. |
 | `POST` | `/login/challenge/{factor}/send` | `keyring.login.send` | Sends a code. |
+| `GET` | `/login/challenge/email-code/link` | `keyring.login.link` | The page an emailed code's [sign-in link](factors.md#signing-in-from-the-email) opens, for any browser, signed in or not. Only there while `EmailCodes.Link` is on. |
+| `POST` | `/login/challenge/email-code/link` | `keyring.login.link.store` | That page's button: verifies the code, in the browser that started the sign in. Only there while `EmailCodes.Link` is on. |
 | `GET` | `/register` | `register` | The registration page. |
 | `POST` | `/register` | `register.store` | Creates an account. |
 | `POST` | `/logout` | `logout` | Signs out. |
@@ -376,7 +380,7 @@ The registration routes exist only when `Features.Registration` is on, and `POST
 > [!NOTE]
 > Your default cache store must support locks.
 
-A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest) is redirected where the PHP package's guest middleware sends it: the route named `dashboard`, else the one named `home`, else the site's root. Laravel Go has no `redirectUsersTo()`, so name the route you want `dashboard`.
+A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest, but not the sign-in link's page, which answers any browser) is redirected where the PHP package's guest middleware sends it: the route named `dashboard`, else the one named `home`, else the site's root. Laravel Go has no `redirectUsersTo()`, so name the route you want `dashboard`.
 
 ## Events
 

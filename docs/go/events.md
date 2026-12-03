@@ -121,7 +121,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 | `RateLimited[U]` | The `keyring-login-options`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. `Limiter`, `Route` and `RetryAfter` say which, where and for how long. |
 | `EnrollmentRefused[U]` | A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or `password`. |
 | `AuthenticatorRemovalRefused[U]` | A sign-in method was kept: `last_factor` or `frozen`. |
-| `LinkRefused[U]` | An emailed link was refused. `Link` is the link's route name, and `Reason` why, such as `signature` or `expired`. |
+| `LinkRefused[U]` | An emailed link was refused. `Link` is the link's route name, or `password_reset`, `email_change_confirm`, `email_change_revert` or `sign_in_link`, and `Reason` why, such as `signature`, `expired` or `token`. |
 | `VerificationRefused[U]` | A verification was refused at the end, because a mandatory step hadn't run. `Skipped` names the steps whose checks weren't made. |
 
 None of these changes what the refused person sees, as in the PHP package. Keyring keeps no metrics of its own, so count from these events with a listener:

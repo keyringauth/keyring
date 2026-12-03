@@ -76,7 +76,7 @@ Refusals (`locked_out`, `rate_limited`, `access_refused`, `impersonation_refused
 
 ### Refused Links
 
-A reset link's token, a verification or "this wasn't me" link's signature, and an email change's link are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. The event's `Link` is the signed link's route name, such as `keyring.devices.report`, and its `Reason` says why.
+A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's [sign-in link](factors.md#signing-in-from-the-email) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. The event's `Link` is the signed link's route name, such as `keyring.devices.report`, or `password_reset`, `email_change_confirm`, `email_change_revert` or `sign_in_link`, and its `Reason` says why. A sign-in link is logged with `token` only when its token isn't one Keyring made: one that has ended (used, replaced, expired) isn't, since mail scanners open links after they're used.
 
 ### Showing Recent Activity
 
@@ -177,7 +177,9 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `email_change_notice` | `Email` (the new address, mostly hidden), `RevertURL`, `URL` when this address must confirm too, and `Contact` |
 | `email_address_in_use` | Nothing |
 
-The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling` and `Contact`.
+The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, and `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty.
+
+Keyring's `VerificationCode` puts the code in its body as one run of digits beside the word "code" (`Your verification code is 48291374`), and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same. One that uses `URL` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 
 `Build()` on each is Keyring's own email, to start from:
 

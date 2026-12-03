@@ -101,7 +101,7 @@ cfg.LinkRoot = func(ctx context.Context) string {
 }
 ```
 
-The links are signed relative to the site, so the same link opens wherever it's put. The frontend then serves the pages those links open, at Keyring's paths, and passes them on as the [PHP guide](../headless.md#the-pages-emailed-links-open) shows.
+The links are signed relative to the site, so the same link opens wherever it's put. An emailed code's [sign-in link](factors.md#signing-in-from-the-email) isn't signed: it carries its code encrypted, and its page only shows the code in the browser that holds the sign in, so start it at the host people sign in on. The frontend then serves the pages those links open, at Keyring's paths (`/login/challenge/email-code/link` for the sign-in link's), and passes them on as the [PHP guide](../headless.md#the-pages-emailed-links-open) shows.
 
 ### Single Sign-On
 
