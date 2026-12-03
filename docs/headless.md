@@ -297,7 +297,7 @@ Map each page name to a route of your frontend:
 
 | Page | Keyring's Path | A Nuxt Route |
 |---|---|---|
-| `login` | `/auth/login` | `pages/auth/login.vue` |
+| `login` | `/auth/login` | `pages/auth/login/index.vue` |
 | `register` | `/auth/register` | `pages/auth/register.vue` |
 | `forgot-password` | `/auth/forgot-password` | `pages/auth/forgot-password.vue` |
 | `reset-password` | `/auth/reset-password/{token}` | `pages/auth/reset-password/[token].vue` |
@@ -306,7 +306,7 @@ Map each page name to a route of your frontend:
 | `email-change` | `/auth/email-changes/{change}/{action}/{token}` | `pages/auth/email-changes/[change]/[action]/[token].vue` |
 | `device-report` | `/auth/devices/{device}/report` | `pages/auth/devices/[device]/report.vue` |
 | `sign-in-link` | `/auth/login/challenge/email-code/link` | `pages/auth/login/challenge/email-code/link.vue` |
-| `challenge` | `/auth/login/challenge` | `pages/auth/login/challenge.vue` |
+| `challenge` | `/auth/login/challenge` | `pages/auth/login/challenge/index.vue` |
 | `confirm` | `/auth/confirm` | `pages/auth/confirm.vue` |
 
 Mirroring Keyring's paths is only required for the pages emailed links open. The others may live wherever you like.
@@ -451,7 +451,7 @@ export function localPath(value: unknown): string | undefined {
 The login page posts with the package's `useForm()`, and offers passkeys with `usePasskeyLogin()`:
 
 ```vue
-<!-- pages/auth/login.vue -->
+<!-- pages/auth/login/index.vue -->
 <script setup lang="ts">
 import { routes, useForm, usePasskeyLogin } from '@keyringjs/keyring/vue-headless'
 
@@ -556,7 +556,7 @@ They're flashed to the session too, for apps whose next page reads it. Don't als
 The challenge page loads its props from `GET /auth/login/challenge`, and posts the proof to `POST /auth/login/challenge/{factor}`. Sending a code uses `POST /auth/login/challenge/{factor}/send`. The package's `useChallenge()` does all of that once the page is mounted in the browser. The props and fields are in [The Challenge Page](sign-in-flow.md#the-challenge-page):
 
 ```vue
-<!-- pages/auth/login/challenge.vue -->
+<!-- pages/auth/login/challenge/index.vue -->
 <script setup lang="ts">
 import { useChallenge } from '@keyringjs/keyring/vue-headless'
 import factors from '~/keyring/factors'
