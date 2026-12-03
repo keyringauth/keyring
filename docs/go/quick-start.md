@@ -127,11 +127,7 @@ Signing in counts as a verification. If the page stays open longer, the next JSO
 
 ## Testing
 
-Laravel for Go's `laraveltest` drives Keyring's routes like any others.
-
-<!-- TODO(go): fill in once the testing package lands -->
-
-See [Testing](testing.md).
+Laravel for Go's `laraveltest` drives Keyring's routes like any others. The `keyringtest` package adds the rest: `keyringtest.New[models.User](t, client)` has refused checks answer at once rather than waiting out `Config.Timebox`, and gives `kt.ActingAs` for a session at an assurance level, `kt.Fake()` to pass or fail factors without real codes, and `kt.Add` for authenticator rows. `keyringtest.Conformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).
 
 ## Adding Features
 

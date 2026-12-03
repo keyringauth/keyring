@@ -281,7 +281,12 @@ k.Pipeline(func(steps keyring.Steps[models.User]) keyring.Steps[models.User] {
 > [!WARNING]
 > Dangerous changes log a warning as Keyring registers, and `k.DangerouslyChangedSteps()` lists them, for a test to acknowledge: the [conformance suite](testing.md#the-conformance-suite) fails until `AcknowledgedDangerousSteps` lists them.
 
-<!-- TODO(go): fill in once the testing package lands -->
+```go
+keyringtest.Conformance[models.User]{
+    // App, User, ...
+    AcknowledgedDangerousSteps: []string{keyring.StepDetermineRequirement},
+}.Run(t)
+```
 
 `EnsureNotThrottled`, `VerifyFactor` and `CompleteAttempt` can't be changed, even dangerously. A verification that would complete without a mandatory check having run, when that step wasn't dangerously changed, is refused with `VerificationRefused` and a critical `verification_refused` entry. A replacement that does the risk lock check itself sets `c.RiskLockChecked`, using `k.IsRiskLocked(r, c.User)`.
 

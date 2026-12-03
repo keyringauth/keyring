@@ -49,7 +49,9 @@ client := laraveltest.New(t, bootstrap.Options(), laraveltest.RefreshDatabase)
 kt := keyringtest.New[models.User](t, client)
 ```
 
-`Timebox` itself stays as it is, so the [conformance suite](#the-conformance-suite)'s timing check still reads it.
+That's every route that checks a sign in: the password, passkeys, single sign-on, first factors of your own, `Keyring.AttemptSSO`, challenges and confirms, registration and password resets. `Timebox` itself stays as it is, so the [conformance suite](#the-conformance-suite)'s timing check still reads it. In production it's never instant, whoever asked.
+
+The helpers stack: a subtest that calls `keyringtest.New` or `kt.Fake()` for the same application leaves its parent's instant timebox and fake in place, and when the subtest ends the parent's fake decides again.
 
 `laraveltest`'s client keeps cookies between a test's requests once it's a browser (`client.NewBrowser()`), so a test can sign in through Keyring's routes and carry on as that user. `client.ActingAs(&user)` signs a request in without Keyring, so its session has proved nothing: routes behind `RequireFreshVerification`, including Keyring's own routes for managing sign-in methods, and behind `RequireAssurance` ask for step-up.
 
@@ -118,9 +120,9 @@ func TestSignsInWithAnyTOTPCode(t *testing.T) {
 }
 ```
 
-`Pass` and `Fail` take factor keys. A factor you don't name is checked for real. A factor it passes needs nothing posted, as its rules are skipped. Identifying the user still happens for real: an address nobody has fails even when `password` passes, a passkey sign in needs an answer naming one of the user's passkeys, and an identity provider's sign in needs the account it vouches for linked. Passing `sso` skips the provider's part, so `ProviderIdentityAccepted` isn't dispatched at sign in. A factor checked inside a request that does something else, such as the password that adds a first second factor, is checked for real and not noted, as in the PHP package.
+`Pass` and `Fail` take factor keys, those of first factors you added with `Keyring.AddPrimaryFactor` too. A factor you don't name is checked for real. A factor it passes needs nothing posted, as its rules (and a first factor's `Validate`) are skipped, and its authenticator is marked as used, as a real check marks it. Identifying the user still happens for real: an address nobody has fails even when `password` passes, a passkey sign in needs an answer naming one of the user's passkeys, and an identity provider's sign in needs the account it vouches for linked. Passing `sso` skips the provider's part, so `ProviderIdentityAccepted` isn't dispatched at sign in. A factor checked inside a request that does something else, such as the password that adds a first second factor, is checked for real and not noted, as in the PHP package.
 
-`AssertVerified`, `AssertFailed`, `AssertNotChecked` and `AssertNothingChecked` check what happened, the assertions with a count are the `Times` methods, and `Checks()` lists every check in order. Calling `kt.Fake()` again starts a new fake in its place.
+`AssertVerified`, `AssertFailed`, `AssertNotChecked` and `AssertNothingChecked` check what happened, the assertions with a count are the `Times` methods, and `Checks()` lists every check in order. Calling `kt.Fake()` again starts a new fake, with nothing decided or noted, that decides in place of the earlier one until its test ends.
 
 ## Factories
 
@@ -152,7 +154,18 @@ credential := key.Register(t, options)
 answer := key.Assert(t, options)
 ```
 
-`Origin` (`http://localhost`, `laraveltest`'s `APP_URL`, when it's empty), `UserVerification`, `Synced`, `NotBackedUp` and `Counts` change what it says, and `RewindCounter()` makes it look cloned. `NewEdDSAVirtualAuthenticator()` makes Ed25519 keys and `NewRSAVirtualAuthenticator(bits)` RS256 ones, which Keyring takes only where `WebAuthn.Algorithms` lists RS256. `key.AddTo(kt, &user)` adds it for a user without the ceremony.
+`key.AddTo(kt, &user)` adds it for a user without the ceremony. Its fields change what it says:
+
+| Field | Default | What It Does |
+|---|---|---|
+| `Origin` | The application's first WebAuthn origin once `AddTo` adds it (`APP_URL`'s, unless `WebAuthn.Origins` lists others), as the PHP package's, and `http://localhost` before then | Where its answers say they come from. |
+| `UserVerification` | `true` | Whether it says it verified the user. |
+| `Synced`, `NotBackedUp` | `false` | A passkey that syncs between devices: backup eligible, and backed up unless `NotBackedUp`. |
+| `Counts` | `true` | Whether it counts its signatures. Synced passkeys mostly don't. |
+| `CorruptSignature` | `false` | Signs its next answers wrongly, so a real check refuses them, for a test where [`kt.Fake()`](#faking-factors) decides the passkey. |
+| `Transports` | `["usb"]` | The ways it says a browser can reach it, as it registers and as `AddTo` stores them. |
+
+`CredentialID()` is its credential ID, base64url as Keyring keeps it in `credential_id`, and `PublicKey()` its public key as COSE, as it registers it. `RewindCounter()` makes it look cloned. `NewEdDSAVirtualAuthenticator()` makes Ed25519 keys and `NewRSAVirtualAuthenticator(bits)` RS256 ones, which Keyring takes only where `WebAuthn.Algorithms` lists RS256.
 
 ### Keys That Attest
 
@@ -190,7 +203,18 @@ func TestKeyring(t *testing.T) {
 
 `User` makes a new user each time, whose password is `Password` (`password` when it's empty), whose address is verified, and who has no sign-in methods but the password. `Username` gives what they sign in with, their `Email` unless you say. `Registration` gives a registration form for a new address, and `ProductionHashRounds` how many bcrypt rounds production uses, for the timing check. `Run(t, names...)` runs only the checks named, as `keyringtest.Checks` names them, and so does `go test -run 'TestKeyring/revokes'`. `Check(t, name)` runs one and returns how it went.
 
-A check that doesn't apply, such as one for a feature that's off, is skipped. `AcknowledgedDangerousSteps` acknowledges a pipeline step you dangerously replaced or removed, as `keyringAcknowledgedDangerousSteps()`, and `AcknowledgedUncheckedRoutes` a route that starts a session without `AuthenticateSession`. The check that the user model protects the email and password updates a user with `model.Update`, so your model's `Updating` hook has to call `Keyring.GuardChanges` (see [Protected Attributes](protected-changes.md#protected-attributes)). It doesn't check that a registry returns what it revokes or keeps a session's handle when it moves, as Keyring for Go has one registry, nor bcrypt's half of the 64-character password check, as Laravel Go only hashes with bcrypt.
+A check that doesn't apply, such as one for a feature that's off, is skipped. `AcknowledgedDangerousSteps` acknowledges a pipeline step you dangerously replaced or removed, as `keyringAcknowledgedDangerousSteps()`, and `AcknowledgedUncheckedRoutes` a route that starts a session without `AuthenticateSession`. The check that the user model protects the email and password updates a user with `model.Update`, so your model's `Updating` hook has to call `Keyring.GuardChanges` (see [Protected Attributes](protected-changes.md#protected-attributes)). With `GuardChangesManually`, where your own code calls it instead, give `Update` the function that saves a user the way your code does:
+
+```go
+keyringtest.Conformance[models.User]{
+    // App, User, ...
+    Update: func(ctx context.Context, user *models.User, values db.Values) error {
+        return users.Save(ctx, user, values) // calls Keyring.GuardChanges first
+    },
+}.Run(t)
+```
+
+A correct password has to answer `202` for the challenge, or `200` with the browser signed in. The route check fails when a route starts a session or runs `auth.Session` without `AuthenticateSession`, and when no route runs `AuthenticateSession` at all. The check that every factor begins enrolling begins each for a user of its own, so it stays under `Limits.Forms`. It doesn't check that a registry returns what it revokes or keeps a session's handle when it moves, as Keyring for Go has one registry, nor bcrypt's half of the 64-character password check, as Laravel Go only hashes with bcrypt.
 
 ## The Contract Suite
 
