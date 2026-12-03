@@ -125,9 +125,7 @@ At sign in, a denial is the usual "credentials" `422`, counted against the accou
 
 The new record counts as used now. The PHP package copies the old record's last activity, so a session stepped up near its idle limit idles out minutes later there. See [Differences From PHP](differences.md#risk).
 
-In the PHP package an impersonated session isn't assessed on a request.
-
-<!-- TODO(go): fill in once impersonation lands -->
+A browser [impersonating](impersonation.md) someone isn't assessed on a request, as in the PHP package: the request is the impersonator's. `InactiveAccount` doesn't count an impersonated session's use as the owner's.
 
 ## Configuring Signals
 

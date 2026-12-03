@@ -34,11 +34,11 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | Validation and status messages | Not available: English only | [Messages and Translations](configuration.md#messages-and-translations) |
 | The route prefix | `Config.Prefix` | [Routes](configuration.md#routes) |
 | What account changes ask for first | `Config.ChangesMiddleware` | [Account Changes and Enrollment](configuration.md#account-changes-and-enrollment) |
-| Starting an impersonation: what it takes, how long it lasts, whether the user sees it | <!-- TODO(go): fill in once impersonation lands --> | [Impersonation](configuration.md#impersonation) |
+| Starting an impersonation: what it takes, how long it lasts, whether the user sees it | `Config.Impersonation` | [Impersonation](configuration.md#impersonation) |
 | The form rate limits | `Config.Limits` | [Rate Limits](configuration.md#pending-logins-timebox-and-rate-limits) |
 | Who may sign in at all | `Keyring.AllowSignInWhen` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | `Keyring.AllowEnrollmentWhen` | [Who May Enroll](authenticators.md#who-may-enroll) |
-| Who may impersonate whom | <!-- TODO(go): fill in once impersonation lands --> | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
+| Who may impersonate whom | `Keyring.AllowImpersonationWhen` | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
 | Whether registration says when an address is taken | `Config.Registration.RevealTaken` | [Registration](sign-in-flow.md#registration) |
 | Risk signals and what they do | `Keyring.RiskSignals`, `Keyring.RespondToRisk`, your own `Signal` | [Risk](risk.md) |
 | Where a request is located | `Config.Devices.Locator`, your own `LocatesIPs` | [Locations](devices-and-sessions.md#locations) |
@@ -54,7 +54,7 @@ The account features start off, and `Keyring.RiskSignals` starts with none. `Fea
 
 ## Replacing a Controller or Service
 
-Not available: Keyring's handlers and services aren't values you can swap. Use the settings and hooks above, and the methods on `*keyring.Keyring[U]` for your own routes, such as `SignInMethods`, `RequirePasswordChange`, `PendingEmailChange`, `Record`, `PullAlerts`, `Unlock` and `WithoutProtection`. Reach it from a request with `keyring.From[models.User](r)`. For a route that should work differently, register your own at another path and call those, or turn `Config.Routes` off and register Keyring's with `Keyring.Routes`.
+Not available: Keyring's handlers and services aren't values you can swap. Use the settings and hooks above, and the methods on `*keyring.Keyring[U]` for your own routes, such as `SignInMethods`, `RequirePasswordChange`, `PendingEmailChange`, `Record`, `PullAlerts`, `Unlock`, `Impersonate` and `WithoutProtection`. Reach it from a request with `keyring.From[models.User](r)`. For a route that should work differently, register your own at another path and call those, or turn `Config.Routes` off and register Keyring's with `Keyring.Routes`.
 
 There's no `Detours` to override: the page a user was going to is saved for a page the browser navigated to, as in the PHP package. See [Differences From PHP](differences.md#requiring-a-second-factor).
 

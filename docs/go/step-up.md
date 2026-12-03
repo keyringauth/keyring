@@ -54,7 +54,7 @@ A session short of the level starts a confirm that builds on what still counts t
 
 A level lapses on its own clock, as in the PHP package. At AAL2, it lapses after an hour without a request, or 24 hours overall. See [Timeouts](devices-and-sessions.md#timeouts). The idle limit is kept by `AuthenticateSession`. A [risk response](risk.md#checkpoints) can clear a level, and removing an authenticator stops it counting everywhere.
 
-<!-- TODO(go): fill in once impersonation lands -->
+A browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user can't step up as them, and gets the `403` `impersonating` instead of a confirm.
 
 A user without the authenticators for a level gets the `403` `enroll-first`, and a browser is sent to your [`EnrollmentURL`](configuration.md#account-changes-and-enrollment).
 

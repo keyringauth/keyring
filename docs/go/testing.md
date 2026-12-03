@@ -100,7 +100,29 @@ It takes `FreshAt(at)` too. An authenticator that isn't confirmed proves nothing
 
 ## Impersonating
 
-<!-- TODO(go): fill in once impersonation lands -->
+<!-- TODO(go): fill in once the testing package lands -->
+
+[Starting an impersonation](impersonation.md#starting) takes two factors proved in the last 15 minutes by default, and there's no helper yet to act at AAL2, as the PHP package's `withAssurance()`. Until there is, build Keyring for the test with `Impersonation.Middleware` empty, so starting asks nothing more of the admin's session:
+
+```go
+keyring.New[models.User](bootstrap.Keyring, func(cfg *keyring.Config) {
+    cfg.Timebox = 0
+    cfg.Impersonation.Middleware = []web.Middleware{}
+})
+```
+
+Then sign the admin in through `POST /login` in a browser, so their session has a record of Keyring's to come back to, and start through Keyring's route:
+
+```go
+browser := client.NewBrowser().WithHeader("Accept", "application/json")
+browser.PostJSON("/login", map[string]any{"email": admin.Email, "password": "password"}).AssertOK()
+
+browser.PostJSON("/impersonate/"+strconv.FormatInt(user.ID, 10), map[string]any{}).
+    AssertOK().
+    AssertJSONPath("status", "impersonation-started")
+```
+
+`admin` and `user` are users your test created, with your own callback letting one impersonate the other. Later requests from the same browser carry on as the user, and `browser.DeleteJSON("/impersonate")` goes back to the admin. `client.ActingAs(&admin)` won't do to start one: its session has no record of Keyring's to come back to, so the start is refused. Step-up can't be met while impersonating, so a route behind `RequireAssurance` or `RequireFreshVerification` answers `403` until the impersonation stops. After stopping, the admin is at AAL1 with nothing fresh.
 
 ## Faking Factors
 

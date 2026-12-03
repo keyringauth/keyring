@@ -27,7 +27,7 @@
 You configure Keyring in two places:
 
 - `keyring.Config` holds values: features, timeouts, limits, route options, factors, providers and emails. Change it in the functions you give `keyring.New`.
-- The `*Keyring[U]` that `New` returns holds behaviour that runs your code: your actions, the policy, the pipeline, risk signals, and who may sign in or enroll. Chain these on it before listing it in `laravel.Options.Packages`.
+- The `*Keyring[U]` that `New` returns holds behaviour that runs your code: your actions, the policy, the pipeline, risk signals, and who may sign in, enroll or impersonate. Chain these on it before listing it in `laravel.Options.Packages`.
 
 ```go
 k := keyring.New[models.User](func(cfg *keyring.Config) {
@@ -73,6 +73,7 @@ cfg.Features.UpdatePasswords = true
 cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
+cfg.Features.Impersonation = true
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `Features`, which adds its routes only once it's on. **Registration, resets, email verification, password changes and email changes start off**, unlike the PHP package, whose config turns them on, since each runs code of yours. `SecurityLog` starts on. Turn one on and give Keyring what it needs:
@@ -85,11 +86,10 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `EmailVerification` | A user type with an `EmailVerifiedAt` field or `EmailVerified bool`, found by an `auth.EmailVerifier` (`auth.ModelUsers` is one). |
 | `EmailChanges` | `ValidateEmailChangesWith()`, a `ValidatesEmailChanges`. |
 | `ManageAuthenticators` | With `Registration` on, `EmailVerification` too, or `AllowEnrollmentWhen()`. |
+| `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
-
-<!-- TODO(go): fill in once impersonation lands -->
 
 ## Registration
 
@@ -230,9 +230,14 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 
 ## Impersonation
 
-<!-- TODO(go): fill in once impersonation lands -->
+| Setting | Default | Notes |
+|---|---|---|
+| `Impersonation.Lifetime` | One hour | How long an impersonation lasts. `Sessions.Absolute` caps it, and `Register` refuses one under a second while `Features.Impersonation` is on. |
+| `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
+| `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
+| `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
 
-See [Impersonation](impersonation.md).
+Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a time: assigning `cfg.Impersonation` whole leaves `Lifetime` at zero, which `Register` refuses. See [Impersonation](impersonation.md).
 
 ## Protected Attributes and Email Changes
 
@@ -331,7 +336,8 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |
 | `Keyring::requirePasswordChange()`, `requiresPasswordChange()`, `cancelPasswordChange()` | `RequirePasswordChange()`, `RequiresPasswordChange()`, `PasswordChangeReason()` and `CancelPasswordChange()`. |
 | `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
-| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()` | `AllowSignInWhen()` and `AllowEnrollmentWhen()`. |
+| `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()` and `AllowImpersonationWhen()`. |
+| `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |
 | `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()`, `CompleteSSO()`, `LinkedSSO()` and `LinkNewAccount()`. |
 | `Keyring::recordIpsUsing()` | Not available yet. |
@@ -344,11 +350,6 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::activity()`, `unlistedActivityTypes()` | Not available yet. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` read the log. |
 | `Keyring::for($user)` | `SignInMethods()` for what a settings page shows. `UserHandle()` gives the handle a new passkey of the user's knows them by, and `GenerateRecoveryCodes()` makes a set of codes. |
 
-Not ported yet, and on their own pages once they are:
-
-| PHP | Go |
-|---|---|
-| `Keyring::allowImpersonationWhen()`, `impersonate()`, `stopImpersonating()` | <!-- TODO(go): fill in once impersonation lands --> |
 These answer questions about your setup:
 
 | PHP | Go |
@@ -364,5 +365,7 @@ These answer questions about your setup:
 | `Keyring::steps()`, `dangerouslyChangedSteps()` | `StepNames()` and `DangerouslyChangedSteps()`. |
 | `Keyring::hidesRegisteredAddresses()`, `signsInAfterRegistering()` | Not available: read `Registration.RevealTaken` and `Features.Registration`. |
 | `Keyring::allowsSignIn()`, `allowsEnrollment()` | `AllowsSignIn()` and `AllowsEnrollment()`. |
+| `Keyring::allowsImpersonation()`, `impersonationRefusal()` | `AllowsImpersonation()` and `ImpersonationRefusal()`. |
+| `Keyring::impersonating()`, `impersonator()`, `impersonation()` | `Impersonating()`, `Impersonator()` and `Impersonation()`. |
 | `Keyring::guard()`, `provider()`, `username()`, `email()`, `user()` | `Guard`, `Username` and `Email` in `Config()`, and Laravel for Go's `auth.User[U](r)`. |
 | `Keyring::response()`, `notification()`, `hasNotification()`, `findUser()`, `belongsToGuard()` and the model getters | Not available. |

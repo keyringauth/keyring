@@ -92,7 +92,7 @@ As in the PHP package, with these differences, each from Laravel Go:
 - Requests that overlap a sign in, step-up or sign-out are kept from saving the old session again (`Sessions.OverlappingRequests`, on), on the web group's `StartSession`. A `StartSession` you add yourself isn't covered.
 - A session record is ended only by its own user, stricter than the PHP package.
 
-Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one.
+Signing out one browser keeps the user's remember token, as Laravel's `logoutCurrentDevice()` does. Only `POST /logout` gives the user a new one, and not while impersonating them.
 
 ### Account Changes
 
@@ -100,7 +100,7 @@ As in the PHP package, except that Laravel Go has no model events: the password,
 
 ### Links and Headers
 
-As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out sends `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
+As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out, and starting or stopping an impersonation, send `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
 
 A guest's redirect to log in from one of your signed-in routes carries these headers too, where the PHP package's doesn't.
 
@@ -176,7 +176,7 @@ As in the PHP package: Keyring has no CAPTCHA. Add one of your own where you nee
 
 ### A Shared Lock Store
 
-The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks, the `keyring-session-changes`, `keyring-login-options`, `keyring` and `keyring-pages` limits, the session IDs replaced for overlapping requests, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, the records a risk step-up moved sessions to, and the counts that keep the security log's refusals and the security emails to a few an hour. Risk locks go in `Risk.Store`, and identity providers' discovery documents and keys in `SSO.Store`, each the default store when empty.
+The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks, the `keyring-session-changes`, `keyring-login-options`, `keyring` and `keyring-pages` limits, the session IDs replaced for overlapping requests, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, the records a risk step-up moved sessions to, the claim on each impersonation's end, and the counts that keep the security log's refusals and the security emails to a few an hour. Risk locks go in `Risk.Store`, and identity providers' discovery documents and keys in `SSO.Store`, each the default store when empty.
 
 The `memory` store is one process's alone. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the Go port keeps them in the default store, apart from `Risk.Store` and `SSO.Store`. A `Risk.Store` that isn't configured panics at the first lock, a `500`, as Laravel Go can't say whether a store exists without using it.
 

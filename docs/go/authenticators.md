@@ -158,9 +158,7 @@ An emailed code's `hint` masks its address. `k.GenerateRecoveryCodes(ctx)` makes
 | `PATCH` | `/user/authenticators/{authenticator}` | Renames the authenticator with that ID, or makes it the default. |
 | `DELETE` | `/user/authenticators/{authenticator}` | Removes the authenticator with that ID. |
 
-Every route needs a signed-in user and runs `ChangesMiddleware`, a fresh verification within 15 minutes by default (see [Fresh Verification](step-up.md#fresh-verification)).
-
-<!-- TODO(go): fill in once impersonation lands -->
+Every route needs a signed-in user and runs `ChangesMiddleware`, a fresh verification within 15 minutes by default (see [Fresh Verification](step-up.md#fresh-verification)), and a browser [impersonating](impersonation.md#whats-refused-while-impersonating) the user is refused.
 
 `Limits.Forms` (six a minute) limits beginning, confirming, removing and the proof options, and the routes that change the session take the session lock (`BlockSession`). Someone else's authenticator is the `404` a missing one gets (`{"message":"Not Found"}`, where the PHP package names its model), and goes on record (`AccessRefused`).
 

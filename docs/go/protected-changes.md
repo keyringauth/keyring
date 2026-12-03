@@ -163,9 +163,7 @@ A save through a model whose `Updating` hook calls [`GuardChanges`](#protected-a
 
 ### Checking and Cancelling
 
-`GET /user/email` answers `{ "pending": { "email", "confirmed", "needsCurrentConfirmation", "expiresAt" } }` or `null`. `DELETE /user/email` cancels it (`email-change-cancelled`), as a password reset, a password change and signing out everywhere else do, the undo link working on until the change would have expired.
-
-<!-- TODO(go): fill in once impersonation lands -->
+`GET /user/email` answers `{ "pending": { "email", "confirmed", "needsCurrentConfirmation", "expiresAt" } }` or `null`. `DELETE /user/email` cancels it (`email-change-cancelled`), as a password reset, a password change and signing out everywhere else do, the undo link working on until the change would have expired. Both `POST` and `DELETE /user/email` are refused while [impersonating](impersonation.md#whats-refused-while-impersonating).
 
 From your own code, `k.PendingEmailChange(ctx, user)` returns the waiting `*keyring.EmailChange` or `nil`, and `k.CancelEmailChanges(ctx, user)` cancels it, as the PHP package's `EmailChanges` methods.
 

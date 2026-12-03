@@ -137,7 +137,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 ## Listing and Ending Sessions
 
-`GET /user/sessions` lists the user's sessions as the PHP package does, most recently active first, each by its handle (the PHP package's keyed hash of the record it started on), with `name` (its browser and platform), `ip`, `device`, `remembered`, `signedInAt`, `lastActiveAt`, `expiresAt`, `current`, `impersonated` and `impersonator`.
+`GET /user/sessions` lists the user's sessions as the PHP package does, most recently active first, each by its handle (the PHP package's keyed hash of the record it started on), with `name` (its browser and platform), `ip`, `device`, `remembered`, `signedInAt`, `lastActiveAt`, `expiresAt`, `current`, `impersonated` and `impersonator`. A session someone is impersonating the user in has no name, address or device, and names who by `impersonator.name`. See [The Sessions List](impersonation.md#the-sessions-list).
 
 `DELETE /user/sessions/{session}` ends one by its handle (`200` `session-revoked`; `404` for someone else's, one that has ended, or anything not shaped like a handle; ending this browser's is signing out, a `204`). `DELETE /user/sessions` ends every other one (`200` `sessions-revoked`), which also gives the user a new remember token, stops trusting their devices, stops their browsers counting as known until each signs in again, cancels a waiting email change, and moves this browser to a new session ID and record. Both are behind `ChangesMiddleware`, and `DELETE /user/sessions` behind the `keyring-session-changes` limit: `Limits.SessionChanges` (six) a minute from one session and `Limits.SessionChangesPerUser` (thirty) from all the user's together.
 
@@ -169,7 +169,7 @@ The PHP package's `keyring:sweep` ends the sessions that timed out with no reque
 
 Laravel Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
 
-Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too. See [Differences From PHP](differences.md#remember-me).
+Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
 
 A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.
 
@@ -204,9 +204,7 @@ With `Sessions.EndOnLapse` on, a session ends (`idle` or `expired`) once the lev
 
 ## How Many Sessions
 
-`Sessions.Max` (100): a sign in beyond it ends whichever of the account's sessions has gone unused longest (`session_limit`). Zero is no limit. When ending one fails, the sign in fails. On PostgreSQL and MySQL, where the sign in holds the user's row, it all rolls back, the new record and the sessions it ended, as the PHP package's does. SQLite has no row locks.
-
-<!-- TODO(go): fill in once impersonation lands -->
+`Sessions.Max` (100): a sign in beyond it ends whichever of the account's sessions has gone unused longest (`session_limit`). Zero is no limit. When ending one fails, the sign in fails. On PostgreSQL and MySQL, where the sign in holds the user's row, it all rolls back, the new record and the sessions it ended, as the PHP package's does. SQLite has no row locks. Sessions someone is [impersonating](impersonation.md#what-happens-to-the-sessions) neither count nor end.
 
 ## Pages That Also Serve Guests
 
@@ -307,7 +305,7 @@ Every change to a user's sessions runs under a cache lock keyed on the user, as 
 
 As in the PHP package, with `Sessions.OverlappingRequests` on (the default): a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session again or send its cookies, so the browser keeps the new one, and one sent with the old ID after a few seconds more starts on a fresh, empty session. A double click no longer signs a browser out. Laravel Go has no hook around `StartSession`, so Keyring wraps the web group's session store, and takes the cookies off such a request's answer. See [Differences From PHP](differences.md#sessions-and-the-registry) and [Your Own StartSession](#your-own-startsession).
 
-The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 10 seconds fails with a `500`. List it on routes of your own:
+The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 10 seconds fails with a `500`. List it on routes of your own:
 
 ```go
 route.Post("/settings/email", settings.UpdateEmail).Middleware(keyring.BlockSession{})

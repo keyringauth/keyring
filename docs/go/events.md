@@ -69,20 +69,22 @@ When each fires is the PHP package's, as its [table](../events.md#signing-in-and
 | `SessionEnded[U]` | `User`, `Reason` |
 | `RegisteredSessionEnded` | `Handle`, `Handles`, `UserID`, `UserType`, `Guard`, `DeviceID`, `EndedAt`, `Reason` |
 | `SessionResumed[U]` | `User`, `Handle`, `Handles`, `DeviceID`, `IP`, `UserAgent` |
+| `ImpersonationStarted[U]` | `Impersonator`, `User`, `Handle` |
+| `ImpersonationEnded[U]` | `Impersonator`, `User`, `Reason`, `Returned`, `Handle` |
 | `RememberMeReused[U]` | `User`, `Handle`, `Handles`, `DeviceID`, `UserAgent` |
 | `SessionContested[U]` | `User`, `Handle`, `Handles`, `DeviceID`, `UserAgent` |
 
 When each fires is the PHP package's, as its [table](../events.md#sessions-and-devices) describes. `Handles` has one handle per application key, the current key's first.
 
-<!-- TODO(go): fill in once impersonation lands -->
+`ImpersonationEnded`'s `Reason` is `stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost` or `signed_out`, and either user is `nil` once their account can't be loaded. Its `Handle`, like `ImpersonationStarted`'s, is the impersonated session's. Keyring logs a start itself before the browser changes hands, so a listener of yours that fails can't leave it unlogged. See [Impersonation](impersonation.md#security-log-and-events).
 
-`EveryoneSignedOut`, `ImpersonationStarted` and `ImpersonationEnded` aren't dispatched yet: they come with the console commands and [impersonation](impersonation.md).
+`EveryoneSignedOut` isn't dispatched yet: it comes with the console commands.
 
 ### Why a Registered Session Ended
 
-`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested` and `not_allowed`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
+`RegisteredSessionEnded` fires for every registered session that ends, in any request, with plain values. Its `Reason` is a string, with the PHP package's reasons: `logged_out`, `signed_out_everywhere`, `revoked`, `signed_in_again`, `device_revoked`, `device_reported`, `device_limit`, `session_limit`, `password_changed`, `password_reset`, `email_changed`, `email_change_undone`, `risk`, `idle`, `expired`, `other_user`, `reused`, `contested`, `not_allowed` and `impersonation_ended`. When each is given is in the [PHP table](../events.md#why-a-registered-session-ended). A record that moved to a new one isn't announced, since its session carried on there.
 
-Two differences: your own `auth.Logout` always gives `logged_out`, as there's no `Sessions::because()`, and `account_deleted` and `impersonation_ended` aren't given yet. Keyring notes in `keyring_sessions` which announcements went out, for the sweep, which isn't ported yet. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
+Two differences: your own `auth.Logout` always gives `logged_out`, as there's no `Sessions::because()`, and `account_deleted` isn't given yet. Keyring notes in `keyring_sessions` which announcements went out, for the sweep, which isn't ported yet. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
 
 ## Authenticators
 

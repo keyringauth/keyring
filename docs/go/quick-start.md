@@ -141,6 +141,7 @@ cfg.Features.UpdatePasswords = true
 cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
+cfg.Features.Impersonation = true
 ```
 
 | Feature | What It Adds | Documentation |
@@ -152,11 +153,10 @@ cfg.Features.EmailChanges = true
 | `ManageAuthenticators` | Adding, renaming and removing sign-in methods. Required for users to set any up. | [Managing Authenticators](authenticators.md) |
 | `Devices` | A device cookie, "trust this device", the list of signed-in devices, and "this wasn't me" links. | [Devices & Sessions](devices-and-sessions.md) |
 | `EmailChanges` | Email changes, confirmed from both addresses, through your `ValidatesEmailChanges`, given with `ValidateEmailChangesWith`. The address becomes protected. | [Protected Changes](protected-changes.md#changing-the-email-address) |
+| `Impersonation` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`. Nobody may impersonate until you give Keyring `AllowImpersonationWhen`. | [Impersonation](impersonation.md) |
 | `SecurityLog` | The security log in `keyring_events`. On by default. | [Security Log & Emails](security-log-and-emails.md) |
 
 Single sign-on is `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](sso.md).
-
-<!-- TODO(go): fill in once impersonation lands -->
 
 A few settings live outside the list:
 

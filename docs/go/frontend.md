@@ -120,7 +120,7 @@ If you set `Config.Prefix`, tell the helpers with `configureRoutes({ prefix })`,
 
 ## Flash Messages and Alerts
 
-Keyring's non-JSON responses flash a `status` slug to the session, and any data that came with it under `keyring.result`, as JSON encrypted with `crypt.EncryptString` whatever the session driver. A sign in flashes its "was this you?" alerts under `keyring.alerts`. Share them from your Inertia middleware's `Share`:
+Keyring's non-JSON responses flash a `status` slug to the session, and any data that came with it under `keyring.result`, as JSON encrypted with `crypt.EncryptString` whatever the session driver. A sign in flashes its "was this you?" alerts under `keyring.alerts`. Share them from your Inertia middleware's `Share`, with the impersonation banner:
 
 ```go
 import (
@@ -129,6 +129,10 @@ import (
     "go.laravel.com/crypt"
     "go.laravel.com/inertia"
     "go.laravel.com/web"
+
+    "github.com/keyringphp/keyring/go/keyring"
+
+    "app/models"
 )
 
 func share(r *web.Request) (inertia.Props, error) {
@@ -150,15 +154,14 @@ func share(r *web.Request) (inertia.Props, error) {
         "status":        session.Get("status"),
         "keyringResult": result,
         "keyringAlerts": alerts,
+        "impersonation": keyring.From[models.User](r).Impersonation(r),
     }, nil
 }
 ```
 
 `keyringResult` is an object, such as the page a user who was sent to enroll was going to, under `continue`, or a secret being set up. There's no helper for a slug's message yet: the JSON answers carry it as `message`, and a page can keep its own. See [Status Responses](sign-in-flow.md#status-responses).
 
-<!-- TODO(go): fill in once impersonation lands -->
-
-The PHP package also shares an impersonation banner here.
+`impersonation` is `null` unless the browser is [impersonating](impersonation.md#showing-a-banner) someone, and the browser package's `Impersonation` type describes it.
 
 ## Frontends on Another Origin
 

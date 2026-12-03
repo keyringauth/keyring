@@ -60,6 +60,8 @@ k.Record(ctx, keyring.Entry[models.User]{
 
 With `Features.SecurityLog` off, or for an entry the table won't take, each entry goes to the application's log: `slog.Default()`, which Laravel Go makes the application's logger, under a `keyring` group, with the PHP package's message (`Keyring: {type}`) and context. There's no `security_log.channel`, as Laravel Go has no named log channels a package can write to. slog has no `notice` or `critical`, so `notice` goes out at `INFO` and `critical` at `ERROR`, with the severity as a field.
 
+While someone is [impersonating](impersonation.md#security-log-and-events) a user, the requests are the impersonator's, so the user's own `impersonation_started` and `impersonation_ended` entries, and any other entry written on the user's account in those requests, have no IP address or user agent, as in the PHP package. The impersonator's own entries keep them.
+
 ### Request IDs
 
 A request's entries share a `request_id`: your application's own, from the log context under `SecurityLog.ContextKey` (`trace_id`, set with Laravel Go's `log.With` or `log.WithHidden`), or a UUID Keyring makes and keeps hidden in the request's context under `keyring_request_id`. Keyring notes every request in global middleware, so entries written from any route carry it. An empty `ContextKey` writes no request IDs, as the PHP package's `null`. See the [PHP docs](../security-log-and-emails.md#request-ids).
@@ -70,7 +72,7 @@ Times are stored as the PHP package stores them with `app.timezone` at Laravel's
 
 ### Refusals That Repeat
 
-Refusals (`locked_out`, `rate_limited`, `access_refused`, and `factor_failed` for a name nobody has, or a password for an account without one) are written `SecurityLog.Refusals` times every `RefusalsPer` at most per account or address, the first one left out as `refusals_limited`, and a lock or full limiter once for its wait, as in the PHP package. A passkey alone that fails names its account, so its `factor_failed` is a refusal on the account too, where the PHP package writes every one. See [Differences From PHP](differences.md#the-security-log).
+Refusals (`locked_out`, `rate_limited`, `access_refused`, `impersonation_refused`, and `factor_failed` for a name nobody has, or a password for an account without one) are written `SecurityLog.Refusals` times every `RefusalsPer` at most per account or address, the first one left out as `refusals_limited`, and a lock or full limiter once for its wait, as in the PHP package. A passkey alone that fails names its account, so its `factor_failed` is a refusal on the account too, where the PHP package writes every one. See [Differences From PHP](differences.md#the-security-log).
 
 ### Refused Links
 
@@ -88,7 +90,7 @@ events, err := db.Select[keyring.SecurityEvent](ctx,
     keyring.From[models.User](ctx).Config().AuthenticatableType, user.ID)
 ```
 
-`Type` is the `type` column, `Factor`, `IP` and `Meta` are pointers for the nullable columns, and `Meta` is the JSON as stored. Leave out the impersonation entries, and any type of your own that's about a user without being something they did, in the query. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts the accounts that had entries of a type from the request's address, as the PHP package's `count()` and `accountsFrom()`.
+`Type` is the `type` column, `Factor`, `IP` and `Meta` are pointers for the nullable columns, and `Meta` is the JSON as stored. Leave out `impersonation_started` and `impersonation_ended` if you turn [`Impersonation.ShowInActivity`](configuration.md#impersonation) off, and any type of your own that's about a user without being something they did, in the query. `Keyring.CountEntries(ctx, user, type, within, since)` counts a user's entries of a type, and `Keyring.AccountsFrom(r, type, within, except)` counts the accounts that had entries of a type from the request's address, as the PHP package's `count()` and `accountsFrom()`.
 
 ### Pruning
 

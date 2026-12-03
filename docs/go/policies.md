@@ -87,9 +87,9 @@ A user held until they choose a new password is let through to `Config.PasswordC
 
 Give one route one `RequireEnrollment`: a route under two with different requirements sends a user who meets the first but not the second to enroll for the second, and the page saved for them only asks for that one.
 
-The PHP package lets a browser that's impersonating someone through `RequireEnrollment`.
+A browser that's [impersonating](impersonation.md) someone goes through as well, as in the PHP package: enrolling isn't the impersonator's to do.
 
-<!-- TODO(go): fill in once impersonation lands -->
+An admin without a second factor can still impersonate someone, if your `AllowImpersonationWhen` lets them and `Impersonation.Middleware` doesn't ask for AAL2, since `RequireEnrollment` doesn't stand in front of Keyring's `POST /impersonate/{user}`. If you require a second factor of admins, check it in `AllowImpersonationWhen`.
 
 ### Carrying On Afterwards
 

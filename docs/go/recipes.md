@@ -211,6 +211,4 @@ laravel.Options{
 }
 ```
 
-`RequireEnrollment` lets guests, Keyring's own routes and `EnrollmentURL`'s page through. Keep the enrollment page and the routes it calls out of `RequireAssurance`, since a user without a second factor can't reach AAL2. Laravel Go doesn't tell a middleware what else a route runs, so where a route has both, give `RequireEnrollment` the same options as its `RequireAssurance`. See the [PHP recipe](../recipes.md#an-app-whose-every-page-needs-aal2).
-
-<!-- TODO(go): fill in once impersonation lands -->
+`RequireEnrollment` lets guests, Keyring's own routes and `EnrollmentURL`'s page through. Keep the enrollment page and the routes it calls out of `RequireAssurance`, since a user without a second factor can't reach AAL2. Laravel Go doesn't tell a middleware what else a route runs, so where a route has both, give `RequireEnrollment` the same options as its `RequireAssurance`. A browser impersonating someone gets a `403` on every `RequireAssurance` route, so keep pages support staff need outside it. See the [PHP recipe](../recipes.md#an-app-whose-every-page-needs-aal2).
