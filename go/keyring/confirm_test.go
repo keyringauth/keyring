@@ -283,3 +283,42 @@ func TestAnAuthenticatorKeyringCantCheckRefusesTheConfirmRatherThanSkipIt(t *tes
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertUnprocessable().
 		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
 }
+
+// addPasskey gives the user a confirmed passkey, a factor Keyring for Go
+// can't check yet, as the PHP side would add it.
+func addPasskey(t testing.TB, client *laraveltest.Client, id int64) {
+	t.Helper()
+
+	at := client.Now().UTC().Truncate(time.Second)
+	err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
+		"id": "01kpasskey000000000000001", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"factor": "passkey", "name": "Laptop", "secret": "encrypted", "confirmed_at": at, "created_at": at, "updated_at": at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAStepUpFailsClosedForAnAuthenticatorKeyringCantCheck(t *testing.T) {
+	client := steppingUp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowserWithPasswordAlone(t, client)
+	// The password a moment ago passes everything, until the PHP side adds
+	// a passkey.
+	b.PostJSON("/change", map[string]any{}).AssertNoContent()
+	b.GetJSON("/danger").AssertNoContent()
+	b.GetJSON("/aal1").AssertNoContent()
+
+	addPasskey(t, client, id)
+
+	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
+	assertConfirmRequired(t, b.GetJSON("/danger"))
+	assertConfirmRequired(t, b.GetJSON("/aal1"))
+
+	// The confirm page asks for the password, and refuses it as signing in
+	// refuses the account.
+	b.GetJSON("/confirm").AssertOK().AssertJSONPath("props.factor", "password")
+	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertUnprocessable().
+		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+	b.GetJSON("/aal1").AssertStatus(423)
+}

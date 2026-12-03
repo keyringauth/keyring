@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -175,7 +176,8 @@ func stepUp[U any](r *web.Request, next web.Next, name string, check func(k *Key
 // unlessFresh is RequireFreshVerification's decision, as the PHP package's
 // StepUp::unlessFresh() without a level: what freshRequirement asks,
 // proved at or after since, or else a confirm that asks for it afresh. Nil
-// lets the request through.
+// lets the request through; an account with a factor Keyring for Go can't
+// check never is (see checksEvery).
 func (k *Keyring[U]) unlessFresh(r *web.Request, user *U, since int64) (*web.Response, error) {
 	authenticators, err := k.authenticatorsOf(r, user)
 	if err != nil {
@@ -187,7 +189,7 @@ func (k *Keyring[U]) unlessFresh(r *web.Request, user *U, since int64) (*web.Res
 	if err != nil {
 		return nil, err
 	}
-	if verifiedSince(counted, since, required) {
+	if k.checksEvery(r, user, authenticators) && verifiedSince(counted, since, required) {
 		return nil, nil
 	}
 
@@ -197,22 +199,47 @@ func (k *Keyring[U]) unlessFresh(r *web.Request, user *U, since int64) (*web.Res
 // unlessReached is RequireAssurance's decision, as the PHP package's
 // StepUp::unlessReached(): the session must have reached the level, and
 // what still counts toward it must meet the requirement. What's missing is
-// asked for, building on what still counts.
+// asked for, building on what still counts. An account with a factor
+// Keyring for Go can't check never reaches a level (see checksEvery).
 func (k *Keyring[U]) unlessReached(r *web.Request, user *U, level int, required requirement) (*web.Response, error) {
 	counted, err := k.provedBy(r, user)
 	if err != nil {
 		return nil, err
 	}
-	if reached(counted, level, required) {
-		return nil, nil
-	}
-
 	authenticators, err := k.authenticatorsOf(r, user)
 	if err != nil {
 		return nil, err
 	}
+	if !k.checksEvery(r, user, authenticators) {
+		// Asked afresh, so the confirm page takes an answer and refuses
+		// it, rather than finding nothing left to ask.
+		return k.require(r, user, authenticators, required, nil)
+	}
+	if reached(counted, level, required) {
+		return nil, nil
+	}
 
 	return k.require(r, user, authenticators, required, counted.countingToward(level, 0))
+}
+
+// checksEvery reports whether Keyring for Go can check every factor the
+// user has an authenticator of. One it can't would count for nothing, so
+// what's asked would fall to the factors it knows: a password alone could
+// pass where the PHP package asks for a passkey too. So a step-up fails
+// closed instead, and starts a confirm afresh, which the confirm page
+// refuses once it's answered with the same 422 signing in answers such an
+// account (the PHP package's DetermineRequirement), or answers
+// enroll-first when the factors Keyring for Go knows couldn't meet what's
+// asked. The account is reported on each request, as signing in reports it
+// on each attempt.
+func (k *Keyring[U]) checksEvery(r *web.Request, user *U, authenticators []authenticator) bool {
+	factors := unregistered(authenticators)
+	if len(factors) == 0 {
+		return true
+	}
+	laravel.Report(r, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(user), strings.Join(factors, ", ")))
+
+	return false
 }
 
 // reached reports whether the session has reached the level, and what
