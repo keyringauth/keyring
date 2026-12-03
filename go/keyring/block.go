@@ -51,10 +51,27 @@ var waitForSession = 10 * time.Second
 // Laravel's LockTimeoutException itself: Laravel Go answers its own lock
 // timeout with a 423, which a Keyring client reads as a step-up the
 // request needs.
+//
+// A route that lists it where the lock can't be taken (outside the web
+// group, or in an application that built the web group again without
+// Keyring's lock) fails with a server error rather than running unlocked.
 type BlockSession struct{}
 
-// Handle runs the route: the lock was taken before the session started.
+// errNoSessionLock is the error for a route that lists BlockSession where
+// sessionLock didn't run.
+var errNoSessionLock = errors.New("keyring: a route that blocks the session runs without the session lock")
+
+// sessionLockedKey marks a request sessionLock has seen through, for
+// BlockSession to check.
+type sessionLockedKey struct{}
+
+// Handle runs the route once the lock was taken before the session started,
+// or fails closed when nothing took it.
 func (BlockSession) Handle(r *web.Request, next web.Next) *web.Response {
+	if locked, _ := r.Context().Value(sessionLockedKey{}).(bool); !locked {
+		return web.Fail(fmt.Errorf("%w: put the route in the web group, where Keyring places the lock ahead of StartSession", errNoSessionLock))
+	}
+
 	return next(r)
 }
 
@@ -75,6 +92,7 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	if !slices.Contains(r.Route().Middleware, blockSessionName) {
 		return next(r)
 	}
+	r = r.WithContext(context.WithValue(r.Context(), sessionLockedKey{}, true))
 	// A browser with no session yet gets one with a new random ID, which
 	// nothing else can be using.
 	id := sessionIDOf(r)

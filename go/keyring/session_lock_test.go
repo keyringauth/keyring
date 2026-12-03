@@ -196,3 +196,20 @@ func TestARouteThatRanKeepsItsAnswerWhenTheSessionLockCantBeLetGo(t *testing.T) 
 	}
 	client.AssertReported(errReleaseFailed)
 }
+
+func TestARouteThatBlocksTheSessionFailsWhereNothingTakesTheLock(t *testing.T) {
+	var ran atomic.Bool
+	client := newApp(t, quick(), apiRoutes(func(route *routing.Router) {
+		route.Post("/blocking", func(r *web.Request) *web.Response {
+			ran.Store(true)
+
+			return web.NoContent()
+		}).Middleware(keyring.BlockSession{})
+	}))
+
+	client.PostJSON("/api/blocking", nil).AssertStatus(500)
+	if ran.Load() {
+		t.Error("the route ran without the session lock")
+	}
+	client.AssertReported(keyring.ErrNoSessionLockForTest)
+}

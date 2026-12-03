@@ -155,6 +155,10 @@ func ConfirmStandsForTest[U any](r *web.Request, user *U) (bool, error) {
 	return current != nil, err
 }
 
+// ErrNoSessionLockForTest is errNoSessionLock, for the tests to find among
+// the errors reported.
+var ErrNoSessionLockForTest = errNoSessionLock
+
 // WaitForSessionForTest has a route that blocks the session wait this long
 // for its lock, until the test ends.
 func WaitForSessionForTest(cleanup func(func()), wait time.Duration) {
