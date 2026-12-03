@@ -412,14 +412,13 @@ func (k *Keyring[U]) impersonationAnswer(r *web.Request, status, url string) *we
 		return clearSiteData(statusAnswerTo(r, status, url))
 	}
 	r.Session().Flash("status", status)
-	res := web.Redirect(url)
-	loadInFull(res)
 
-	return clearSiteData(res)
+	return clearSiteData(loadInFullOrRedirect(r, url))
 }
 
 // loadInFullOrRedirect sends the browser to url, an Inertia visit with a
-// full page load.
+// full page load. An Inertia visit is one with X-Inertia there at all,
+// empty too, as wantsJSON reads it with PHP's hasHeader().
 func loadInFullOrRedirect(r *web.Request, url string) *web.Response {
 	res := web.Redirect(url)
 	if len(r.Header.Values("X-Inertia")) > 0 {

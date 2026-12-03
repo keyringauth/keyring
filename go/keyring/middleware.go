@@ -686,17 +686,9 @@ const signedOutMessage = "You've been signed out. Please sign in again."
 // sent back with, and no intended URL is kept.
 func (k *Keyring[U]) signedOutAnswer(r *web.Request, intended string) *web.Response {
 	if k.continuesAsGuest(r) {
-		url := r.FullURL()
 		r.Session().Flash("status", "signed-out")
-		// As wantsJSON reads it, PHP's hasHeader(): there at all, empty too.
-		if len(r.Header.Values("X-Inertia")) > 0 {
-			res := web.Redirect(url)
-			loadInFull(res)
 
-			return signedOutHeaders(res)
-		}
-
-		return signedOutHeaders(web.Redirect(url))
+		return signedOutHeaders(loadInFullOrRedirect(r, r.FullURL()))
 	}
 
 	r.Session().Put("url.intended", intended)
