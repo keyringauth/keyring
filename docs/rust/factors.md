@@ -144,7 +144,7 @@ use laravel_keyring::config::EmailCodes;
 keyring.email_codes = Some(EmailCodes::as_extra_step().with_link());
 ```
 
-It works as the [PHP docs](../factors.md#signing-in-from-the-email) describe. The button proves what the code proves, so it's still `Category::Address`, never a factor. Step-up and enrollment emails carry the code alone. The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, in the PHP package's format, so with the same `APP_KEY` and cache store a link either side sent opens on the other. Nothing else is stored: it works once, while its code does and no longer than its sign in, and using either the link or the code uses up both.
+It works as the [PHP docs](../factors.md#signing-in-from-the-email) describe. The button proves what the code proves, so it's still `Category::Address`, never a factor. Step-up and enrollment emails carry the code alone. The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, in the PHP package's format. Only the token's format matches: laravel-rust keeps the code's record as JSON in the cache and Laravel keeps it PHP-serialized, so a link opens on the side that sent it. Nothing else is stored: it works once, while its code does and no longer than its sign in, and using either the link or the code uses up both.
 
 Opening the link changes nothing. It opens the `sign-in-link` page, with the props `code`, `sameBrowser`, `url` and `expiresAt`. In the browser that started the sign in, its button posts `{ code }` to `url`, `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would, through the same pipeline, rate limits, guess limit, events and security log. Anywhere else the page shows no code and finishes nothing, and asks for the code from the email to be typed where the sign in started.
 
@@ -256,7 +256,7 @@ Beginning an enrollment of a code factor (`POST /user/authenticators/{factor}`) 
 
 ## Writing Any Other Factor
 
-Any other second factor is a `SecondFactor`, given something that implements `ChecksProofs`, and optionally `Enrolls` so users can add it:
+Any other second factor is a `SecondFactor`, given something that implements `ChecksProofs`, and optionally `Enrolls` so users can add it. The 64 KB body limit of the [passkey routes](passkeys.md#signing-in-without-a-username) also applies to your factors on `POST /login/challenge/{factor}`, `POST /confirm/{factor}` and `POST /user/authenticators/{factor}/confirm`:
 
 ```rust
 use laravel::http::Request;

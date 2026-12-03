@@ -216,8 +216,9 @@ pub struct KeyringConfig {
 
 /// How Keyring renders its pages (`login`, `challenge`, `confirm`,
 /// `register`, `forgot-password`, `reset-password`, `verify-email`,
-/// `email-verification`, `email-change` and `device-report`), as the PHP
-/// package's `pages` setting and `Keyring::page()`.
+/// `email-verification`, `email-change`, `sign-in-link` and
+/// `device-report`), as the PHP package's `pages` setting and
+/// `Keyring::page()`.
 ///
 /// A JSON request gets the page's name and props, `{ "page", "props" }`,
 /// for a frontend to render. Any other request gets the page as an Inertia

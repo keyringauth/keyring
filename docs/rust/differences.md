@@ -144,6 +144,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - **The chain.** webauthn-rs-core checks the chain against the roots, as of now on the application's clock, and Keyring refuses what the PHP package's hardened validator does besides: a signature in the chain over anything but SHA-2 (RSA PKCS #1 v1.5 or ECDSA), Ed25519 or Ed448, and an RSA key under 2048 bits that signed one of its certificates. The key's own attestation certificate isn't sized, and one listed as a root itself is taken without a chain to check, as in the PHP package.
 - **Finding the root.** The root is found by a name exactly equal to the last certificate's issuer, so a root whose name only matches loosely never signs for a chain here. Any root by that exact name with a short key refuses the key, where the PHP package takes the chain when another root by the same name signed it.
 - **The attestation type** kept is always `basic`.
+- **A 64 KB cap on answers.** The routes that take a passkey or security key's answer read a body of up to 64 KB and answer a larger one with a `413`; the PHP package has no such cap. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
 - **U2F statements.** A `fido-u2f` statement signs neither the flags nor the AAGUID beside it, so one with a flag set or an AAGUID that isn't all zeros is refused. The PHP package refuses the flags, and takes the AAGUID, which lets a U2F key pass for a model `aaguids` lists.
 
 ### Devices
