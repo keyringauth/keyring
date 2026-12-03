@@ -877,24 +877,23 @@ func (k *Keyring[U]) confirmChange(r *web.Request, change *pendingChange, token 
 				return nil
 			}
 
-			column := ""
+			// Either address may confirm first, so each branch keeps its
+			// own time: the other may still be unset.
+			var column string
+			var at time.Time
 			switch {
 			case locked.matches(confirmToken, token):
-				column = "confirmed_at"
 				if locked.ConfirmedAt == nil {
 					locked.ConfirmedAt = &now
 				}
+				column, at = "confirmed_at", *locked.ConfirmedAt
 			case locked.matches(currentToken, token):
-				column = "current_confirmed_at"
 				if locked.CurrentConfirmedAt == nil {
 					locked.CurrentConfirmedAt = &now
 				}
+				column, at = "current_confirmed_at", *locked.CurrentConfirmedAt
 			default:
 				return nil
-			}
-			at := *locked.ConfirmedAt
-			if column == "current_confirmed_at" {
-				at = *locked.CurrentConfirmedAt
 			}
 			if _, err := db.Table("keyring_pending_changes").Where("id", "=", locked.ID).Update(ctx, db.Values{column: at, "updated_at": now}); err != nil {
 				return err
