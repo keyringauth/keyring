@@ -3,7 +3,8 @@ package keyring
 // Keyring's events, as the PHP package dispatches them, through Laravel's
 // event package: listen with laravel.Listen. Laravel Go's auth dispatches
 // none of its own (no Login, Logout, Failed or Lockout), so these are the
-// only ones a sign in has. Keyring's security log listens to them too.
+// only ones a sign in has. Keyring's security log listens to them too, as
+// each is dispatched (security_log_listeners.go).
 
 // Attempting is dispatched as a sign in starts checking a factor, before
 // anything is looked up.
@@ -65,4 +66,13 @@ type NewDeviceSignedIn[U any] struct {
 // /logout.
 type LoggedOut[U any] struct {
 	User *U
+}
+
+// SessionEnded is dispatched when Keyring signed a session out on its own:
+// it was revoked, timed out, or isn't the user's any more. Reason is
+// revoked, expired, idle or other_user, as the PHP package's event has it.
+// Signing out on purpose is LoggedOut.
+type SessionEnded[U any] struct {
+	User   *U
+	Reason string
 }

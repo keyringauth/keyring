@@ -410,11 +410,12 @@ func (k *Keyring[U]) describeDevice(ctx context.Context, agent string) (name str
 // errDescribePanicked is reported when Devices.Describe panics.
 var errDescribePanicked = errors.New("keyring: Devices.Describe panicked")
 
-// storedUserAgent is the request's user agent as the tables keep it: valid
-// UTF-8, at most 500 characters, as the PHP package's UserAgent::from()
-// trims it, or nil for none.
+// storedUserAgent is the request's user agent as the tables keep it, or
+// nil for none, as the PHP package's UserAgent::from() makes it: valid
+// UTF-8 as mb_scrub() makes it, then cut to 500 columns as Str::limit()
+// cuts it.
 func storedUserAgent(agent string) *string {
-	agent = cut(strings.ToValidUTF8(agent, "�"), 500)
+	agent = limited(scrubbed(agent), 500)
 	if agent == "" {
 		return nil
 	}

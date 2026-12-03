@@ -56,7 +56,8 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 }
 
 // Register installs Keyring in an application: its settings, its tables,
-// its middleware in the web group, and its routes in the web group.
+// the security log's listeners, its middleware in the web group, and its
+// routes in the web group.
 func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg := configFromEnv(app.Env())
 	for _, change := range k.configure {
@@ -72,12 +73,16 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 
 	app.Services(k)
 	app.Migrations(migrations.All...)
+	app.Listeners(k.securityLogListeners()...)
 
-	if cfg.Sessions.Middleware {
-		app.Middleware(func(m *laravel.Middleware) {
+	app.Middleware(func(m *laravel.Middleware) {
+		// First, so whatever the group runs writes the security log with
+		// the request's address, browser and ID.
+		m.Web.Prepend(noteRequest{})
+		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{})
-		})
-	}
+		}
+	})
 
 	if cfg.Routes {
 		app.Web(func(route *routing.Router, _ *config.Config) {
@@ -94,7 +99,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 // group itself unless [Config.Routes] is off, for an application that
 // places them in a group of its own.
 func (k *Keyring[U]) Routes(route *routing.Router) {
-	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
+	route.Prefix(k.config.Prefix).Middleware(noteRequest{}, SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
 		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Name("login.store")

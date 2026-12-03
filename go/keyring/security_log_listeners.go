@@ -1,0 +1,142 @@
+package keyring
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	laravel "go.laravel.com"
+)
+
+// securityLogListeners turn Keyring's events into security log entries, as
+// the PHP package's RecordSecurityEvents does. They run as each event is
+// dispatched, as PHP's do, in the dispatch's context, so an entry has the
+// request's address, browser and ID. None fails the dispatch: a failed
+// write is reported, as Record says.
+//
+// The PHP package's other events get a listener here as the step of the
+// port that dispatches them lands, mapped as RecordSecurityEvents maps
+// them: Confirmed (confirmed, with meta.factors), RateLimited (a refusal of
+// rate_limited, once per limiter and route), AuthenticatorAdded and
+// AuthenticatorRemoved (with meta.name), RecoveryCodeUsed (meta.remaining)
+// and RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
+// device), DeviceRevoked (device_revoked or device_reported),
+// SessionsRevoked (meta.count), RememberMeReused, SessionContested and
+// SessionResumed, the email changes, PasswordChanged, PasswordReset
+// (meta.sign_in_locks_cleared), ProtectionBypassed (RecordOrFail),
+// CloneSuspected, RiskAssessed, the refusals (AccessRefused,
+// EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
+// VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
+func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
+	return []laravel.Listener{
+		laravel.ListenAtDispatch(k.loggedSignIn),
+		laravel.ListenAtDispatch(k.loggedFailure),
+		laravel.ListenAtDispatch(k.loggedLockout),
+		laravel.ListenAtDispatch(k.loggedAccountLock),
+		laravel.ListenAtDispatch(k.loggedSignOut),
+		laravel.ListenAtDispatch(k.loggedNewDevice),
+		laravel.ListenAtDispatch(k.loggedSessionEnd),
+	}
+}
+
+// loggedSignIn logs a sign in as signed_in, on the device it was made
+// from, with the factors it proved in meta.factors.
+func (k *Keyring[U]) loggedSignIn(ctx context.Context, e Authenticated[U]) error {
+	k.Record(ctx, Entry[U]{Type: "signed_in", User: e.User, DeviceID: e.DeviceID, Meta: Meta{{"factors", factorsOf(e.Factors)}}})
+
+	return nil
+}
+
+// factorsOf is the factors a sign in proved, as a list even when it's
+// empty, as PHP's array_column() gives them.
+func factorsOf(factors []string) []string {
+	if factors == nil {
+		return []string{}
+	}
+
+	return factors
+}
+
+// loggedFailure logs a wrong proof. On an account, it's factor_failed
+// there. A name nobody has can be made up without end, so its failures are
+// a refusal like any other, and only so many are kept per IP address.
+//
+// A failed second factor after a right password is the classic sign of a
+// stolen password, so the challenge (step 5 of the port) logs it as
+// second_factor_failed too, an alert for the user, as the PHP package does
+// when the event's attempt is past its first factor. A passkey alone that
+// fails (step 7) is a refusal on its account, as the Rust crate's audit
+// found: anyone with a credential's ID could otherwise write that account a
+// row a request.
+func (k *Keyring[U]) loggedFailure(ctx context.Context, e FactorFailed[U]) error {
+	if e.User == nil {
+		k.RecordRefusal(ctx, Entry[U]{Type: "factor_failed", Factor: e.Factor}, "", 0)
+
+		return nil
+	}
+
+	k.Record(ctx, Entry[U]{Type: "factor_failed", User: e.User, Factor: e.Factor})
+
+	return nil
+}
+
+// loggedLockout logs a rate limit's refusal as locked_out. The event comes
+// for every request a lock refuses, which a client can send as fast as it
+// likes, so the log says once that the lock is there: one entry per factor
+// and IP address, until the wait the lock gave is over. A refusal waiting
+// won't end, at the cap on failures in a row, is noted once for as long as
+// the longest lock.
+func (k *Keyring[U]) loggedLockout(ctx context.Context, e Lockout) error {
+	wait := k.config.Limits.LongestLock
+	var retryAfter any
+	if e.RetryAfter != nil {
+		wait, retryAfter = time.Duration(*e.RetryAfter)*time.Second, *e.RetryAfter
+	}
+
+	k.RecordRefusal(ctx, Entry[U]{Type: "locked_out", Factor: e.Factor, Meta: Meta{{"retry_after", retryAfter}}}, e.Factor, wait)
+
+	return nil
+}
+
+// loggedAccountLock logs a failure that got a factor refused for the
+// account until its limits are cleared, as account_locked.
+func (k *Keyring[U]) loggedAccountLock(ctx context.Context, e AccountLocked[U]) error {
+	k.Record(ctx, Entry[U]{Type: "account_locked", User: e.User, Factor: e.Factor})
+
+	return nil
+}
+
+// loggedSignOut logs a sign out as signed_out.
+func (k *Keyring[U]) loggedSignOut(ctx context.Context, e LoggedOut[U]) error {
+	k.Record(ctx, Entry[U]{Type: "signed_out", User: e.User})
+
+	return nil
+}
+
+// loggedNewDevice logs a sign in from a browser the account hadn't used as
+// new_device, on that device, with what it was in meta.device.
+func (k *Keyring[U]) loggedNewDevice(ctx context.Context, e NewDeviceSignedIn[U]) error {
+	k.Record(ctx, Entry[U]{Type: "new_device", User: e.User, DeviceID: e.DeviceID, Meta: Meta{{"device", deviceDescription(e.DeviceName)}}})
+
+	return nil
+}
+
+// deviceDescription is a device as people read it, as the PHP package's
+// Device::description(): its name, or "Unknown device". Devices have no
+// location in Keyring for Go yet (step 11 of the port), so there's no
+// "near" after it.
+func deviceDescription(name string) string {
+	if name == "" {
+		name = "Unknown device"
+	}
+
+	return strings.Trim(name, " \t\n\r\x00\x0B")
+}
+
+// loggedSessionEnd logs a session Keyring signed out on its own as
+// session_ended, with why in meta.reason.
+func (k *Keyring[U]) loggedSessionEnd(ctx context.Context, e SessionEnded[U]) error {
+	k.Record(ctx, Entry[U]{Type: "session_ended", User: e.User, Meta: Meta{{"reason", e.Reason}}})
+
+	return nil
+}

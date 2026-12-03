@@ -261,14 +261,15 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 	}
 
 	throttledResult, err := throttle(r, limits, k.config.Limits, check, onFailed)
+
+	// Said once the failure is counted, whatever a FactorFailed listener
+	// did: a failing one mustn't keep the account's lock from being
+	// announced, and logged, as the Rust crate's audit found.
+	if throttledResult.accountLocked && identified != nil {
+		err = errors.Join(err, event.Dispatch(r, AccountLocked[U]{User: identified, Factor: factor}))
+	}
 	if err != nil {
 		return signInResult[U]{}, err
-	}
-
-	if throttledResult.accountLocked && identified != nil {
-		if err := event.Dispatch(r, AccountLocked[U]{User: identified, Factor: factor}); err != nil {
-			return signInResult[U]{}, err
-		}
 	}
 
 	switch throttledResult.result {
@@ -409,7 +410,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	}
 
 	// "Was this you?" for anything suspicious since the user last signed
-	// in, from the security log, which comes with step 3 of the port.
+	// in, from the security log: its alerts are still to be ported.
 	alerts := []any{}
 	r.Session().Flash(alertsKey, alerts)
 

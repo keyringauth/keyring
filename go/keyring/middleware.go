@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/session"
 	"go.laravel.com/urls"
 	"go.laravel.com/web"
@@ -336,14 +337,20 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 	return nil
 }
 
-// signedOutBy signs out a browser whose session ended, for reason, and
-// answers it as the PHP package's SignedOutResponse: a 401 naming the login
+// signedOutBy signs out a browser whose session ended, for reason, says so
+// with SessionEnded when a user was signed in, and answers it as the PHP package's SignedOutResponse: a 401 naming the login
 // page for JSON, or a redirect to it with the signed-out status, with
 // nothing the session cached left in the browser.
 func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response {
 	intended := k.intendedURL(r)
+	user := auth.User[U](r)
 	if err := k.signOut(r, reason); err != nil {
 		return web.Fail(err)
+	}
+	if user != nil {
+		if err := event.Dispatch(r, SessionEnded[U]{User: user, Reason: string(reason)}); err != nil {
+			return web.Fail(err)
+		}
 	}
 
 	return k.signedOutAnswer(r, intended)

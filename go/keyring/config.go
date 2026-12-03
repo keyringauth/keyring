@@ -76,6 +76,7 @@ type Config struct {
 	Limits           Limits
 	Sessions         Sessions
 	Devices          Devices
+	SecurityLog      SecurityLog
 	Features         Features
 }
 
@@ -170,9 +171,38 @@ type Devices struct {
 	Describe func(userAgent string) string
 }
 
+// SecurityLog is the security log's settings, as the PHP package's
+// keyring.security_log. Whether it's kept in keyring_events at all is
+// [Features.SecurityLog].
+type SecurityLog struct {
+	// ContextKey is the key under which the application names its requests
+	// in its log context (log.With, or hidden with log.WithHidden), such as
+	// trace_id, which the PHP package reads from Laravel's Context: entries
+	// carry that ID, so they match the application's own log lines. A
+	// request that has none gets an ID Keyring makes, a UUID, kept hidden
+	// in the request's context under keyring_request_id. Empty writes no
+	// request IDs, as the PHP package's null.
+	ContextKey string
+	// Refusals is how many entries of one type about something refused are
+	// written about one account, or from one IP address when they name
+	// nobody, every RefusalsPer: whoever was refused can ask again as often
+	// as they like. The first one past it is a refusals_limited entry. Zero
+	// is no limit, as the PHP package's null.
+	Refusals int
+	// RefusalsPer is how long Refusals counts over. Register refuses less
+	// than a second while Refusals is on.
+	RefusalsPer time.Duration
+}
+
 // Features are the parts of Keyring an application turns on, as the PHP
 // package's Features.
 type Features struct {
+	// SecurityLog keeps the security log in keyring_events: sign ins,
+	// failures, lockouts, refusals and changes. Off, entries are written to
+	// the application's log instead (slog's default logger, which
+	// laravel.App.Run makes the application's), so they're recorded
+	// somewhere. On, as in the PHP package's config.
+	SecurityLog bool
 	// Devices records the browsers each account signs in from, known by a
 	// long-lived cookie, and lists them. Off, as in the PHP package's
 	// config.
@@ -216,6 +246,14 @@ func configFromEnv(env *config.Env) Config {
 			Limit:          50,
 			TrustFor:       30 * 24 * time.Hour,
 		},
+		SecurityLog: SecurityLog{
+			ContextKey:  "trace_id",
+			Refusals:    20,
+			RefusalsPer: time.Hour,
+		},
+		Features: Features{
+			SecurityLog: true,
+		},
 	}
 }
 
@@ -256,7 +294,7 @@ func (c Config) check() error {
 	for name, count := range map[string]int{
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
-		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit,
+		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
 			refuse("%s is %d: set it to zero for no limit, or a count above it", name, count)
@@ -280,6 +318,9 @@ func (c Config) check() error {
 		if longest < time.Second {
 			refuse("%s is %s, which would let the locks lift as they began: set how long one grows to, such as 24 hours", name, longest)
 		}
+	}
+	if c.SecurityLog.Refusals > 0 && c.SecurityLog.RefusalsPer < time.Second {
+		refuse("SecurityLog.RefusalsPer is %s, which would count no refusals: set how long SecurityLog.Refusals counts over, such as an hour, or set SecurityLog.Refusals to zero for no limit", c.SecurityLog.RefusalsPer)
 	}
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,

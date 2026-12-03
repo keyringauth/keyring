@@ -31,6 +31,8 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Limits.LongestIPLock under a second", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = time.Millisecond }},
 		{"Devices.CookieLifetime", "Devices.CookieLifetime", func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour }},
 		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour }},
+		{"SecurityLog.Refusals", "SecurityLog.Refusals", func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = -1 }},
+		{"SecurityLog.RefusalsPer", "SecurityLog.RefusalsPer", func(cfg *keyring.Config) { cfg.SecurityLog.RefusalsPer = 0 }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](c.change)}})
@@ -46,6 +48,7 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Limits.PerIP, cfg.Limits.Consecutive, cfg.Limits.ConsecutiveElsewhere = 0, 0, 0
 		cfg.Sessions.Max, cfg.Sessions.Idle, cfg.Sessions.RememberIdle = 0, 0, 0
 		cfg.Limits.RememberNamesFor, cfg.EstablishedAfter, cfg.Devices.TrustFor = 0, 0, 0
+		cfg.SecurityLog.Refusals, cfg.SecurityLog.RefusalsPer = 0, 0
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)
