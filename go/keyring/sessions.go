@@ -236,11 +236,12 @@ var waitForOwner = 10 * time.Second
 // update began, as PostgreSQL's READ COMMITTED lets it, or a sign in kept to
 // Sessions.Max could count the sessions without another's.
 //
-// The lock is a cache lock keyed on the owner rather than a row lock: the
-// user's table is the application's. It needs what the session lock needs
-// already, a cache store with locks every server shares. What the change
-// ended is announced once the lock has gone, so no listener runs while it's
-// held.
+// The lock is a cache lock keyed on the owner, so it holds on SQLite, which
+// has no row locks, and for a user table Keyring can't find: the changes
+// that need to wait for the PHP side's lock the user's row as well, inside
+// it (holdingUserRow). It needs what the session lock needs already, a
+// cache store with locks every server shares. What the change ended is
+// announced once the lock has gone, so no listener runs while it's held.
 func holding(ctx context.Context, owner account, change func(ctx context.Context, ended *[]endedRecord) error) error {
 	lock := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
 

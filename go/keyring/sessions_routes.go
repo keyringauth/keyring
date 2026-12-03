@@ -163,7 +163,10 @@ func (k *Keyring[U]) endOtherSessions(r *web.Request) *web.Response {
 // doesn't get to stay either, and SessionsRevoked says how many ended.
 //
 // The session moves whether or not signing out the others failed part
-// way: what ended stays ended, and a copy of this session is shut out too.
+// way, so a copy of this session is shut out too. What ended before the
+// failure stays ended, unless the revocation held the user's row (on
+// PostgreSQL and MySQL), whose transaction rolls it back whole
+// (signOutEverywhere).
 // That failure is the one returned, and a failure to move is reported. A
 // failure to move alone is returned once the session has its new ID, with
 // the record it was on ended (rotateSession). SessionsRevoked is dispatched
