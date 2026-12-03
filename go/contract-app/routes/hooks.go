@@ -22,5 +22,6 @@ func Hooks(route *routing.Router, _ *config.Config) {
 		route.Post("/session-records", hooks.SessionRecords)
 		route.Post("/mail", hooks.Mail)
 		route.Post("/password-hold", hooks.HoldPassword)
+		route.Post("/partner-token", hooks.PartnerToken)
 	})
 }

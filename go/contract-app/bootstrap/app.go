@@ -46,6 +46,9 @@ func Options() laravel.Options {
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
 		ValidateEmailChangesWith(actions.ValidateEmailChange{}).
 		AddCodeFactor(factors.Text()).
+		// The app's own primary factor, partner, which signs in whoever a
+		// partner's one-time token names, as the PHP app has it.
+		AddPrimaryFactor(factors.Partner()).
 		// A policy only users with certain names notice, who may sign in at
 		// all, and a step of the app's own, as the PHP app has them.
 		Require(policies.Policy).

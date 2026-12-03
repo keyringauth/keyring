@@ -19,6 +19,15 @@ func Web(route *routing.Router, _ *config.Config) {
 	// Auth::logout().
 	route.Post("/contract/logout", signOut)
 
+	// A partner's callback of the app's own, which signs in with the
+	// partner factor through Keyring's pipeline, for guests and under the
+	// session lock, as the PHP app's runs Keyring::attempt().
+	route.Post("/contract/partner/callback", partnerCallback).Middleware(keyring.Guest[models.User]{}, keyring.BlockSession{})
+	// Signing up with the contract provider from routes of the app's own,
+	// which sign people in with Keyring.AttemptSSO and Keyring.SignInAs.
+	route.Get("/contract/sign-up", signUp)
+	route.Get("/contract/sign-up/callback", signUpBack)
+
 	// Pages of the app's own behind RequireEnrollment, as
 	// contract/README.md has them: one that needs a second factor (and
 	// which a held user is kept from), and one that needs a
