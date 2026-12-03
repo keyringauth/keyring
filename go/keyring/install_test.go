@@ -1,13 +1,17 @@
 package keyring_test
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/db"
+	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring"
 )
@@ -38,11 +42,21 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 		AssertOutputContains("cfg.Features.EmailVerification = true").
 		AssertOutputContains("cfg.Features.UpdatePasswords = true").
 		AssertOutputMissing("cfg.Features.SecurityLog").
-		AssertOutputContains("Users sign in with a password alone")
+		AssertOutputContains("Users sign in with a password alone").
+		AssertOutputContains("Give your user model an Updating hook, so the password only changes through Keyring's flows").
+		AssertOutputContains("set Config.GuardChangesManually")
 
 	client.Command("keyring:install --feature=email-changes").AssertSuccessful().
 		AssertOutputContains("cfg.Features.EmailChanges = true").
-		AssertOutputContains("ValidateEmailChangesWith()")
+		AssertOutputContains("ValidateEmailChangesWith()").
+		AssertOutputContains("so the email address only changes through Keyring's flows")
+
+	client.Command("keyring:install --feature=email-changes --feature=update-passwords").AssertSuccessful().
+		AssertOutputContains("so the password and email address only change through Keyring's flows")
+
+	// Nothing protected, no hook to add.
+	client.Command("keyring:install --feature=security-log").AssertSuccessful().
+		AssertOutputMissing("Updating hook")
 
 	client.Command("keyring:install --feature=impersonation").AssertSuccessful().
 		AssertOutputContains("cfg.Features.Impersonation = true").
@@ -74,9 +88,75 @@ func TestInstallingTurnsOnWhatThePickedFeaturesNeed(t *testing.T) {
 		AssertErrorOutputMissing("Turned on")
 }
 
+// installingUser is a new application's user model before Keyring is
+// installed: it has no Updating hook.
+type installingUser struct {
+	ID              int64
+	Name            string
+	Email           string
+	EmailVerifiedAt *time.Time
+	Password        *string
+	RememberToken   *string
+	CreatedAt       *time.Time
+	UpdatedAt       *time.Time
+}
+
+func (installingUser) TableName() string { return "users" }
+
+// installedUser is installingUser given the Updating hook keyring:install
+// asks for.
+type installedUser struct {
+	ID              int64
+	Name            string
+	Email           string
+	EmailVerifiedAt *time.Time
+	Password        *string
+	RememberToken   *string
+	CreatedAt       *time.Time
+	UpdatedAt       *time.Time
+}
+
+func (installedUser) TableName() string { return "users" }
+
+func (u *installedUser) Updating(ctx context.Context, values db.Values) error {
+	return keyring.From[installedUser](ctx).GuardChanges(ctx, u, values)
+}
+
+// installedActions are the actions the bullets ask for, for any user type,
+// for an application that's only booted.
+type (
+	installedRegistrar[U any]    struct{}
+	installedPasswords[U any]    struct{}
+	installedEmailChanges[U any] struct{}
+)
+
+func (installedRegistrar[U]) Validate(*web.Request) (map[string]any, error) { return nil, nil }
+
+func (installedRegistrar[U]) Create(context.Context, map[string]any) (*U, error) { return nil, nil }
+
+func (installedPasswords[U]) Update(context.Context, *U, map[string]any) error { return nil }
+
+func (installedPasswords[U]) Reset(context.Context, *U, map[string]any) error { return nil }
+
+func (installedEmailChanges[U]) Validate(*web.Request, *U) (string, error) { return "", nil }
+
+// bootsWith boots an application with Keyring for U, configured as
+// configure, with the actions the bullets ask for.
+func bootsWith[U any](configure func(cfg *keyring.Config)) error {
+	k := keyring.New[U](configure).
+		CreateUsersWith(installedRegistrar[U]{}).
+		ResetPasswordsWith(installedPasswords[U]{}).
+		UpdatePasswordsWith(installedPasswords[U]{}).
+		ValidateEmailChangesWith(installedEmailChanges[U]{})
+	_, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}})
+
+	return err
+}
+
 // What keyring:install prints is the settings of an application that
 // boots: each line is applied as written to a Config, and Register takes
-// it, given the actions the bullets ask for.
+// it, for a user model that starts without an Updating hook and is given
+// one only when the bullets ask for it, with the actions they ask for.
 func TestEverySettingInstallingPrintsBoots(t *testing.T) {
 	client := newApp(t, quick())
 
@@ -92,17 +172,22 @@ func TestEverySettingInstallingPrintsBoots(t *testing.T) {
 		"keyring:install --factor=passkeys --feature=registration --feature=devices --optional-second-factor",
 		"keyring:install --feature=impersonation",
 		"keyring:install --feature=security-log",
+		"keyring:install --feature=update-passwords",
+		"keyring:install --feature=email-changes",
 		"keyring:install --factor=totp --feature=registration --feature=reset-passwords --feature=email-verification --feature=update-passwords --feature=manage-authenticators --feature=devices --feature=email-changes --feature=security-log --feature=impersonation",
 	} {
 		t.Run(line, func(t *testing.T) {
 			printed := client.Command(line).AssertSuccessful().Stdout
 			configure := printedSettings(t, printed)
-			k := keyring.New[user](configure).
-				CreateUsersWith(registrar{}).
-				ResetPasswordsWith(passwordAction{}).
-				UpdatePasswordsWith(passwordAction{}).
-				ValidateEmailChangesWith(emailAction{})
-			if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil {
+
+			boot := bootsWith[installingUser]
+			if strings.Contains(printed, "Give your user model an Updating hook") {
+				if !strings.Contains(printed, "func (u *User) Updating(ctx context.Context, values db.Values) error { return keyring.From[User](ctx).GuardChanges(ctx, u, values) }") {
+					t.Errorf("keyring:install asked for an Updating hook without the method to add:\n%s", printed)
+				}
+				boot = bootsWith[installedUser]
+			}
+			if err := boot(configure); err != nil {
 				t.Errorf("the settings %s printed don't boot: %v\n%s", line, err, printed)
 			}
 		})

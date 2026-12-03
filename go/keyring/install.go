@@ -146,9 +146,21 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	migrated, _ := schema.HasTable(ctx, "keyring_authenticators")
 	has := func(feature string) bool { return slices.Contains(features, feature) }
 
+	// What only Keyring's flows may change, which Register refuses to
+	// protect without a hook guarding each save, as the PHP command asks
+	// for the HasKeyring trait.
+	var protected []string
+	if has("update-passwords") {
+		protected = append(protected, "password")
+	}
+	if has("email-changes") {
+		protected = append(protected, "email address")
+	}
+
 	c.Info("Keyring installed.")
 	c.Line(bullets(
 		"Add the package above to Packages in bootstrap/app.go, with your actions for the features above (CreateUsersWith, ResetPasswordsWith, UpdatePasswordsWith), and FindUsersWith your auth.Users if the application has its own",
+		when(len(protected) > 0, fmt.Sprintf("Give your user model an Updating hook, so the %s only change%s through Keyring's flows: func (u *User) Updating(ctx context.Context, values db.Values) error { return keyring.From[User](ctx).GuardChanges(ctx, u, values) }. For users that aren't Laravel Go models, set Config.GuardChangesManually and call GuardChanges before every write of a user instead", strings.Join(protected, " and "), when(len(protected) == 1, "s"))),
 		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
 		when(has("email-changes"), "Give Keyring your ValidatesEmailChanges with ValidateEmailChangesWith(), which checks the new address"),
 		when(has("impersonation"), "Say who may impersonate whom with AllowImpersonationWhen: until then nobody may"),
