@@ -295,6 +295,12 @@ impl<U: ReceivesMail> ToMail<U> for SecurityNotice {
 /// the user waits, and to their address whether or not it's verified, as the
 /// PHP package sends it: a code for a sign in only goes to an account that
 /// may sign in, and enrolling one takes a verified address already.
+///
+/// The code is in a line of its own text, as one run of digits beside the
+/// word "code", in the HTML and the plain-text part alike. That's what mail
+/// apps look for when they offer to copy a code or fill it in. Nothing
+/// promises they will: it's their guess, not a standard. It isn't in the
+/// subject, which mail providers and apps keep in their logs.
 #[derive(Clone)]
 pub struct VerificationCode {
     /// The code, which nothing should log.
@@ -305,6 +311,12 @@ pub struct VerificationCode {
     pub enrolling: bool,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
+    /// The sign-in link, when the factor sends one
+    /// ([`EmailCodes::with_link`](crate::config::EmailCodes::with_link)): a
+    /// button that signs in from the browser that started, and anywhere
+    /// else opens a page asking for the code to be typed in that browser.
+    /// It carries the code, so nothing should log it either.
+    pub url: Option<String>,
 }
 
 // By hand, so the code never reaches a log through `{:?}`.
@@ -316,21 +328,15 @@ impl std::fmt::Debug for VerificationCode {
             .field("minutes", &self.minutes)
             .field("enrolling", &self.enrolling)
             .field("contact", &self.contact)
+            .field("url", &self.url.as_ref().map(|_| "[redacted]"))
             .finish()
     }
 }
 
 impl VerificationCode {
-    /// The code as the email shows it: in groups of four digits, as the
-    /// PHP package's `chunk_split()` spaces it.
-    pub fn grouped(&self) -> String {
-        let characters: Vec<char> = self.code.chars().collect();
-
-        characters
-            .chunks(4)
-            .map(|chunk| chunk.iter().collect::<String>())
-            .collect::<Vec<_>>()
-            .join(" ")
+    /// The email's first line, with the code beside the word "code".
+    pub fn intro(&self) -> String {
+        format!("Your verification code is {}", self.code)
     }
 
     /// What to do if it wasn't the user who asked for it.
@@ -344,22 +350,24 @@ impl VerificationCode {
     }
 
     /// Keyring's own email for the code, with the PHP package's wording: a
-    /// plain-text body, and an HTML one.
+    /// plain-text body, and an HTML one. With a `url`, a "Sign in" button
+    /// follows the code, and says where it works.
     pub fn message(&self) -> Message {
-        let grouped = self.grouped();
         let expires = format!("It expires in {} minutes.", self.minutes);
-        let mut text = vec![
-            "Your verification code is:".to_owned(),
-            format!("**{grouped}**"),
-            expires.clone(),
-            self.if_not_you().to_owned(),
-        ];
-        let mut html = vec![
-            paragraph("Your verification code is:"),
-            format!("<p><strong>{}</strong></p>", escape(&grouped)),
-            paragraph(&expires),
-            paragraph(self.if_not_you()),
-        ];
+        let mut text = vec![self.intro(), expires.clone()];
+        let mut html = vec![paragraph(&self.intro()), paragraph(&expires)];
+
+        if let Some(url) = &self.url {
+            let only_there = "The button only works in the browser where you started signing \
+                              in. Anywhere else, type the code in that browser instead.";
+            text.push(format!("Sign in: {url}"));
+            text.push(only_there.to_owned());
+            html.push(format!("<p><a href=\"{}\">Sign in</a></p>", escape(url)));
+            html.push(paragraph(only_there));
+        }
+
+        text.push(self.if_not_you().to_owned());
+        html.push(paragraph(self.if_not_you()));
 
         if let Some(contact) = &self.contact {
             let line = "If this wasn't you and you need help, contact us:";
@@ -1042,24 +1050,18 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_shown_in_groups_of_four_and_never_debugged() {
+    fn a_code_is_one_run_of_digits_beside_the_word_and_never_debugged() {
         let code = VerificationCode {
             code: "12345678".into(),
             minutes: 10,
             enrolling: false,
             contact: None,
+            url: Some("https://example.test/login/challenge/email-code/link?token=secret".into()),
         };
 
-        assert_eq!(code.grouped(), "1234 5678");
-        assert_eq!(
-            VerificationCode {
-                code: "123456".into(),
-                ..code.clone()
-            }
-            .grouped(),
-            "1234 56"
-        );
+        assert_eq!(code.intro(), "Your verification code is 12345678");
         assert!(!format!("{code:?}").contains("1234"));
+        assert!(!format!("{code:?}").contains("secret"));
     }
 
     #[test]

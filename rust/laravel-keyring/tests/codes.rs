@@ -133,12 +133,15 @@ async fn authenticator_of(id: i64, factor: &str, phone: &str) -> laravel::Result
     Ok(row)
 }
 
-/// The code in a verification code email's text.
+/// The code in a verification code email's text: the digits after "code
+/// is".
 fn code_in(text: &str) -> String {
-    let start = text.find("**").expect("the code is in bold") + 2;
-    let end = start + text[start..].find("**").expect("the bold ends");
+    let start = text.find("code is ").expect("the code is beside the word") + "code is ".len();
 
-    text[start..end].replace(' ', "")
+    text[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect()
 }
 
 /// The key the cache keeps an owner's code under.
@@ -286,6 +289,122 @@ async fn a_password_and_an_emailed_code_sign_in_at_aal1(app: Application) -> lar
             .flatten()
             .is_some()
     );
+
+    Ok(())
+}
+
+// Mail apps that offer to copy or fill in a code guess where it is. What they
+// go by isn't published, so the email does what they all seem to look for:
+// one run of digits beside the word "code", and a plain-text part that says
+// the same. The subject leaves it out, as mail logs keep subjects.
+#[laravel::test(app = emailed)]
+async fn the_code_is_where_mail_apps_look_for_one_and_not_in_the_subject(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    email_code(id).await?;
+    let mail = laravel::mail::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/email-code/send", json!({}))
+        .await
+        .assert_ok();
+
+    let sent = mail.sent::<Message>();
+    let text = sent[0].text().unwrap_or_default();
+    let html = sent[0].html().unwrap_or_default();
+    let code = code_in(text);
+
+    assert_eq!(code.len(), 8);
+    assert_eq!(sent[0].subject(), "Your verification code");
+    assert!(
+        text.starts_with(&format!("Your verification code is {code}\n\n")),
+        "{text}"
+    );
+    assert!(
+        html.contains(&format!("<p>Your verification code is {code}</p>")),
+        "{html}"
+    );
+    assert!(!html.contains("<img"), "{html}");
+    // Nothing else in it, the button least of all.
+    assert!(!text.contains("Sign in"), "{text}");
+
+    Ok(())
+}
+
+/// A code a sender that overrides `deliver_for()` sent: the attempt's
+/// purpose and the length of its ID, or `None` through `deliver()`, and the
+/// code.
+type Delivered = (Option<(String, usize)>, String);
+
+static DELIVERED_FOR: Mutex<Vec<Delivered>> = Mutex::new(Vec::new());
+
+/// Codes by text message, with a link to the attempt at sign in and step-up.
+struct LinkedTexts;
+
+impl SendsCodes<User> for LinkedTexts {
+    async fn deliver(&self, _user: &User, to: &Recipient, code: &str) -> laravel::Result<()> {
+        assert!(to.enrolling);
+        DELIVERED_FOR.lock().unwrap().push((None, code.to_owned()));
+
+        Ok(())
+    }
+
+    async fn deliver_for(
+        &self,
+        _user: &User,
+        attempt: &laravel_keyring::codes::Attempt,
+        to: &Recipient,
+        code: &str,
+    ) -> laravel::Result<()> {
+        assert!(!to.enrolling);
+        assert!(attempt.expires_at > laravel::now().timestamp().as_second());
+        DELIVERED_FOR.lock().unwrap().push((
+            Some((attempt.purpose.key().to_owned(), attempt.id.len())),
+            code.to_owned(),
+        ));
+
+        Ok(())
+    }
+}
+
+fn linked_texts() -> Application {
+    support::configure_with(
+        |_| {},
+        |provider| provider.code_factor(CodeFactor::new("linked", "Linked", LinkedTexts)),
+    )
+    .create()
+}
+
+#[laravel::test(app = linked_texts)]
+async fn a_sign_in_sends_through_deliver_for_and_an_enrollment_through_deliver(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    authenticator_of(id, "linked", "+15555550120").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_status(202);
+    browser
+        .post("/login/challenge/linked/send", json!({}))
+        .await
+        .assert_ok();
+
+    let (attempt, code) = DELIVERED_FOR.lock().unwrap()[0].clone();
+    assert_eq!(attempt, Some(("login".to_owned(), 40)));
+    browser
+        .post("/login/challenge/linked", json!({ "code": code }))
+        .await
+        .assert_ok();
+
+    browser
+        .post(
+            "/user/authenticators/linked",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok();
+    assert_eq!(DELIVERED_FOR.lock().unwrap()[1].0, None);
 
     Ok(())
 }

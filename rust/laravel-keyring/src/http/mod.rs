@@ -23,6 +23,7 @@ mod register;
 mod respond;
 mod session;
 mod sessions;
+mod sign_in_link;
 mod sso;
 mod verification;
 
@@ -144,6 +145,7 @@ pub(crate) const BLOCKING: &[(Method, &str)] = &[
     (Method::GET, "/login/challenge/{factor?}"),
     (Method::POST, "/login/challenge/{factor}"),
     (Method::POST, "/login/challenge/{factor}/send"),
+    (Method::POST, headers::SIGN_IN_LINK),
     (Method::GET, "/confirm/{factor?}"),
     (Method::POST, "/confirm/{factor}"),
     (Method::POST, "/confirm/{factor}/send"),
@@ -229,6 +231,7 @@ where
 {
     let features = config.features.clone();
     let sso = crate::sso::enabled(config);
+    let sign_in_links = crate::config::EmailCodes::sends_links(config);
     // Under `prefix` and on `domain`, which every URL Keyring makes for
     // one of these follows.
     let group = route.prefix(&crate::urls::path_in(&config.prefix, "/"));
@@ -262,6 +265,12 @@ where
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
         route.post("/login/challenge/{factor}", challenge::verify::<P>);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
+        // The button on the page a sign-in link opens: the code, verified
+        // as typing it would be. Only while the emails carry the link, as
+        // the PHP package's `RequireSignInLinks` answers `404` until then.
+        if sign_in_links {
+            route.post(headers::SIGN_IN_LINK, challenge::link_verify::<P>);
+        }
         // The same challenge machinery, for a signed-in user confirming it's
         // them. A browser impersonating someone can't prove anything as
         // them.
@@ -368,6 +377,13 @@ where
         if features.devices {
             route.get(headers::DEVICE_REPORT, devices::page_for_link::<P::User>);
             route.post(headers::DEVICE_REPORT, devices::report::<P>);
+        }
+
+        // The link in an emailed code's email, when it sends one, for
+        // anyone who opens it, signed in or not. Its page changes nothing;
+        // its button posts the code to the route above.
+        if sign_in_links {
+            route.get(headers::SIGN_IN_LINK, sign_in_link::page_for_link::<P>);
         }
 
         // The verification link is often opened signed out, so its page
@@ -978,6 +994,7 @@ mod tests {
                 "/login/challenge/{factor?}",
                 "/login/challenge/{factor}",
                 "/login/challenge/{factor}/send",
+                "/login/challenge/email-code/link",
                 "/confirm/{factor?}",
                 "/confirm/{factor}",
                 "/confirm/{factor}/send",

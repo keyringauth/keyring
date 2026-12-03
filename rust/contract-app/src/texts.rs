@@ -26,6 +26,7 @@ impl SendsCodes<User> for Texts {
             minutes: to.expires_in.as_secs() / 60,
             enrolling: to.enrolling,
             contact: None,
+            url: None,
         }
         .message();
 
