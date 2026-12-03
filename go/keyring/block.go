@@ -58,8 +58,9 @@ var waitForSession = 10 * time.Second
 // request needs.
 //
 // A route that lists it where the lock can't be taken (outside the web
-// group, or in an application that built the web group again without
-// Keyring's lock) fails with a server error rather than running unlocked.
+// group, in an application that built the web group again without
+// Keyring's lock, or for a request whose session cookie holds no ID Keyring
+// can read) fails with a server error rather than running unlocked.
 type BlockSession struct{}
 
 // errNoSessionLock is the error for a route that lists BlockSession where
@@ -97,10 +98,16 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	if !slices.Contains(r.Route().Middleware, blockSessionName) {
 		return next(r)
 	}
+	sent := sessionIDOf(r)
+	// A cookie no ID could be read from: the route runs without the lock,
+	// and BlockSession fails it rather than let it run unlocked.
+	if sent.id == "" && sent.cookie {
+		return next(r)
+	}
 	r = r.WithContext(context.WithValue(r.Context(), sessionLockedKey{}, true))
 	// A browser with no session yet gets one with a new random ID, which
 	// nothing else can be using.
-	id := sessionIDOf(r)
+	id := sent.id
 	if id == "" {
 		return next(r)
 	}
@@ -129,31 +136,43 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	return web.Fail(err)
 }
 
+// sentSession is what a request's session cookie says of its session.
+type sentSession struct {
+	// id is the session's ID, or "" when the request came with no session
+	// cookie, or with one no ID could be read from.
+	id string
+	// cookie is whether the request came with the session cookie.
+	cookie bool
+	// plain is whether the cookie is the ID itself, as StartSession with a
+	// store keeps it, rather than the cookie driver's payload.
+	plain bool
+}
+
 // sessionIDOf is the session's ID from its cookie, as StartSession reads
-// it: the cookie itself, or with the cookie driver, the id in the session
-// it holds. "" for anything that isn't a session ID.
-func sessionIDOf(r *web.Request) string {
-	cfg := config.From(r).Session
-	cookie, err := r.Cookie(cfg.Cookie)
+// it: the cookie itself with a store, or the id in the session the cookie
+// driver keeps in it. Which of the two StartSession does goes by whether it
+// has a store, not by SESSION_DRIVER: an application can replace the web
+// group's StartSession with one that has a store of its own while
+// SESSION_DRIVER says cookie. So both are tried, and can't be taken for
+// each other: an ID is letters and digits alone, and the cookie driver's
+// payload is a JSON object.
+func sessionIDOf(r *web.Request) sentSession {
+	cookie, err := r.Cookie(config.From(r).Session.Cookie)
 	if err != nil {
-		return ""
+		return sentSession{}
+	}
+	if session.ValidID(cookie.Value) {
+		return sentSession{id: cookie.Value, cookie: true, plain: true}
 	}
 
-	id := cookie.Value
-	if cfg.Driver == "cookie" {
-		var payload struct {
-			ID string `json:"id"`
-		}
-		if json.Unmarshal([]byte(cookie.Value), &payload) != nil {
-			return ""
-		}
-		id = payload.ID
+	var payload struct {
+		ID string `json:"id"`
 	}
-	if !session.ValidID(id) {
-		return ""
+	if json.Unmarshal([]byte(cookie.Value), &payload) != nil || !session.ValidID(payload.ID) {
+		return sentSession{cookie: true}
 	}
 
-	return id
+	return sentSession{id: payload.ID, cookie: true}
 }
 
 // placeSessionLock puts sessionLock in the web group just ahead of

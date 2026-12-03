@@ -185,7 +185,11 @@ type Sessions struct {
 	// on a fresh, empty session. It covers the web group's StartSession,
 	// where Laravel Go starts the session, but not one the application adds
 	// to another group or lists on a route: Laravel Go runs a package's
-	// middleware changes before the application's. On, as in the PHP
+	// middleware changes before the application's. A session store of the
+	// application's own is covered when it's registered by name
+	// (laravel.Options.SessionStores) and named in SESSION_DRIVER; given to
+	// a StartSession that replaces the web group's, it isn't, which is
+	// reported once. On, as in the PHP
 	// package; off leaves Laravel Go's StartSession as it is, and Keyring
 	// remembers nothing.
 	OverlappingRequests bool

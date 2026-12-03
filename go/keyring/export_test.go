@@ -180,3 +180,7 @@ func HoldingUserRowForTest[U any](ctx context.Context, user *U, change func(ctx 
 func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {
 	return endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx))
 }
+
+// ErrStoreUnwatchedForTest is errStoreUnwatched, for the tests to find
+// among the errors reported.
+var ErrStoreUnwatchedForTest = errStoreUnwatched

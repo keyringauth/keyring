@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	laravel "go.laravel.com"
@@ -61,9 +63,14 @@ import (
 //     Sec-Fetch-Site header alone, where Laravel's checks the session's token.
 //     A request whose session was destroyed on its way, or emptied as one
 //     sent too late, holds no token the session knows, so in PHP its form
-//     posts get a 419, and a second press of the sign in button can't sign in
-//     a second time. Keyring takes Sec-Fetch-Site off such a request so the
-//     token decides, as in PHP.
+//     posts get a 419, and with a session store a second press of the sign
+//     in button can't sign in a second time. Keyring takes Sec-Fetch-Site
+//     off such a request so the token decides, as in PHP. With
+//     ValidateCSRFToken{OriginOnly: true}, which checks nothing but that
+//     header, a request without it is refused with a 403 rather than a 419.
+//     With the cookie driver the second press carries a whole copy of the
+//     guest session, token and all, and nothing destroyed it on its way, so
+//     it can still sign in a second time, as in PHP.
 //   - A web.Response has no way to take a cookie off. Middleware may replace
 //     the cookies Response.Cookies returns in place, so Keyring replaces each
 //     one it takes off with a cookie with no name, which net/http never
@@ -81,10 +88,19 @@ import (
 //   - A store that's down is reported once per request rather than once a
 //     minute per process, and the session saved as Laravel Go would save it.
 //   - Only the web group's StartSession is covered, where Laravel Go starts
-//     the session. One the application adds to the API group, or lists on a
-//     route, isn't, and isn't warned about: Laravel Go runs a package's
-//     middleware changes before the application's (laravel.go, newMiddleware),
-//     so Keyring never sees it. A StartSession that took a hook around its
+//     the session, with the store it was given when Keyring registered. An
+//     application with a session store of its own registers it by name
+//     (laravel.Options.SessionStores, or a package's
+//     Registrar.SessionStore) and names it in SESSION_DRIVER, which is
+//     covered. One that replaces the web group's StartSession with one
+//     holding its store (m.Web.Replace(middleware.StartSession{Store: ...})
+//     in laravel.Options.Middleware) keeps the session lock and the
+//     remembered IDs, but Keyring can't wrap that store, so a request sent
+//     alongside still writes and destroys its session: that's reported
+//     once (errStoreUnwatched). A StartSession the application adds to the
+//     API group, or lists on a route, isn't covered, and isn't warned
+//     about: Laravel Go runs a package's middleware changes before the
+//     application's (laravel.go, newMiddleware), so Keyring never sees it. A StartSession that took a hook around its
 //     load and save, or a middleware change a package could run after the
 //     application's, would let Keyring cover it, and stand in for the store
 //     wrapping and the cookies taken off below. A default cache store that's
@@ -176,6 +192,16 @@ func (o *overlap) noteStored(id string, found bool) {
 	o.stored[id] = found
 }
 
+// askedFor reports whether the session store was asked for id.
+func (o *overlap) askedFor(id string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	_, asked := o.stored[id]
+
+	return asked
+}
+
 // storedNothing reports whether the session store was asked for id and had
 // no session under it: it was destroyed, or never was.
 func (o *overlap) storedNothing(id string) bool {
@@ -236,9 +262,17 @@ func takeOffCookies(res *web.Response, names []string) {
 // ran, isn't saved, and a remember cookie doesn't sign it in. Once the rest
 // of the request is done, it decides whether the session is saved
 // (shouldSave), and remembers an ID that changed without Keyring.
-type lookUpReplacedSession struct{}
+type lookUpReplacedSession struct {
+	// unwatched is whether a StartSession whose store Keyring didn't wrap
+	// has been reported, once for the application.
+	unwatched *atomic.Bool
+}
 
-func (lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Response {
+// errStoreUnwatched is reported once when the web group's StartSession
+// reads sessions through a store Keyring didn't wrap.
+var errStoreUnwatched = errors.New("keyring: the web group's StartSession reads sessions through a store Keyring didn't wrap, so a request sent before its session got a new ID can still save that session again: register the store by name (laravel.Options.SessionStores, or Registrar.SessionStore) and name it in SESSION_DRIVER, rather than replacing StartSession")
+
+func (l lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Response {
 	o := overlapOf(r)
 	if o == nil || !r.HasSession() {
 		return next(r)
@@ -247,9 +281,17 @@ func (lookUpReplacedSession) Handle(r *web.Request, next web.Next) *web.Response
 	s := r.Session()
 	// An ID StartSession refused, and gave a new one in its place, is no
 	// one's.
-	sent := sessionIDOf(r)
+	cookie := sessionIDOf(r)
+	sent := cookie.id
 	if sent != s.ID() {
 		sent = ""
+	}
+
+	// StartSession with a store reads the ID the cookie holds, through
+	// skippingStore. One that didn't was put in the web group after
+	// Keyring wrapped it, with a store of the application's own.
+	if cookie.plain && sent != "" && !o.askedFor(sent) && l.unwatched != nil && l.unwatched.CompareAndSwap(false, true) {
+		laravel.Report(r, errStoreUnwatched)
 	}
 
 	o.mu.Lock()
@@ -306,7 +348,8 @@ func ignoreRememberCookie(r *web.Request) {
 // than let it through on Sec-Fetch-Site, which Laravel's check doesn't look
 // at: the session the request started with isn't the one its token came
 // from, so a form post or a sign in sent with it fails with a 419, as in
-// PHP.
+// PHP. ValidateCSRFToken{OriginOnly: true} checks nothing but that header,
+// so it refuses such a request with a 403 instead.
 func checkTheToken(r *web.Request) {
 	r.Header.Del("Sec-Fetch-Site")
 }
@@ -353,6 +396,10 @@ func shouldSave(r *web.Request, o *overlap) bool {
 // isCopyOfReplaced reports whether the request's session is a signed-in
 // copy Keyring replaced while it was on its way, so its answer isn't kept
 // whatever it does: one that signs out leaves the browser on the new ID.
+// The ID may have been replaced after this request's session started, so
+// one that wasn't then is looked up again: Keyring remembers an ID before
+// it moves or ends the session's record (replaceSession), so a copy that
+// finds its record gone finds the ID remembered.
 func isCopyOfReplaced(r *web.Request) bool {
 	o := overlapOf(r)
 	if o == nil {
@@ -360,10 +407,17 @@ func isCopyOfReplaced(r *web.Request) bool {
 	}
 
 	o.mu.Lock()
-	found, signedIn := o.found, o.signedIn
+	found, signedIn, sent := o.found, o.signedIn, o.sent
+	_, ours := o.replaced[sent]
 	o.mu.Unlock()
+	if !signedIn {
+		return false
+	}
+	if found == nil && sent != "" && !ours {
+		found = findReplaced(r, o, sent)
+	}
 
-	return found != nil && found.Keyring && signedIn && sentBefore(r, o, *found)
+	return found != nil && found.Keyring && sentBefore(r, o, *found)
 }
 
 // sentBefore reports whether the request was sent before its session ID
@@ -633,7 +687,7 @@ func watchSessionStart(stack *web.Stack) int {
 		(*stack)[at] = &wrapped
 	}
 
-	*stack = slices.Insert(*stack, at+1, web.Middleware(lookUpReplacedSession{}))
+	*stack = slices.Insert(*stack, at+1, web.Middleware(lookUpReplacedSession{unwatched: &atomic.Bool{}}))
 	*stack = slices.Insert(*stack, at, web.Middleware(noteSessionStart{}))
 
 	return at + 1
