@@ -24,7 +24,7 @@ cd "$(dirname "$0")/../.."
 # passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
 # runs it. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts)
 
 # Tests in those files that wait for a later step of go/PLAN.md, by their
 # full name (the describe blocks' names and the test's, joined by spaces, as
