@@ -114,6 +114,32 @@ func TestAnAnswerThatSaysHowItMayBeFramedKeepsItsSay(t *testing.T) {
 	client.Get("/opener").AssertHeader("Cross-Origin-Opener-Policy", "same-origin")
 }
 
+func TestAnInertiaAppLeavingAnEmailedLinksPageForAnotherSiteIsRedirectedAsUsual(t *testing.T) {
+	// An application's own reset form, under Keyring's headers, sending
+	// the browser on wherever it's told.
+	client := newApp(t, keyring.New[user](), webRoutes(func(route *routing.Router) {
+		route.Middleware(keyring.SecurityHeaders{}).Group(func(route *routing.Router) {
+			route.Post("/reset-password", func(r *web.Request) *web.Response {
+				return web.Redirect(r.URL.Query().Get("to"))
+			}).Name("password.update")
+		})
+	}))
+	inertia := client.WithHeader("Accept", "text/html").WithHeader("X-Inertia", "true").WithoutRedirects()
+
+	// Inertia would put X-Inertia-Location in window.location, where a
+	// javascript: URL runs, so anywhere but this site stays a redirect.
+	for _, to := range []string{"javascript:alert(document.cookie)", "https://evil.example/", "http://example.com.evil.example/", "//evil.example/"} {
+		res := inertia.Post("/reset-password?to="+url.QueryEscape(to), url.Values{}).AssertStatus(302).AssertHeader("Location", to)
+		if got := res.Header.Get("X-Inertia-Location"); got != "" {
+			t.Errorf("a redirect to %q was sent as X-Inertia-Location %q", to, got)
+		}
+	}
+
+	for _, to := range []string{"http://example.com/login", "/login"} {
+		inertia.Post("/reset-password?to="+url.QueryEscape(to), url.Values{}).AssertStatus(409).AssertHeader("X-Inertia-Location", to)
+	}
+}
+
 func TestAPageForAFrontendOfItsOwnIsA404WithPagesOff(t *testing.T) {
 	client := newApp(t, keyring.New[user](func(cfg *keyring.Config) {
 		cfg.Pages = false

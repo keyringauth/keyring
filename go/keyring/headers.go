@@ -50,6 +50,7 @@ var emailedLinksForms = []string{
 // the next page in full, as the PHP package has it: the app is still
 // running in the page the link opened, and swapping the next page in would
 // leave it sending no Referer from every page after, signed in or not.
+// Only a page on this site: a redirect anywhere else stays a redirect.
 type SecurityHeaders struct{}
 
 // Handle runs next and sets Keyring's headers on its response.
@@ -101,13 +102,27 @@ func saysWhoMayFrame(res *web.Response) bool {
 }
 
 // leavesEmailedLink reports whether an Inertia app is being sent on from an
-// emailed link's page, its form done. A form that failed goes back to the
-// page it's on.
+// emailed link's page, its form done, to a page on this site. A form that
+// failed goes back to the page it's on. A redirect anywhere else stays one:
+// Inertia assigns X-Inertia-Location to window.location, where a
+// javascript: URL would run in the page, as it never does from a Location.
 func leavesEmailedLink(r *web.Request, res *web.Response) bool {
 	return res.Status >= 300 && res.Status < 400 &&
 		r.Header.Get("X-Inertia") != "" &&
 		r.RouteIs(emailedLinksForms...) &&
-		res.Header.Get("Location") != previousURL(r)
+		res.Header.Get("Location") != previousURL(r) &&
+		onSite(r, absoluteOnSite(r, res.Header.Get("Location")))
+}
+
+// absoluteOnSite is a Location as an absolute URL: a path on this site
+// (one slash, not // or /\, which browsers take for another host) put
+// after the site's root, and anything else as it is.
+func absoluteOnSite(r *web.Request, location string) string {
+	if strings.HasPrefix(location, "/") && !strings.HasPrefix(location, "//") && !strings.HasPrefix(location, "/\\") {
+		return siteRoot(r) + location
+	}
+
+	return location
 }
 
 // previousURL is the page the browser came from, as Laravel's
