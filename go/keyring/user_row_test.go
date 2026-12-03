@@ -333,3 +333,45 @@ func TestAnOpenInsertReferringToTheUserHoldsUpNoSignInOrConfirm(t *testing.T) {
 		t.Error("the confirm signed the browser out")
 	}
 }
+
+// insertRecord stores an open record of the user's on device, with this
+// ID, as the PHP side signing in on it would.
+func (p *phpSide) insertRecord(id string, user int64, device string, now int64) {
+	p.t.Helper()
+
+	p.exec(`insert into keyring_sessions (id, user_id, user_type, guard, device_id, assurance, authenticated_at,
+			last_activity_at, expires_at, remembered)
+		values ($1, $2, 'pgsql:users', 'web', $3, 1, $4, $4, $5, false)`, id, itoa(user), device, now, now+3600)
+}
+
+func TestEndingSessionsOnADeviceLocksTheRecordsInIDOrder(t *testing.T) {
+	client, php := sharedApp(t, quick())
+	id := createUser(t, client, "taylor@example.test")
+	now := client.Now().Unix()
+	// Stored in the other order, so a read without ORDER BY finds b first.
+	b, a := strings.Repeat("b", 40), strings.Repeat("a", 40)
+	php.insertRecord(b, id, "device-1", now)
+	php.insertRecord(a, id, "device-1", now)
+
+	// The PHP side locks both records in ID order, as its revokeFound()
+	// does, and has a so far.
+	php.exec("begin")
+	php.exec("select id from keyring_sessions where id = $1 for update", a)
+
+	done := make(chan error, 1)
+	go func() { done <- keyring.EndOnDevicesForTest(client.Context(), &user{ID: id}, []string{"device-1"}) }()
+	if !php.waitingOnALock(false, nil) {
+		t.Fatal("ending the device's sessions didn't wait for the PHP side")
+	}
+
+	// Waiting on a, it holds neither, so the PHP side gets b. In the other
+	// order it holds b, and the two deadlock.
+	php.exec("select id from keyring_sessions where id = $1 for update", b)
+	php.exec("commit")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if open := openRecords(t, client); len(open) != 0 {
+		t.Errorf("records %v are open on the device", open)
+	}
+}

@@ -154,3 +154,9 @@ func ConfirmStandsForTest[U any](r *web.Request, user *U) (bool, error) {
 
 	return current != nil, err
 }
+
+// EndOnDevicesForTest ends user's open sessions on devices, as signing a
+// device out does.
+func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {
+	return endOnDevices(ctx, accountOf(From[U](ctx).config, user), devices, reasonDeviceLimit, unixNow(ctx))
+}

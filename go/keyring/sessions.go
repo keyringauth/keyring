@@ -707,6 +707,7 @@ func endOnDevices(ctx context.Context, owner account, devices []string, reason e
 					WhereIn("device_id", devices).
 					WhereNull("revoked_at").
 					WhereNull("replaced_by").
+					OrderBy("id").
 					Pluck[string](ctx, "id")
 			}, reason, now, ended)
 		})
