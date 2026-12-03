@@ -125,6 +125,9 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 			Middleware(limitSessionChanges[U]{}, BlockSession{}).
 			Name("user-password.update")
 	}
+
+	// Adding, renaming and removing sign-in methods.
+	k.authenticatorRoutes(route)
 }
 
 // endOneSession answers DELETE /user/sessions/{session}: it ends one of the

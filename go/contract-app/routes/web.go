@@ -17,7 +17,7 @@ func Web(route *routing.Router, _ *config.Config) {
 
 	// A page of the app's own, which a held user is kept from. Requiring
 	// a second factor on it, as contract/README.md has it, comes with
-	// enrollment (step 9 of go/PLAN.md).
+	// requiring enrollment (step 9b of go/PLAN.md).
 	route.Get("/enrolled", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "enrolled"})
 	})

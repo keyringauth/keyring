@@ -18,11 +18,9 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: AuthenticatorAdded (with meta.name), RecoveryCodesGenerated, the
-// email changes, ProtectionBypassed (RecordOrFail), RiskAssessed, the
-// other refusals
-// (EnrollmentRefused, AuthenticatorRemovalRefused,
-// VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
+// them: the email changes, ProtectionBypassed (RecordOrFail),
+// RiskAssessed, VerificationRefused (through RecordRefusal) and
+// ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
@@ -47,7 +45,45 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedPasswordChange),
 		laravel.ListenAtDispatch(k.loggedPasswordReset),
 		laravel.ListenAtDispatch(k.loggedAuthenticatorRemoval),
+		laravel.ListenAtDispatch(k.loggedAuthenticatorAddition),
+		laravel.ListenAtDispatch(k.loggedRecoveryCodes),
+		laravel.ListenAtDispatch(k.loggedEnrollmentRefusal),
+		laravel.ListenAtDispatch(k.loggedRemovalRefusal),
 	}
+}
+
+// loggedAuthenticatorAddition logs a new sign-in method as
+// authenticator_added, under its factor, with its name in meta.name.
+func (k *Keyring[U]) loggedAuthenticatorAddition(ctx context.Context, e AuthenticatorAdded[U]) error {
+	k.Record(ctx, Entry[U]{Type: "authenticator_added", User: e.User, Factor: e.Factor, Meta: Meta{{"name", e.Name}}})
+
+	return nil
+}
+
+// loggedRecoveryCodes logs a new set of recovery codes as
+// recovery_codes_generated, under the recovery factor.
+func (k *Keyring[U]) loggedRecoveryCodes(ctx context.Context, e RecoveryCodesGenerated[U]) error {
+	k.Record(ctx, Entry[U]{Type: "recovery_codes_generated", User: e.User, Factor: "recovery"})
+
+	return nil
+}
+
+// loggedEnrollmentRefusal logs a sign-in method that wasn't added as
+// enrollment_refused, under its factor, with why in meta.reason, capped
+// as a refusal.
+func (k *Keyring[U]) loggedEnrollmentRefusal(ctx context.Context, e EnrollmentRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "enrollment_refused", User: e.User, Factor: e.Factor, Meta: Meta{{"reason", e.Reason}}}, "", 0)
+
+	return nil
+}
+
+// loggedRemovalRefusal logs a sign-in method that was kept as
+// authenticator_removal_refused, under its factor, with its name and why
+// in meta, capped as a refusal.
+func (k *Keyring[U]) loggedRemovalRefusal(ctx context.Context, e AuthenticatorRemovalRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "authenticator_removal_refused", User: e.User, Factor: e.Factor, Meta: Meta{{"name", e.Name}, {"reason", e.Reason}}}, "", 0)
+
+	return nil
 }
 
 // loggedPasswordChange logs a new password the user chose as

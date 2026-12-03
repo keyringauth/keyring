@@ -219,6 +219,9 @@ type authenticator struct {
 	Name      string     `db:"name"`
 	Meta      *string    `db:"meta"`
 	CreatedAt *time.Time `db:"created_at"`
+	// LastUsedAt is when it last proved something, for a page that lists
+	// the user's sign-in methods.
+	LastUsedAt *time.Time `db:"last_used_at"`
 	// IsDefault is whether the user chose it as the one offered first.
 	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
@@ -292,7 +295,7 @@ type storedAuthenticator struct {
 // factor in on the password alone.
 func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassword bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -316,23 +319,29 @@ func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassw
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
 		}
 		if row.ConfirmedAt != nil {
-			// Only a set of recovery codes is read: what's left of it is
-			// what the challenge shows, and whether it proves anything.
-			// The other secrets aren't decrypted until they're checked.
-			if row.Factor == "recovery" {
-				row.remaining = len(recoveryHashes(ctx, row.Secret))
-				row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
-			}
-			if row.Factor == "passkey" {
-				row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
-			}
-			_, known := factorCategories[row.Factor]
-			row.unknown = !known || row.Factor == "passkey" && !cfg.Factors.Passkeys
-			stored = append(stored, row.authenticator)
+			stored = append(stored, row.read(ctx, cfg))
 		}
 	}
 
 	return stored, nil
+}
+
+// read is the row as an authenticator, with what's read from its secret
+// and meta as it's loaded. Only a set of recovery codes' secret is read:
+// what's left of it is what the challenge shows, and whether it proves
+// anything. The other secrets aren't decrypted until they're checked.
+func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticator {
+	if row.Factor == "recovery" {
+		row.remaining = len(recoveryHashes(ctx, row.Secret))
+		row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
+	}
+	if row.Factor == "passkey" {
+		row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+	}
+	_, known := factorCategories[row.Factor]
+	row.unknown = !known || row.Factor == "passkey" && !cfg.Factors.Passkeys
+
+	return row.authenticator
 }
 
 // unregistered is the factors of the authenticators that Keyring for Go

@@ -90,8 +90,9 @@ type Config struct {
 	// signs in run, after the session's user is known: ending sessions
 	// (DELETE /user/sessions and /user/sessions/{session}) and signing
 	// devices out (DELETE /user/devices and /user/devices/{device}),
-	// changing the password (PUT /user/password), and the authenticator and
-	// email changes as later steps of the port add them. It starts as RequireFreshVerification for the user type, a
+	// changing the password (PUT /user/password), managing sign-in methods
+	// (/user/authenticators), and the email changes as a later step of the
+	// port adds them. It starts as RequireFreshVerification for the user type, a
 	// verification from the last 15 minutes, as the PHP package's
 	// changes_middleware starts as keyring.fresh:15m. Set it to nil to ask
 	// for nothing more than a signed-in user, or list others in its place,
@@ -106,6 +107,24 @@ type Config struct {
 	// browser is sent there with the enroll-first status. Empty answers the
 	// browser with a 403, and gives JSON a null redirect.
 	EnrollmentURL string
+	// AuthenticatorsURL is the application's page for the user's sign-in
+	// methods, a path or a full URL, as the PHP package's
+	// authenticators_url: the button of the emails about a sign-in method
+	// added or new recovery codes goes there (a path after the link root),
+	// so the owner can remove one they didn't add. Empty sends them without
+	// one.
+	AuthenticatorsURL string
+	// EnrollmentsFor is how long a sign-in method being added (an
+	// authenticator app's secret, a passkey's options, new recovery codes)
+	// waits for its confirm, as the PHP package's enrollments.keep_for:
+	// 15 minutes. Register refuses less than a second while
+	// Features.ManageAuthenticators is on.
+	EnrollmentsFor time.Duration
+	// SkipFreezeWithTotp lets an authenticator app the account has had for
+	// EstablishedAfter prove a change while its sign-in methods are frozen,
+	// as the PHP package's authenticator_changes.skip_with_totp, besides a
+	// passkey. Off: a code can be phished as it's typed.
+	SkipFreezeWithTotp bool
 	// PasswordChangeURL is where a user held until they choose a new
 	// password ([Keyring.RequirePasswordChange]) is sent from every other
 	// page until they have, as the PHP package's password_change_url: a
@@ -158,6 +177,15 @@ type Factors struct {
 	// ASVS 5.0.0 (6.5.5) asks. Register refuses anything else: a wider one
 	// keeps every code working for minutes.
 	TotpWindow int
+	// TotpIssuer is the name an authenticator app shows beside a new
+	// account's codes, the PHP package's Totp issuer: empty is APP_NAME.
+	TotpIssuer string
+	// TotpAlgorithm is the digest a new authenticator app makes its codes
+	// with, as the PHP package's Totp algorithm: SHA-1, the one every app
+	// makes, and several ignore a request for anything else. An app keeps
+	// the one it was set up with whatever this says later. Register
+	// refuses one that isn't RFC 6238's.
+	TotpAlgorithm totp.Algorithm
 	// RecoveryCodes is how many codes a new set of recovery codes has
 	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
 	// one.
@@ -583,6 +611,12 @@ type Features struct {
 	// Off, as the Rust crate starts it, where the PHP package's config
 	// turns it on.
 	UpdatePasswords bool
+	// ManageAuthenticators is adding, renaming, choosing the default of and
+	// removing sign-in methods under /user/authenticators: authenticator
+	// apps, passkeys (with Factors.Passkeys) and recovery codes, as the PHP
+	// package's Features::manageAuthenticators(). Off, as in the PHP
+	// package's config.
+	ManageAuthenticators bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
@@ -602,6 +636,7 @@ func configFromEnv(env *config.Env) Config {
 		Timebox:             500 * time.Millisecond,
 		PendingLogins:       10 * time.Minute,
 		EstablishedAfter:    7 * 24 * time.Hour,
+		EnrollmentsFor:      15 * time.Minute,
 		VerificationLinkFor: time.Hour,
 		Passwords: Passwords{
 			MinWithMFA:    8,
@@ -612,6 +647,7 @@ func configFromEnv(env *config.Env) Config {
 		},
 		Factors: Factors{
 			TotpWindow:    1,
+			TotpAlgorithm: totp.SHA1,
 			RecoveryCodes: 8,
 			Passkeys:      true,
 		},
@@ -787,6 +823,12 @@ func (c Config) check() error {
 	}
 	if c.Factors.TotpWindow < 0 || c.Factors.TotpWindow > totp.MaxWindow {
 		refuse("Factors.TotpWindow is %d. Keyring accepts 0 (a code works for its own 30 seconds, as requirement 6.5.5 of OWASP ASVS 5.0.0 asks) or 1 (one step either side, for clocks that are a little off): a wider one keeps every code working for minutes", c.Factors.TotpWindow)
+	}
+	if _, ok := totp.ParseAlgorithm(string(c.Factors.TotpAlgorithm)); !ok {
+		refuse("Factors.TotpAlgorithm is %q, but authenticator apps make their codes with sha1, sha256 or sha512", c.Factors.TotpAlgorithm)
+	}
+	if c.Features.ManageAuthenticators && c.EnrollmentsFor < time.Second {
+		refuse("EnrollmentsFor is %s, which would end every sign-in method being added as it began: set how long one waits for its confirm, such as 15 minutes", c.EnrollmentsFor)
 	}
 	if c.Factors.RecoveryCodes < 1 {
 		refuse("Factors.RecoveryCodes is %d, which would make sets with no codes: set how many a set has, such as 8", c.Factors.RecoveryCodes)

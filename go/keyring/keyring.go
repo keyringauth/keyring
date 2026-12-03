@@ -49,6 +49,9 @@ type Keyring[U any] struct {
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
+	// enrollmentGate is who may add a sign-in method, as the application
+	// decides it (AllowEnrollmentWhen), or nil for Keyring's own rule.
+	enrollmentGate func(ctx context.Context, user *U) bool
 }
 
 // New returns the package. Each configure function changes the settings
@@ -113,7 +116,8 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
-		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval),
+		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
+		laravel.ListenAtDispatch(k.noticedRecoveryCodes),
 	)
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
@@ -172,7 +176,7 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 			// The challenge for a sign in that waits for its next factor:
 			// one page per factor, and its answer. Sending a code comes
-			// with step 9 of the port.
+			// with step 9b of the port.
 			route.Prefix("/login/challenge").Group(func(route *routing.Router) {
 				route.Get("/{factor?}", k.showChallenge).Middleware(BlockSession{}).Name("keyring.login.challenge")
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
@@ -229,7 +233,7 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// Confirming it's you again (step-up): one page per factor, as
 			// the challenge at sign in has. A browser impersonating someone
 			// can't prove anything as them, which comes with impersonation
-			// (step 13 of the port), as does sending a code (step 9).
+			// (step 13 of the port), as does sending a code (step 9b).
 			route.Prefix("/confirm").Group(func(route *routing.Router) {
 				route.Get("/{factor?}", k.showConfirm).Middleware(BlockSession{}).Name("keyring.confirm.challenge")
 				route.Post("/{factor}", k.verifyConfirm).Middleware(BlockSession{}).Name("keyring.confirm.verify")
@@ -239,8 +243,9 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// asks, a recent verification unless the application says
 			// otherwise: ending sessions (DELETE /user/sessions and
 			// /user/sessions/{session}), signing devices out (DELETE
-			// /user/devices and /user/devices/{device}), and the changes
-			// later steps of the port add.
+			// /user/devices and /user/devices/{device}), changing the
+			// password, managing sign-in methods (/user/authenticators),
+			// and the changes later steps of the port add.
 			route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})
@@ -263,6 +268,9 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 	}
 	if cfg.Features.UpdatePasswords && k.updater == nil {
 		problems = append(problems, errors.New("keyring: password changes are on, so give Keyring the application's UpdatesUserPasswords with UpdatePasswordsWith"))
+	}
+	if cfg.Features.ManageAuthenticators && cfg.Features.Registration && !cfg.Features.EmailVerification && k.enrollmentGate == nil {
+		problems = append(problems, errors.New("keyring: users can register and add sign-in methods, but nothing proves their address is theirs first, and a sign-in method someone added to an address they don't own would outlast the owner's password reset: turn Features.EmailVerification on, or say who may add one with AllowEnrollmentWhen"))
 	}
 	if cfg.Features.EmailVerification {
 		if !verifiesEmails[U]() {

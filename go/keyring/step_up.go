@@ -510,9 +510,9 @@ const enrollFirstMessage = "Set up another way to sign in, like an authenticator
 // before going on, as the PHP package's EnrollmentRequiredResponse: a 403
 // naming [Config.EnrollmentURL] as it's set for JSON, and a browser on to
 // that page with the enroll-first status, or a 403 without one, or when
-// it's that page asking, which would only go round in a loop. Handing
-// where they were going back once they've enrolled comes with enrollment
-// (step 9 of the port).
+// it's that page asking, which would only go round in a loop. Saving
+// where they were going, which confirming a new sign-in method hands back
+// as continue, comes with requiring enrollment (step 9b of the port).
 func (k *Keyring[U]) enrollFirst(r *web.Request) *web.Response {
 	// As the setting has it, as the PHP package answers with
 	// config('keyring.enrollment_url'), a path or a full URL.

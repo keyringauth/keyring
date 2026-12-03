@@ -368,8 +368,8 @@ func (c RecoveryCodes) GoString() string {
 // four with the last two on their own (xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xx).
 // The secret is the JSON list of their keyed hashes, made with the current
 // application key, which the PHP package reads and writes the same.
-// Enrollment, which shows and stores a set for the user, comes with step 9
-// of the port.
+// Enrollment (POST /user/authenticators/recovery) shows and stores a set
+// for the user.
 func (k *Keyring[U]) GenerateRecoveryCodes(ctx context.Context) (RecoveryCodes, error) {
 	encrypter, err := crypt.From(ctx)
 	if err != nil {

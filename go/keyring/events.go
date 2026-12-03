@@ -313,14 +313,66 @@ type PasswordChangeRequired[U any] struct {
 }
 
 // AuthenticatorRemoved is dispatched when one of the user's sign-in
-// methods was removed, as the PHP package's event: so far, a link to an
-// identity provider (Factor sso) that a password reset unlinks, as each
-// stands in for the password. ID is the removed row's, and Name the name
-// the user knew it by. The security log has it as authenticator_removed,
-// and the user is told by email.
+// methods was removed, as the PHP package's event: by the user (DELETE
+// /user/authenticators/{id}), or a link to an identity provider (Factor
+// sso) that a password reset unlinks, as each stands in for the password.
+// Recovery codes that went with the last second factor aren't announced
+// apart. ID is the removed row's, and Name the name the user knew it by.
+// The security log has it as authenticator_removed, and the user is told
+// by email.
 type AuthenticatorRemoved[U any] struct {
 	User   *U
 	ID     string
 	Factor string
 	Name   string
+}
+
+// AuthenticatorAdded is dispatched when the user added a sign-in method
+// (an authenticator app or a passkey), as the PHP package's event, once
+// it's saved. ID is the new row's, and Name what the user named it. The
+// security log has it as authenticator_added, and the user is told by
+// email.
+type AuthenticatorAdded[U any] struct {
+	User   *U
+	ID     string
+	Factor string
+	Name   string
+}
+
+// RecoveryCodesGenerated is dispatched when the user has a new set of
+// recovery codes, made on its own or with their first second factor, as
+// the PHP package's event, once it's saved. ID is the set's row. The
+// security log has it as recovery_codes_generated, and the user is told
+// by email: any codes they saved before stop working.
+type RecoveryCodesGenerated[U any] struct {
+	User *U
+	ID   string
+}
+
+// EnrollmentRefused is dispatched when a sign-in method wasn't added, as
+// the PHP package's event: Reason is invalid (the factor turned the
+// confirm down: a wrong code, a key it won't take), not_allowed (the
+// account can't add one yet, its address unproven), frozen (it would have
+// replaced something the account counts on while its sign-in methods
+// can't change) or password (it needed the password, and didn't have the
+// right one). The security log has it as enrollment_refused, capped as a
+// refusal.
+type EnrollmentRefused[U any] struct {
+	User   *U
+	Factor string
+	Reason string
+}
+
+// AuthenticatorRemovalRefused is dispatched when one of the user's
+// sign-in methods was kept, as the PHP package's event: Reason is
+// last_factor (removing it would have left the user unable to sign in the
+// way their policy asks) or frozen (the account's sign-in methods changed
+// too recently). ID, Factor and Name are the method's. The security log
+// has it as authenticator_removal_refused, capped as a refusal.
+type AuthenticatorRemovalRefused[U any] struct {
+	User   *U
+	ID     string
+	Factor string
+	Name   string
+	Reason string
 }

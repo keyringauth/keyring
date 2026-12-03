@@ -154,7 +154,10 @@ func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	carryOn := k.pullDetour(r, user, passwordChangeDetour)
+	carryOn, err := k.pullDetour(r, user, passwordChangeDetour)
+	if err != nil {
+		return web.Fail(err)
+	}
 	if !held {
 		carryOn = ""
 	}

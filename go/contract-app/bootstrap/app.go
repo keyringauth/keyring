@@ -93,6 +93,7 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.EmailVerification = true
 	cfg.Features.ResetPasswords = true
 	cfg.Features.UpdatePasswords = true
+	cfg.Features.ManageAuthenticators = true
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"

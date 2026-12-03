@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -382,8 +383,9 @@ func pathOf(link string) string {
 // to it too. It's saved only for a page the browser navigated to, so an
 // image, a fetch() or a prefetch can't take its place, and it's only
 // handed back on this site, to the user it was saved for, within the hour.
-// Sending a user off to enroll, with the requirement that sent them, comes
-// with step 9 of the port.
+// A page saved with the requirement that sent the user away is handed
+// back once their sign-in methods could confirm it (pullDetour); sending a
+// user off to enroll, which saves one, comes with step 9b of the port.
 
 // passwordChangeDetour and enrollmentDetour are where a user was going
 // when held to choose a new password, and when sent to enroll, as the PHP
@@ -441,24 +443,50 @@ func (k *Keyring[U]) rememberDetour(r *web.Request, user *U, key string) {
 }
 
 // pullDetour is the page saved under key, if it's still one to go to for
-// the user, or "", as the PHP package's Detours::pull(). Whatever was
-// saved is forgotten either way.
-func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) string {
+// the user, or "", as the PHP package's Detours::pull(). A page saved with
+// the requirement that sent the user away (enrollment's) is only handed
+// back once their sign-in methods, recovery codes aside, could confirm it,
+// as StepUp asks, so a page handed back sends them to confirm rather than
+// back to enroll; until then it stays saved, for the sign-in method that
+// meets it. Anything else is forgotten either way, and a requirement that
+// can't be read refuses the page.
+func (k *Keyring[U]) pullDetour(r *web.Request, user *U, key string) (string, error) {
 	if !r.Session().Has(key) {
-		return ""
+		return "", nil
 	}
+	raw, _ := r.Session().Value[map[string]any](key)
 	saved, ok := r.Session().Value[detour](key)
 	r.Session().Forget(key)
 	if !ok {
-		return ""
+		return "", nil
 	}
 
 	age := unixNow(r) - saved.At
 	if saved.URL == "" || saved.User != k.detourOwnerOf(user) || age < 0 || age > detourLifetime || !onSite(r, saved.URL) {
-		return ""
+		return "", nil
 	}
 
-	return saved.URL
+	asked, has := raw["requirement"]
+	if !has {
+		return saved.URL, nil
+	}
+	fields, isMap := asked.(map[string]any)
+	encoded, err := json.Marshal(fields)
+	var required requirement
+	if !isMap || err != nil || json.Unmarshal(encoded, &required) != nil {
+		return "", nil
+	}
+
+	authenticators, err := k.authenticatorsOf(r, user)
+	if err != nil {
+		return "", err
+	}
+	if canConfirm(r, required, nil, withoutFallbacks(managedOf(authenticators))) {
+		return saved.URL, nil
+	}
+	r.Session().Put(key, raw)
+
+	return "", nil
 }
 
 // forgetDetours forgets both, as a new sign in does: what one account

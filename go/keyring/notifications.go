@@ -25,8 +25,8 @@ import (
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
 // So far that's a sign in from a new device, a new password (changed or
-// reset) and a sign-in method a reset took off; each later step of the
-// port adds its own. Registering and verifying an address send emails of their
+// reset), a sign-in method added or removed, and new recovery codes; each
+// later step of the port adds its own. Registering and verifying an address send emails of their
 // own, which aren't notices (AccountEmail).
 
 // notificationTypes are every notification the PHP package sends, the
@@ -59,12 +59,14 @@ type SecurityNotice struct {
 	// IP is the request's address as Keyring keeps it, or "".
 	IP string
 	// URL is where the email's button goes, for a notice that has one: the
-	// signed "this wasn't me" link of a new device.
+	// signed "this wasn't me" link of a new device, or the application's
+	// page for sign-in methods (Config.AuthenticatorsURL) when one was
+	// added or new recovery codes made.
 	URL string
 	// Contact is [Config.SupportContact]: a page's URL or an address.
 	Contact string
 	// Name is the name of the sign-in method it's about, for
-	// authenticator_removed, or "".
+	// authenticator_added and authenticator_removed, or "".
 	Name string
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
@@ -89,6 +91,18 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "A sign-in method was removed",
 		intro:    "\":name\" was removed from your account.",
 		ifNotYou: noticeIfNotYou,
+	},
+	"authenticator_added": {
+		subject:  "A sign-in method was added",
+		intro:    "\":name\" was added as a way to sign in to your account.",
+		action:   "Review your sign-in methods",
+		ifNotYou: "If you didn't add it, someone else may be signed in to your account. Remove it, sign out of your account everywhere, and change your password straight away.",
+	},
+	"recovery_codes_generated": {
+		subject:  "New recovery codes were made for your account",
+		intro:    "A new set of recovery codes was made for your account. Any codes you saved before no longer work.",
+		action:   "Review your sign-in methods",
+		ifNotYou: "If you didn't make them, someone else may be signed in to your account. Sign out of your account everywhere, change your password, and remove any sign-in method you don't recognise straight away.",
 	},
 }
 
@@ -437,4 +451,47 @@ func (k *Keyring[U]) noticedAuthenticatorRemoval(ctx context.Context, e Authenti
 	k.notify(ctx, e.User, SecurityNotice{Type: "authenticator_removed", Name: e.Name})
 
 	return nil
+}
+
+// noticedAuthenticatorAddition tells the user a sign-in method was added,
+// naming it, with a button to their sign-in methods where the application
+// has a page for them, as the PHP package's notice on AuthenticatorAdded:
+// one added recently can always be removed, so the owner can take away one
+// they didn't add.
+func (k *Keyring[U]) noticedAuthenticatorAddition(ctx context.Context, e AuthenticatorAdded[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "authenticator_added", Name: e.Name, URL: k.authenticatorsPage(ctx)})
+
+	return nil
+}
+
+// noticedRecoveryCodes tells the user a new set of recovery codes was
+// made, with the same button, as the PHP package's notice on
+// RecoveryCodesGenerated.
+func (k *Keyring[U]) noticedRecoveryCodes(ctx context.Context, e RecoveryCodesGenerated[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "recovery_codes_generated", URL: k.authenticatorsPage(ctx)})
+
+	return nil
+}
+
+// authenticatorsPage is the application's page for sign-in methods, as the
+// PHP package's Url::page() makes it of authenticators_url: a full URL as
+// it is, a path after the link root, and "" when there's none. A link root
+// that panics is reported, and the notice goes without the button.
+func (k *Keyring[U]) authenticatorsPage(ctx context.Context) (page string) {
+	configured := k.config.AuthenticatorsURL
+	if configured == "" {
+		return ""
+	}
+	if parsed, err := url.Parse(configured); err == nil && parsed.Scheme != "" {
+		return configured
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the sign-in methods page: %v", errNoticePanicked, recovered))
+			page = ""
+		}
+	}()
+
+	return k.linkRoot(ctx) + "/" + strings.TrimLeft(configured, "/")
 }

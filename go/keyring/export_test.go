@@ -312,3 +312,11 @@ var ErrCreatePanickedForTest = errCreatePanicked
 // ErrHolderPanickedForTest is what a panic finding the account holding a
 // taken address is reported as.
 var ErrHolderPanickedForTest = errHolderPanicked
+
+// OnAddingForTest runs f each time a sign-in method is about to be saved,
+// once the owner's lock and the user's row are held, until the test ends.
+func OnAddingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := addingAuthenticator
+	addingAuthenticator = f
+	cleanup(func() { addingAuthenticator = previous })
+}

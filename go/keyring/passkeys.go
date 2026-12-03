@@ -46,7 +46,7 @@ import (
 //     have run out, as the PHP package's SpentChallenges, so a copy of the
 //     session that still holds it can't answer it again.
 //
-// Adding a passkey (enrollment) comes with step 9 of the port.
+// Adding a passkey (enrollment) is in enrollment.go.
 
 // passkeyLoginOptionsKey is where the options of a sign in with a passkey
 // alone are kept in the session, as the PHP package's
@@ -827,7 +827,7 @@ func (p passkeyRecord) json() (string, error) {
 // public_key: web-auth/webauthn-lib's CredentialRecord JSON, for a key added
 // with no attestation. It's for code that adds passkeys without an
 // enrollment, such as a contract app's test hooks; Keyring's own enrollment
-// comes with step 9 of the port.
+// (POST /user/authenticators/passkey) writes the same.
 type PasskeyRecord struct {
 	CredentialID []byte
 	// PublicKey is the key as COSE, the form WebAuthn registers it in (see

@@ -519,7 +519,11 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	resetAssurance(r, proved)
 	// Where a hold stopped whoever was signed in before is theirs, not
 	// this account's, as the PHP package's SignIn::complete() forgets it.
+	// So are the sign-in methods they were adding, and the proofs they
+	// asked for, which the Rust crate's audit forgets too.
 	forgetDetours(r)
+	forgetEnrollments(r)
+	forgetFreezeProofs(r)
 
 	device, err := k.recordDevice(r, owner, deviceProof{secondFactor: level >= 2, trust: trust, anything: true})
 	if err != nil {

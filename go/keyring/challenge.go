@@ -31,8 +31,8 @@ import (
 //
 // Each factor plugs in by its key: challengeVerifiers says how to check an
 // answer, and errorKeyOf which field a refusal goes on. Sending a code,
-// for the factors that send one (POST .../{factor}/send), comes with step 9
-// of the port.
+// for the factors that send one (POST .../{factor}/send), comes with step
+// 9b of the port.
 
 // challengeVerifier checks an answer for a factor, from the request's
 // input, and returns what it proved, or nil for a wrong one. Anything
