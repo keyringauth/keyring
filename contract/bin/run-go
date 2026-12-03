@@ -24,7 +24,7 @@ cd "$(dirname "$0")/../.."
 # passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
 # runs it. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts)
 
 # Tests in those files that wait for a later step of go/PLAN.md, by their
 # full name (the describe blocks' names and the test's, joined by spaces, as
@@ -33,11 +33,11 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
-    "4|the security log ending a session, and asking to end one that isn't yours, are logged"
-    "4|the security log signing out everywhere else, after a confirm, is logged with how many"
+    "5|a verification that has gone stale takes every factor again from a user with two, one page at a time"
     "5|the security log a wrong code after the password is a failed second factor, asked about at the next sign in"
     "5|the security log a recovery code used says how many are left"
     "7|the security log a passkey whose counter didn't go up is a suspected clone"
+    "13|the app's own sign-out while impersonating ends the impersonation, and the impersonator's own session with it"
 )
 
 named=
