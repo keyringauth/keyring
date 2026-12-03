@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -1004,6 +1005,20 @@ func TestThePageShowsTheAppAskedForAndAnAnswerGoesToTheOneShown(t *testing.T) {
 	// the page showed last.
 	b.GetJSON("/login/challenge/totp?authenticator="+second).AssertOK().AssertJSONPath("props.authenticator.id", second)
 	answer(b, "totp", code(client, 0)).AssertOK()
+}
+
+func TestTheAppAskedForInTheQueryIsTrimmedAsLaravelTrimsIt(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	addApp(t, client, id, otherSecret, "sha1")
+	client.Travel(time.Second)
+	second := addApp(t, client, id, appSecret, "sha1")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+
+	b.GetJSON("/login/challenge/totp?authenticator="+url.QueryEscape(" \u200b"+second+"\t ")).AssertOK().
+		AssertJSONPath("props.authenticator.id", second)
 }
 
 func TestTheChallengeOffersToTrustTheDeviceWhereItWouldProveTwoFactors(t *testing.T) {

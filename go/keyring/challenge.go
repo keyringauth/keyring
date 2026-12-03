@@ -109,7 +109,8 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 // which one it showed on the attempt. A factor the attempt doesn't offer
 // goes back to the page's default, at back.
 func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authenticator, back string) *web.Response {
-	chosen, ok := choose(*shown, options, r.PathValue("factor"), r.URL.Query().Get("authenticator"))
+	// The query is trimmed as Laravel's TrimStrings trims it.
+	chosen, ok := choose(*shown, options, r.PathValue("factor"), laravelTrimmed(r.URL.Query().Get("authenticator")))
 	if !ok {
 		return web.Redirect(back)
 	}
