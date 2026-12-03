@@ -127,7 +127,7 @@ Signals run at one or both checkpoints, `laravel_keyring::risk::Checkpoint`:
 - **`Login`** runs once per sign in, once the first factor (a password, a passkey or an identity provider) is right, in the pipeline's `EnsureNotRiskLocked` and `AssessRisk` steps.
 - **`Request`** runs on every signed-in request, in `AuthenticateSession`. Only signals that list it run, so keep them cheap.
 
-At sign in, a denial is the usual "credentials" `422`, counted against the account's limits but no `FactorFailed`, and a step-up raises the requirement to at least a second factor the user can give, whatever a policy closure answers. Nothing is ever revoked from a sign in. On a request, a denial, re-authentication or revocation signs the session out (`risk`), and a step-up forgets what the session proved and moves it to a new record, as the PHP package's `reregisterQuietly()`. An impersonated session isn't assessed.
+At sign in, a denial is the usual "credentials" `422`, counted against the account's limits but no `FactorFailed`, and a step-up raises the requirement to at least a second factor the user can give, whatever a policy closure answers. Nothing is ever revoked from a sign in. On a request, a denial, re-authentication or revocation signs the session out (`risk`), and a step-up forgets what the session proved and moves it to a new record, as the PHP package's `reregisterQuietly()`. The new record counts as used by that request, so the session's idle time starts over from it. An impersonated session isn't assessed.
 
 ## Configuring Signals
 

@@ -170,6 +170,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - `ImpersonationRefusal::Myself` is the PHP package's `Self`, a name Rust keeps for itself. Its value is `self`.
 - Someone's name, for the banner and the sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute, then the username.
 - A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the browser's `remember_web` cookie as it lets the user go, which Keyring can't stop: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
+- An impersonator's parked session ends only while its record hasn't moved, and is looked at again when it has, under the owner's lock and the user's row, so a "remember me" resume that landed in between, where there's no row to hold, is followed and said as a reuse rather than left open. The PHP package decides it holding the user's row, and ends the record whether or not it moved since it looked.
 - The claim that only one request ends an impersonation is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - The migration always runs, so there's no `MissingMigration`. A start whose session can't be saved has its record ended (`EndUnsavedSignIns`) rather than left for the sweep.
 - There's one user type, so an account outside Keyring's guard is never asked about.

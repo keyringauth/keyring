@@ -190,7 +190,7 @@ See [Single Sign-On](sso.md).
 | `authenticator_changes.skip_with_totp` | `false` | Whether an established authenticator app can prove a change to a frozen account. |
 | `enrollments` | 15 minutes | How long an enrollment can be confirmed for. |
 | `enrollment_url` | `None` | Where a user who has to set up another sign-in method first is sent: the `redirect` of the `403` `enroll-first`. |
-| `enrollment_except` | Empty | Paths of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. The PHP package's option names routes. |
+| `enrollment_except` | Empty | Paths of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. The PHP package's option names routes. `password_change_url` gets past it too while the user has to choose a new password. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. A path goes after `APP_URL` (or the root from `link_root_using()`), never the request's host, and a full URL is used as it is. |
 
 The PHP package's `changes_middleware` lists middleware. laravel-rust has no middleware names for a setting to list, so the crate's setting is the window alone. See [Managing Authenticators](authenticators.md).
@@ -266,7 +266,7 @@ See [Protected Changes](protected-changes.md).
 | `passwords.context` | Empty | Words of your app's own, besides `app.name`, that a new password mustn't be made of. |
 | `passwords.expire`, `throttle` | One hour, one minute | How long a reset link works, and how soon another can be sent, as Laravel's broker. |
 | `verification_expire` | One hour | How long a verification link works, as `auth.verification.expire`. |
-| `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. |
+| `password_change_url` | `None` | Where a held user changes their password: the `redirect` of the `403` `change-password`. A held user gets past `RequireEnrollment` there, so serve only the change-password page at this path. |
 | `password_change_except` | Empty | Paths of your own a held user may still reach. A trailing `*` matches the rest. The PHP package's option names routes. |
 
 See [Password Rules](protected-changes.md#password-rules).
