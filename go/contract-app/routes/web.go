@@ -14,6 +14,13 @@ func Web(route *routing.Router, _ *config.Config) {
 	// auth.Logout as an app's own sign out would, as the PHP app calls
 	// Auth::logout().
 	route.Post("/contract/logout", signOut)
+
+	// A page of the app's own, which a held user is kept from. Requiring
+	// a second factor on it, as contract/README.md has it, comes with
+	// enrollment (step 9 of go/PLAN.md).
+	route.Get("/enrolled", func(*web.Request) *web.Response {
+		return web.JSON(map[string]any{"page": "enrolled"})
+	})
 }
 
 // signOut answers POST /contract/logout: it signs the browser out with the

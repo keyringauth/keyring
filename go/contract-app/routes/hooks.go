@@ -20,5 +20,6 @@ func Hooks(route *routing.Router, _ *config.Config) {
 		route.Post("/security-log", hooks.SecurityLog)
 		route.Post("/session-records", hooks.SessionRecords)
 		route.Post("/mail", hooks.Mail)
+		route.Post("/password-hold", hooks.HoldPassword)
 	})
 }

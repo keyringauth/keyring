@@ -25,7 +25,7 @@ cd "$(dirname "$0")/../.."
 # passes it, and until then `contract/bin/run-go tests/that-file.test.ts`
 # runs it. Give an option its value as --option=value,
 # or the value counts as a file.
-passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts tests/passkey-login.test.ts tests/registration.test.ts tests/email-verification.test.ts tests/password-rules.test.ts)
+passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts tests/passkey-login.test.ts tests/registration.test.ts tests/email-verification.test.ts tests/password-rules.test.ts tests/password-reset.test.ts tests/password-change.test.ts)
 
 # Tests in those files that wait for a later step of go/PLAN.md, by their
 # full name (the describe blocks' names and the test's, joined by spaces, as
@@ -34,10 +34,6 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
-    "8b|registering the login page offers registration and password resets"
-    "8b|a new password one made up of the user's own name is refused when they change it"
-    "8b|a new password one bcrypt can't take is refused on a change with every rule it breaks"
-    "8b|a new password a user with a second factor may choose a shorter one, and one without may not"
     "13|the app's own sign-out while impersonating ends the impersonation, and the impersonator's own session with it"
 )
 

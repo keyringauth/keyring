@@ -34,10 +34,16 @@ func Options() laravel.Options {
 		mailer.Path = database + ".mail"
 	}
 
+	// Keyring, with the account actions the PHP package's stubs have.
+	k := keyring.New[models.User](Keyring).
+		CreateUsersWith(actions.CreateNewUser{}).
+		ResetPasswordsWith(actions.ResetUserPassword{}).
+		UpdatePasswordsWith(actions.UpdateUserPassword{})
+
 	return laravel.Options{
 		Env:      Env(),
 		Drivers:  []db.Driver{sqlite.Driver},
-		Packages: []laravel.Package{keyring.New[models.User](Keyring).CreateUsersWith(actions.CreateNewUser{})},
+		Packages: []laravel.Package{k},
 		Configure: func(cfg *config.Config, _ *config.Env) {
 			// A request on a moved clock mustn't sweep anybody else's
 			// session, as the PHP app turns the lottery off.
@@ -85,6 +91,11 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.Devices = true
 	cfg.Features.Registration = true
 	cfg.Features.EmailVerification = true
+	cfg.Features.ResetPasswords = true
+	cfg.Features.UpdatePasswords = true
+	// Where a held user changes their password: a frontend's own page,
+	// which the 403 change-password names as it's set.
+	cfg.PasswordChangeURL = "/settings/password"
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	cfg.Devices.Describe = func(agent string) string {
