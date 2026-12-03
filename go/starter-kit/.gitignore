@@ -1,0 +1,8 @@
+/node_modules
+/public/build
+/public/hot
+/database/*.sqlite*
+/storage/logs/*
+!/storage/logs/.gitignore
+.env
+/app

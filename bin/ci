@@ -5,12 +5,12 @@
 #
 #   bin/ci              every job
 #   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
-#                       rust-databases
+#                       rust-databases, go, go-databases
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
-# has to exist, and so does keyring_rust_test on the same server for
-# rust-databases. MySQL is started in Docker for the run, on MYSQL_PORT
+# has to exist, and so do keyring_rust_test on the same server for
+# rust-databases and keyring_go_test for go-databases. MySQL is started in Docker for the run, on MYSQL_PORT
 # (3307), bound to this machine only.
 #
 # One run at a time: the installer's tests publish into the test app every
@@ -20,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-databases)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-databases go go-databases)
 
 failed=()
 
@@ -115,6 +115,13 @@ js() {
         step bun audit &&
         step bun run types &&
         step bun run build
+    ) &&
+    (
+        cd go/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run types &&
+        step bun run build
     )
 }
 
@@ -181,14 +188,45 @@ rust-databases() {
     return $status
 }
 
+# The Go port in go/, and the contract files it passes (the list is in
+# contract/bin/run-go).
+go() {
+    local unformatted
+    unformatted=$(command gofmt -l go) || return 1
+    if [ -n "$unformatted" ]; then
+        printf 'Not gofmt-formatted:\n%s\n' "$unformatted" >&2
+        return 1
+    fi
+
+    # go mod tidy -diff fails when tidy would change go.mod or go.sum.
+    (cd go/keyring && step command go mod tidy -diff) &&
+    (cd go/contract-app && step command go mod tidy -diff) &&
+    (cd go/starter-kit && step command go mod tidy -diff) &&
+    # The race detector finds everything the plain run does, and the data
+    # races besides.
+    (cd go/keyring && step command go vet ./... && step command go test -race ./...) &&
+    (cd go/contract-app && step command go vet ./... && step command go test ./...) &&
+    (cd go/starter-kit && step command go vet ./... && step command go test ./...) &&
+    (cd contract && step bun install --frozen-lockfile) &&
+    step contract/bin/run-go --randomize
+}
+
+# The Go port's tests again on PostgreSQL, in schemas of their own in
+# keyring_go_test. MySQL isn't checked for the Go port yet.
+go-databases() {
+    local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_go_test?sslmode=disable"
+
+    (cd go/keyring && KEYRING_TEST_DATABASE_URL=$pgsql step command go test ./...)
+}
+
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract | rust | rust-databases)
+        tests | lowest | pgsql | mysql | js | contract | rust | rust-databases | go | go-databases)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-databases." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-databases, go, go-databases." >&2
             exit 2
             ;;
     esac

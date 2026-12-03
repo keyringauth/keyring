@@ -27,13 +27,20 @@ DB_CONNECTION=pgsql DB_DATABASE=keyring_test vendor/bin/pest --testsuite=Concurr
 
 The single sign-on tests use a fake identity provider. The Integration suite signs in with a real one instead: Keycloak, run in Docker on port 8180 and bound to this machine only. It's skipped unless `KEYRING_KEYCLOAK_URL` is set, so `composer check` and CI don't run it. `bin/keycloak test` starts Keycloak, sets up a realm, runs the suite against it, and removes the container. To keep Keycloak running between runs, use `bin/keycloak start`, then `KEYRING_KEYCLOAK_URL=http://127.0.0.1:8180 vendor/bin/pest --testsuite=Integration`, and `bin/keycloak stop` when you're done.
 
-The HTTP contract suite in `contract/` checks Keyring from outside, as a frontend sees it: routes, JSON, status codes, cookies and sessions. `composer contract` (or `contract/bin/run-php`) serves the package with the contract app in `workbench/` on a free port of 127.0.0.1 and runs the suite against it. Run `bun install` in `contract/` first. `contract/bin/run-rust` does the same for the Rust crate in `rust/`, built with cargo. It's the spec a second implementation of Keyring is held to, so a change to what Keyring's routes answer needs the suite, and its README, changed with it. See [contract/README.md](contract/README.md).
+The HTTP contract suite in `contract/` checks Keyring from outside, as a frontend sees it: routes, JSON, status codes, cookies and sessions. `composer contract` (or `contract/bin/run-php`) serves the package with the contract app in `workbench/` on a free port of 127.0.0.1 and runs the suite against it. Run `bun install` in `contract/` first. `contract/bin/run-rust` does the same for the Rust crate in `rust/`, built with cargo, and `contract/bin/run-go` for the Go port in `go/`. It's the spec a second implementation of Keyring is held to, so a change to what Keyring's routes answer needs the suite, and its README, changed with it. See [contract/README.md](contract/README.md).
 
 The Rust crate's tests (`cargo test` in `rust/`) run on SQLite in memory. Set `KEYRING_TEST_DATABASE_URL` to run them on PostgreSQL or MySQL instead, which is where the race tests mean something: there, requests race on connections of their own, and SQLite runs one writer at a time, so the locks Keyring takes for those races never show on it. The database in the URL has to exist. Each test borrows a numbered copy of it (`keyring_rust_test_unit_1` and so on), which the tests create and migrate themselves, and the race tests run on the database itself, one run at a time (they take a lock on the server), deleting the rows they add. That database only gets `migrate --force`, so drop and recreate `keyring_rust_test` after editing a migration. CI runs the tests on both servers, and `bin/ci rust-databases` does the same here.
 
 ```bash
 createdb keyring_rust_test
 cd rust && KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test
+```
+
+The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, `go/keyring`'s SQLite run under the race detector (`go test -race ./...`), and checks each module with `go mod tidy -diff`; `bin/ci go go-databases` does the same here.
+
+```bash
+createdb keyring_go_test
+cd go/keyring && KEYRING_TEST_DATABASE_URL='postgres://postgres@127.0.0.1/keyring_go_test?sslmode=disable' go test ./...
 ```
 
 ## Writing Docs
@@ -45,7 +52,7 @@ The guides in `docs/` are for someone building an app with Keyring. Write them t
 - **Short and plain.** Talk to the reader as "you", and call their app "your app". One idea per paragraph, said once. Use everyday words and say what actually happens. Leave out detail a developer can't act on. If a qualifier matters, keep it rather than overstate.
 - **Callouts** are `> [!NOTE]` and `> [!WARNING]`, and only for the few things that will bite someone. Keep the lead-in and any code outside the callout.
 - **Words.** "Sign in" and "sign out" as verbs, "sign-in" as a noun or before one ("a sign-in", "a sign-in method"). "Second factor" for the factor, "two-factor" before a noun. Headings in Title Case.
-- **Code blocks** are tagged `php`, `bash`, `blade`, `ts`, `tsx`, `vue`, `json`, `rust` or `toml`, and run as written against the current API and default config. Rust samples assume the reader's own provider and handlers (`Users`, `delete_account` and so on). Some pages' examples run in tests (`DocsExamplesTest`, `SsoProviderDocsTest` and others), so update the test with the sample.
+- **Code blocks** are tagged `php`, `bash`, `blade`, `ts`, `tsx`, `vue`, `json`, `rust`, `toml` or `go`, and run as written against the current API and default config. Rust samples assume the reader's own provider and handlers (`Users`, `delete_account` and so on), and Go samples the reader's own `models.User` and handlers. Some pages' examples run in tests (`DocsExamplesTest`, `SsoProviderDocsTest` and others), so update the test with the sample.
 - **Links.** Other pages, the changelog and the upgrade guide link to headings by their anchor. Renaming a heading means fixing every link to it: `grep -rn "page.md#anchor" --include=*.md .`.
 
 Each change that affects what a page describes updates the page in the same pull request.

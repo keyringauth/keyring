@@ -1,0 +1,56 @@
+package keyring
+
+import "testing"
+
+// What keyring:import says of passkeys that came across but will be
+// refused at sign in, as the Rust crate's import/passkeys.rs tests have it.
+
+func TestARefusalNamesTheUsersOnceEach(t *testing.T) {
+	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
+
+	if got, want := passkeyRefusal(cfg, "RS256", []int64{1, 2, 1}), `3 imported passkeys signing with RS256 will be refused at sign in: RS256 isn't in WebAuthn.Algorithms. Add "RS256" to that list to keep them working, or their users will need to add a new passkey. Users 1, 2.`; got != want {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+}
+
+func TestAShortRSAKeyIsSentToTheMinimum(t *testing.T) {
+	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
+	cfg.WebAuthn.Algorithms = []string{"ES256", "RS256"}
+
+	if got, want := passkeyRefusal(cfg, "RS256", []int64{5}), "1 imported passkey signing with RS256 will be refused at sign in: the RSA key is shorter than WebAuthn.MinimumRSABits allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey. User 5."; got != want {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+}
+
+func TestAnUnreadableKeyCannotBeChecked(t *testing.T) {
+	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
+
+	if got, want := passkeyRefusal(cfg, "a key that can't be read", []int64{3}), "1 imported passkey signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 3."; got != want {
+		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+}
+
+// As the Rust crate's sign_out.rs has it: only digits that fit in a user's
+// integer ID could be one.
+func TestOnlyDigitsThatFitCouldBeAnID(t *testing.T) {
+	for name, want := range map[string]bool{
+		"42": true, "123456789012345678": true,
+		"taylor@example.test": false, "": false, "-1": false, "+1": false, "1234567890123456789": false, " 42": false,
+	} {
+		if got := couldBeID(name); got != want {
+			t.Errorf("%q could be an ID: %t, want %t", name, got, want)
+		}
+	}
+}
+
+func TestTheProvidersTableIsAfterTheLastColon(t *testing.T) {
+	for userType, want := range map[string]string{
+		"pgsql:users":           "users",
+		"conn:with:colon:users": "users",
+		"users":                 "users",
+	} {
+		if got := tableOf(userType); got != want {
+			t.Errorf("%q names the table %q, want %q", userType, got, want)
+		}
+	}
+}
