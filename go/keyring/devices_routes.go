@@ -429,11 +429,12 @@ func (k *Keyring[U]) showDeviceReport(r *web.Request) *web.Response {
 // reportDevice answers POST /devices/{device}/report, the page's button:
 // it signs the device out, for device_reported, without anyone signing in
 // (revokeDevice: its sessions end, it stops being trusted, its owner's
-// remember token changes, and DeviceReported is on record), then sends
-// whoever pressed it on to log in with the device-reported status.
+// remember token changes, and DeviceRevoked says so, Reported), then
+// sends whoever pressed it on to log in with the device-reported status.
 // Pressing it again, once the device is signed out, changes nothing more
-// and answers the same. Whoever is signed in here stays signed in: the
-// link is about the device, not this browser.
+// and answers the same. This browser isn't signed out here: the link is
+// about the device, not this browser, though a session of this browser's
+// on that device ends with the rest of its sessions.
 func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 	device, err := deviceByID(r, r.PathValue("device"))
 	if err != nil {

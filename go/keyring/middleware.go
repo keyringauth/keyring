@@ -43,8 +43,9 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // registry, as the PHP package's AuthenticateSession does, so ending a
 // session takes effect on its next request, whatever the session driver:
 // one whose record has ended, expired, gone unused too long or isn't the
-// user's is signed out, and answered with a 401 the frontend reads as
-// signed out. A signed-in request carries on, noting that the session was
+// user's is signed out, and answered as signed out: a 401 the frontend
+// reads as such for JSON, or a redirect to the login page. A signed-in
+// request carries on, noting that the session was
 // used (once a minute at most, so the table isn't written on every
 // request).
 //
@@ -63,9 +64,9 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 //
 // A session that signed in some other way, the application's own
 // auth.Login, is given a record of its own when the request that signed it
-// in is done. One that ticked "remember me" gets Keyring's cookie
-// next to the guard's. One the application signed out itself, with auth.Logout, has
-// its record ended as logged_out, as the PHP package's listener on
+// in is done. One that ticked "remember me" gets Keyring's cookie next to
+// the guard's. One the application signed out itself, with auth.Logout,
+// has its record ended as logged_out, as the PHP package's listener on
 // Laravel's Logout event ends it.
 //
 // One auth.Session lets go of because the user is gone or their password
@@ -88,9 +89,9 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // session with no record, which the next route of Keyring's records as a
 // sign in of its own, so a session that ended comes back. laraveltest's
 // ActingAs is fine. An auth.Session inside it, around some routes of the
-// application's own, works: its auth.Logout ends the record as the guard's does, and its
-// auth.Login is recorded at the end of the request that signed in, as the
-// guard's is. One Keyring can't record, as when its users don't find the
+// application's own, works: its auth.Logout ends the record as the
+// guard's does, and its auth.Login is recorded at the end of the request
+// that signed in, as the guard's is. One Keyring can't record, as when its users don't find the
 // user, is signed out again, and the request fails.
 type AuthenticateSession[U any] struct{}
 

@@ -189,11 +189,14 @@ type SessionsRevoked[U any] struct {
 }
 
 // RateLimited is dispatched when a rate limit on Keyring's routes refused a
-// request, as the PHP package's event: keyring-session-changes on signing
-// out everywhere else, from the sessions or the devices list, so far. The sign-in limits have their own event
-// (Lockout). User is whoever is signed in, Route the name of the route that
-// was asked for, and RetryAfter how many seconds until a request would be
-// let through.
+// request, as the PHP package's event. Limiter names which:
+// keyring-session-changes on signing out everywhere else, from the
+// sessions or the devices list; keyring on Keyring's form buttons (so far
+// the "this wasn't me" page's); and keyring-pages on the pages emailed
+// links open (so far that one). The sign-in limits have their own event
+// (Lockout). User is whoever is signed in, or nil, Route the name of the
+// route that was asked for, and RetryAfter how many seconds until a
+// request would be let through.
 type RateLimited[U any] struct {
 	User       *U
 	Limiter    string

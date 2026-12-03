@@ -175,11 +175,11 @@ func contactHref(contact string) string {
 // transaction commits (Laravel Go's queue waits for the commit itself), so
 // a change that's rolled back is never announced. Nothing here fails what
 // it's about: an email that can't be built or queued, or a count that
-// can't be kept, is reported. The PHP package also leaves out a user whose
+// can't be kept, is reported. Nor does a panic anywhere in it, such as a
+// mailable whose Build panics as it's queued: it's reported, and whatever
+// it's about carries on. The PHP package also leaves out a user whose
 // address isn't verified, where the user type asks for verification, which
-// comes with email verification (step 8 of the port). Nor does a panic
-// anywhere in it, such as a mailable whose Build panics as it's queued:
-// it's reported, and whatever it's about carries on.
+// comes with email verification (step 8 of the port).
 func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice) {
 	defer func() {
 		if recovered := recover(); recovered != nil {

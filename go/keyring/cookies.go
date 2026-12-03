@@ -14,10 +14,15 @@ import (
 )
 
 // Keyring's own cookies, as the PHP package's Cookies makes them: the
-// device cookie, and the browser's proof of a sign in while devices are
-// off. Each is HttpOnly and SameSite=Lax, with the session cookie's path
-// and domain. Wherever the application is served over HTTPS they're Secure
-// too, and named with the prefix that has the browser hold them to it.
+// device cookie (known_device, or Devices.Cookie), the browser's proof of
+// a sign in while devices are off (known_browser), and "remember me"'s
+// record (remembered_session, or Sessions.RememberCookie). Each is
+// HttpOnly and SameSite=Lax, with the session cookie's path and domain.
+// Wherever the application is served over HTTPS they're Secure too, and,
+// unless the application named them, named with the prefix that has the
+// browser hold them to it. auth.Session's remember cookie isn't Keyring's:
+// when Keyring takes it back, it's made as the guard makes it
+// (takeBackGuardsCookie).
 
 // cookieJar holds the cookies Keyring gives the browser during a request,
 // for the response: Keyring decides them deep in a sign in, which has no
