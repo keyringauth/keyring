@@ -569,10 +569,12 @@ class Throttle
 
     /**
      * The key of an account's per-minute limit, or of its known browsers'.
+     * The kind comes before the account: after it, a typed name with the
+     * same ending would share the known browsers' count.
      */
     protected function bucket(string $factor, string $account, bool $known = false): string
     {
-        return $factor.'|account|'.$account.($known ? '|known' : '');
+        return $factor.($known ? '|account-known|' : '|account|').$account;
     }
 
     /**
