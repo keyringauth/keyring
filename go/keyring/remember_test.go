@@ -1098,3 +1098,47 @@ func TestTheGuardsEmptiedCookieDoesntMarkAnOwnSignInRemembered(t *testing.T) {
 		t.Errorf("the sign in set Keyring's cookie %+v without remember me", set)
 	}
 }
+
+func TestAReuseIsCaughtHoweverOftenTheStolenCookiesWereUsed(t *testing.T) {
+	var reusedEvents []keyring.RememberMeReused[user]
+	client := newApp(t, quick(), listening(&reusedEvents))
+	createUser(t, client, "taylor@example.test")
+	signedIn := rememberMe(t, browser(client, "Browser 1"))
+	owner, stolen := heldAfter(signedIn), heldAfter(signedIn)
+
+	// Someone with the cookies comes back on them, again and again, each
+	// time with the cookies the last time gave them.
+	for range 70 {
+		stolen.update(lostSession(t, client, stolen, "Somewhere else").GetJSON("/user/sessions").AssertOK())
+	}
+	carried := carriedOn(t, client)
+
+	assertSignedOut(t, lostSession(t, client, owner, "Browser 1").GetJSON("/user/sessions"))
+	if len(carried) != 1 || endReasonOf(t, client, carried[0]) != "reused" {
+		t.Errorf("the session carried on to %v isn't ended as reused", carried)
+	}
+	assertSignedOut(t, lostSession(t, client, stolen, "Somewhere else").GetJSON("/user/sessions"))
+	if len(reusedEvents) != 1 || len(loggedOf(t, client, "remember_me_reused")) != 1 {
+		t.Errorf("RememberMeReused was %+v, want it said once", reusedEvents)
+	}
+}
+
+func TestAUsedCookieEndsItsRecordEvenWhenWhereItLedCantBeFound(t *testing.T) {
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	signedIn := rememberMe(t, browser(client, "Browser 1"))
+	owner, stolen := heldAfter(signedIn), heldAfter(signedIn)
+	original := sessionRows(t, client)[0].ID
+	lostSession(t, client, stolen, "Somewhere else").GetJSON("/user/sessions").AssertOK()
+
+	// A table someone wrote a loop into: the record it moved to leads back.
+	carried := carriedOn(t, client)
+	if _, err := db.Table("keyring_sessions").Where("id", "=", carried[0]).Update(client.Context(), db.Values{"replaced_by": original, "origin": nil}); err != nil {
+		t.Fatal(err)
+	}
+
+	lostSession(t, client, owner, "Browser 1").GetJSON("/user/sessions").AssertStatus(http.StatusInternalServerError)
+	if reason := endReasonOf(t, client, original); reason != "revoked" {
+		t.Errorf("the used record ended for %q, want revoked", reason)
+	}
+}

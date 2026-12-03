@@ -932,17 +932,46 @@ func endContested(ctx context.Context, id string, now int64, ended *[]endedRecor
 
 // latestRecord is the record a replaced one became, however many times it
 // has moved since, or nil when that record is gone, as the PHP package's
-// Sessions::latest().
+// Sessions::latest(). However long the chain, it's found in one query:
+// every record a session moves to keeps the one it started on (origin), and
+// only the last hasn't moved on. Only when that doesn't find exactly one, a
+// record moved before origins were written say, is the chain walked a
+// record at a time, as far as it goes: no count of moves stops it, as
+// someone holding a copy of the "remember me" cookies could move it as
+// often as they liked, and a lookup that gave up would let them past the
+// reuse it's there to catch. Only a chain that leads back onto itself, a
+// table someone wrote a loop into, is an error.
 func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 	record, err := findSession(ctx, id)
-	for range rounds {
-		if err != nil || record == nil || record.ReplacedBy == nil {
-			return record, err
-		}
-		record, err = findSession(ctx, *record.ReplacedBy)
+	if err != nil || record == nil || record.ReplacedBy == nil {
+		return record, err
 	}
 
-	return nil, fmt.Errorf("keyring: a session record moved more than %d times", rounds)
+	ends, err := db.Select[sessionRecord](ctx, "select "+recordColumns+` from keyring_sessions
+		where user_type = ? and user_id = ? and coalesce(origin, id) = ? and replaced_by is null`,
+		record.UserType, record.UserID, record.origin())
+	if err != nil {
+		return nil, err
+	}
+	if len(ends) == 1 {
+		return &ends[0], nil
+	}
+
+	seen := map[string]bool{record.ID: true}
+	for record.ReplacedBy != nil {
+		next := *record.ReplacedBy
+		if seen[next] {
+			return nil, errors.New("keyring: a session record's moves lead back onto it")
+		}
+		seen[next] = true
+
+		record, err = findSession(ctx, next)
+		if err != nil || record == nil {
+			return record, err
+		}
+	}
+
+	return record, nil
 }
 
 // findByHandle returns the owner's session with this handle, if it's one

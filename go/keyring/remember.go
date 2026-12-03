@@ -390,18 +390,22 @@ func (k *Keyring[U]) reusedBy(r *web.Request, user *U, record sessionRecord) *we
 // Nothing is said when it had already ended some other way.
 func reused(ctx context.Context, owner account, record sessionRecord, idle idleLimits, now int64) (*sessionRecord, error) {
 	said, err := endLatest(ctx, owner, record.ID, reasonReused, now)
-	if err != nil {
-		return nil, err
-	}
-	if said == nil {
-		latest, err := latestRecord(ctx, record.ID)
-		if err != nil {
-			return nil, err
-		}
-		if latest == nil || !latest.belongsTo(owner) || !latest.timedOut(idle) {
+	if err == nil && said == nil {
+		var latest *sessionRecord
+		latest, err = latestRecord(ctx, record.ID)
+		if err == nil && (latest == nil || !latest.belongsTo(owner) || !latest.timedOut(idle)) {
 			return nil, nil
 		}
 		said = latest
+	}
+	if err != nil {
+		// The used record ends all the same, so its cookie, sent again, is
+		// refused as revoked rather than looked up again.
+		if _, ended := endSession(ctx, record.ID, reasonRevoked, now); ended != nil {
+			err = errors.Join(err, ended)
+		}
+
+		return nil, err
 	}
 
 	if _, err := endSession(ctx, record.ID, reasonRevoked, now); err != nil {
