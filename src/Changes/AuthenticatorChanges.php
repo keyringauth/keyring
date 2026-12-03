@@ -363,6 +363,11 @@ class AuthenticatorChanges
         $user = $authenticator->user();
 
         RowLock::hold($user, function () use ($user, $authenticator, $changes, $ignoreFreeze) {
+            // As it is now, under the lock: a default picked since it was
+            // loaded would otherwise leave setting it here looking like no
+            // change, and not saved.
+            $authenticator->refresh();
+
             $keyring = $this->keyring->for($user);
 
             if (array_key_exists('name', $changes) && $changes['name'] !== $authenticator->name) {
