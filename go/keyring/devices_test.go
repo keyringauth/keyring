@@ -165,11 +165,17 @@ func TestEveryoneOnTheBrowserMovesToANewTokenTogether(t *testing.T) {
 	b.PostJSON("/logout", map[string]any{}).AssertNoContent()
 	signIn(b, "taylor@example.test", password).AssertOK()
 
+	// By their owners: two devices made in one second needn't sort by ID
+	// in the order they were made.
 	devices := deviceRows(t, client)
-	if len(devices) != 2 || devices[0].Owner != taylor || devices[1].Owner != other {
+	hashes := map[int64]string{}
+	for _, device := range devices {
+		hashes[device.Owner] = device.TokenHash
+	}
+	if len(devices) != 2 || hashes[taylor] == "" || hashes[other] == "" {
 		t.Fatalf("the devices are %v, want Taylor's and the other's", devices)
 	}
-	if devices[0].TokenHash != devices[1].TokenHash {
+	if hashes[taylor] != hashes[other] {
 		t.Error("the two accounts' devices are on different tokens")
 	}
 }
