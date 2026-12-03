@@ -166,3 +166,127 @@ jobs:
       - run: bun audit
       - run: bun run typecheck
       - run: bun test --randomize --coverage
+      # The Rust starter kit's frontend, against this package as built here.
+      # The Rust job builds its backend with the rest of the workspace.
+      - run: bun run build
+      - run: bun install --frozen-lockfile
+        working-directory: rust/starter-kit
+      - run: bun audit
+        working-directory: rust/starter-kit
+      - run: bun run types
+        working-directory: rust/starter-kit
+      - run: bun run build
+        working-directory: rust/starter-kit
+
+  # The HTTP contract in contract/: the package served over HTTP by the
+  # contract app in workbench/, and checked from outside, as a frontend
+  # sees it. Any other implementation of Keyring has to pass the same suite.
+  contract:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.5'
+          extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl
+          coverage: none
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: composer install --no-interaction --prefer-dist
+      - run: bun install --frozen-lockfile
+        working-directory: contract
+      - run: bun audit
+        working-directory: contract
+      - run: bun run typecheck
+        working-directory: contract
+      # Starts the contract app on a free port, runs the suite, stops it.
+      - run: contract/bin/run-php --randomize
+
+  # The Rust implementation in rust/: formatted, lint-free and tested, then
+  # held to the files of the HTTP contract it passes so far, served by its
+  # own contract app.
+  rust:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup comes with the runner, so no third-party action is needed for
+      # the toolchain. Stable is at least the crates' rust-version.
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      - run: cargo fmt --check
+        working-directory: rust
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: rust
+      - run: cargo test --locked
+        working-directory: rust
+      # The starter kit builds laravel-rust with MiniJinja, which the
+      # workspace's builds above then share. The crate on its own, as an
+      # application without it gets it, with and without Inertia.
+      - run: cargo check -p laravel-keyring --all-targets --locked && cargo check -p laravel-keyring --all-targets --features inertia --locked
+        working-directory: rust
+      # Every build above has the `testing` feature, which the crate's own
+      # tests turn on. The starter kit's app alone is built as a real
+      # application is, without it, so the test helpers stay out of it.
+      - run: cargo check -p keyring-starter-kit --locked
+        working-directory: rust
+      - run: bun install --frozen-lockfile
+        working-directory: contract
+      # With no arguments it runs the contract files the crate passes, listed
+      # in the script. It needs python3 and curl, which the runner has.
+      - run: contract/bin/run-rust --randomize
+
+  # The crate's tests again on PostgreSQL and MySQL, as the databases job
+  # runs the package's. Requests race there on connections of their own,
+  # where SQLite runs one writer at a time, so the locks Keyring takes for
+  # those races only show here.
+  rust-databases:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - connection: pgsql
+            url: postgres://postgres:password@127.0.0.1:5432/keyring_rust_test
+          - connection: mysql
+            url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
+    services:
+      pgsql:
+        image: postgres:18
+        env:
+          POSTGRES_DB: keyring_rust_test
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+        options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: keyring_rust_test
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
+    # The tests make numbered copies of this database for themselves, and
+    # race on the database itself, which has to exist.
+    env:
+      KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
+    name: rust (${{ matrix.connection }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+        working-directory: rust

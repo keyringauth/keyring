@@ -191,7 +191,7 @@ Every verification proves one or more categories from `Keyring\Enums\Category`:
 - `Knowledge`: something the user knows, such as a password.
 - `Possession`: something they have, such as a phone, a key or recovery codes.
 - `Inherence`: something they are, such as a fingerprint their authenticator checked.
-- `Address`: something sent to an address they own, such as an emailed code. It isn't an authentication factor and never raises the level. `Category::authenticates()` tells the two kinds apart.
+- `Address`: something sent to an address they own, such as an emailed code. It isn't an authentication factor and never raises the level. `Category::authenticates()` tells the two kinds apart. One that goes to an address of its own rather than the account's is still guarded as a factor is when it's added (see [Writing a Code Factor](#writing-a-code-factor)).
 
 Policies count distinct categories, so a password and a PIN are still one factor. See [Policies](policies.md).
 
@@ -246,6 +246,8 @@ Keyring::factors([Password::class, Totp::class, SmsCode::class]);
 Override `$length` (default `8`, at least `6`), `$ttl` (default `600`, at most `600`) and `$maxGuesses` (default `5`, wrong guesses per sign-in or enrollment). Keyring checks the first two when it resolves the factors, and a `LogicException` names the factor if they're outside those bounds (`CodeFactor::MIN_LENGTH` and `CodeFactor::MAX_TTL`).
 
 Code factors count as possession, with priority 30. Possession suits a code sent to a device the user holds, such as a text message (NIST restricts that kind of code without banning it; see the [SMS recipe](recipes.md#sms-codes)). A code sent to an address that a password alone can read should return `[Category::Address]` from `categories`, as `EmailCode` does.
+
+Unlike `EmailCode`, which always goes to the account's own address, any other address step goes wherever whoever added it said, such as a number typed at enrollment. Someone holding a copy of a session could add one sent to themselves, and every sign-in after would need a code sent there, which a password reset wouldn't undo. So Keyring guards it as it guards a factor, though it still counts toward no level: adding one to an account with an established password and no established second factor takes the password in that request, as adding a first second factor does (see [Second Factors and Step-Up](security.md#second-factors-and-step-up)), and one added without it isn't asked for at sign-in until the account has had it for [`authenticator_changes.established_after`](configuration.md#account-changes-and-enrollment). Like a new factor, a new one also starts the [freeze](authenticators.md#frozen-sign-in-methods), and an established one can't be removed, renamed or replaced while the account is frozen. Keyring can't tell where a factor sends its codes, so this applies to every address step but `EmailCode` itself. A subclass of `EmailCode` counts as one with an address of its own too, since it may send its codes somewhere else.
 
 ### Collecting Details at Enrollment
 

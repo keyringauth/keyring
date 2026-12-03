@@ -57,7 +57,7 @@ Adding an authenticator takes two steps. Nothing is saved until the second one s
 
 ### Beginning
 
-`POST /user/authenticators/{factor}` starts an enrollment. Its secret stays in the session for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it. Beginning a factor that sends a code counts toward the account's `limits.codes` (three every 10 minutes), and so does a sign-in code.
+`POST /user/authenticators/{factor}` starts an enrollment. Its secret stays in the session for `enrollments.keep_for` (15 minutes by default). Starting again replaces the earlier enrollment. Only the account that started it can confirm, and signing in forgets it. Beginning a factor that sends a code counts toward the account's `limits.codes` (three every 10 minutes). Every enrollment and step-up of the account shares one count, whichever browser it comes from, apart from the codes sign-ins are sent (see [Rate Limiting](security.md#rate-limiting)).
 
 The `enrollment` in the response holds what to show the user:
 
@@ -88,7 +88,7 @@ Authenticator apps and email codes take an optional `name`, when beginning or co
 
 ### The Password for a First Second Factor
 
-Adding a second factor (an authenticator app, a passkey, a security key or one of your own) needs the user's current password while the account has no [established](#established-authenticators) second factor. Recovery codes and email codes never need it.
+Adding a second factor (an authenticator app, a passkey, a security key or one of your own) needs the user's current password while the account has no [established](#established-authenticators) second factor. So does a sign-in step sent to an address of its own, such as a code by text message to a number given at enrollment, though it isn't a factor: whoever adds it chooses where its codes go (see [Writing a Code Factor](factors.md#writing-a-code-factor)). Recovery codes and email codes never need it.
 
 Signing in counts as a fresh verification. Without this check, a copy of a session that has just signed in could add a second factor to a password-only account, and the owner would be asked for a factor they don't have.
 
@@ -103,7 +103,7 @@ The confirm checks again. If the account lost its established second factor in b
 
 A password set from a session, with no current one to type, doesn't count until it's [established](#established-authenticators). See [Changing the Password](protected-changes.md#changing-the-password).
 
-Your own code can pass `passwordConfirmed: true` to `AuthenticatorChanges::add()` once it has checked who the factor is for. `$changes->needsPassword($user, $factor)` says whether the routes would ask.
+Your own code can pass `passwordConfirmed: true` to `AuthenticatorChanges::add()` once it has checked who the factor is for. Without it, adding a second factor or a step sent to an address of its own to such an account throws `PasswordRequired` and saves nothing. `$changes->needsPassword($user, $factor)` says whether the routes would ask.
 
 > [!NOTE]
 > An account with no password, such as one that only uses passkeys, adds a factor on fresh verification alone. A copied session can add one there too. See [Other Limits](security.md#other-limits).
@@ -201,12 +201,12 @@ Signing in counts as a fresh verification, so a stolen copy of a session that ha
 
 So Keyring freezes an account's sign-in methods for a while. The account is frozen while either of these is true:
 
-- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days, a newly linked [identity provider](sso.md#linking-and-unlinking), or a first password set from a session in the last 7 days.
+- It has an authenticator that isn't [established](#established-authenticators). That's one added in the last 7 days (an emailed code never counts), a newly linked [identity provider](sso.md#linking-and-unlinking), or a first password set from a session in the last 7 days.
 - In the last 7 days, it removed or replaced an established authenticator, or replaced recovery codes that still had codes left.
 
 While it's frozen, these are refused:
 
-- Removing an established authenticator, including unlinking an established identity provider.
+- Removing an established authenticator, including unlinking an established identity provider or removing an established sign-in step sent to an address of its own. An emailed code is never held back.
 - Renaming an established authenticator.
 - Replacing an established authenticator, or a set of recovery codes with codes left. Beginning is refused too, so the user isn't shown codes that can't be saved.
 
@@ -247,7 +247,7 @@ The 7 days come from `authenticator_changes.established_after`. Setting it to `0
 
 ### Established Authenticators
 
-An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address.
+An authenticator is established once the account has had it for `authenticator_changes.established_after` (7 days by default), counted from when it was added. Recovery codes count from when the set was made. An emailed code is always established. So is the password, except a first one set from a session, which is established 7 days after it was set, or once a password reset proves the address. Any other sign-in step sent to an address, such as a code by text message to a number given at enrollment, counts from when it was added, as a factor does: whoever added it chose where its codes go (see [Writing a Code Factor](factors.md#writing-a-code-factor)).
 
 An authenticator that isn't established still signs the user in, and it can be used for a fresh verification. It just doesn't raise the bar yet:
 
@@ -295,7 +295,7 @@ app(AuthenticatorChanges::class)->add($user, $factor, $authenticator, ignoreFree
 app(AuthenticatorChanges::class)->update($authenticator, ['name' => 'Work phone'], ignoreFreeze: true);
 ```
 
-Only use this from code the user can't reach on their own. It skips the freeze and nothing else. Every other check still applies, and `remove()` still demands the password for the last second factor. `add()` also needs `passwordConfirmed: true` while the account has no established second factor. Without it, the factor is marked, so an `ifEnrolled()` policy doesn't ask for it until it's [established](#established-authenticators). The change still freezes the account afterwards.
+Only use this from code the user can't reach on their own. It skips the freeze and nothing else. Every other check still applies, and `remove()` still demands the password for the last second factor. `add()` also needs `passwordConfirmed: true` while the account has no established second factor, for a second factor or a step sent to an address of its own, and throws `PasswordRequired` without it where the account has a password to ask for. Where it doesn't, the factor is marked, so an `ifEnrolled()` policy doesn't ask for it until it's [established](#established-authenticators). The change still freezes the account afterwards.
 
 ## Signing Out Other Sessions
 

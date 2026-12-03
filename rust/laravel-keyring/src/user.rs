@@ -1,0 +1,64 @@
+//! The user IDs Keyring can store.
+
+/// A user ID Keyring can keep in its tables: an integer.
+///
+/// The `authenticatable_id` columns are unsigned big integers, as the PHP
+/// package's `morphs()` makes them by default, so users with UUID or ULID
+/// keys aren't supported yet. The PHP package supports them after
+/// `Schema::morphUsingUlids()`; this crate's migrations would need the same
+/// choice first. `keyring_sessions.user_id` is text, and holds the ID as
+/// its digits.
+///
+/// Implemented for the integer types an `Authenticatable::Id` is likely to
+/// be. It's sealed: an ID of another type can't be stored.
+pub trait IntegerId: sealed::Sealed {
+    /// The ID as the database binds it. Fails for a `u64` past `i64::MAX`,
+    /// which no column can hold.
+    fn to_i64(&self) -> laravel::Result<i64>;
+
+    /// The ID a table holds, as the user's ID type. Fails for one the type
+    /// can't hold, which no user of it can have.
+    fn from_i64(id: i64) -> laravel::Result<Self>
+    where
+        Self: Sized;
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+macro_rules! integer_id {
+    ($($type:ty),+) => { $(
+        impl sealed::Sealed for $type {}
+
+        impl IntegerId for $type {
+            fn to_i64(&self) -> laravel::Result<i64> {
+                i64::try_from(*self).map_err(|_| {
+                    laravel::Error::msg(format!("the user ID {self} is too large for Keyring's tables"))
+                })
+            }
+
+            fn from_i64(id: i64) -> laravel::Result<Self> {
+                <$type>::try_from(id).map_err(|_| {
+                    laravel::Error::msg(format!("the stored user ID {id} doesn't fit the user's ID type"))
+                })
+            }
+        }
+    )+ };
+}
+
+integer_id!(i32, i64, u32, u64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_ids_bind_as_i64() {
+        assert_eq!(7_i32.to_i64().unwrap(), 7);
+        assert_eq!(7_u64.to_i64().unwrap(), 7);
+        assert!(u64::MAX.to_i64().is_err());
+        assert_eq!(u32::from_i64(7).unwrap(), 7);
+        assert!(u32::from_i64(-1).is_err());
+    }
+}

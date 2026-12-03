@@ -3,6 +3,9 @@
 /.github            export-ignore
 /art                export-ignore
 /bin                export-ignore
+/contract           export-ignore
+/rust               export-ignore
+/workbench          export-ignore
 /tests              export-ignore
 /js/tests           export-ignore
 /.gitattributes     export-ignore

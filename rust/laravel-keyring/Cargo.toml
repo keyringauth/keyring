@@ -1,0 +1,72 @@
+[package]
+name = "laravel-keyring"
+version = "0.1.0"
+description = "Keyring for Laravel for Rust: sign in with factors, tracked sessions and step-up"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Not published until the API settles and laravel-rust has moved past 0.1.
+publish = false
+repository.workspace = true
+
+[dependencies]
+# Keyring needs the database, but laravel-rust refuses `database` without a
+# driver, so the application's own dependency picks the driver.
+laravel-rust = { workspace = true, features = ["database"] }
+serde.workspace = true
+serde_json.workspace = true
+# With `net`, to resolve an identity provider's endpoints and keep Keyring's
+# requests out of the server's own network.
+tokio = { workspace = true, features = ["net"] }
+getrandom.workspace = true
+hex.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+webauthn-rs-core.workspace = true
+webauthn-attestation-ca.workspace = true
+x509-parser.workspace = true
+uuid.workspace = true
+unicode-width.workspace = true
+qrcode.workspace = true
+serde_cbor_2.workspace = true
+base64.workspace = true
+url.workspace = true
+tracing.workspace = true
+rsa.workspace = true
+p256.workspace = true
+ed25519-dalek.workspace = true
+unicode-normalization.workspace = true
+regex.workspace = true
+# The system's randomness as a `rand_core` generator, which RSA's key
+# generation takes, for the testing helpers' RSA keys: the version `rsa`
+# builds with.
+getrandom_sys = { package = "getrandom", version = "0.4", features = ["sys_rng"], optional = true }
+# Conformance times a hash at production's rounds, with the version
+# laravel-rust hashes with.
+bcrypt = { version = "0.19", optional = true }
+
+[features]
+# The helpers for an application's tests in `laravel_keyring::testing`, and
+# `PasskeyRecord`, which adds passkeys without an enrollment, for tests and
+# contract apps.
+testing = ["dep:getrandom_sys", "dep:bcrypt"]
+# Keyring's pages as Inertia components, for an application that runs
+# laravel-rust's Inertia middleware. Without it they're views.
+inertia = ["laravel-rust/inertia"]
+
+[dev-dependencies]
+# The tests use `PasskeyRecord`.
+laravel-keyring = { path = ".", features = ["testing"] }
+# The drivers for the crate's own tests, for the reason above: SQLite by
+# default, PostgreSQL or MySQL when KEYRING_TEST_DATABASE_URL names one.
+laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql"] }
+# The tests' software passkey signs with it.
+p256 = "0.14"
+# To read the attributes of the cookies Keyring makes, as laravel-rust
+# builds them.
+cookie = "0.18"
+# Worker threads, for the tests whose calls race.
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }

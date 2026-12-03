@@ -1,0 +1,262 @@
+//! The Rust contract app: laravel-keyring served over HTTP for the suite in
+//! contract/, set up as contract/README.md says, plus the test hooks under
+//! /_keyring-test. contract/bin/run-rust builds and starts it.
+//!
+//! It reads, besides laravel-rust's own variables such as `APP_KEY` and
+//! `SERVER_PORT`:
+//!
+//! - `KEYRING_CONTRACT_DATABASE`: the SQLite file it keeps everything in.
+//!   `keyring-contract-app migrate --force` creates its tables.
+//! - `KEYRING_CONTRACT_URL`: its `APP_URL`, the base of the URLs in its
+//!   answers.
+//! - `KEYRING_CONTRACT_IDP`: the issuer of the fake identity provider the
+//!   suite serves, configured as the provider named `contract`.
+
+mod actions;
+mod clock;
+mod hooks;
+mod mail;
+mod pages;
+mod partner;
+mod policies;
+mod risk;
+mod sign_out;
+mod sign_up;
+mod texts;
+mod users;
+
+use std::process::ExitCode;
+
+use laravel::Application;
+use laravel_keyring::http::RequireEnrollment;
+use laravel_keyring::sso::SsoProvider;
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
+
+use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
+use crate::clock::{APP, MoveClock};
+use crate::users::{User, Users};
+use laravel::config::mail::MailerConfig;
+
+/// Inertia's middleware with nothing shared: the page objects carry only
+/// what Keyring gives them, and the errors a form flashed.
+struct HandleInertiaRequests;
+
+impl laravel::inertia::Middleware for HandleInertiaRequests {}
+
+/// `GET /enrolled`, a page of the app's own that needs a second factor.
+async fn enrolled() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "enrolled" }))
+}
+
+/// `GET /enrolled/keys`, one that needs a phishing-resistant one.
+async fn keys() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "keys" }))
+}
+
+fn main() -> ExitCode {
+    let mut env = vec![
+        // Bound to this machine alone, whatever the environment says.
+        ("SERVER_HOST", "127.0.0.1".to_owned()),
+        ("APP_ENV", "local".to_owned()),
+        // Database sessions and a database cache, as the PHP app has, so
+        // sessions and rate limits outlive a request in the one SQLite file.
+        ("DB_CONNECTION", "sqlite".to_owned()),
+        ("SESSION_DRIVER", "database".to_owned()),
+        ("CACHE_STORE", "database".to_owned()),
+        // Nothing is ever emailed: the app's own mailer keeps it in a file
+        // for the mail hook (see `mail.rs`).
+        ("MAIL_MAILER", "capture".to_owned()),
+        // Keyring queues its security emails, so they go out as the request
+        // runs, as the PHP app's sync queue sends them.
+        ("QUEUE_CONNECTION", "sync".to_owned()),
+    ];
+
+    if let Ok(database) = std::env::var("KEYRING_CONTRACT_DATABASE") {
+        env.push(("DATABASE_URL", format!("sqlite://{database}?mode=rwc")));
+    }
+    if let Ok(url) = std::env::var("KEYRING_CONTRACT_URL") {
+        env.push(("APP_URL", url));
+    }
+
+    let idp = std::env::var("KEYRING_CONTRACT_IDP")
+        .ok()
+        .filter(|idp| !idp.is_empty());
+
+    let app = Application::configure()
+        .with_envs(env)
+        .with_providers(|providers| {
+            // Every feature, with the actions the PHP app's stubs are.
+            providers.add(
+                KeyringServiceProvider::<Users>::new()
+                    .create_users_using(CreateNewUser)
+                    .reset_user_passwords_using(ResetUserPassword)
+                    .update_user_passwords_using(UpdateUserPassword)
+                    .change_emails_using(ChangeEmail)
+                    .verify_emails()
+                    // A step sent to an address of its own, `text`, as the
+                    // PHP app registers `TextMessage`.
+                    .code_factor(texts::factor())
+                    // A primary factor of the app's own, `partner`, as the
+                    // PHP app registers `Partner`.
+                    .primary_factor(partner::factor())
+                    // As the PHP app: someone whose name starts with "Admin"
+                    // may sign in as anyone whose name doesn't.
+                    .allow_impersonation_when(|impersonator: &User, user: &User| {
+                        impersonator.name.starts_with("Admin") && !user.name.starts_with("Admin")
+                    })
+                    // As the PHP app: anyone whose name starts with
+                    // "Banished" may never sign in.
+                    .allow_sign_in_when(|user: &User| !user.name.starts_with("Banished"))
+                    // As the PHP app: a policy closure and a pipeline step
+                    // only users with certain names notice.
+                    .policy(policies::policy)
+                    .pipeline(|steps| {
+                        steps.after(
+                            laravel_keyring::pipeline::RESOLVE_DEVICE,
+                            policies::RefuseBlocked,
+                        )
+                    }),
+            );
+        })
+        .with_config(move |config, _| {
+            // Every request comes from 127.0.0.1, so the limit on one address
+            // would otherwise be reached by the suite as a whole. The limit
+            // on one account still applies.
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.limits.per_ip = Some(10_000);
+            // The PHP contract app's user model, so the two write the same
+            // rows.
+            keyring.authenticatable_type = "Workbench\\App\\Models\\User".to_owned();
+            // Every feature on, as in the PHP app.
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = true;
+            keyring.features.email_verification = true;
+            keyring.features.update_passwords = true;
+            keyring.features.manage_authenticators = true;
+            keyring.features.email_changes = true;
+            keyring.features.devices = true;
+            keyring.features.impersonation = true;
+            // The forms' limit on one address, out of the way for the same
+            // reason, as the PHP app raises it. The limit on one signed-in
+            // user still applies.
+            keyring.limits.guest_forms = Some(10_000);
+            // Where a held user changes their password, as in the PHP app.
+            keyring.password_change_url = Some("/settings/password".to_owned());
+            // A page that also serves guests, as the PHP app lists its
+            // `contract.welcome` and `contract.docs.*` routes.
+            keyring.sessions.continue_as_guest = vec!["/welcome".to_owned(), "/docs/*".to_owned()];
+            // Where `RequireEnrollment` sends a user who still has to add a
+            // second factor, as in the PHP app.
+            keyring.enrollment_url = Some("/settings/security".to_owned());
+            // Emailed codes as a step at sign in, as the PHP app registers
+            // `EmailCode::asExtraStep()`.
+            keyring.email_codes = Some(laravel_keyring::config::EmailCodes::as_extra_step());
+            // Locations from Cloudflare's headers, which only the risk tests
+            // send, as the PHP app's locator.
+            keyring.devices.locator = Some(std::sync::Arc::new(
+                laravel_keyring::location::HeaderLocator::cloudflare(),
+            ));
+            // The app's own name for its own user agent, KeyringContractApp,
+            // and Keyring's reading of every other, as the PHP app has it.
+            keyring.devices.describe_using(|agent| {
+                if agent.contains("KeyringContractApp/") {
+                    Some("Contract App".to_owned())
+                } else {
+                    laravel_keyring::describe_user_agent(agent)
+                }
+            });
+            // Each risk signal only for a request that names it in
+            // X-Keyring-Test-Signals, as in the PHP app.
+            keyring.risk.signals = risk::signals();
+            // Passkey options and every trip to the identity provider and
+            // back count against one address, so the suite as a whole would
+            // reach the sixty a minute too. Off rather than raised:
+            // laravel-rust's limiter is a token bucket, which a request on a
+            // browser whose clock was moved on (X-Keyring-Test-Clock) would
+            // leave empty for every request after it on the real clock.
+            keyring.limits.login_options = None;
+            // The partner's callback takes the session lock, as the PHP
+            // app's route calls `block()`.
+            keyring.sessions.block.push((
+                laravel::http::Method::POST,
+                "/contract/partner/callback".to_owned(),
+            ));
+
+            // The fake identity provider the suite serves
+            // (contract/src/idp.ts), as an OpenID Connect provider named
+            // "contract", as the PHP app has it.
+            keyring.features.sso = true;
+            if let Some(idp) = idp.clone() {
+                keyring.sso.providers.push(SsoProvider {
+                    label: Some("Contract".to_owned()),
+                    ..SsoProvider::oidc(
+                        "contract",
+                        idp,
+                        "keyring-contract",
+                        Some("contract-secret".to_owned()),
+                    )
+                });
+            }
+
+            config
+                .mail
+                .add_mailer("capture", MailerConfig::custom("capture"));
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Users) });
+            app.mail()
+                .extend("capture", async |_app, _definition| Ok(mail::Capture));
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Users>();
+            // The verification link's page, which laravel-rust needs marked
+            // for a user type that derives `MustVerifyEmail`.
+            laravel_keyring::http::verification_page::<User>(auth);
+        })
+        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_middleware(|middleware, _| {
+            middleware.prepend(MoveClock::default());
+            // Inertia, as the PHP app has it, so an Inertia visit gets
+            // Keyring's pages as page objects.
+            middleware.web(|web| {
+                web.append(laravel::inertia::middleware(HandleInertiaRequests));
+            });
+        })
+        .with_routing(|routing, _| {
+            routing.routes(hooks::routes);
+            // The app's own routes behind the assurance middleware, as the
+            // PHP app has them.
+            routing.web(policies::routes);
+            routing.web(pages::routes);
+            // Signing up with the contract provider from routes of the app's
+            // own, as the PHP app has them.
+            routing.web(sign_up::routes);
+            // A partner's callback of the app's own, as the PHP app has it.
+            routing.web(partner::routes);
+            // Signing out from a route of the app's own, past Keyring, as
+            // the PHP app has it.
+            routing.web(sign_out::routes);
+            // Pages of the app's own behind `RequireEnrollment`, as the PHP
+            // app has them behind keyring.enrolled: one that needs a second
+            // factor, and one that needs a phishing-resistant one.
+            routing.web(|route| {
+                route
+                    .middleware(RequireEnrollment::<Users>::new())
+                    .group(|route| {
+                        route.get("/enrolled", enrolled);
+                    });
+                route
+                    .middleware(RequireEnrollment::<Users>::requiring(
+                        Requirement::aal2().phishing_resistant(),
+                    ))
+                    .group(|route| {
+                        route.get("/enrolled/keys", keys);
+                    });
+            });
+        })
+        .create();
+
+    let _ = APP.set(app.clone());
+
+    app.run()
+}
