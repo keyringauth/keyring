@@ -182,6 +182,7 @@ jobs:
   # contract app in workbench/, and checked from outside, as a frontend
   # sees it. Any other implementation of Keyring has to pass the same suite.
   contract:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
