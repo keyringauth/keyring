@@ -29,7 +29,7 @@ func SignInForTest[U any](r *web.Request, user *U) error {
 
 // SignInProvingForTest signs user in on r with the password and the
 // authenticator app totp proved, as a sign in Keyring completes after the
-// challenge does (step 5 of the port), for a route of a test's own.
+// challenge does, for a route of a test's own.
 func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
 	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app})
@@ -139,7 +139,7 @@ func RevokeSessionForTest[U any](ctx context.Context, user *U, id string) (bool,
 
 // BeginConfirmCarryingForTest starts a confirm on r for AAL2 that carries
 // the authenticator app totp, proved now, as a confirm half done with it
-// does (the app's answer comes with step 5 of the port).
+// does.
 func BeginConfirmCarryingForTest[U any](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
 	_, err := From[U](r).beginConfirm(r, user, aal2(), []verification{app})

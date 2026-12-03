@@ -82,7 +82,7 @@ func (k *Keyring[U]) verifyConfirm(r *web.Request) *web.Response {
 		return k.expired(r, user, expiredMessage)
 	}
 
-	verify, ok := challengeVerifiers[U](purposeConfirm)[factor]
+	verify, ok := challengeVerifiers[U]()[factor]
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}

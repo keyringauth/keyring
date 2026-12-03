@@ -40,19 +40,15 @@ import (
 // against the rate limits but not as a failure in a row.
 type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error)
 
-// challengeVerifiers are the factors a challenge for purpose can check an
-// answer for, by key: the password, the authenticator app and recovery
-// codes at sign in. The confirm page takes the password; the authenticator
-// app and recovery codes come to it with the rest of step 5 of the port,
-// and until then it can offer them (an account that has one needs it), but
-// an answer for one is a 404.
-func challengeVerifiers[U any](purpose string) map[string]challengeVerifier[U] {
-	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U]}
-	if purpose == purposeLogin {
-		verifiers["totp"], verifiers["recovery"] = verifyTotp[U], verifyRecovery[U]
-	}
-
-	return verifiers
+// challengeVerifiers are the factors a challenge can check an answer for,
+// by key: the password, the authenticator app and recovery codes, the same
+// at sign in and on the confirm page, as the PHP package's factors don't
+// look at the purpose. Which of them a page takes is the attempt's to say
+// (usefulFor): a recovery code only stands in beside another factor, so a
+// confirm of one factor never offers it, and an answer for a factor not
+// offered is refused as a wrong one.
+func challengeVerifiers[U any]() map[string]challengeVerifier[U] {
+	return map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
 }
 
 // errorKeyOf is the field a refusal for a factor goes on, as the PHP
@@ -176,7 +172,7 @@ func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, expiredMessage)
 	}
 
-	verify, ok := challengeVerifiers[U](purposeLogin)[factor]
+	verify, ok := challengeVerifiers[U]()[factor]
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}

@@ -503,8 +503,9 @@ func TestAUserWithAnAuthenticatorAppIsAskedForItAndThePassword(t *testing.T) {
 		AssertJSONPath("props.authenticator", map[string]any{"factor": "totp", "id": app, "name": "Authenticator app"}).
 		AssertJSONPath("props.alternatives", []any{map[string]any{"factor": "password", "id": nil, "name": "Password"}})
 
-	// The authenticator app's answer comes with step 5 of the port.
-	b.PostJSON("/confirm/totp", map[string]any{"code": "123456"}).AssertNotFound()
+	// A wrong code is refused on the code field, and the confirm goes on.
+	b.PostJSON("/confirm/totp", map[string]any{"code": "123456"}).AssertUnprocessable().
+		AssertJSONPath("errors.code.0", "That didn't work. Check it and try again.")
 
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).
 		AssertStatus(202).
