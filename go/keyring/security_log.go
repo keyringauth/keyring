@@ -510,6 +510,7 @@ func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	// where without the branch it would fail at once with ErrSavepointOpen
 	// or ErrCursorOpen.
 	ctx = db.Concurrent(ctx)
+	warnOfPerProcessCache(ctx)
 
 	return next(r.WithContext(ctx))
 }
