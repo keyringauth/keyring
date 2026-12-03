@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/middleware"
@@ -82,19 +83,27 @@ func (sessionLock) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	var res *web.Response
+	ran := false
 	err := cache.Lock(r, "session:"+id, lockSessionFor).BlockRun(r, waitForSession, func(context.Context) error {
+		ran = true
 		res = next(r)
 
 		return nil
 	})
+	// Once the route has run, its response stands: the session it saved
+	// and what it changed are done, and a lock that wasn't let go expires.
+	if ran {
+		if err != nil {
+			laravel.Report(r, fmt.Errorf("keyring: couldn't let go of the session lock: %w", err))
+		}
+
+		return res
+	}
 	if _, timedOut := errors.AsType[*cache.LockTimeoutError](err); timedOut {
 		return web.Fail(fmt.Errorf("keyring: the session lock wasn't free within %s", waitForSession))
 	}
-	if err != nil {
-		return web.Fail(err)
-	}
 
-	return res
+	return web.Fail(err)
 }
 
 // sessionIDOf is the session's ID from its cookie, as StartSession reads

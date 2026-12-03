@@ -2,11 +2,15 @@ package keyring_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -149,4 +153,46 @@ func TestTheLockIsKeyedOnTheSessionIDWhicheverDriverKeepsIt(t *testing.T) {
 			assertWaitedForTheSessionLock(t, func() *webtest.Response { return b.PostJSON("/slow", nil) })
 		})
 	}
+}
+
+// errReleaseFailed is the failure of failingRelease's store.
+var errReleaseFailed = errors.New("the cache couldn't let go of the lock")
+
+// failingRelease is the memory store, but letting go of a session lock
+// fails.
+type failingRelease struct {
+	*cache.MemoryStore
+}
+
+func (s failingRelease) ReleaseLock(ctx context.Context, name, owner string) (bool, error) {
+	if strings.Contains(name, "session:") {
+		return false, errReleaseFailed
+	}
+
+	return s.MemoryStore.ReleaseLock(ctx, name, owner)
+}
+
+func TestARouteThatRanKeepsItsAnswerWhenTheSessionLockCantBeLetGo(t *testing.T) {
+	var ran atomic.Bool
+	client := newApp(t, quick(), webRoutes(func(route *routing.Router) {
+		route.Post("/blocking", func(r *web.Request) *web.Response {
+			ran.Store(true)
+
+			return web.Text("done")
+		}).Middleware(keyring.BlockSession{})
+	}), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = failingRelease{cache.NewMemoryStore()}
+	}))
+	b := browser(client, "Browser 1")
+	b.GetJSON("/login").AssertOK()
+
+	// What the route did is done, so its answer stands, and the failure is
+	// reported.
+	if answer := b.PostJSON("/blocking", nil).AssertOK().Body; answer != "done" {
+		t.Errorf("the route answered %q, want its own answer", answer)
+	}
+	if !ran.Load() {
+		t.Error("the route didn't run")
+	}
+	client.AssertReported(errReleaseFailed)
 }
