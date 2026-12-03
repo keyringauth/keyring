@@ -864,12 +864,10 @@ func announceOne(ctx context.Context, ended endedRecord) error {
 }
 
 // announceRetryAfter is how many seconds to wait before trying a failed
-// announcement again, after its attempts-th try: five minutes, then
+// announcement again, after its attempts-th try: sweepGrace, then
 // doubling, until the day is out, as the PHP package's Sweep::retryAfter().
 func announceRetryAfter(attempts int64) int64 {
-	const grace, giveUpAfter int64 = 300, 86_400
-
-	return min(giveUpAfter, grace<<min(20, max(0, attempts-1)))
+	return min(sweepGiveUpAfter, sweepGrace<<min(20, max(0, attempts-1)))
 }
 
 // recordOf returns the ID of the record the request's session is on, or "".

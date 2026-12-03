@@ -105,8 +105,10 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // security log, globally; in the web group, the session lock for routes
 // that list BlockSession, AuthenticateSession and RequirePasswordChange,
 // and what keeps a request sent before its session got a new ID from
-// undoing it around StartSession, Sessions.OverlappingRequests), and its
-// routes in the web group.
+// undoing it around StartSession, Sessions.OverlappingRequests), its
+// routes in the web group, and its console commands (keyring:prune,
+// keyring:sweep, keyring:sign-out), with keyring:prune scheduled every day
+// at Config.PruneAt and keyring:sweep every Sessions.SweepEvery.
 //
 // The security log's listeners are a package's, so they run before the
 // application's own in laravel.Options.Listeners, and an application
@@ -158,6 +160,8 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 
 	app.Services(k)
 	app.Migrations(migrations.All...)
+	app.Commands(k.commands()...)
+	app.Schedule(k.schedule)
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.

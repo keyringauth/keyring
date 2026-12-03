@@ -173,6 +173,12 @@ type Config struct {
 	Devices             Devices
 	Risk                RiskSettings
 	SecurityLog         SecurityLog
+	// PruneAt is the time of day, "03:00", at which Keyring schedules
+	// keyring:prune every day, as the PHP package's prune_at, so what it
+	// keeps is deleted once its time is up wherever the application runs
+	// schedule:run. Empty leaves scheduling it to the application.
+	// Register refuses anything but a 24-hour time.
+	PruneAt string
 	// SSO is single sign-on's identity providers, for
 	// Factors.SingleSignOn.
 	SSO SSO
@@ -220,6 +226,11 @@ type EmailChanges struct {
 	// SignOutOthers is whether a change that applies signs out the
 	// account's other sessions, as the PHP package's sign_out_others: on.
 	SignOutOthers bool
+	// KeepEndedFor is how long keyring:prune keeps a change once it ended
+	// (expired unconfirmed, cancelled, undone, or past the time to undo
+	// it), as the PHP package's keep_ended_for: 30 days. Each holds both
+	// addresses, encrypted. Register refuses a negative one.
+	KeepEndedFor time.Duration
 }
 
 // Impersonation are the settings of signing in as another user, as the
@@ -558,6 +569,21 @@ type Sessions struct {
 	// package; off leaves Laravel Go's StartSession as it is, and Keyring
 	// remembers nothing.
 	OverlappingRequests bool
+	// SweepEvery runs keyring:sweep that often, as the PHP package's
+	// sessions.sweep_every: it ends sessions that timed out with no
+	// request to end them, and announces again any ended session whose
+	// announcement was lost, so every session that ends is announced at
+	// least once. Keyring schedules it on one runner at a time, wherever
+	// the application runs schedule:run. Under a minute is a minute, and
+	// longer than 12 hours is 12 hours, with a warning in the log. Zero,
+	// as the PHP package's null, leaves it off. Register refuses a
+	// negative one.
+	SweepEvery time.Duration
+	// SweepLimit is how many lost announcements one sweep sends again at
+	// most, and how many timed-out sessions it ends at most, each: 1000,
+	// and never more than 10000. Zero is 1000, as in the PHP package.
+	// Register refuses a negative one.
+	SweepLimit int
 	// Levels are how long each assurance level keeps counting, as the PHP
 	// package's sessions.levels. Past them the user stays signed in, and
 	// routes that ask for the level (RequireAssurance) ask them to prove it
@@ -654,6 +680,14 @@ type Devices struct {
 	// "Firefox on Windows": with a real user agent parser, say. Return ""
 	// for one it can't name. Nil uses Keyring's.
 	Describe func(userAgent string) string
+	// KeepRevokedFor is how long keyring:prune keeps a device once it was
+	// signed out, as the PHP package's devices.keep_revoked_for: 30 days.
+	// Register refuses a negative one.
+	KeepRevokedFor time.Duration
+	// KeepUnseenFor is how long keyring:prune keeps a device nobody has
+	// signed in from since, as the PHP package's devices.keep_unseen_for:
+	// 365 days. Register refuses a negative one.
+	KeepUnseenFor time.Duration
 	// Locator says roughly where a request came from, as the PHP package's
 	// devices.locator: a device keeps where it was last seen, the devices
 	// list says "near" it, and the location risk signals go by it. Nil
@@ -693,6 +727,10 @@ type RiskLevels struct {
 // keyring.security_log. Whether it's kept in keyring_events at all is
 // [Features.SecurityLog].
 type SecurityLog struct {
+	// KeepFor is how long an entry is kept before keyring:prune deletes
+	// it, as the PHP package's security_log.keep_for: 180 days. Register
+	// refuses a negative one.
+	KeepFor time.Duration
 	// ContextKey is the key under which the application names its requests
 	// in its log context (log.With, or hidden with log.WithHidden), such as
 	// trace_id, which the PHP package reads from Laravel's Context: entries
@@ -857,18 +895,23 @@ func configFromEnv(env *config.Env) Config {
 				AAL2: LevelLimits{Idle: time.Hour, Absolute: 24 * time.Hour},
 				AAL3: LevelLimits{Idle: 15 * time.Minute, Absolute: 12 * time.Hour},
 			},
+			SweepLimit: defaultSweepLimit,
 		},
 		Devices: Devices{
 			CookieLifetime: 400 * 24 * time.Hour,
 			Limit:          50,
 			TrustFor:       30 * 24 * time.Hour,
 			ReportLinkFor:  7 * 24 * time.Hour,
+			KeepRevokedFor: 30 * 24 * time.Hour,
+			KeepUnseenFor:  365 * 24 * time.Hour,
 		},
 		Risk: RiskSettings{
 			Levels:       RiskLevels{Medium: 30, High: 60, Critical: 90},
 			RecentChange: 7 * 24 * time.Hour,
 		},
+		PruneAt: "03:00",
 		SecurityLog: SecurityLog{
+			KeepFor:     180 * 24 * time.Hour,
 			ContextKey:  "trace_id",
 			Refusals:    20,
 			RefusalsPer: time.Hour,
@@ -893,6 +936,7 @@ func configFromEnv(env *config.Env) Config {
 			RevertableFor:    7 * 24 * time.Hour,
 			EstablishedAfter: 7 * 24 * time.Hour,
 			SignOutOthers:    true,
+			KeepEndedFor:     30 * 24 * time.Hour,
 		},
 	}
 }
@@ -1002,6 +1046,7 @@ func (c Config) check() error {
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
 		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.LoginOptions": c.Limits.LoginOptions, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
+		"Sessions.SweepLimit": c.Sessions.SweepLimit,
 	} {
 		if count < 0 {
 			refuse("%s is %d: set it to zero for no limit, or a count above it", name, count)
@@ -1117,11 +1162,17 @@ func (c Config) check() error {
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,
 		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Sessions.RememberGrace": c.Sessions.RememberGrace,
-		"Risk.RecentChange": c.Risk.RecentChange,
+		"Risk.RecentChange": c.Risk.RecentChange, "SecurityLog.KeepFor": c.SecurityLog.KeepFor,
+		"Devices.KeepRevokedFor": c.Devices.KeepRevokedFor, "Devices.KeepUnseenFor": c.Devices.KeepUnseenFor,
+		"EmailChanges.KeepEndedFor": c.EmailChanges.KeepEndedFor, "Sessions.SweepEvery": c.Sessions.SweepEvery,
 	} {
 		if d < 0 {
 			refuse("%s is %s: set it to zero or longer", name, d)
 		}
+	}
+
+	if c.PruneAt != "" && !isTimeOfDay(c.PruneAt) {
+		refuse("PruneAt is %q, which isn't a time of day: set it to a 24-hour time such as \"03:00\", or leave it empty to schedule keyring:prune yourself", c.PruneAt)
 	}
 
 	if len(problems) == 0 {

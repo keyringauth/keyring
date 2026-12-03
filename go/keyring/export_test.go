@@ -10,6 +10,15 @@ import (
 	"go.laravel.com/web"
 )
 
+// OnSweepingRecordForTest runs f before the sweep ends each record it
+// found timed out, and fails that record with what f returns, until the
+// test ends.
+func OnSweepingRecordForTest(cleanup func(func()), f func(ctx context.Context) error) {
+	previous := sweepingRecord
+	sweepingRecord = f
+	cleanup(func() { sweepingRecord = previous })
+}
+
 // KeyedHashForTest is keyedHash, for the tests to check handles against.
 func KeyedHashForTest(key []byte, purpose, value string) string {
 	hashed, err := keyedHash(key, purpose, value)
