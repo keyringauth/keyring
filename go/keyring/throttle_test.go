@@ -231,6 +231,23 @@ func TestSigningInClearsTheAccountsFailuresAndGivesBackTheAddressAttempt(t *test
 	signIn(other, "other@example.test", wrong).AssertStatus(429)
 }
 
+func TestASignInThatOpenedTheNamesMinuteLeavesNothingCountedUnderIt(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertOK()
+
+	// Another browser, which the account doesn't know, counts under the
+	// same name as typed. The sign in gave its attempt back, so five wrong
+	// passwords fit in the minute before the sixth is refused.
+	other := browser(client, "Browser 2")
+	for range 5 {
+		signIn(other, "taylor@example.test", wrong).AssertStatus(422)
+	}
+	signIn(other, "taylor@example.test", wrong).AssertStatus(429)
+}
+
 func TestClearingTheAccountStartsItsMinuteOver(t *testing.T) {
 	client := newApp(t, quick())
 	client.FreezeSecond()

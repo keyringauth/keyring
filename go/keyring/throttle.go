@@ -554,7 +554,10 @@ func lockLength(decay time.Duration, lockouts int64, longest time.Duration) time
 // counts are cleared. An address only takes back its own attempt, so one
 // account signing in can't reset it for the others. A typed name keeps its
 // failures, as clearing them would show which names have an account, and
-// only gives back the attempt that succeeded.
+// only gives back the attempt that succeeded. A minute that attempt opened
+// is forgotten altogether, as a name nobody has would have no minute
+// running: the PHP package's Throttle::succeeded() clears a typed name's
+// count of one, so the next browser to try the name starts at nothing.
 func succeeded(ctx context.Context, limits []limit) error {
 	for _, l := range limits {
 		key := keyOf(l.key)
@@ -574,6 +577,11 @@ func succeeded(ctx context.Context, limits []limit) error {
 				if _, _, err := cache.Increment(ctx, key, -1); err != nil {
 					return err
 				}
+
+				continue
+			}
+			if err := clearRate(ctx, key); err != nil {
+				return err
 			}
 		case l.kind == perMinute:
 			if err := clearRate(ctx, key); err != nil {
