@@ -345,7 +345,7 @@ Values such as `name`, `device` and `reasons` can contain what a user or browser
 
 ### Times in Emails
 
-Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and `app.timezone`, so a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
+Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and `app.timezone` as it was when the notice was made, so a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
 
 The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
 
@@ -361,6 +361,8 @@ use Keyring\Notifications\SecurityNotice;
 
 SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable->timezone ?? null);
 ```
+
+The notices are queued, so the line is built on the queue worker. The callback runs there, which is why it reads the timezone from the notifiable rather than from anything the request set. Without a callback, the notice keeps the `app.timezone` the request had when it was made, so an app that sets it per request still gets that one, not the worker's. Laravel picks the locale on the worker too: the notifiable's `HasLocalePreference`, or else the worker's own locale, so a locale your app only set for the request is lost. Implement `HasLocalePreference` on your user model to keep each user's language in queued emails.
 
 The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get your app's. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in your app's timezone. A notice built with no `at`, by your own code say, shows `when` as it was given.
 
