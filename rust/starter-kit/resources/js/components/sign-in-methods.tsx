@@ -80,7 +80,10 @@ function Method({ authenticator }: { authenticator: ManagedAuthenticator }) {
         </div>
 
         <div className="flex gap-2">
-          {!recovery && !authenticator.isDefault && authenticator.factor !== 'sso' && (
+          {/* Recovery codes and identity providers are never the default,
+              and emailed codes aren't asked for beside a second factor, so
+              making them the default changes nothing. */}
+          {!recovery && !authenticator.isDefault && authenticator.factor !== 'sso' && authenticator.factor !== 'email-code' && (
             <Button variant="ghost" disabled={busy} onClick={() => void run(() => makeDefault(id), () => {})}>Make default</Button>
           )}
           {!recovery && (
