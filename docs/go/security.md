@@ -96,7 +96,7 @@ Signing out one browser keeps the user's remember token, as Laravel's `logoutCur
 
 ### Account Changes
 
-As in the PHP package, except that Laravel Go has no model events: the password, the address and `Config.Protected` only stay inside Keyring's flows where your user model's `Updating` hook calls `Keyring.GuardChanges`. See [Protected Attributes](protected-changes.md#protected-attributes).
+As in the PHP package, except that Laravel Go has no model events: the password, the address and `Config.Protected` only stay inside Keyring's flows where your user model's `Updating` hook calls `Keyring.GuardChanges`, which `Register` checks the user type has. See [Protected Attributes](protected-changes.md#protected-attributes).
 
 ### Links and Headers
 

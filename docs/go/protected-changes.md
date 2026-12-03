@@ -54,7 +54,11 @@ func (u *User) Updating(ctx context.Context, values db.Values) error {
 }
 ```
 
-Outside a Keyring flow, that refuses a protected attribute among `values` with a `*keyring.ProtectedAttributeError` naming them, and an address held for someone else with a `*keyring.ReservedAddressError` (see [The Old Address Is Reserved](#the-old-address-is-reserved)). A save that doesn't go through the model, such as `db.Table("users").Update(...)`, calls it the same way first.
+Outside a Keyring flow, that refuses a protected attribute the save changes with a `*keyring.ProtectedAttributeError` naming them. In any flow, `WithoutProtection` included, it refuses an address held for someone else with a `*keyring.ReservedAddressError` (see [The Old Address Is Reserved](#the-old-address-is-reserved)), as the PHP package does. A save that doesn't go through the model, such as `db.Table("users").Update(...)`, calls it the same way first.
+
+What counts as changed is decided against the user's stored row, read inside the save's transaction, as Eloquent's `isDirty()` decides it: `model.Save` hands the hook every column, so a `Save` that only changes the name goes through, and one that changes the address doesn't. A change of address that goes through also forgets the reset link the old address was sent, as the PHP package does on any save that changes the address.
+
+`Register` refuses a user type without an `Updating` hook while anything is protected, the closest Laravel Go has to the PHP package's trait guarding every save on its own. If your users aren't Laravel Go models, set `Config.GuardChangesManually` and call `GuardChanges` yourself before every write of a user.
 
 Keyring runs your password actions and its own address change with a context that lets their writes through, so write with the `ctx` they're given. `k.ProtectedAttributes()` lists what's protected, as `Keyring::protectedAttributes()`.
 
@@ -68,7 +72,7 @@ err := keyring.From[models.User](r).WithoutProtection(r, "Support ticket 42", fu
 })
 ```
 
-The change gets a context `GuardChanges` lets through. Each use dispatches `ProtectionBypassed` with the reason, about whoever is signed in on the request, and logs a `protection_bypassed` entry before the change runs. A bypass that can't be logged doesn't happen, and its error is returned.
+The change gets a context `GuardChanges` lets through. Each use dispatches `ProtectionBypassed` with the reason, about whoever is signed in on the request (or a context made from it), and logs a `protection_bypassed` entry before the change runs. A bypass that can't be logged doesn't happen, and its error is returned.
 
 ## Changing the Email Address
 
@@ -134,7 +138,7 @@ Don't call `CancelEmailChanges` from `SaveEmail` or from a password action: it t
 
 ### The Emailed Links
 
-The links are `/email-changes/{change}/confirm/{token}` and `/email-changes/{change}/revert/{token}`, from `LinkRoot` (`APP_URL` unless you set it). The confirm link lasts `EmailChanges.ConfirmableFor` (a day). Their `GET` answers the `email-change` page (`{ "action", "url", "token" }`) and changes nothing, under `Limits.Pages`. Their `POST` `{ "token" }`, signed in or not, under `Limits.Forms`, confirms (`email-change-confirmed` while the other address has to, then `email-changed`) or undoes (`email-change-reverted`, on to `forgot-password` while resets are on). A wrong or spent token is `email-change-invalid` with `LinkRefused`, and a change that doesn't exist a `404`.
+The links are `/email-changes/{change}/confirm/{token}` and `/email-changes/{change}/revert/{token}`, from `LinkRoot` (`APP_URL` unless you set it). The confirm link lasts `EmailChanges.ConfirmableFor` (a day). Their `GET` answers the `email-change` page (`{ "action", "url", "token" }`) and changes nothing, under `Limits.Pages`. Their `POST` `{ "token" }`, signed in or not, under `Limits.Forms`, confirms, from either address in either order (`email-change-confirmed` while the other address has to, then `email-changed`) or undoes (`email-change-reverted`, on to `forgot-password` while resets are on). A wrong or spent token is `email-change-invalid` with `LinkRefused`, and a change that doesn't exist a `404`.
 
 When another account has the new address, or it's reserved, the new address is sent "Someone tried to use your email address" with no link, so the change can never apply. The three emails are Keyring's own, `confirm_email_change`, `email_change_notice` and `email_address_in_use`, replaceable with `Notifications.AccountMail` (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)).
 
