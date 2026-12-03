@@ -10,6 +10,8 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+
+	"github.com/keyringphp/keyring/go/keyring/internal/edpoint"
 )
 
 // The signature algorithms a key may sign with, by their COSE numbers
@@ -93,7 +95,8 @@ func ES256Key(x, y []byte) []byte {
 // raw uncompressed P-256 point, 65 bytes starting 0x04), which is taken as
 // an ES256 key. The key has to name its algorithm, and be a key that
 // algorithm checks: an EC2 key on P-256 for ES256, an OKP key on Ed25519
-// for EdDSA, an RSA key of at most LongestRSAKey bits for RS256. A key
+// for EdDSA (canonical, and not of small order, as libsodium takes one),
+// an RSA key of at most LongestRSAKey bits for RS256. A key
 // with any other algorithm is read, but can't check anything.
 func ParsePublicKey(cose []byte) (PublicKey, error) {
 	if len(cose) == 65 && cose[0] == 0x04 {
@@ -160,6 +163,12 @@ func ParsePublicKey(cose []byte) (PublicKey, error) {
 		if !is(kty, 1, "OKP") || !is(crv, 6, "Ed25519") || len(x) != ed25519.PublicKeySize {
 			return PublicKey{}, errKey
 		}
+		// cose-lib checks EdDSA with libsodium, which refuses a key whose
+		// encoding isn't canonical or that is of small order: with the
+		// identity as the key, one signature checks for every message.
+		if !edpoint.IsCanonical(x) || edpoint.HasSmallOrder(x) {
+			return PublicKey{}, errKey
+		}
 
 		return PublicKey{Algorithm: algorithm, key: ed25519.PublicKey(slices.Clone(x))}, nil
 	case RS256:
@@ -207,6 +216,14 @@ func (k PublicKey) verify(data, signature []byte) bool {
 
 		return ecdsa.VerifyASN1(key, digest[:], signature)
 	case ed25519.PublicKey:
+		// As libsodium's crypto_sign_verify_detached(), which cose-lib
+		// checks with: Go's crypto/ed25519 also takes a key or an R of
+		// small order, and a key whose encoding isn't canonical.
+		if len(signature) != ed25519.SignatureSize || edpoint.HasSmallOrder(signature[:32]) ||
+			!edpoint.IsCanonical(key) || edpoint.HasSmallOrder(key) {
+			return false
+		}
+
 		return ed25519.Verify(key, data, signature)
 	case *rsa.PublicKey:
 		digest := sha256.Sum256(data)
