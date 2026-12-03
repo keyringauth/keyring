@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -66,6 +67,17 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
+// known reports whether s is one of the four severities, the values the
+// PHP package's Severity enum has.
+func (s Severity) known() bool {
+	switch s {
+	case SeverityInfo, SeverityNotice, SeverityWarning, SeverityCritical:
+		return true
+	}
+
+	return false
+}
+
 // SeverityOf is the severity of one of Keyring's entry types, as the PHP
 // package's Severity::of() gives it. A type of the application's own is
 // info.
@@ -96,14 +108,16 @@ type Entry[U any] struct {
 	// has, say.
 	User *U
 	// Factor is the factor it's about, by its key, or "" for none. It's
-	// cut to the column's 64 characters.
+	// made valid UTF-8 and cut to the column's 64 characters, as PHP's
+	// mb_substr() has it.
 	Factor string
 	// DeviceID is the device it's about, or "" for none.
 	DeviceID string
 	// Meta is its details, or nil for none.
 	Meta Meta
 	// Severity is how much attention it wants, or "" for SeverityOf its
-	// type.
+	// type. Anything but one of the four Severity values is SeverityOf its
+	// type too, as the PHP package's Severity enum can't hold it.
 	Severity Severity
 }
 
@@ -122,7 +136,12 @@ type SecurityEvent struct {
 	DeviceID            *string
 	IP                  *string
 	UserAgent           *string
-	// RequestID is the same for every entry one request wrote.
+	// RequestID ties one request's entries together: the application's
+	// own ID for the request (SecurityLog.ContextKey), or else the one
+	// Keyring gave it, the same for every entry the request wrote, on any
+	// route, as Keyring notes every request in the global middleware.
+	// Outside a request each entry gets one of its own. Nil without a
+	// ContextKey.
 	RequestID *string
 	// Meta is the details as keyring_events keeps them: PHP's JSON, or nil
 	// for none.
@@ -141,7 +160,7 @@ func (k *Keyring[U]) Record(ctx context.Context, entry Entry[U]) (event *Securit
 	// Nothing about writing the log stops what it's written about.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			laravel.Report(ctx, fmt.Errorf("keyring: writing the security log panicked: %v", recovered))
+			laravel.Report(ctx, fmt.Errorf("%w: %v", errLogPanicked, recovered))
 			event = nil
 		}
 	}()
@@ -163,6 +182,9 @@ func (k *Keyring[U]) Record(ctx context.Context, entry Entry[U]) (event *Securit
 
 	return nil
 }
+
+// errLogPanicked is reported when writing the security log panicked.
+var errLogPanicked = errors.New("keyring: writing the security log panicked")
 
 // RecordOrFail logs an entry that mustn't go unlogged: a failed write is
 // returned, so whatever was about to happen doesn't. A failed write inside
@@ -206,7 +228,7 @@ func (k *Keyring[U]) RecordOrFail(ctx context.Context, entry Entry[U]) (*Securit
 func (k *Keyring[U]) RecordRefusal(ctx context.Context, entry Entry[U], once string, wait time.Duration) (event *SecurityEvent) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			laravel.Report(ctx, fmt.Errorf("keyring: writing the security log panicked: %v", recovered))
+			laravel.Report(ctx, fmt.Errorf("%w: %v", errLogPanicked, recovered))
 			event = nil
 		}
 	}()
@@ -275,7 +297,7 @@ func refusalKey(about string) string {
 func (k *Keyring[U]) prepare(ctx context.Context, entry Entry[U]) (*SecurityEvent, error) {
 	visitor := visitorOf(ctx)
 	severity := entry.Severity
-	if severity == "" {
+	if !severity.known() {
 		severity = SeverityOf(entry.Type)
 	}
 
@@ -332,11 +354,15 @@ func (e *SecurityEvent) insert(ctx context.Context) error {
 
 // writeToLog writes the entry to the application's log, as the PHP package
 // writes one to its log channel: "Keyring: " and its type, with what the
-// table would hold as its context, and the time with its offset. slog has
-// no level for notice or critical, so a notice is info and a critical an
-// error, and each says its own severity.
+// table would hold as its context, and the time with its offset. The
+// context is one group, keyring, so its keys (request_id, user, ip, ...)
+// don't clash with the attributes the framework's handler or the
+// application's log.With add to the line, as PHP's and the Rust crate's sit
+// in a context of their own. slog has no level for notice or critical, so a
+// notice is info and a critical an error, and the group says its own
+// severity.
 func writeToLog(ctx context.Context, e *SecurityEvent) {
-	attrs := []slog.Attr{slog.String("severity", string(e.Severity)), slog.String("at", e.CreatedAt.Format("2006-01-02T15:04:05-07:00"))}
+	attrs := []any{slog.String("severity", string(e.Severity)), slog.String("at", e.CreatedAt.Format("2006-01-02T15:04:05-07:00"))}
 	if e.AuthenticatableID != nil {
 		attrs = append(attrs, slog.String("user", *e.AuthenticatableType+":"+strconv.FormatInt(*e.AuthenticatableID, 10)))
 	}
@@ -357,8 +383,11 @@ func writeToLog(ctx context.Context, e *SecurityEvent) {
 		level = slog.LevelError
 	}
 
-	slog.Default().LogAttrs(ctx, level, "Keyring: "+e.Type, attrs...)
+	slog.Default().LogAttrs(ctx, level, "Keyring: "+e.Type, slog.Group(logGroup, attrs...))
 }
+
+// logGroup is the group writeToLog puts an entry's context in.
+const logGroup = "keyring"
 
 // requestIDKey is where Keyring keeps the ID it gives a request, hidden in
 // its log context, when the application hasn't given it one, as the PHP
@@ -455,8 +484,12 @@ func visitorFrom(r *web.Request) visitor {
 // entry written while it runs, listeners included: its address and
 // browser, and the ID Keyring gives it, as the PHP package reads request()
 // and keeps its ID in Laravel's hidden Context. It also runs the request as
-// a db.Concurrent branch of its own. Keyring adds it to the web group and
-// to its own routes; a request it noted already keeps what it has.
+// a db.Concurrent branch of its own. Keyring puts it first in the global
+// middleware, so every request has it, on the web group's routes, the API
+// group's and any other: two entries one request writes share its ID, an
+// entry written in a db.Transaction the request opened keeps its address
+// and browser, and refusals that name nobody are counted per address. A
+// request it noted already keeps what it has.
 type noteRequest struct{}
 
 // Handle notes the request and runs the rest of it.
@@ -467,10 +500,20 @@ func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 
 	ctx := context.WithValue(r.Context(), visitorKey{}, visitorFrom(r))
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())
-	// A request is work of its own. Outside a transaction this changes
-	// nothing; inside one that several requests share, as a test's
-	// laraveltest.RefreshDatabase is, a request's query waits while
-	// another's savepoint (the log's own, say) is open, rather than fail.
+	// A request is work of its own, on a db.Concurrent branch. Outside a
+	// transaction that changes nothing. It's for a test's
+	// laraveltest.RefreshDatabase, which runs every request in the one
+	// transaction the test holds: the security log writes each entry in a
+	// savepoint, and without a branch of its own, when the test makes
+	// requests at once, a request's query that came while another
+	// request's savepoint was open would fail with db.ErrSavepointOpen
+	// rather than wait for it. The cost is in such a test too: a request
+	// made while the test's own code holds a savepoint or a cursor on the
+	// client's context (inside db.Transaction, or a db.Cursor loop, on
+	// client.Context()) waits for it to end, which it can't until the
+	// request returns, so the request hangs until its context is done,
+	// where without the branch it would fail at once with ErrSavepointOpen
+	// or ErrCursorOpen.
 	ctx = db.Concurrent(ctx)
 
 	return next(r.WithContext(ctx))

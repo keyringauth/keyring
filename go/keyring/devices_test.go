@@ -255,3 +255,18 @@ func TestADescriberThatPanicsNamesNothingAndIsReported(t *testing.T) {
 
 	client.AssertReported(keyring.ErrDescribePanickedForTest)
 }
+
+func TestADescribersNameIsMadeValidBeforeItsCut(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.Devices = true
+		cfg.Devices.Describe = func(string) string { return "ab\xffcd" }
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", password).AssertOK()
+
+	// As PHP's mb_substr() writes a byte that's no character.
+	if rows := deviceRows(t, client); len(rows) != 1 || rows[0].Name == nil || *rows[0].Name != "ab?cd" {
+		t.Errorf("the device is named %v, want %q", rows, "ab?cd")
+	}
+}

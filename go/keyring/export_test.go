@@ -31,3 +31,7 @@ var ErrDescribePanickedForTest = errDescribePanicked
 // ErrGuardOutsideForTest is errGuardOutside, for the tests to find among
 // the errors reported.
 var ErrGuardOutsideForTest = errGuardOutside
+
+// ErrLogPanickedForTest is errLogPanicked, for the tests to find among the
+// errors reported.
+var ErrLogPanickedForTest = errLogPanicked

@@ -12,7 +12,9 @@ import (
 // the PHP package's RecordSecurityEvents does. They run as each event is
 // dispatched, as PHP's do, in the dispatch's context, so an entry has the
 // request's address, browser and ID. None fails the dispatch: a failed
-// write is reported, as Record says.
+// write is reported, as Record says. They're a package's listeners, so
+// they run before the application's, and one of those that fails can't
+// keep an entry from being written (see Register).
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps

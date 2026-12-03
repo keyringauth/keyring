@@ -56,8 +56,16 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 }
 
 // Register installs Keyring in an application: its settings, its tables,
-// the security log's listeners, its middleware in the web group, and its
-// routes in the web group.
+// the security log's listeners, its middleware (noting each request for the
+// security log, globally, and AuthenticateSession in the web group), and
+// its routes in the web group.
+//
+// The security log's listeners are a package's, so they run before the
+// application's own in laravel.Options.Listeners, and an application
+// listener that fails can't keep an entry from being written. A listener
+// of a package listed before Keyring in laravel.Options.Packages runs
+// first, and one of those that fails still stops the dispatch before
+// Keyring's: Laravel Go has no way for a package to go first.
 func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg := configFromEnv(app.Env())
 	for _, change := range k.configure {
@@ -76,9 +84,10 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(k.securityLogListeners()...)
 
 	app.Middleware(func(m *laravel.Middleware) {
-		// First, so whatever the group runs writes the security log with
-		// the request's address, browser and ID.
-		m.Web.Prepend(noteRequest{})
+		// First of all, so whatever runs on any route, the web group's, the
+		// API group's or a bare one, writes the security log with the
+		// request's address, browser and ID.
+		m.Global.Prepend(noteRequest{})
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{})
 		}
@@ -99,7 +108,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 // group itself unless [Config.Routes] is off, for an application that
 // places them in a group of its own.
 func (k *Keyring[U]) Routes(route *routing.Router) {
-	route.Prefix(k.config.Prefix).Middleware(noteRequest{}, SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
+	route.Prefix(k.config.Prefix).Middleware(SecurityHeaders{}, keyringCookies{}).Group(func(route *routing.Router) {
 		route.Middleware(Guest[U]{}).Group(func(route *routing.Router) {
 			route.Get("/login", k.showLogin).Name("login")
 			route.Post("/login", k.login).Name("login.store")

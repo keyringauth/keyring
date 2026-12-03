@@ -413,10 +413,10 @@ var errDescribePanicked = errors.New("keyring: Devices.Describe panicked")
 // storedUserAgent is the request's user agent as the tables keep it, or
 // nil for none, as the PHP package's UserAgent::from() makes it: valid
 // UTF-8 as mb_scrub() makes it, then cut to 500 columns as Str::limit()
-// cuts it.
+// cuts it. "0" is none too, as PHP's ?: null has it.
 func storedUserAgent(agent string) *string {
 	agent = limited(scrubbed(agent), 500)
-	if agent == "" {
+	if agent == "" || agent == "0" {
 		return nil
 	}
 
@@ -428,8 +428,11 @@ func recordedIP(r *web.Request) *string {
 	return nullable(r.IP())
 }
 
-// cut is text cut to at most n characters.
+// cut is text cut to at most n characters, as PHP's mb_substr($text, 0,
+// n) cuts it: made valid UTF-8 first, as mb_substr() reads a byte that's no
+// character as one and writes it as "?".
 func cut(text string, n int) string {
+	text = scrubbed(text)
 	if utf8.RuneCountInString(text) <= n {
 		return text
 	}

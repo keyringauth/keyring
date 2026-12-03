@@ -201,7 +201,10 @@ type Features struct {
 	// failures, lockouts, refusals and changes. Off, entries are written to
 	// the application's log instead (slog's default logger, which
 	// laravel.App.Run makes the application's), so they're recorded
-	// somewhere. On, as in the PHP package's config.
+	// somewhere. On, as in the PHP package's config: set the features one
+	// at a time (cfg.Features.Devices = true), since assigning the whole
+	// struct, cfg.Features = keyring.Features{Devices: true}, leaves this
+	// false and turns the table off.
 	SecurityLog bool
 	// Devices records the browsers each account signs in from, known by a
 	// long-lived cookie, and lists them. Off, as in the PHP package's
