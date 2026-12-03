@@ -53,6 +53,16 @@ async fn keys() -> laravel::http::Json<serde_json::Value> {
     laravel::http::Json(serde_json::json!({ "page": "keys" }))
 }
 
+/// `GET /settings/password`, the page `password_change_url` names.
+async fn settings_password() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "settings.password" }))
+}
+
+/// `GET /settings/security`, the page `enrollment_url` names.
+async fn settings_security() -> laravel::http::Json<serde_json::Value> {
+    laravel::http::Json(serde_json::json!({ "page": "settings.security" }))
+}
+
 fn main() -> ExitCode {
     let mut env = vec![
         // Bound to this machine alone, whatever the environment says.
@@ -239,12 +249,16 @@ fn main() -> ExitCode {
             routing.web(sign_out::routes);
             // Pages of the app's own behind `RequireEnrollment`, as the PHP
             // app has them behind keyring.enrolled: one that needs a second
-            // factor, and one that needs a phishing-resistant one.
+            // factor, and one that needs a phishing-resistant one. And the
+            // pages `password_change_url` and `enrollment_url` name, behind it
+            // as a frontend's settings pages would be.
             routing.web(|route| {
                 route
                     .middleware(RequireEnrollment::<Users>::new())
                     .group(|route| {
                         route.get("/enrolled", enrolled);
+                        route.get("/settings/password", settings_password);
+                        route.get("/settings/security", settings_security);
                     });
                 route
                     .middleware(RequireEnrollment::<Users>::requiring(

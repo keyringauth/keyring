@@ -215,6 +215,12 @@ class ContractServiceProvider extends ServiceProvider
         // second factor, and one that needs a phishing-resistant one.
         Route::middleware(['web', 'keyring.enrolled'])->get('/enrolled', fn () => new JsonResponse(['page' => 'enrolled']));
         Route::middleware(['web', 'keyring.enrolled:aal2,phishing-resistant'])->get('/enrolled/keys', fn () => new JsonResponse(['page' => 'keys']));
+        // The pages password_change_url and enrollment_url name, behind
+        // keyring.enrolled as a frontend's settings pages would be.
+        Route::middleware(['web', 'keyring.enrolled'])->group(function () {
+            Route::get('/settings/password', fn () => new JsonResponse(['page' => 'settings.password']));
+            Route::get('/settings/security', fn () => new JsonResponse(['page' => 'settings.security']));
+        });
 
         // Outside the web group: no session, cookies or CSRF token, so a hook
         // changes nothing about the browser a test is simulating.

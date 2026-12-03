@@ -102,7 +102,7 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - Database sessions, a database cache, and JSON session serialization. No mail leaves the app: each keeps every email it sends in a file next to its database (`$KEYRING_CONTRACT_DATABASE.mail`, a JSON object a line), for the [mail hook](#post-_keyring-testmail) to read. The PHP app sends with the `array` mailer and writes each `MessageSent`; the Rust app's own `capture` mailer writes them. Both run queued work, such as the security emails, at once on the `sync` queue connection.
 - `password_change_url` is `/settings/password`, a frontend's own page, which the `403` `change-password` names as it's set.
 - Pages that also serve guests, `GET /welcome` and `GET /docs/{page}` in the `web` group, each answering `200` `{ "user", "status" }`: the signed-in user's ID (or `null`) and the status flashed to it (or `null`). They're listed in `sessions.continue_as_guest`, the docs pages by a pattern: the PHP app names its routes, `contract.welcome` and `contract.docs.*`, and the Rust app lists paths, `/welcome` and `/docs/*`.
-- `enrollment_url` is `/settings/security`, a frontend's own page too, which the `403` `enroll-first` names as it's set. Two pages of the app's own, in the `web` group, answer `200` `{ "page" }` past the enrollment middleware (the PHP package's `keyring.enrolled`, the Rust crate's `RequireEnrollment`): `GET /enrolled` behind it as it comes (AAL2), and `GET /enrolled/keys` at `aal2,phishing-resistant`.
+- `enrollment_url` is `/settings/security`, a frontend's own page too, which the `403` `enroll-first` names as it's set. Two pages of the app's own, in the `web` group, answer `200` `{ "page" }` past the enrollment middleware (the PHP package's `keyring.enrolled`, the Rust crate's `RequireEnrollment`): `GET /enrolled` behind it as it comes (AAL2), and `GET /enrolled/keys` at `aal2,phishing-resistant`. So do the two pages it and `password_change_url` name, behind it as it comes, as a frontend's settings pages would be: `GET /settings/password` answers `{ "page": "settings.password" }` and `GET /settings/security` `{ "page": "settings.security" }`.
 - Laravel's `password_reset_tokens` table, which a new Laravel app has and password resets keep their links in.
 - A locator that reads Cloudflare's location headers (`CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`), the PHP package's `HeaderLocator`, which only the risk tests send.
 - Every built-in risk signal but `BreachedPassword`, which calls the network, each with its defaults and run only for a request that names it in the [signals header](#the-signals-header), and Keyring's own response to them.
@@ -334,6 +334,13 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
 
+### A step-up near the idle limit (`step-up-idle.test.ts`)
+
+A session signed in with a password alone, which idles out after two hours, moved to a new record by a step-up on a signed-in request: its cookie sent from another browser with `session_fingerprint_changed` in the [signals header](#the-signals-header).
+
+- 119 minutes after signing in, the step-up's request is a `200`, logged as `risk_step_up` at `request`. Two minutes later the session is still signed in: the request that moved it used it, so the new record's idle time starts then.
+- 121 minutes after signing in, the session has idled out: the request that would step it up is a `401`, the session stays signed out, and so does the browser it started in.
+
 ### Devices (`devices.test.ts`)
 
 The contract apps turn `Features::devices()` on, and name devices their own way (`Keyring::describeDevicesUsing()`, `devices.describe_using()` in the Rust app): `Contract App` for a user agent with `KeyringContractApp/` in it, and Keyring's own reading for any other.
@@ -455,6 +462,13 @@ A user with a password and an emailed code, signing in, sent a code:
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
 
 After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, which the hold sends to `/settings/password`) comes back as the `redirect` of `200` `{ "status": "password-updated", "message", "redirect" }`, as a full URL with its query, and a page visit's change is redirected there. It's kept through a wrong current password. With nothing saved, or only a `fetch()` or a page of Keyring's own, the answer has no `redirect`.
+
+### A password hold without a second factor (`password-hold-enrollment.test.ts`)
+
+A held user ([password hold hook](#post-_keyring-testpassword-hold)) with a password alone, on the settings pages behind the enrollment middleware:
+
+- `GET /settings/security` is the hold's `403` `change-password`, and a page visit is redirected to `/settings/password`. `GET /settings/password` is `200`, for a JSON request and a page visit alike, rather than the enrollment middleware sending it back to `/settings/security`. Other pages behind it, such as `/enrolled`, are still held.
+- Once the change goes through, `GET /settings/password` is the `403` `enroll-first` naming `/settings/security`, a page visit is redirected there, and `GET /settings/security` is `200`.
 
 ### Email verification (`email-verification.test.ts`)
 
