@@ -1079,3 +1079,21 @@ func TestASessionSteppedUpNearItsIdleLimitCarriesOnFromTheStepUp(t *testing.T) {
 	client.Travel(2 * time.Minute)
 	stolen.GetJSON("/user/sessions").AssertOK()
 }
+
+func TestTravelToAPointWhoseDistanceIsntANumberIsNothing(t *testing.T) {
+	seen := &seenRisks{}
+	client := newApp(t, quick(withDevices, locating).RiskSignals(keyring.ImpossibleTravel{}).RespondToRisk(seen.respond))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	// Antipodes a rounding error apart, whose haversine is NaN.
+	here := map[string]string{"CF-IPCountry": "NE", "CF-IPLatitude": "10", "CF-IPLongitude": "0"}
+	there := map[string]string{"CF-IPCountry": "KI", "CF-IPLatitude": "-10", "CF-IPLongitude": "180"}
+
+	signIn(from(browser(client, "Browser 1"), here), "taylor@example.test", password).AssertOK()
+	client.Travel(10 * time.Minute)
+	signIn(from(browser(client, "Browser 2"), there), "taylor@example.test", password).AssertOK()
+
+	if got := seen.last(t); len(got) != 0 {
+		t.Errorf("%v: %q", got, seen.reasons())
+	}
+}

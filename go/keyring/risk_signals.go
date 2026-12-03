@@ -185,7 +185,10 @@ func (s ImpossibleTravel) Assess(a *Assessment) (*Finding, error) {
 
 		km := geo.Distance(thereLat, thereLon, hereLat, hereLon)
 		hours := max(1.0/60, date.Now(a.Request).Sub(*row.LastSeenAt).Seconds()/3600)
-		if km < float64(or(s.MinKM, 500)) || km/hours <= float64(or(s.MaxKPH, 900)) {
+		// Asked as the PHP package asks it, so a distance that isn't a
+		// number (points a rounding error past antipodal, or junk
+		// coordinates) finds nothing.
+		if !(km >= float64(or(s.MinKM, 500)) && km/hours > float64(or(s.MaxKPH, 900))) {
 			return nil, nil
 		}
 
