@@ -101,10 +101,10 @@ func TestAnAddressWithAnAccountIsEmailedALinkAndOneWithoutGetsTheSameAnswer(t *t
 		})
 	}
 
-	if sent := queuedTo(fake, "nobody@example.test"); len(sent) != 0 {
+	if sent := sentTo(fake, "nobody@example.test"); len(sent) != 0 {
 		t.Errorf("an address nobody has was sent %v", sent)
 	}
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 1 || sent[0].Subject != "Reset your password" {
 		t.Fatalf("the address was sent %v, want its reset link", sent)
 	}
@@ -149,13 +149,13 @@ func TestAnotherLinkIsntSentWithinAMinute(t *testing.T) {
 	b.PostJSON("/forgot-password", map[string]any{"email": "taylor@example.test"}).AssertOK()
 	client.Travel(59 * time.Second)
 	b.PostJSON("/forgot-password", map[string]any{"email": "taylor@example.test"}).AssertOK()
-	if sent := queuedTo(fake, "taylor@example.test"); len(sent) != 1 {
+	if sent := sentTo(fake, "taylor@example.test"); len(sent) != 1 {
 		t.Fatalf("%d links were sent within a minute", len(sent))
 	}
 
 	client.Travel(2 * time.Second)
 	b.PostJSON("/forgot-password", map[string]any{"email": "taylor@example.test"}).AssertOK()
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 2 {
 		t.Fatalf("%d links were sent, want another after the minute", len(sent))
 	}
@@ -445,7 +445,7 @@ func TestAResetVerifiesTheAddressWhereRegistrationHidesWhoHasAnAccount(t *testin
 	// Told, though nobody had verified the address before: the link went
 	// there.
 	sent := queuedTo(fake, "taylor@example.test")
-	if len(sent) < 2 || sent[1].Subject != "Your password was changed" {
+	if len(sent) < 1 || sent[0].Subject != "Your password was changed" {
 		t.Errorf("the address was sent %v", sent)
 	}
 }
@@ -458,7 +458,7 @@ func TestAnAddressIsFoundByItsOwnColumnWhenUsersSignInByAnother(t *testing.T) {
 
 	browser(client, "Browser 1").PostJSON("/forgot-password", map[string]any{"email": "taylor@example.test"}).AssertOK()
 
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 1 {
 		t.Fatalf("the address was sent %v", sent)
 	}
@@ -479,7 +479,7 @@ func TestAResetLinkGoesFromTheLinkRootAndUnderThePrefix(t *testing.T) {
 
 	browser(client, "Browser 1").PostJSON("/account/forgot-password", map[string]any{"email": "taylor@example.test"}).AssertOK()
 
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 1 || !regexp.MustCompile(`Reset Password: https://mail\.example\.test/account/reset-password/[0-9a-f]{64}\?email=taylor%40example\.test\n`).MatchString(sent[0].Text) {
 		t.Errorf("the address was sent %v", sent)
 	}

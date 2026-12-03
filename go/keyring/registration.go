@@ -112,16 +112,14 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	// Mailed the verification link, counted with what the address is sent
-	// if a new one is asked for, as the PHP package's Registered listener
-	// mails it.
+	// Mailed the verification link after the answer, counted with what the
+	// address is sent if a new one is asked for, as the PHP package's
+	// Registered listener mails it.
 	if k.config.Features.EmailVerification {
 		if _, err := k.notifying(r, "registration", "mail:"+normalizeUsername(emailOf(user))); err != nil {
 			return web.Fail(err)
 		}
-		if err := k.sendVerificationLink(r, user); err != nil {
-			return web.Fail(err)
-		}
+		k.sendVerificationLater(r, user)
 	}
 	if err := event.Dispatch(r, Registered[U]{User: user}); err != nil {
 		return web.Fail(err)

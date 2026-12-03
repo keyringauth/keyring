@@ -65,7 +65,7 @@ func signedVerificationLink(client *laraveltest.Client, id int64, email string, 
 func mailedLink(t testing.TB, client *laraveltest.Client, fake *mailtest.Fake, email string) string {
 	t.Helper()
 
-	sent := queuedTo(fake, email)
+	sent := sentTo(fake, email)
 	if len(sent) == 0 {
 		t.Fatalf("%s was sent no email", email)
 	}
@@ -325,7 +325,7 @@ func TestTheNoticePageAndAskingForAnotherLink(t *testing.T) {
 	verifiedBrowser := signedInBrowser(t, client, "Browser 2")
 	verifiedBrowser.GetJSON("/email/verify").AssertOK().AssertJSONPath("status", "email-verified").AssertJSONPath("justNow", false)
 	verifiedBrowser.PostJSON("/email/verification-notification", map[string]any{}).AssertOK().AssertJSONPath("status", "email-verified")
-	if got := len(queuedTo(fake, "taylor@example.test")); got != 0 {
+	if got := len(sentTo(fake, "taylor@example.test")); got != 0 {
 		t.Errorf("a verified user was sent %d emails", got)
 	}
 }
@@ -339,7 +339,7 @@ func TestAnotherLinkIsMailedNoMoreOftenThanRegisteringWouldMailIt(t *testing.T) 
 	b.PostJSON("/email/verification-notification", map[string]any{}).AssertStatus(http.StatusTooManyRequests).
 		AssertJSONPath("errors.email.0", "Too many login attempts. Please try again in 3600 seconds.")
 
-	if got := len(queuedTo(fake, "ada@example.test")); got != 2 {
+	if got := len(sentTo(fake, "ada@example.test")); got != 2 {
 		t.Errorf("%d links were mailed, want 2", got)
 	}
 }
@@ -489,10 +489,10 @@ func TestTheApplicationsOwnEmailsAreSentInKeyringsPlace(t *testing.T) {
 		given[1].Type != "already_registered" || given[1].URL != appURL(client)+"/login" || given[1].ResetURL != "" {
 		t.Errorf("the application was given %+v", given)
 	}
-	if sent := queuedTo(fake, "ada@example.test"); len(sent) != 1 || sent[0].Subject != "Our own verify_email" {
+	if sent := sentTo(fake, "ada@example.test"); len(sent) != 1 || sent[0].Subject != "Our own verify_email" {
 		t.Errorf("ada was sent %v", sent)
 	}
-	if sent := queuedTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Subject != "Our own already_registered" {
+	if sent := sentTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Subject != "Our own already_registered" {
 		t.Errorf("taylor was sent %v", sent)
 	}
 }

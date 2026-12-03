@@ -36,6 +36,19 @@ func queuedTo(fake *mailtest.Fake, address string) []*mail.Email {
 	return found
 }
 
+// sentTo are the emails sent for an address with the mailer, not queued,
+// oldest first: the account emails (AccountEmail).
+func sentTo(fake *mailtest.Fake, address string) []*mail.Email {
+	var found []*mail.Email
+	for _, sent := range fake.Emails() {
+		if sent.HasTo(address) {
+			found = append(found, sent)
+		}
+	}
+
+	return found
+}
+
 // appURL is the application's APP_URL, where emailed links start.
 func appURL(client *laraveltest.Client) string {
 	return strings.TrimRight(config.From(client.Context()).App.URL, "/")

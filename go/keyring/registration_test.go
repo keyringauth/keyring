@@ -209,7 +209,7 @@ func TestANewAddressIsReceivedMailedALinkAndCantSignInUntilItsFollowed(t *testin
 	}
 	events.AssertDispatchedTimes[keyring.Registered[user]](1)
 
-	sent := queuedTo(fake, "ada@example.test")
+	sent := sentTo(fake, "ada@example.test")
 	if len(sent) != 1 || sent[0].Subject != "Verify your email address" {
 		t.Fatalf("the address was sent %v, want its verification link", sent)
 	}
@@ -241,7 +241,7 @@ func TestATakenAddressGetsTheSameAnswerAndIsMailedThatSomeoneTried(t *testing.T)
 	if userCount(t, client, "taylor@example.test") != 1 {
 		t.Error("another account was made with the address")
 	}
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 1 {
 		t.Fatalf("%d emails were sent, want the note that someone tried", len(sent))
 	}
@@ -264,7 +264,7 @@ func TestTheNoteToATakenAddressLinksToResetThePasswordWhereThereIsOne(t *testing
 
 	browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK()
 
-	sent := queuedTo(fake, "taylor@example.test")
+	sent := sentTo(fake, "taylor@example.test")
 	if len(sent) != 1 || !strings.Contains(sent[0].Text, "\n\nForgotten your password? Reset it here: "+appURL(client)+"/forgot-password\n\n") {
 		t.Errorf("the email is %v", sent)
 	}
@@ -279,7 +279,7 @@ func TestAnAddressRegisteredTwiceBeforeItsVerifiedIsMailedAnotherLink(t *testing
 	again["password"], again["password_confirmation"] = "another long passphrase here", "another long passphrase here"
 	browser(client, "Browser 2").PostJSON("/register", again).AssertOK()
 
-	sent := queuedTo(fake, "ada@example.test")
+	sent := sentTo(fake, "ada@example.test")
 	if len(sent) != 2 || verificationLinkIn(sent[1], appURL(client)) == "" {
 		t.Fatalf("the address was sent %d emails, want a second link", len(sent))
 	}
@@ -298,7 +298,7 @@ func TestEmailsToAnAddressAreCappedLikeAnyNotice(t *testing.T) {
 			AssertJSONPath("status", "registration-received")
 	}
 
-	if got := len(queuedTo(fake, "taylor@example.test")); got != 2 {
+	if got := len(sentTo(fake, "taylor@example.test")); got != 2 {
 		t.Errorf("%d emails were sent, want 2", got)
 	}
 }
@@ -464,7 +464,7 @@ func TestAnAddressTakenSinceItWasLookedForIsAnsweredAsTaken(t *testing.T) {
 		if userCount(t, client, "taylor@example.test") != 1 {
 			t.Error("another account was made with the address")
 		}
-		if sent := queuedTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Subject != "You already have an account" {
+		if sent := sentTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Subject != "You already have an account" {
 			t.Errorf("the address was sent %v", sent)
 		}
 	})
@@ -497,10 +497,10 @@ func TestAnActionsOwnTakenAddressesAreTaken(t *testing.T) {
 		}
 		// No account holds the reserved address, so there's no address on
 		// record to mail.
-		if sent := queuedTo(fake, "reserved@example.test"); len(sent) != 0 {
+		if sent := sentTo(fake, "reserved@example.test"); len(sent) != 0 {
 			t.Errorf("the reserved address was sent %v", sent)
 		}
-		if sent := queuedTo(fake, "ada@example.test"); len(sent) != 1 {
+		if sent := sentTo(fake, "ada@example.test"); len(sent) != 1 {
 			t.Errorf("the new address was sent %v, want its link", sent)
 		}
 	})
@@ -554,8 +554,8 @@ func TestATakenAddressIsMailedAtTheAddressItsAccountHasAndOnlyThat(t *testing.T)
 	// nor use up its allowance.
 	browser(client, "Browser 1").PostJSON("/register", registration("victim@exämple.test")).AssertOK().
 		AssertJSONPath("status", "registration-received")
-	if len(fake.QueuedEmails()) != 0 {
-		t.Fatalf("%d emails were sent for an address nobody has", len(fake.QueuedEmails()))
+	if len(fake.Emails()) != 0 {
+		t.Fatalf("%d emails were sent for an address nobody has", len(fake.Emails()))
 	}
 	if userCount(t, client, "victim@exämple.test") != 0 {
 		t.Error("the address was registered")
@@ -564,11 +564,11 @@ func TestATakenAddressIsMailedAtTheAddressItsAccountHasAndOnlyThat(t *testing.T)
 	// The account's own, typed in another case, is mailed at the address
 	// the account has.
 	browser(client, "Browser 1").PostJSON("/register", registration("victim@example.test")).AssertOK()
-	if sent := queuedTo(fake, "Victim@example.test"); len(sent) != 1 || sent[0].Subject != "You already have an account" {
+	if sent := sentTo(fake, "Victim@example.test"); len(sent) != 1 || sent[0].Subject != "You already have an account" {
 		t.Errorf("the account's address was sent %v", sent)
 	}
-	if len(fake.QueuedEmails()) != 1 {
-		t.Errorf("%d emails were sent, want the one", len(fake.QueuedEmails()))
+	if len(fake.Emails()) != 1 {
+		t.Errorf("%d emails were sent, want the one", len(fake.Emails()))
 	}
 }
 
@@ -579,7 +579,7 @@ func TestAnAccountWaitingForItsLinkIsFoundByItsAddressNotItsUsername(t *testing.
 
 	browser(client, "Browser 1").PostJSON("/register", registration("ada@example.test")).AssertOK()
 
-	sent := queuedTo(fake, "ada@example.test")
+	sent := sentTo(fake, "ada@example.test")
 	if len(sent) != 1 || verificationLinkIn(sent[0], appURL(client)) == "" {
 		t.Errorf("the address was sent %v, want another verification link", sent)
 	}
@@ -768,7 +768,7 @@ func TestRevealingTakenAddressesSignsANewUserInStraightAway(t *testing.T) {
 	if rows := sessionRows(t, client); len(rows) != 1 || rows[0].Assurance != 1 {
 		t.Errorf("the records are %+v, want one at AAL1", rows)
 	}
-	if sent := queuedTo(fake, "ada@example.test"); len(sent) != 1 || verificationLinkIn(sent[0], appURL(client)) == "" {
+	if sent := sentTo(fake, "ada@example.test"); len(sent) != 1 || verificationLinkIn(sent[0], appURL(client)) == "" {
 		t.Errorf("the new user was sent %v, want their verification link", sent)
 	}
 }

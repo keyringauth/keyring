@@ -256,6 +256,14 @@ func (k *Keyring[U]) sendVerificationLink(ctx context.Context, user *U) error {
 	})
 }
 
+// sendVerificationLater sends the user their verification link from the
+// request's background work, with a copy of the user the request goes on
+// without.
+func (k *Keyring[U]) sendVerificationLater(r *web.Request, user *U) {
+	copied := *user
+	r.Background(func(ctx context.Context) error { return k.sendVerificationLink(ctx, &copied) })
+}
+
 // notifying counts one email of kind to recipient, as the PHP package's
 // Throttle::notifying(): Limits.Notices every Limits.NoticesPer at most,
 // under its keyring-notice: key. It returns how many seconds are left when
@@ -373,9 +381,8 @@ func (k *Keyring[U]) sendVerification(r *web.Request) *web.Response {
 		return web.Fail(throttledOn(r, k.config.Email, countdownMessage(*wait)))
 	}
 
-	if err := k.sendVerificationLink(r, user); err != nil {
-		return web.Fail(err)
-	}
+	// Sent after the answer, as the other account emails are.
+	k.sendVerificationLater(r, user)
 
 	return statusAnswer(r, "verification-link-sent")
 }
@@ -526,8 +533,14 @@ func accountMessage(subject string, before []string, action, link string, after 
 	return mail.Message{Subject: subject, Text: strings.Join(text, "\n\n"), HTML: strings.Join(htmlLines, "\n")}
 }
 
-// sendAccountMail queues the email to an address: the application's own
-// from Notifications.AccountMail, or Keyring's.
+// sendAccountMail sends the email to an address with the mailer, not
+// through the queue: the application's own from Notifications.AccountMail,
+// or Keyring's. As the PHP package's Laravel sends VerifyEmail,
+// ResetPassword and AlreadyRegistered, none of them ShouldQueue: a queued
+// one would keep its link (a reset link's token) in the jobs table, and in
+// failed_jobs when sending fails. Every caller sends from r.Background, as
+// PHP's defer(), so the mailer is never waited on for the answer and a
+// failure is reported, not answered.
 func (k *Keyring[U]) sendAccountMail(ctx context.Context, to mail.Address, email AccountEmail) (err error) {
 	var mailable mail.Mailable = email
 	if k.config.Notifications.AccountMail != nil {
@@ -547,7 +560,7 @@ func (k *Keyring[U]) sendAccountMail(ctx context.Context, to mail.Address, email
 		}
 	}
 
-	return mail.To(to).Queue(ctx, mailable)
+	return mail.To(to).Send(ctx, mailable)
 }
 
 // errAccountMail is returned when Notifications.AccountMail gives no email.

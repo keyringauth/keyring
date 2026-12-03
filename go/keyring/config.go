@@ -368,7 +368,9 @@ type Notifications struct {
 	// address that already has an account and the reset link, the
 	// application's own way, given the email. Nil is
 	// Keyring's own (AccountEmail is a mail.Mailable). Don't set a
-	// recipient: Keyring addresses it.
+	// recipient: Keyring addresses it. These aren't queued, as the PHP
+	// package's Laravel doesn't queue them: they're sent with the mailer
+	// after the answer, so no link or reset token is kept in the jobs table.
 	AccountMail func(ctx context.Context, email AccountEmail) mail.Mailable
 }
 
