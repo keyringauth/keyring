@@ -171,7 +171,7 @@ Once an attempt reaches a factor's guess limit (five by default), verifying fail
 
 Code factors send a code only when asked, by posting to `POST /login/challenge/email-code/send`. Viewing or prefetching the page sends nothing. An account can be sent three codes per factor every 10 minutes ([`limits.codes` and `limits.codes_per`](configuration.md#pending-logins-timebox-and-rate-limits)), counted across sign-ins, step-ups and enrollments. A fourth request gets a `429` on `code`. A new code replaces the last, and a code only verifies the authenticator it was sent to. The response is a `code-sent` [status response](#status-responses).
 
-With [`EmailCode::asExtraStep()->withLink()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed here, without showing it.
+With [`EmailCode::asExtraStep()->withLink()`](factors.md#signing-in-from-the-email), the sign-in email also carries a link. Opened in the browser that started the sign in, its page posts the code to `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would. Opened anywhere else, the page asks for the code from the email to be typed where the sign in started, without showing it.
 
 ## Finishing the Login
 

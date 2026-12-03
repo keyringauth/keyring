@@ -14,7 +14,7 @@ use Keyring\Support\MailText;
  * $contact is "support_contact" from config/keyring.php: a URL or an address.
  * $url is the sign-in link, when the factor sends one (EmailCode::withLink()):
  * a button that signs in from the browser that started, and anywhere else
- * opens a page asking for the code to be typed there.
+ * opens a page asking for the code to be typed in the browser that started.
  *
  * The code is in a line of its own text, as one run of digits beside the
  * word "code", in the HTML and the plain-text part alike. That's what mail

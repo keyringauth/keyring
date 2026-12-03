@@ -150,7 +150,7 @@ The page receives these props:
 What the page shows follows from them:
 
 - `sameBrowser`: a "Sign in" button that posts `{ code }` to `url`. The answer is the one [verifying](sign-in-flow.md#verifying) gives: the next page, the challenge for another factor, or an error on `code`.
-- An `expiresAt` without `sameBrowser`: "This button only works in the browser where you started signing in. Type the code from the email there instead. If you didn't start signing in, don't type it anywhere, and change your password."
+- An `expiresAt` without `sameBrowser`: "This button only works in the browser where you started signing in. Type the code from the email in that browser instead. If you didn't start signing in, don't type it anywhere, and change your password."
 - No `expiresAt`: "This link has expired or has been used. Go back to where you started signing in, and send a new code from there."
 
 The page's route is `GET /login/challenge/email-code/link` (`keyring.login.link`), and its button posts to `POST /login/challenge/email-code/link` (`keyring.login.link.store`). Both answer `404` until `withLink()` is on. See [The Pages Emailed Links Open](frontend.md#the-pages-emailed-links-open), and for a frontend Laravel doesn't serve, [Emailed Links](headless.md#emailed-links).

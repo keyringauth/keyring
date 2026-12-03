@@ -79,8 +79,9 @@ class EmailCode extends CodeFactor
     /**
      * Put a button beside the code in the sign-in email. Pressed in the
      * browser that's signing in, it does what typing the code would. Opened
-     * anywhere else, it asks for the code from the email to be typed there.
-     * Step-up and enrollment emails carry the code alone.
+     * anywhere else, it asks for the code from the email to be typed where
+     * the sign in started. Step-up and enrollment emails carry the code
+     * alone.
      */
     #[\NoDiscard]
     public function withLink(bool $link = true): static

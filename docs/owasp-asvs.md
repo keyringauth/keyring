@@ -233,7 +233,7 @@ Everything in Level 2, and:
 | 6.6.1 Phone and SMS codes are restricted, and absent at Level 3 | 2 | N/A | Keyring ships no SMS factor. If you [build one](recipes.md#sms-codes), offer an authenticator app or passkeys beside it, tell users it's the weaker choice, and don't register it at Level 3. |
 | 6.6.2 A code is bound to the request it was made for | 2 | Met | A code only verifies the sign-in, step-up or enrollment it was sent for. An email code's [sign-in link](factors.md#signing-in-from-the-email) finishes only the sign-in it was sent for, and only in the browser whose session holds it. Anywhere else its page asks for the code from the email to be typed where the sign in started, without showing it, so the code still goes back through the browser that asked for it. |
 | 6.6.3 Codes are protected from brute force | 2 | Met by default | Five wrong guesses per sign-in, on top of the usual limits. A sign-in link's button posts the code to the same check, which counts against the same guesses and limits, and the link's token can't be made without `APP_KEY`. Like the limits in 6.3.1, these are options with no ceiling, so keep them near their defaults. |
-| 6.6.4 Push notifications are rate limited | 3 | N/A | Keyring has no push factor. An email code's sign-in link isn't one: it can't approve a sign-in from another device, only ask for the code to be typed there. |
+| 6.6.4 Push notifications are rate limited | 3 | N/A | Keyring has no push factor. An email code's sign-in link isn't one: it can't approve a sign-in from another device, only ask for the code to be typed where the sign-in started. |
 
 #### V6.7 Cryptographic Authentication Mechanism
 
