@@ -853,7 +853,7 @@ fn fingerprint_on_the_cache() -> Application {
     )
 }
 
-/// A session used 119 minutes after it last was, two minutes short of the
+/// A session used 119 minutes after it last was, one minute short of the
 /// two hour idle limit, from another browser, and two minutes later again.
 async fn steps_up_near_the_idle_limit(app: &Application) -> laravel::Result<()> {
     user(EMAIL).await?;

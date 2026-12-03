@@ -572,6 +572,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_inward_url_gets_no_client() {
+        let resolve = async |host: &str| -> Vec<IpAddr> {
+            match host {
+                "metadata.example.com" => vec!["169.254.169.254".parse().unwrap()],
+                "idp.example.com" => vec!["93.184.216.34".parse().unwrap()],
+                _ => Vec::new(),
+            }
+        };
+
+        for url in [
+            "https://127.0.0.1/keys",
+            "https://10.0.0.1/keys",
+            "https://metadata.example.com/keys",
+        ] {
+            assert!(
+                public_http_with(url, resolve).await.is_none(),
+                "{url} got a client"
+            );
+        }
+
+        assert!(
+            public_http_with("https://idp.example.com/keys", resolve)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
     async fn a_name_is_looked_up_once_and_held_to_what_it_answered() {
         // A name that answers with a public address for the check, and with
         // this machine for any lookup after it.
