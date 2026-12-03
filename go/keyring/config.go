@@ -415,8 +415,8 @@ type Limits struct {
 	// pressed by one signed-in user: the PHP package's keyring limiter,
 	// six. It limits asking for another verification link, the buttons of
 	// the pages emailed links open ("this wasn't me" and verifying the
-	// address), and the forms later steps of the port add. Zero is no
-	// limit.
+	// address), and Keyring's other forms for a signed-in user. Zero is
+	// no limit.
 	Forms int
 	// LoginOptions is how many times a minute one IP address may ask for
 	// the options of a sign in with a passkey alone, the PHP package's

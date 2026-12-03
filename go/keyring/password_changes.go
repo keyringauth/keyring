@@ -538,8 +538,8 @@ func signInChangesOf(owner account) *db.Query {
 // password, so one an intruder linked would still let them in after a
 // reset. Each one's failures in a row go with it, as the PHP package's
 // model forgets them, and AuthenticatorRemoved announces it like any
-// other removal. Even while single sign-on isn't ported (step 12): a link
-// left behind would come back with it.
+// other removal. They go even with single sign-on turned off: a link left
+// behind would come back when it's turned on again.
 func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error {
 	owner := accountOf(k.config, user)
 	type link struct {
