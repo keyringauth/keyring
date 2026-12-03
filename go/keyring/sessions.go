@@ -974,6 +974,10 @@ func endContested(ctx context.Context, id string, now int64, ended *[]endedRecor
 	return done, err
 }
 
+// errMovesLoop is latestRecord's error for a chain of moves that leads back
+// onto itself: a table someone wrote a loop into, which no retry gets past.
+var errMovesLoop = errors.New("keyring: a session record's moves lead back onto it")
+
 // latestRecord is the record a replaced one became, however many times it
 // has moved since, or nil when that record is gone, as the PHP package's
 // Sessions::latest(). However long the chain, it's found in one query:
@@ -984,7 +988,7 @@ func endContested(ctx context.Context, id string, now int64, ended *[]endedRecor
 // someone holding a copy of the "remember me" cookies could move it as
 // often as they liked, and a lookup that gave up would let them past the
 // reuse it's there to catch. Only a chain that leads back onto itself, a
-// table someone wrote a loop into, is an error.
+// table someone wrote a loop into, is an error: errMovesLoop.
 func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 	record, err := findSession(ctx, id)
 	if err != nil || record == nil || record.ReplacedBy == nil {
@@ -1005,7 +1009,7 @@ func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 	for record.ReplacedBy != nil {
 		next := *record.ReplacedBy
 		if seen[next] {
-			return nil, errors.New("keyring: a session record's moves lead back onto it")
+			return nil, errMovesLoop
 		}
 		seen[next] = true
 

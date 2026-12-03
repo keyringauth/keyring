@@ -399,10 +399,16 @@ func reused(ctx context.Context, owner account, record sessionRecord, idle idleL
 		said = latest
 	}
 	if err != nil {
-		// The used record ends all the same, so its cookie, sent again, is
-		// refused as revoked rather than looked up again.
-		if _, ended := endSession(ctx, record.ID, reasonRevoked, now); ended != nil {
-			err = errors.Join(err, ended)
+		// A chain of moves that loops never resolves, so the used record
+		// ends all the same, and its cookie, sent again, is refused as
+		// revoked rather than looked up again. Anything else, a lock or a
+		// row that wasn't free in time, may pass: the record is left as
+		// it is, as the PHP package's throw leaves it, so the next time
+		// the cookie comes back the reuse is caught again and said.
+		if errors.Is(err, errMovesLoop) {
+			if _, ended := endSession(ctx, record.ID, reasonRevoked, now); ended != nil {
+				err = errors.Join(err, ended)
+			}
 		}
 
 		return nil, err

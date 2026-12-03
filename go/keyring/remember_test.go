@@ -1143,6 +1143,44 @@ func TestAUsedCookieEndsItsRecordEvenWhenWhereItLedCantBeFound(t *testing.T) {
 	}
 }
 
+func TestAUsedCookieWhoseReuseCouldntBeEndedInTimeIsCaughtTheNextTimeItComesBack(t *testing.T) {
+	keyring.WaitForOwnerForTest(t.Cleanup, 100*time.Millisecond)
+	var reusedEvents []keyring.RememberMeReused[user]
+	client := newApp(t, quick(), listening(&reusedEvents))
+	id := createUser(t, client, "taylor@example.test")
+	signedIn := rememberMe(t, browser(client, "Browser 1"))
+	owner, stolen := heldAfter(signedIn), heldAfter(signedIn)
+	original := sessionRows(t, client)[0].ID
+	lostSession(t, client, stolen, "Somewhere else").GetJSON("/user/sessions").AssertOK()
+	carried := carriedOn(t, client)
+
+	// Another change to Taylor's sessions holds their lock, so the session
+	// the cookies were carried on to can't be ended in time.
+	release, err := keyring.HoldOwnerForTest(client.Context(), &user{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lostSession(t, client, owner, "Browser 1").GetJSON("/user/sessions").AssertStatus(http.StatusInternalServerError)
+	release()
+	if reason := endReasonOf(t, client, original); reason != "" {
+		t.Fatalf("the used record ended for %q, want it left for the next try", reason)
+	}
+	if open := carriedOn(t, client); len(open) != 1 || open[0] != carried[0] {
+		t.Fatalf("the records open are %v, want %v", open, carried)
+	}
+
+	assertSignedOut(t, lostSession(t, client, owner, "Browser 1").GetJSON("/user/sessions"))
+	if reason := endReasonOf(t, client, carried[0]); reason != "reused" {
+		t.Errorf("the session carried on ended for %q, want reused", reason)
+	}
+	if reason := endReasonOf(t, client, original); reason != "revoked" {
+		t.Errorf("the used record ended for %q, want revoked", reason)
+	}
+	if len(reusedEvents) != 1 || len(loggedOf(t, client, "remember_me_reused")) != 1 {
+		t.Errorf("RememberMeReused was %+v, want it said once", reusedEvents)
+	}
+}
+
 func TestNothingIsSaidOfAUsedCookieWhoseSessionEndedAnotherWay(t *testing.T) {
 	var reusedEvents []keyring.RememberMeReused[user]
 	client := newApp(t, quick(), listening(&reusedEvents))
