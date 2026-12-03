@@ -275,3 +275,32 @@ func TestACopyOfTheDeviceCookieFromBeforeTheTrustIsntTrusted(t *testing.T) {
 		}
 	}
 }
+
+func TestASecondFactorGivesAKnownDeviceANewTokenSoACopyOfTheOldOneIsAnotherDevice(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	client.FreezeSecond()
+	userWithApp(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	passwordStep(t, b, "taylor@example.test")
+	// The browser's device cookie, as someone copied it once the owner had
+	// used the device.
+	set, _ := deviceCookie(t, client, answer(b, "totp", code(client, 0)).AssertOK())
+	copied := copyOf(t, client, set, "Browser 2")
+	b.PostJSON("/logout", map[string]any{}).AssertNoContent()
+	client.Travel(30 * time.Second)
+
+	// The owner signs in on the same device again, proving the code.
+	passwordStep(t, b, "taylor@example.test")
+	answerTrusting(b, "totp", code(client, 0))
+	if rows := deviceRows(t, client); len(rows) != 1 {
+		t.Fatalf("there are %d devices, want the owner's one", len(rows))
+	}
+	client.Travel(30 * time.Second)
+
+	// The copy's token finds nothing now: it signs in as a device of its own.
+	passwordStep(t, copied, "taylor@example.test")
+	answer(copied, "totp", code(client, 0)).AssertOK()
+	if rows := deviceRows(t, client); len(rows) != 2 {
+		t.Errorf("there are %d devices, want the owner's and the copy's", len(rows))
+	}
+}

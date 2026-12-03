@@ -524,3 +524,34 @@ func TestTheGuardsOwnSignInIsRecordedWhenTheRequestIsDone(t *testing.T) {
 	}
 	b.GetJSON("/user/sessions").AssertOK().AssertJSONPath("sessions.0.current", true)
 }
+
+func TestTheGuardsOwnSignInIsRecordedOnTheBrowsersKnownDevice(t *testing.T) {
+	client := newApp(t, quick(withDevices), webRoutes(func(route *routing.Router) {
+		route.Post("/own-sign-in", func(r *web.Request) *web.Response {
+			found, err := auth.ModelUsers[user]{}.FindForLogin(r, "taylor@example.test")
+			if err != nil {
+				return web.Fail(err)
+			}
+			if err := auth.Login(r, found, false); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		})
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	b.PostJSON("/logout", map[string]any{}).AssertNoContent()
+
+	b.PostJSON("/own-sign-in", map[string]any{}).AssertNoContent()
+
+	device := deviceOn(t, client, "Browser 1")
+	for _, row := range sessionRows(t, client) {
+		if row.RevokedAt == nil && text(row.DeviceID) != device {
+			t.Errorf("the application's own sign in was recorded on device %q, want the browser's %q", text(row.DeviceID), device)
+		}
+	}
+	if open := carriedOn(t, client); len(open) != 1 {
+		t.Errorf("the open records are %v, want the application's own sign in's", open)
+	}
+}

@@ -589,3 +589,56 @@ func TestSignInsAtOnceKeepTheAccountToTheSessionLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestASessionThatIdledOutIsntListedFoundOrCountedThoughItsRecordIsOpen(t *testing.T) {
+	client := newApp(t, quick(withDevices, func(cfg *keyring.Config) {
+		cfg.Sessions.Idle = 10 * time.Minute
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	idle := signedInBrowser(t, client, "Browser 1")
+	handle := ownHandle(t, idle)
+	b := signedInBrowser(t, client, "Browser 2")
+	client.Travel(6 * time.Minute)
+	b.GetJSON("/user/sessions").AssertOK()
+	client.Travel(6 * time.Minute)
+	if open := carriedOn(t, client); len(open) != 2 {
+		t.Fatalf("the open records are %v, want both still open", open)
+	}
+
+	if listed := b.GetJSON("/user/sessions").AssertOK().JSON[map[string][]map[string]any]()["sessions"]; len(listed) != 1 || listed[0]["current"] != true {
+		t.Errorf("the sessions are listed as %v, want this one alone", listed)
+	}
+	for _, device := range listedDevices(t, b) {
+		if want := map[bool]float64{true: 1, false: 0}[device["current"] == true]; device["sessions"] != want {
+			t.Errorf("device %v has %v sessions, want %v", device["id"], device["sessions"], want)
+		}
+	}
+	b.DeleteJSON("/user/sessions/" + handle).AssertNotFound()
+}
+
+func TestASignInPastTheMaxEndsASessionThatIdledOutBeforeOneMoreRecentlyUsed(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Max = 2
+		cfg.Sessions.Idle = 10 * time.Minute
+		cfg.Sessions.RememberIdle = time.Hour
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	rememberMe(t, browser(client, "Remembered"))
+	client.Travel(5 * time.Minute)
+	signedInBrowser(t, client, "Idle")
+	remembered, idle := recordOn(t, client, "Remembered"), recordOn(t, client, "Idle")
+
+	// The second was used more recently, but has gone unused past its
+	// limit, where the remembered one hasn't.
+	client.Travel(11 * time.Minute)
+	signedInBrowser(t, client, "Browser 3")
+
+	if reason := endReasonOf(t, client, idle); reason != "session_limit" {
+		t.Errorf("the idle session ended for %q, want session_limit", reason)
+	}
+	if reason := endReasonOf(t, client, remembered); reason != "" {
+		t.Errorf("the remembered session ended for %q, want it kept", reason)
+	}
+}

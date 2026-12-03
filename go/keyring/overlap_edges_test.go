@@ -379,3 +379,61 @@ func TestASignOutFollowsTheSessionToTheRecordARequestAlongsideMovedItTo(t *testi
 		}
 	})
 }
+
+func TestAContestEndsTheRecordRememberMeCarriedOnFromTooAndAnnouncesOnlyWhereItWent(t *testing.T) {
+	var announced []keyring.RegisteredSessionEnded
+	held, release := make(chan struct{}), make(chan struct{})
+	client := newApp(t, quick(), listening(&announced), pausedAfterAuthenticateSession("/confirm/password", held, release))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	cookies := heldAfter(rememberMe(t, b))
+	original := sessionRows(t, client)[0].ID
+	b.GetJSON("/confirm").AssertOK()
+
+	// The confirm is let through on the record, and someone with the
+	// remember cookies carries the session on from it before the confirm
+	// moves it: the confirm finds it moved on without it.
+	confirmed := make(chan *webtest.Response, 1)
+	go func() { confirmed <- b.PostJSON("/confirm/password", map[string]any{"password": password}) }()
+	<-held
+	lostSession(t, client, cookies, "Somewhere else").GetJSON("/user/sessions").AssertOK()
+	carried := carriedOn(t, client)
+	close(release)
+	<-confirmed
+
+	if len(carried) != 1 || endReasonOf(t, client, carried[0]) != "contested" {
+		t.Errorf("the record it was carried on to, %v, didn't end as contested", carried)
+	}
+	if reason := endReasonOf(t, client, original); reason != "contested" {
+		t.Errorf("the record it was carried on from ended for %q, want contested", reason)
+	}
+	// The record it moved on from carried on where it went, so only that
+	// one's end is announced.
+	if len(announced) != 1 || announced[0].Reason != "contested" {
+		t.Errorf("RegisteredSessionEnded was %+v, want it once, for the contest", announced)
+	}
+}
+
+func TestASignOutLeavesTheRecordTheSessionMovedToAloneOnceItHasExpired(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.Absolute = time.Hour }), pausedAfterAuthenticateSession("/logout", held, release))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+
+	// A sign out everywhere else moves the session to a new record while
+	// the sign out waits, and the session's time is up before it carries
+	// on: that record is over already, and isn't the sign out's to end.
+	signedOut := make(chan *webtest.Response, 1)
+	go func() { signedOut <- b.PostJSON("/logout", nil) }()
+	<-held
+	b.DeleteJSON("/user/sessions").AssertOK()
+	moved := carriedOn(t, client)
+	client.Travel(time.Hour + time.Second)
+	close(release)
+	(<-signedOut).AssertNoContent()
+
+	if len(moved) != 1 || endReasonOf(t, client, moved[0]) != "" {
+		t.Errorf("the record the session moved to, %v, was ended", moved)
+	}
+}

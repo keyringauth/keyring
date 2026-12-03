@@ -1142,3 +1142,36 @@ func TestAUsedCookieEndsItsRecordEvenWhenWhereItLedCantBeFound(t *testing.T) {
 		t.Errorf("the used record ended for %q, want revoked", reason)
 	}
 }
+
+func TestNothingIsSaidOfAUsedCookieWhoseSessionEndedAnotherWay(t *testing.T) {
+	var reusedEvents []keyring.RememberMeReused[user]
+	client := newApp(t, quick(), listening(&reusedEvents))
+	createUser(t, client, "taylor@example.test")
+	signedIn := rememberMe(t, browser(client, "Browser 1"))
+	owner, stolen := heldAfter(signedIn), heldAfter(signedIn)
+
+	// Whoever carried the session on with the cookies has it ended from
+	// the sessions list.
+	thief := lostSession(t, client, stolen, "Somewhere else")
+	handle := ownHandle(t, thief)
+	signedInBrowser(t, client, "Browser 2").DeleteJSON("/user/sessions/" + handle).AssertOK()
+
+	// The owner's cookies were still used twice, but there's no session
+	// left to end, so it isn't said.
+	assertSignedOut(t, lostSession(t, client, owner, "Browser 1").GetJSON("/user/sessions"))
+	if len(reusedEvents) != 0 || len(loggedOf(t, client, "remember_me_reused")) != 0 {
+		t.Errorf("RememberMeReused was %+v, want nothing said", reusedEvents)
+	}
+}
+
+func TestTheApplicationsOwnSignOutTakesKeyringsRememberCookieBack(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(ownLogout()))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	rememberMe(t, b)
+
+	res := b.PostJSON("/own-logout", map[string]any{}).AssertNoContent()
+	if set := res.Cookie(rememberedSession); set == nil || set.MaxAge >= 0 {
+		t.Errorf("Keyring's remember cookie is %+v, want it taken back", set)
+	}
+}
