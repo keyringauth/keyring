@@ -33,7 +33,14 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Limits.LongestIPLock", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = -time.Minute }},
 		{"Limits.LongestIPLock under a second", "Limits.LongestIPLock", func(cfg *keyring.Config) { cfg.Limits.LongestIPLock = time.Millisecond }},
 		{"Devices.CookieLifetime", "Devices.CookieLifetime", func(cfg *keyring.Config) { cfg.Devices.CookieLifetime = -time.Hour }},
-		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) { cfg.Devices.TrustFor = -time.Hour }},
+		{"Devices.TrustFor", "Devices.TrustFor", func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+			cfg.Devices.TrustFor = -time.Hour
+		}},
+		{"Devices.Limit", "Devices.Limit", func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+			cfg.Devices.Limit = -1
+		}},
 		{"SecurityLog.Refusals", "SecurityLog.Refusals", func(cfg *keyring.Config) { cfg.SecurityLog.Refusals = -1 }},
 		{"SecurityLog.RefusalsPer", "SecurityLog.RefusalsPer", func(cfg *keyring.Config) { cfg.SecurityLog.RefusalsPer = 0 }},
 		{"Factors.TotpWindow wider than one", "Factors.TotpWindow", func(cfg *keyring.Config) { cfg.Factors.TotpWindow = 2 }},
@@ -43,7 +50,10 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 		{"Limits.Pages", "Limits.Pages", func(cfg *keyring.Config) { cfg.Limits.Pages = -1 }},
 		{"Limits.Notices", "Limits.Notices", func(cfg *keyring.Config) { cfg.Limits.Notices = -1 }},
 		{"Limits.NoticesPer", "Limits.NoticesPer", func(cfg *keyring.Config) { cfg.Limits.NoticesPer = 500 * time.Millisecond }},
-		{"Devices.ReportLinkFor", "Devices.ReportLinkFor", func(cfg *keyring.Config) { cfg.Devices.ReportLinkFor = 0 }},
+		{"Devices.ReportLinkFor", "Devices.ReportLinkFor", func(cfg *keyring.Config) {
+			cfg.Features.Devices = true
+			cfg.Devices.ReportLinkFor = 0
+		}},
 		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -69,6 +79,18 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
 		t.Errorf("Keyring refused to start: %v", err)
+	}
+}
+
+func TestWithDevicesOffTheirSettingsArentChecked(t *testing.T) {
+	k := keyring.New[user](func(cfg *keyring.Config) {
+		cfg.Features.Devices = false
+		cfg.Devices.ReportLinkFor = 0
+		cfg.Devices.Limit = -1
+		cfg.Devices.TrustFor = -time.Hour
+	})
+	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+		t.Errorf("Keyring refused to start with devices off: %v", err)
 	}
 }
 

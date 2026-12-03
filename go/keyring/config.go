@@ -330,19 +330,22 @@ type Devices struct {
 	// __Host- or __Secure- prefix wherever the application is served over
 	// HTTPS.
 	Cookie string
-	// CookieLifetime is how long the browser keeps the device cookie.
-	// Register refuses a negative one.
+	// CookieLifetime is how long the browser keeps the device cookie, and,
+	// with devices off, its proof of a sign in. Register refuses a negative
+	// one.
 	CookieLifetime time.Duration
 	// Limit is how many devices an account keeps. A new one past it takes
-	// the place of the one seen longest ago. Zero is no limit.
+	// the place of the one seen longest ago. Zero is no limit. Register
+	// refuses a negative one with devices on.
 	Limit int
 	// TrustFor is how long a device stays trusted once a sign in that
 	// proved two factors asked to trust it. Zero trusts none. Register
-	// refuses a negative one.
+	// refuses a negative one with devices on.
 	TrustFor time.Duration
 	// ReportLinkFor is how long the "this wasn't me" link in a new device's
 	// email works, seven days, as the PHP package's
-	// devices.report_link_for. Register refuses less than a second.
+	// devices.report_link_for. Register refuses less than a second with
+	// devices on.
 	ReportLinkFor time.Duration
 	// Describe names a user agent for people, in place of Keyring's own
 	// "Firefox on Windows": with a real user agent parser, say. Return ""
@@ -508,7 +511,7 @@ func (c Config) check() error {
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
 		"Limits.Forms": c.Limits.Forms, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
-		"Sessions.Max": c.Sessions.Max, "Devices.Limit": c.Devices.Limit, "SecurityLog.Refusals": c.SecurityLog.Refusals,
+		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
 			refuse("%s is %d: set it to zero for no limit, or a count above it", name, count)
@@ -553,8 +556,19 @@ func (c Config) check() error {
 	if c.Limits.Notices > 0 && c.Limits.NoticesPer < time.Second {
 		refuse("Limits.NoticesPer is %s, which would count no notices: set how long Limits.Notices counts over, such as an hour, or set Limits.Notices to zero for no limit", c.Limits.NoticesPer)
 	}
-	if c.Devices.ReportLinkFor < time.Second {
-		refuse("Devices.ReportLinkFor is %s, which would send \"this wasn't me\" links that never work: set how long one works, such as 7 days", c.Devices.ReportLinkFor)
+	// The settings only devices read are checked only with devices on.
+	// Devices.CookieLifetime is read with them off too, for the browser's
+	// proof of a sign in, so it's checked below either way.
+	if c.Features.Devices {
+		if c.Devices.Limit < 0 {
+			refuse("Devices.Limit is %d: set it to zero for no limit, or a count above it", c.Devices.Limit)
+		}
+		if c.Devices.ReportLinkFor < time.Second {
+			refuse("Devices.ReportLinkFor is %s, which would send \"this wasn't me\" links that never work: set how long one works, such as 7 days", c.Devices.ReportLinkFor)
+		}
+		if c.Devices.TrustFor < 0 {
+			refuse("Devices.TrustFor is %s: set it to zero or longer", c.Devices.TrustFor)
+		}
 	}
 	for _, off := range c.Notifications.Off {
 		if !slices.Contains(notificationTypes, off) {
@@ -563,8 +577,7 @@ func (c Config) check() error {
 	}
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,
-		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Devices.TrustFor": c.Devices.TrustFor,
-		"Sessions.RememberGrace": c.Sessions.RememberGrace,
+		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Sessions.RememberGrace": c.Sessions.RememberGrace,
 	} {
 		if d < 0 {
 			refuse("%s is %s: set it to zero or longer", name, d)
