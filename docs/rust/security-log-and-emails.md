@@ -73,7 +73,7 @@ Refusals (`locked_out`, `rate_limited`, `access_refused`, and `factor_failed` fo
 
 ### Refused Links
 
-A reset link's token, a verification or "this wasn't me" link's signature, and an email change's link are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as laravel-rust's routes have no names.
+A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as laravel-rust's routes have no names.
 
 ### Showing Recent Activity
 
@@ -191,7 +191,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `confirm_email_change()` | `ConfirmEmailChange` | `url`, `expires_at` |
 | `email_change_notice()` | `EmailChangeNotice` | `email` (the new address, mostly hidden), `revert_url`, `confirm_url` when this address must confirm too, and `contact` |
 | `email_address_in_use()` | `EmailAddressInUse` | Nothing |
-| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling` and `contact` |
+| `verification_code()` | `VerificationCode` | `code`, `minutes`, `enrolling`, `contact`, and `url`, the [sign-in link](factors.md#signing-in-from-the-email), when email codes send one |
 
 The types are in `laravel_keyring::notifications`, and each one's `message()` is Keyring's own email, to start from:
 

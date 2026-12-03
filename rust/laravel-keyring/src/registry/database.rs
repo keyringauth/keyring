@@ -406,15 +406,23 @@ impl DatabaseSessionRegistry {
 
     /// Move an open record to `new`, a copy of it, and end it, in one
     /// transaction: a rotation, or with `seen`, the address and browser a
-    /// risk step-up moved it for. Returns whether it moved: `false` when it
-    /// had ended or moved on already.
+    /// risk step-up moved it for. The copy counts as used now, as the
+    /// request moving it is using it, unless it had gone unused past `idle`:
+    /// a route outside the session middleware can still move one, and that
+    /// mustn't bring it back. Returns whether it moved: `false` when it had
+    /// ended or moved on already.
     pub(crate) async fn move_to(
         &self,
         id: &str,
         new: &str,
         now: i64,
         seen: Option<(Option<&str>, Option<&str>)>,
+        idle: crate::sessions::Idle,
     ) -> laravel::Result<bool> {
+        let (yes, no) = (true, false);
+        let kept = now.saturating_sub(idle.remembered);
+        let plain = now.saturating_sub(idle.plain);
+
         self.on(async {
             db::transaction(async |_| {
                 let replaced = self
@@ -443,7 +451,12 @@ impl DatabaseSessionRegistry {
                             ip.into(),
                             user_agent.into(),
                             "authenticated_at".into(),
-                            "last_activity_at".into(),
+                            db::raw!(
+                                "CASE WHEN (remembered = {yes} AND last_activity_at < {kept})
+                                    OR (remembered = {no} AND last_activity_at < {plain})
+                                THEN last_activity_at ELSE {now} END"
+                            )
+                            .into(),
                             "expires_at".into(),
                             "remembered".into(),
                             "impersonator_id".into(),

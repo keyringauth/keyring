@@ -135,7 +135,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - Its own `limits()`, a `FactorLimits`, replace those of the four of `per_ip`, `per_account`, `consecutive` and `consecutive_elsewhere` it gives, where a PHP `limits()` returns any limits at all.
 - Its sender's `new_authenticator()` returns the name, secret and `meta` to save, rather than an unsaved model.
 - Codes are kept in the default cache store, the one the rate limits use, as there's no `cache.limiter` to pick another.
-- The emailed code goes in Keyring's own plain-text and HTML email with the PHP package's wording, sent at once. `notifications.verification_code()` or `email_codes.mail_using` replaces it, the first before the second. A user with no address (`mail_address()` is `None`) is sent nothing.
+- The emailed code goes in Keyring's own plain-text and HTML email with the PHP package's wording, sent at once, rather than Laravel's mail template: the same lines, with the button as a link. `notifications.verification_code()` or `email_codes.mail_using` replaces it, the first before the second. A user with no address (`mail_address()` is `None`) is sent nothing.
 
 ### Passkeys and Attestation
 
@@ -144,6 +144,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - **The chain.** webauthn-rs-core checks the chain against the roots, as of now on the application's clock, and Keyring refuses what the PHP package's hardened validator does besides: a signature in the chain over anything but SHA-2 (RSA PKCS #1 v1.5 or ECDSA), Ed25519 or Ed448, and an RSA key under 2048 bits that signed one of its certificates. The key's own attestation certificate isn't sized, and one listed as a root itself is taken without a chain to check, as in the PHP package.
 - **Finding the root.** The root is found by a name exactly equal to the last certificate's issuer, so a root whose name only matches loosely never signs for a chain here. Any root by that exact name with a short key refuses the key, where the PHP package takes the chain when another root by the same name signed it.
 - **The attestation type** kept is always `basic`.
+- **A 64 KB cap on answers.** The routes that take a passkey or security key's answer read a body of up to 64 KB and answer a larger one with a `413`; the PHP package has no such cap. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
 - **U2F statements.** A `fido-u2f` statement signs neither the flags nor the AAGUID beside it, so one with a flag set or an AAGUID that isn't all zeros is refused. The PHP package refuses the flags, and takes the AAGUID, which lets a U2F key pass for a model `aaguids` lists.
 
 ### Devices
@@ -170,6 +171,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - `ImpersonationRefusal::Myself` is the PHP package's `Self`, a name Rust keeps for itself. Its value is `self`.
 - Someone's name, for the banner and the sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute, then the username.
 - A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the browser's `remember_web` cookie as it lets the user go, which Keyring can't stop: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
+- An impersonator's parked session ends only while its record hasn't moved, and is looked at again when it has, under the owner's lock and the user's row, so a "remember me" resume that landed in between, where there's no row to hold, is followed and said as a reuse rather than left open. The PHP package decides it holding the user's row, and ends the record whether or not it moved since it looked.
 - The claim that only one request ends an impersonation is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - The migration always runs, so there's no `MissingMigration`. A start whose session can't be saved has its record ended (`EndUnsavedSignIns`) rather than left for the sweep.
 - There's one user type, so an account outside Keyring's guard is never asked about.
@@ -183,7 +185,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - `sso::link_new_account()` has no PHP counterpart: the PHP example creates the row itself.
 - `freshness` is an `SsoFreshness`, so the PHP package's `false` for `never` has no spelling here.
 - RSA public exponents are limited to what the `rsa` crate takes (33 bits, where web-auth/cose-lib takes up to 256). Every provider uses 65537.
-- Host names are resolved through the system's resolver, and a name that's then resolved again by the HTTP client can still answer differently, as in the PHP package.
+- Host names are resolved through the system's resolver. Keyring's requests to a token endpoint, key set or userinfo endpoint held to public addresses connect only to the addresses that were checked, where the PHP package's HTTP client resolves the name again and can be given another one. Behind a proxy, the proxy resolves it again. See [Security Notes](sso.md#security-notes).
 - A discovery document or key set the PHP side cached in a store both share is read as missing and fetched again, as the two serialize differently.
 - **Building a driver on Keyring's.** The bases are kept, not extended: an OAuth 2.0 driver keeps an `OAuth2` and implements `IdentityProvider`, passing its endpoints to `authorization_url()` and `tokens()`, and an OpenID Connect driver keeps an `Oidc` and implements `OpenIdConnect`. Default scopes, label and freshness are builder methods. `OpenIdConnect`'s hooks are given the discovered issuer or the discovery document rather than reading them from the object, and Microsoft's keys are filtered one at a time with `trusts_key()` rather than by overriding `signedByOneOf()`. A driver built on `Google`, or another of Keyring's, passes each of that driver's hooks on itself. `checkCallback()`, `authorizationParameters()`, `exchange()`, `tokens()`, `mayFetch()` and `endpointIn()` have no hook. `SignedToken` isn't public, so a driver checks an ID token with `oidc::verify()`. `oidc::userinfo()` has no PHP counterpart, and a userinfo answer that's a JWT isn't read.
 - `Keyring::linkRootUsing()` is the provider's `link_root_using()`, and `FakeIdentityProvider` is in `laravel_keyring::testing` (see [Test Helpers](#test-helpers)).

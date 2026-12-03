@@ -1261,7 +1261,9 @@ fn password_hash<U: Authenticatable>(
 /// was carried on by "remember me": the impersonator's cookies were used in
 /// another browser while this one impersonated. That's a cookie used twice,
 /// so the session ends where it moved to, and the reuse is said. Otherwise
-/// the record itself ends.
+/// the record itself ends. Decided under the owner's lock and holding the
+/// user's row, so a resume on the PHP side landing at the same moment is
+/// followed rather than left open ([`sessions::end_unless_carried_on`]).
 async fn end_parked<U>(
     id: &str,
     impersonator: Option<&U>,
@@ -1282,22 +1284,8 @@ where
     let config = crate::http::config();
     let account = Account::of(impersonator, &config)?;
 
-    let carried_on = sessions::holding(&account, || async {
-        let record = sessions::find(id).await?;
-
-        if let Some(record) = record.filter(|record| {
-            record.replaced_by.is_some()
-                && record.revoked_at.is_none()
-                && record.belongs_to(&account)
-        }) {
-            return Ok(Some(record));
-        }
-
-        sessions::end(id, EndReason::ImpersonationEnded, now).await?;
-
-        Ok(None)
-    })
-    .await?;
+    let carried_on =
+        sessions::end_unless_carried_on(&account, id, EndReason::ImpersonationEnded, now).await?;
 
     // Outside the lock, which saying the reuse takes again to follow it.
     if let Some(carried_on) = carried_on {

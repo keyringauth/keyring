@@ -411,8 +411,9 @@ fn check(
 }
 
 /// The browser's answer, as `PublicKeyCredential.toJSON()` gives it or that
-/// JSON as a string: a `public-key` whose `id` is its `rawId`, and client
-/// data that's JSON from no other page's frame.
+/// JSON as a string: a `public-key` whose `id` is its `rawId`, no larger
+/// than [`MOST_ANSWER_BYTES`](passkeys::MOST_ANSWER_BYTES), and client data
+/// that's JSON from no other page's frame.
 fn parse(credential: &Value) -> Option<RegisterPublicKeyCredential> {
     let answer: RegisterPublicKeyCredential = match credential {
         Value::String(json) => serde_json::from_str(json).ok()?,
@@ -420,6 +421,15 @@ fn parse(credential: &Value) -> Option<RegisterPublicKeyCredential> {
     };
 
     if answer.type_ != "public-key" || answer.id != URL_SAFE_NO_PAD.encode(&answer.raw_id) {
+        return None;
+    }
+
+    // Before the attestation is decoded, which takes many times its size.
+    let size = answer.raw_id.len()
+        + answer.response.attestation_object.len()
+        + answer.response.client_data_json.len();
+
+    if size > passkeys::MOST_ANSWER_BYTES {
         return None;
     }
 
@@ -891,6 +901,25 @@ fn decode(value: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_too_large_to_decode_is_refused_before_it_is() {
+        let answer = |attestation: &[u8]| {
+            json!({
+                "id": "AQID",
+                "rawId": "AQID",
+                "type": "public-key",
+                "response": {
+                    "clientDataJSON": URL_SAFE_NO_PAD.encode(json!({ "type": "webauthn.create" }).to_string()),
+                    "attestationObject": URL_SAFE_NO_PAD.encode(attestation),
+                },
+            })
+        };
+
+        assert!(parse(&answer(&[0xa0; 1024])).is_some());
+        // Still well under laravel-rust's 2 MB, but not under Keyring's limit.
+        assert!(parse(&answer(&vec![0xa0; passkeys::MOST_ANSWER_BYTES])).is_none());
+    }
 
     #[test]
     fn a_trusted_root_is_pem_or_the_bare_base64_a_metadata_statement_lists() {

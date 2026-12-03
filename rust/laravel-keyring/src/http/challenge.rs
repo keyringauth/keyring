@@ -355,7 +355,37 @@ where
         return Ok(home(&config()).into_response());
     }
 
-    verify_as::<P>(Who::Guest, &auth, &users, &session, &request).await
+    verify_as::<P>(Who::Guest, None, &auth, &users, &session, &request).await
+}
+
+/// `POST /login/challenge/email-code/link`: the button on the page a
+/// sign-in link opens, with the code, verified as typing it at
+/// `POST /login/challenge/email-code` would be. Registered while
+/// `email_codes` sends links.
+pub(super) async fn link_verify<P>(
+    auth: Auth<P::User>,
+    users: Inject<P>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    if auth.check().await? {
+        return Ok(home(&config()).into_response());
+    }
+
+    verify_as::<P>(
+        Who::Guest,
+        Some(Factor::EmailCode),
+        &auth,
+        &users,
+        &session,
+        &request,
+    )
+    .await
 }
 
 /// `POST /confirm/{factor}`.
@@ -371,14 +401,15 @@ where
     P::User: ReceivesMail,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    verify_as::<P>(Who::User(user.0), &auth, &users, &session, &request).await
+    verify_as::<P>(Who::User(user.0), None, &auth, &users, &session, &request).await
 }
 
-/// An answer for the attempt. A right one signs the user in, or confirms
-/// them, when it's enough, or asks for the next factor. Every refusal takes
-/// the timebox.
+/// An answer for the attempt, for `factor`, or the one the route names. A
+/// right one signs the user in, or confirms them, when it's enough, or asks
+/// for the next factor. Every refusal takes the timebox.
 async fn verify_as<P>(
     who: Who<P::User>,
+    factor: Option<Factor>,
     auth: &Auth<P::User>,
     users: &P,
     session: &Session,
@@ -398,7 +429,10 @@ where
         return expired(request, session, &config, &who, EXPIRED).await;
     };
 
-    let factor = registered(request)?;
+    let factor = match factor {
+        Some(factor) => factor,
+        None => registered(request)?,
+    };
     let input: Map<String, Value> = request.parse()?;
     let aimed = input.get("authenticator").and_then(Value::as_str);
 
@@ -687,7 +721,7 @@ where
     let sent = crate::codes::send(
         &user,
         &sender,
-        &attempt.id,
+        &attempt,
         chosen,
         &settings,
         &config,

@@ -146,6 +146,21 @@ impl Idle {
         }
     }
 
+    /// As the application's config has them, or the defaults without one.
+    pub fn configured() -> Self {
+        let config = laravel::context::Context::current()
+            .is_some()
+            .then(laravel::config);
+
+        config
+            .as_ref()
+            .and_then(|config| config.get::<crate::config::KeyringConfig>())
+            .map_or_else(
+                || Self::of(&crate::config::KeyringConfig::default()),
+                Self::of,
+            )
+    }
+
     /// The same limit for both.
     #[cfg(test)]
     pub fn flat(seconds: i64) -> Self {
@@ -1464,12 +1479,13 @@ pub(crate) async fn reregister_quietly(
 
     let id = &record.id;
     let registry = registry::current()?;
+    let idle = Idle::configured();
     let moved = holding(account, || async {
         match &registry {
             Registry::Database(database) => {
                 holding_user_row(
                     account,
-                    database.move_to(id, &new, now, Some((ip, user_agent))),
+                    database.move_to(id, &new, now, Some((ip, user_agent)), idle),
                 )
                 .await
             }
@@ -1478,6 +1494,7 @@ pub(crate) async fn reregister_quietly(
                     id: new.clone(),
                     ip: ip.map(str::to_owned),
                     user_agent: user_agent.map(str::to_owned),
+                    last_activity_at: used_at(&successor, now, idle),
                     ..successor
                 })
                 .await
@@ -1571,14 +1588,16 @@ async fn swap(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
 /// [`swap`] without the owner's lock, which its caller holds.
 async fn move_record(account: &Account, id: &str, now: i64) -> laravel::Result<Moved> {
     let new = new_id();
+    let idle = Idle::configured();
 
     let moved = match registry::current()? {
         Registry::Database(database) => {
-            holding_user_row(account, database.move_to(id, &new, now, None)).await?
+            holding_user_row(account, database.move_to(id, &new, now, None, idle)).await?
         }
         Registry::Other(other) => {
             replace_with(other.as_ref(), id, now, true, |successor| Record {
                 id: new.clone(),
+                last_activity_at: used_at(&successor, now, idle),
                 ..successor
             })
             .await?
@@ -1604,6 +1623,19 @@ async fn move_record(account: &Account, id: &str, now: i64) -> laravel::Result<M
     }
 
     Ok(Moved::Contested(None))
+}
+
+/// When a record a request moves to a new one was last used, as the PHP
+/// package's `swapRecord()` has it: now, as the request is using it, so
+/// the request's use isn't noted on the old record alone, which the move
+/// revokes. Not one that had idled out, which a route outside the session
+/// middleware can still move: that would bring it back.
+fn used_at(record: &Record, now: i64, idle: Idle) -> i64 {
+    if record.idled_out(now, idle) {
+        record.last_activity_at
+    } else {
+        now
+    }
 }
 
 /// Carry a remembered session on to a new record, as the PHP package's
@@ -1741,6 +1773,74 @@ pub(crate) async fn end_latest(
         Ok(Some(latest))
     })
     .await
+}
+
+/// End a record for `reason`, unless "remember me" carried it on to a new
+/// one, as the PHP package's `Sessions::endOrReportReuse()` decides: then
+/// it's returned, for the caller to say the reuse ([`reused`]), and nothing
+/// ends here. One that moved and was revoked, or isn't the owner's, ends as
+/// it is.
+///
+/// Decided under the owner's lock and holding the user's row, so a resume
+/// on the PHP side, which takes the row alone, can't land between looking
+/// and ending: it lands first and is returned, or waits and finds the
+/// record ended. The record only ends while it hasn't moved, and is looked
+/// at again when it moved in between, so a resume that landed anyway, where
+/// there's no row to hold, is returned too rather than left open.
+///
+/// [`reused`]: crate::http::reused
+pub(crate) async fn end_unless_carried_on(
+    account: &Account,
+    id: &str,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    holding(account, || {
+        holding_user_row(account, async {
+            for _ in 0..2 {
+                let Some(record) = find(id).await? else {
+                    return Ok(None);
+                };
+
+                #[cfg(test)]
+                tests::pause().await;
+
+                if record.replaced_by.is_some() {
+                    if record.revoked_at.is_none() && record.belongs_to(account) {
+                        return Ok(Some(record));
+                    }
+
+                    end(id, reason, now).await?;
+
+                    return Ok(None);
+                }
+
+                if end_open(id, reason, now).await? > 0 {
+                    return Ok(None);
+                }
+            }
+
+            Ok(None)
+        })
+    })
+    .await
+}
+
+/// [`end`], but only while the record hasn't moved on: 0 when it had ended
+/// or moved. Through a registry other than the database, which can't tell
+/// the two apart in one step, it's [`end`].
+async fn end_open(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
+    let Registry::Database(database) = registry::current()? else {
+        return end(id, reason, now).await;
+    };
+
+    let ended = database.end_open(id, reason, now).await?;
+
+    if ended > 0 {
+        crate::announce::revoked(vec![crate::announce::Revoked::new(id, reason, now)]).await;
+    }
+
+    Ok(ended)
 }
 
 /// Point a record at the device it's on, as "remember me" moves a session
@@ -1944,6 +2044,45 @@ mod tests {
         db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {id}")
             .scalar::<String>()
             .await
+    }
+
+    // The request moving it is using it, and the use it notes goes on the
+    // record it's on, which the move revokes.
+    #[laravel::test(app = app)]
+    async fn a_moved_record_counts_as_used_now(_app: Application) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+
+        let later = now + 119 * 60;
+        let moved = swap(&owner(), &id, later).await?;
+        let new = find(&moved.new_record().expect("moved"))
+            .await?
+            .expect("the record");
+
+        assert_eq!(new.last_activity_at, later);
+
+        Ok(())
+    }
+
+    // A route outside the session middleware never checks the idle limit,
+    // so moving the session there mustn't bring one that idled out back.
+    #[laravel::test(app = app)]
+    async fn a_moved_record_that_had_idled_out_keeps_its_last_use(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let now = crate::login::unix_now();
+        let id = started(now).await?;
+
+        let later = now + 121 * 60;
+        let moved = swap(&owner(), &id, later).await?;
+        let new = find(&moved.new_record().expect("moved"))
+            .await?
+            .expect("the record");
+
+        assert_eq!(new.last_activity_at, now);
+        assert!(new.idled_out(later, Idle::configured()));
+
+        Ok(())
     }
 
     #[laravel::test(app = app)]
@@ -2340,6 +2479,61 @@ mod tests {
         )
         .update()
         .await
+    }
+
+    // "Remember me" carrying the session on, as the PHP package's
+    // `resume()` does, holding the user's row alone, lands after ending a
+    // record has found it and before it ends it: where it holds the row
+    // too, the resume waits and finds the record ended; where there's no
+    // row to hold, the record has moved, and is followed. Either way
+    // nothing carried on is left open.
+    #[laravel::test(app = shared)]
+    async fn ending_a_record_leaves_nothing_a_resume_landing_meanwhile_carried_on_open(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let id = started_for(&owner, now).await?;
+        let Registry::Database(database) = registry::current()? else {
+            unreachable!("the tests' registry is the database");
+        };
+        let pause = Pause::default();
+
+        let ending = PAUSE.scope(
+            pause.clone(),
+            end_unless_carried_on(&owner, &id, EndReason::ImpersonationEnded, now),
+        );
+        let resuming = async {
+            pause.reached.notified().await;
+            let new = new_id();
+
+            let (resumed, ()) = tokio::join!(
+                holding_user_row(&owner, database.resume(&id, &new, None, None, now)),
+                async {
+                    Hold::default().waiting(1).await;
+                    pause.resume.notify_one();
+                }
+            );
+
+            resumed
+        };
+
+        let (carried_on, resumed) = tokio::join!(ending, resuming);
+        let said = match &carried_on {
+            Ok(Some(record)) => end_latest(&owner, record, EndReason::Reused, now).await,
+            _ => Ok(None),
+        };
+        let left = active(&owner, now, Idle::flat(7_200)).await;
+        test_support::drop_users().await?;
+
+        // A resume that landed is said as a reuse; one that waited found
+        // nothing to carry on.
+        assert_eq!(resumed?, carried_on?.is_some());
+        said?;
+        assert!(left?.is_empty());
+
+        Ok(())
     }
 
     // The PHP package signs out everywhere under a row lock on the user
@@ -2953,5 +3147,10 @@ mod tests {
         assert!(!remembered.idled_out(161, idle));
         assert!(remembered.idled_out(701, idle));
         assert_eq!(record.origin(), record.id);
+
+        // Moved, as a registry other than the database's moves it, it
+        // counts as used then, unless it had idled out.
+        assert_eq!(used_at(&record, 160, Idle::flat(60)), 160);
+        assert_eq!(used_at(&record, 161, Idle::flat(60)), 100);
     }
 }

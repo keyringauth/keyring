@@ -32,6 +32,14 @@ export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail |
 
   function changeEmail(event: FormEvent) {
     event.preventDefault()
+
+    // Keyring changes nothing for the address the account has, and answers
+    // as if it had, so say so here instead.
+    if (email.data.email.trim().toLowerCase() === auth.user?.email.toLowerCase()) {
+      email.setError('email', 'That’s already your email address.')
+      return
+    }
+
     email.post('/user/email', { preserveScroll: true, onSuccess: () => email.reset() })
   }
 

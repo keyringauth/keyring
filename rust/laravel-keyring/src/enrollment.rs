@@ -718,8 +718,9 @@ async fn confirm_key(
         }
     };
 
-    // Longer than the column allows.
-    if registered.credential_id.len() > 512 {
+    // None at all, which no key would send, or longer than the column
+    // allows.
+    if registered.credential_id.is_empty() || registered.credential_id.len() > 512 {
         return Ok(None);
     }
 

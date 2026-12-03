@@ -362,6 +362,40 @@ async fn a_key_nobody_added_is_refused(app: Application) -> laravel::Result<()> 
 }
 
 #[laravel::test(app = app)]
+async fn an_answer_too_large_to_decode_is_refused_unread(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut key = VirtualPasskey::new();
+    key.add_to(id).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let options = options(&mut browser).await;
+
+    // Far under laravel-rust's 2 MB, but no browser's answer is this large,
+    // and decoding authenticator or attestation data costs many times its
+    // size.
+    let mut large = key.assert(&options);
+    large["response"]["authenticatorData"] = json!(base64_url(&[0; 96 * 1024]));
+
+    for route in [
+        "/login/passkey",
+        "/login/challenge/passkey",
+        "/confirm/passkey",
+        "/user/authenticators/passkey/confirm",
+    ] {
+        browser
+            .post(route, json!({ "credential": large }))
+            .await
+            .assert_status(413);
+    }
+
+    // Unread, so the options weren't spent on it.
+    sign_in(&mut browser, key.assert(&options))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn a_user_handle_that_isnt_the_keys_is_refused(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     let mut key = VirtualPasskey::new();

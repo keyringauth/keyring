@@ -179,9 +179,13 @@ As in the PHP package: a counter that didn't go up suggests a clone, so Keyring 
 
 ## Signing In Without a Username
 
-The routes and steps are the PHP package's: `GET /login/passkey/options`, then `POST /login/passkey` with `credential`. See [Signing In With a Passkey](sign-in-flow.md#signing-in-with-a-passkey). Options are used once, right or wrong, in the session and in the cache, so an answer sent again, or one to options another browser was given, is refused. So is one from another origin or from inside another page's frame, one that isn't a `public-key` credential whose `id` is its `rawId`, a key nobody added, or a user handle that isn't the key's.
+The routes and steps are the PHP package's: `GET /login/passkey/options`, then `POST /login/passkey` with `credential`. See [Signing In With a Passkey](sign-in-flow.md#signing-in-with-a-passkey). Options are used once, right or wrong, in the session and in the cache, so an answer sent again, or one to options another browser was given, is refused. So is one from another origin or from inside another page's frame, one that isn't a `public-key` credential whose `id` is its `rawId`, an empty ID, a key nobody added, or a user handle that isn't the key's.
 
 These requests name no account, so only the per-address rate limit applies. Fetching options has its own limit of 60 a minute per address (`limits.login_options`).
+
+The routes that take an answer (`POST /login/passkey`, `POST /login/challenge/{factor}`, `POST /confirm/{factor}` and `POST /user/authenticators/{factor}/confirm`) take a body of up to 64 KB, where laravel-rust's default is 2 MB, and answer a larger one with a `413` before reading it. A real answer is a few kilobytes, and decoding a crafted one near 2 MB would take many times its size in memory. An answer whose decoded fields come to more than 64 KB is refused as a wrong one, wherever it comes from, `sign_in::attempt()` included.
+
+Adding a key refuses one whose authenticator data names an empty credential ID, or one longer than 512 bytes, as invalid.
 
 ## Laravel's Passkeys Client
 

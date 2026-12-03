@@ -21,7 +21,8 @@ use laravel::config::Section;
 use laravel::foundation::ApplicationBuilder;
 use laravel_keyring::config::{EmailCodes, KeyProfile};
 use laravel_keyring::http::RequireEnrollment;
-use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+use laravel_keyring::policy::{Attempt, Device};
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
 use crate::inertia::HandleInertiaRequests;
@@ -37,6 +38,20 @@ pub struct StarterKit {
     /// every page sends them to the sign-in methods page.
     #[env("REQUIRE_SECOND_FACTOR", default = true)]
     pub require_second_factor: bool,
+}
+
+/// What signing in asks of a user: Keyring's own default, a second factor
+/// from whoever has one, except on a browser they trusted with the
+/// challenge page's "don't ask again on this device", where the password or
+/// a passkey is enough until the trust runs out (`devices.trust_for`, 30
+/// days). Trust does nothing without a policy that reads it. A fresh
+/// verification never asks less for it.
+pub fn policy(_user: &User, attempt: &Attempt) -> Requirement {
+    if attempt.device().is_some_and(Device::is_trusted) {
+        return Requirement::aal1();
+    }
+
+    Requirement::aal2().if_enrolled()
 }
 
 /// The application, configured.
@@ -57,7 +72,8 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
                     .reset_user_passwords_using(ResetUserPassword)
                     .update_user_passwords_using(UpdateUserPassword)
                     .change_emails_using(ChangeEmail)
-                    .verify_emails(),
+                    .verify_emails()
+                    .policy(policy),
             );
         })
         .with_config(|config, env| {

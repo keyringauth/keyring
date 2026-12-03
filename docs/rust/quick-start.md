@@ -89,6 +89,7 @@ Keyring handles the requests, and you build the pages. With the `inertia` featur
 | `email-verification` | With `features.email_verification`. The verification link opens it, with one button. Only needed if you set `registration.reveal_taken`. |
 | `email-change` | With `features.email_changes`. The confirm and undo links open it. |
 | `device-report` | With `features.devices`. The "this wasn't me" link opens it. |
+| `sign-in-link` | With `EmailCodes::as_extra_step().with_link()`. The link beside the code in the sign-in email opens it. See [Signing In From the Email](factors.md#signing-in-from-the-email). |
 
 The login form posts `email`, `password` and an optional `remember` field to `/login`. Signed-in users go to `home`, which is `/dashboard` by default (`KEYRING_HOME`). Every page's props are in [Pages](sign-in-flow.md#pages), and they're the PHP package's.
 

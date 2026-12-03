@@ -130,6 +130,21 @@ pub trait SendsCodes<U>: Send + Sync + 'static {
         code: &str,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Send a code for a sign in or step-up, as the PHP package's
+    /// `deliverFor()`. Override it to send something that needs the
+    /// attempt, such as a link to it. By default, [`deliver`](Self::deliver).
+    fn deliver_for(
+        &self,
+        user: &U,
+        attempt: &Attempt,
+        to: &Recipient,
+        code: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send {
+        let _ = attempt;
+
+        self.deliver(user, to, code)
+    }
+
     /// The authenticator a new enrollment will create, from the form that
     /// began it: collect a phone number or similar into `secret`
     /// (encrypted as it's stored) or `meta`, and validate it here, failing
@@ -143,6 +158,29 @@ pub trait SendsCodes<U>: Send + Sync + 'static {
         let _ = (user, input);
 
         std::future::ready(Ok(NewAuthenticator::default()))
+    }
+}
+
+/// The sign in or step-up a code is sent for, as the PHP package's
+/// `Attempt` is given to `deliverFor()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attempt {
+    /// 40 random characters, which every copy of the session that holds it
+    /// shares.
+    pub id: String,
+    /// Whether it's a sign in or a step-up.
+    pub purpose: crate::events::Purpose,
+    /// When it ends, in seconds since the epoch.
+    pub expires_at: i64,
+}
+
+impl From<&crate::login::attempts::Attempt> for Attempt {
+    fn from(attempt: &crate::login::attempts::Attempt) -> Self {
+        Self {
+            id: attempt.id.clone(),
+            purpose: attempt.purpose.into(),
+            expires_at: attempt.expires_at,
+        }
     }
 }
 
@@ -428,6 +466,13 @@ impl<U: Sync + 'static> CodeFactor<U> {
 
 pub(crate) trait ErasedSender<U>: Send + Sync {
     fn deliver<'a>(&'a self, user: &'a U, to: &'a Recipient, code: &'a str) -> Boxed<'a, ()>;
+    fn deliver_for<'a>(
+        &'a self,
+        user: &'a U,
+        attempt: &'a Attempt,
+        to: &'a Recipient,
+        code: &'a str,
+    ) -> Boxed<'a, ()>;
     fn new_authenticator<'a>(
         &'a self,
         user: &'a U,
@@ -438,6 +483,16 @@ pub(crate) trait ErasedSender<U>: Send + Sync {
 impl<U: Sync + 'static, T: SendsCodes<U>> ErasedSender<U> for T {
     fn deliver<'a>(&'a self, user: &'a U, to: &'a Recipient, code: &'a str) -> Boxed<'a, ()> {
         Box::pin(SendsCodes::deliver(self, user, to, code))
+    }
+
+    fn deliver_for<'a>(
+        &'a self,
+        user: &'a U,
+        attempt: &'a Attempt,
+        to: &'a Recipient,
+        code: &'a str,
+    ) -> Boxed<'a, ()> {
+        Box::pin(SendsCodes::deliver_for(self, user, attempt, to, code))
     }
 
     fn new_authenticator<'a>(
@@ -1012,67 +1067,71 @@ pub(crate) struct Target<'a> {
     pub meta: &'a Map<String, Value>,
 }
 
-/// Send the code: an emailed one to the user's address, any other through
-/// its factor's sender.
-async fn deliver<U>(
+impl Target<'_> {
+    /// The authenticator as its factor's sender sees it.
+    fn recipient(&self, settings: &Settings) -> Recipient {
+        Recipient {
+            id: self.id.map(str::to_owned),
+            name: self.name.to_owned(),
+            secret: self.secret.map(str::to_owned),
+            meta: self.meta.clone(),
+            enrolling: self.id.is_none(),
+            expires_in: settings.ttl,
+        }
+    }
+}
+
+/// Email the code to the user's address, in the application's email or
+/// Keyring's, with the sign-in link when there's one.
+async fn mail<U>(
     user: &U,
-    sender: &Sender<U>,
     settings: &Settings,
-    target: Target<'_>,
     code: &str,
+    enrolling: bool,
+    url: Option<String>,
     config: &KeyringConfig,
 ) -> laravel::Result<()>
 where
-    U: Authenticatable + ReceivesMail,
+    U: ReceivesMail,
 {
-    let enrolling = target.id.is_none();
-
-    let Sender::App(sender) = sender else {
-        // As the PHP package's mail channel: a user with no address is sent
-        // nothing.
-        let Some(address) = user.mail_address() else {
-            return Ok(());
-        };
-
-        let code = crate::notifications::VerificationCode {
-            code: code.to_owned(),
-            minutes: settings.ttl.as_secs() / 60,
-            enrolling,
-            contact: config.support_contact.clone(),
-        };
-        let message = config.notifications.verification_code_message(
-            &code,
-            config
-                .email_codes
-                .as_ref()
-                .and_then(|email| email.mail_using),
-        );
-
-        laravel::mail::to(address).send(message).await?;
-
+    // As the PHP package's mail channel: a user with no address is sent
+    // nothing.
+    let Some(address) = user.mail_address() else {
         return Ok(());
     };
 
-    let recipient = Recipient {
-        id: target.id.map(str::to_owned),
-        name: target.name.to_owned(),
-        secret: target.secret.map(str::to_owned),
-        meta: target.meta.clone(),
+    let code = crate::notifications::VerificationCode {
+        code: code.to_owned(),
+        minutes: settings.ttl.as_secs() / 60,
         enrolling,
-        expires_in: settings.ttl,
+        contact: config.support_contact.clone(),
+        url,
     };
+    let message = config.notifications.verification_code_message(
+        &code,
+        config
+            .email_codes
+            .as_ref()
+            .and_then(|email| email.mail_using),
+    );
 
-    sender.deliver(user, &recipient, code).await
+    laravel::mail::to(address).send(message).await?;
+
+    Ok(())
 }
 
 /// Send a code for the attempt to the authenticator, as the PHP package's
 /// `CodeFactor::send()`, replacing any it sent before. Returns `false`,
 /// sending nothing, when the attempt is out of guesses: another code would
 /// be one nobody could use.
+///
+/// An emailed code for a sign in carries its link, when `email_codes` sends
+/// one, as the PHP package's `EmailCode::deliverFor()`. Any other factor's
+/// goes through its sender's `deliver_for()`.
 pub(crate) async fn send<U>(
     user: &U,
     sender: &Sender<U>,
-    attempt: &str,
+    attempt: &crate::login::attempts::Attempt,
     authenticator: &crate::login::authenticators::Authenticator,
     settings: &Settings,
     config: &KeyringConfig,
@@ -1082,7 +1141,7 @@ where
     U: Authenticatable + ReceivesMail,
 {
     let factor = &authenticator.factor;
-    let owner = attempt_owner(factor, attempt);
+    let owner = attempt_owner(factor, &attempt.id);
 
     if store::guesses(&owner).await? >= u64::from(settings.max_guesses) {
         return Ok(false);
@@ -1095,22 +1154,112 @@ where
     )
     .await?;
 
-    deliver(
-        user,
-        sender,
-        settings,
-        Target {
-            id: Some(&authenticator.id),
-            name: &authenticator.name,
-            secret: authenticator.secret.as_deref(),
-            meta: &authenticator.meta,
-        },
-        &code,
-        config,
-    )
-    .await?;
+    let target = Target {
+        id: Some(&authenticator.id),
+        name: &authenticator.name,
+        secret: authenticator.secret.as_deref(),
+        meta: &authenticator.meta,
+    };
+
+    match sender {
+        Sender::Email => {
+            let url = (crate::config::EmailCodes::sends_links(config)
+                && attempt.purpose == crate::login::Purpose::Login)
+                .then(|| link_for(attempt, &code, encrypter))
+                .transpose()?;
+
+            mail(user, settings, &code, false, url, config).await?;
+        }
+        Sender::App(sender) => {
+            sender
+                .deliver_for(
+                    user,
+                    &Attempt::from(attempt),
+                    &target.recipient(settings),
+                    &code,
+                )
+                .await?;
+        }
+    }
 
     Ok(true)
+}
+
+/// Marks a sealed link, so nothing else Keyring encrypts can pass for one,
+/// as the PHP package's `EmailCode::LINK`.
+const LINK: &str = "keyring-sign-in-link";
+
+/// The sign-in link's page, as the PHP package names its route
+/// `keyring.login.link`.
+pub(crate) const LINK_PATH: &str = "/login/challenge/email-code/link";
+
+/// The code, sealed with `APP_KEY` to the attempt it was sent for, in a link
+/// to the page that opens it, as the PHP package's `EmailCode::linkFor()`.
+/// Nothing about it is kept on the server: the code's own record says
+/// whether it still works.
+fn link_for(
+    attempt: &crate::login::attempts::Attempt,
+    code: &str,
+    encrypter: &Encrypter,
+) -> laravel::Result<String> {
+    let sealed = serde_json::to_string(&json!([LINK, attempt.id, code, attempt.expires_at]))?;
+    let token = encrypter
+        .encrypt_string(&sealed)
+        .map_err(|error| laravel::Error::msg(error.to_string()))?;
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &token)
+        .finish();
+
+    Ok(crate::emails::link(&format!(
+        "{}?{query}",
+        crate::urls::path(LINK_PATH)
+    )))
+}
+
+/// What a sign-in link holds, as the PHP package's `EmailCode::openLink()`
+/// reads it: the attempt it was sent for, its code while the link can still
+/// sign in, and until when it can.
+#[derive(Clone)]
+pub(crate) struct Link {
+    pub attempt: String,
+    /// `None` once the link can't sign in: the code was used (typed or
+    /// through the link), replaced, ran out of guesses or expired, or the
+    /// sign in did.
+    pub code: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
+/// Open a sign-in link's token, or `None` for one Keyring didn't seal.
+pub(crate) async fn open_link(
+    token: &str,
+    settings: &Settings,
+    encrypter: &Encrypter,
+) -> laravel::Result<Option<Link>> {
+    let Ok(sealed) = encrypter.decrypt_string(token) else {
+        return Ok(None);
+    };
+    let sealed = serde_json::from_str::<Value>(&sealed).unwrap_or_default();
+
+    let (Some(LINK), Some(attempt), Some(code), Some(attempt_expires_at)) = (
+        sealed.get(0).and_then(Value::as_str),
+        sealed.get(1).and_then(Value::as_str),
+        sealed.get(2).and_then(Value::as_str),
+        sealed.get(3).and_then(Value::as_i64),
+    ) else {
+        return Ok(None);
+    };
+
+    let sent = store::current(&attempt_owner(&Factor::EmailCode, attempt)).await?;
+    let guess = hash(encrypter, &settings.key, code)?;
+    let works = sent.as_ref().filter(|sent| {
+        attempt_expires_at >= unix_now() && bool::from(sent.hash.as_bytes().ct_eq(guess.as_bytes()))
+    });
+
+    Ok(Some(Link {
+        attempt: attempt.to_owned(),
+        code: works.map(|_| code.to_owned()),
+        expires_at: works.map(|sent| sent.expires_at.min(attempt_expires_at)),
+    }))
 }
 
 /// Check a code typed for the attempt, as the PHP package's
@@ -1187,20 +1336,21 @@ where
 
     store::replace(&owner, &issue(encrypter, &settings, &code, &reference)?).await?;
 
-    deliver(
-        user,
-        &sender,
-        &settings,
-        Target {
-            id: None,
-            name: &name,
-            secret: new.secret.as_deref(),
-            meta: &new.meta,
-        },
-        &code,
-        config,
-    )
-    .await?;
+    match &sender {
+        Sender::Email => mail(user, &settings, &code, true, None, config).await?,
+        Sender::App(sender) => {
+            let target = Target {
+                id: None,
+                name: &name,
+                secret: new.secret.as_deref(),
+                meta: &new.meta,
+            };
+
+            sender
+                .deliver(user, &target.recipient(&settings), &code)
+                .await?;
+        }
+    }
 
     let mut state = Map::new();
     state.insert("reference".into(), json!(reference));
