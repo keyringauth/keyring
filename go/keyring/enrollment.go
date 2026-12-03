@@ -155,9 +155,9 @@ func claimEnrollment(ctx context.Context, kept enrollment) (bool, error) {
 }
 
 // enrollable reports whether users can add the factor here: an
-// authenticator app, recovery codes, and passkeys while Factors.Passkeys
-// is on. Emailed codes and the application's own code factors come with
-// step 9b of the port, single sign-on with step 12.
+// authenticator app, recovery codes, passkeys while Factors.Passkeys is on,
+// emailed codes while Factors.EmailCodes is, and the application's own code
+// factors. Single sign-on comes with step 12 of the port.
 func (k *Keyring[U]) enrollable(factor string) bool {
 	switch factor {
 	case "totp", "recovery":
@@ -165,8 +165,9 @@ func (k *Keyring[U]) enrollable(factor string) bool {
 	case "passkey":
 		return k.config.Factors.Passkeys
 	}
+	_, sends := k.config.codeSettingsOf(factor)
 
-	return false
+	return sends
 }
 
 // AllowEnrollmentWhen decides who may add a sign-in method, as the PHP
@@ -214,6 +215,9 @@ func (k *Keyring[U]) beginEnrollment(r *web.Request, user *U, factor string, inp
 		return begun{props: ordered{{"codes", set.Codes}}, state: map[string]any{"secret": set.Secret}}, nil
 	case "passkey":
 		return k.beginPasskey(r, user, authenticators)
+	}
+	if settings, ok := k.config.codeSettingsOf(factor); ok {
+		return k.beginCode(r, user, settings, input)
 	}
 
 	return begun{}, fmt.Errorf("keyring: there's no enrolling the %s factor", factor)
@@ -413,6 +417,9 @@ func (k *Keyring[U]) confirmEnrollment(r *web.Request, factor string, kept enrol
 	case "passkey":
 		return k.confirmPasskey(r, kept, input)
 	}
+	if settings, ok := k.config.codeSettingsOf(factor); ok {
+		return k.confirmCode(r, settings, kept, input)
+	}
 
 	return nil, nil
 }
@@ -591,10 +598,11 @@ func nameError(input map[string]any, nullable bool) (message string, present boo
 
 // validateConfirm refuses what confirming the factor doesn't take, as the
 // PHP package's enrollmentRules() and the controller's: the factor's own
-// answer (a code of up to 16 characters for an app, a credential for a
-// passkey, nothing for recovery codes), an optional name (none for
-// recovery codes), and sign_out_others as Laravel's boolean.
-func validateConfirm(factor string, input map[string]any) error {
+// answer (a code of up to 16 characters for an app, 32 for a code factor,
+// a credential for a passkey, nothing for recovery codes), an optional
+// name (none for recovery codes), and sign_out_others as Laravel's
+// boolean.
+func validateConfirm(cfg Config, factor string, input map[string]any) error {
 	var errs validation.Errors
 	add := func(field, message string) {
 		errs = append(errs, validation.FieldError{Field: field, Messages: []string{message}})
@@ -603,9 +611,12 @@ func validateConfirm(factor string, input map[string]any) error {
 	var answered error
 	switch factor {
 	case "totp":
-		answered = validAnswer(factor, input)
+		answered = validAnswer(cfg, factor, input)
 	case "passkey":
 		answered = requiredCredential(input)
+	}
+	if _, sends := cfg.codeSettingsOf(factor); sends {
+		answered = validAnswer(cfg, factor, input)
 	}
 	if invalid, ok := answered.(*web.InputError); ok {
 		errs = append(errs, invalid.Fields...)

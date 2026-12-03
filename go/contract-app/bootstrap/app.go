@@ -19,6 +19,7 @@ import (
 	"app/capture"
 	"app/clock"
 	"app/database/migrations"
+	"app/factors"
 	"app/models"
 	"app/routes"
 	"app/services"
@@ -38,7 +39,8 @@ func Options() laravel.Options {
 	k := keyring.New[models.User](Keyring).
 		CreateUsersWith(actions.CreateNewUser{}).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
-		UpdatePasswordsWith(actions.UpdateUserPassword{})
+		UpdatePasswordsWith(actions.UpdateUserPassword{}).
+		AddCodeFactor(factors.Text())
 
 	return laravel.Options{
 		Env:      Env(),
@@ -97,6 +99,12 @@ func Keyring(cfg *keyring.Config) {
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"
+	// Where RequireEnrollment sends a user who still has to add a second
+	// factor: a frontend's own page, which the 403 enroll-first names.
+	cfg.EnrollmentURL = "/settings/security"
+	// Emailed codes as a step at sign in, as the PHP app's
+	// EmailCode::asExtraStep(): eight digits, ten minutes, five guesses.
+	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
 	cfg.Devices.Describe = func(agent string) string {

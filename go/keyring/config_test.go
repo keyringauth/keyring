@@ -66,6 +66,14 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Devices.ReportLinkFor = 0
 		}},
 		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
+		{"Limits.Codes", "Limits.Codes", func(cfg *keyring.Config) {
+			cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
+			cfg.Limits.Codes = 0
+		}},
+		{"Limits.CodesPer", "Limits.CodesPer", func(cfg *keyring.Config) {
+			cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
+			cfg.Limits.CodesPer = time.Millisecond
+		}},
 		{"Passwords.Max under the minimum", "Passwords.Max", func(cfg *keyring.Config) { cfg.Passwords.Max = 14 }},
 		{"Passwords.Max under the minimum with a second factor", "Passwords.Max", func(cfg *keyring.Config) {
 			cfg.Passwords.MinWithoutMFA, cfg.Passwords.MinWithMFA, cfg.Passwords.Max = 8, 12, 10
@@ -90,6 +98,8 @@ func TestTheDefaultsAndZeroForNoLimitStart(t *testing.T) {
 		cfg.Factors.TotpWindow = 0
 		cfg.Limits.Forms, cfg.Limits.GuestForms, cfg.Limits.Pages = 0, 0, 0
 		cfg.Limits.Notices, cfg.Limits.NoticesPer = 0, 0
+		// Only read with a code factor on.
+		cfg.Limits.Codes, cfg.Limits.CodesPer = 0, 0
 		cfg.Notifications.Off = []string{"new_device", "already_registered"}
 	})
 	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {

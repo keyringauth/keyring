@@ -5,6 +5,10 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/routing"
 	"go.laravel.com/web"
+
+	"github.com/keyringphp/keyring/go/keyring"
+
+	"app/models"
 )
 
 // Web adds the contract app's own routes in the web group, as
@@ -15,12 +19,16 @@ func Web(route *routing.Router, _ *config.Config) {
 	// Auth::logout().
 	route.Post("/contract/logout", signOut)
 
-	// A page of the app's own, which a held user is kept from. Requiring
-	// a second factor on it, as contract/README.md has it, comes with
-	// requiring enrollment (step 9b of go/PLAN.md).
+	// Pages of the app's own behind RequireEnrollment, as
+	// contract/README.md has them: one that needs a second factor (and
+	// which a held user is kept from), and one that needs a
+	// phishing-resistant one.
 	route.Get("/enrolled", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "enrolled"})
-	})
+	}).Middleware(keyring.RequireEnrollment[models.User]{})
+	route.Get("/enrolled/keys", func(*web.Request) *web.Response {
+		return web.JSON(map[string]any{"page": "keys"})
+	}).Middleware(keyring.RequireEnrollment[models.User]{PhishingResistant: true})
 }
 
 // signOut answers POST /contract/logout: it signs the browser out with the

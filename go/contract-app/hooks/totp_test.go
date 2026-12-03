@@ -111,3 +111,26 @@ func TestTheRecoveryCodesHookGivesTheUserASetKeptAsThePHPPackageKeepsIt(t *testi
 
 	client.PostJSON("/_keyring-test/recovery-codes", map[string]any{"email": "nobody@example.test"}).AssertNotFound()
 }
+
+func TestTheEmailCodeHookGivesTheUserAConfirmedEmailedCodeWithNoSecret(t *testing.T) {
+	client := newApp(t)
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+
+	id := client.PostJSON("/_keyring-test/email-code", map[string]any{"email": "taylor@example.test"}).AssertCreated().JSON[map[string]any]()["id"]
+
+	type row struct {
+		ID     string  `db:"id"`
+		Factor string  `db:"factor"`
+		Name   string  `db:"name"`
+		Secret *string `db:"secret"`
+		Meta   *string `db:"meta"`
+	}
+	stored, err := db.SelectOne[row](client.Context(), "select id, factor, name, secret, meta from keyring_authenticators")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.ID != id || stored.Factor != "email-code" || stored.Name != "Email" || stored.Secret != nil || stored.Meta != nil {
+		t.Errorf("the authenticator is %+v, answered %v", stored, id)
+	}
+	client.PostJSON("/_keyring-test/email-code", map[string]any{"email": "nobody@example.test"}).AssertNotFound()
+}

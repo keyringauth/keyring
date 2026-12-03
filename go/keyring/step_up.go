@@ -274,7 +274,7 @@ func withRecoveryCodesIf(required requirement, verifications []verification) []v
 // prove what they can and be stuck.
 func (k *Keyring[U]) require(r *web.Request, user *U, authenticators []authenticator, required requirement, proved []verification) (*web.Response, error) {
 	if !canConfirm(r, required, proved, authenticators) {
-		return k.enrollFirst(r), nil
+		return k.enrollFirst(r, user, "", &required), nil
 	}
 
 	if _, err := k.beginConfirm(r, user, required, proved); err != nil {
@@ -305,7 +305,9 @@ func (k *Keyring[U]) beginConfirm(r *web.Request, user *U, required requirement,
 // authenticatorsOf is the user's confirmed authenticators, the password
 // first when they have one.
 func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator, error) {
-	return loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
+	all, err := loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
+
+	return k.hinted(user, all), err
 }
 
 // freshRequirement is what a fresh verification asks of the user, as the
@@ -329,7 +331,7 @@ func (k *Keyring[U]) freshRequirement(ctx context.Context, authenticators []auth
 	// could never add anything again.
 	required := reachable(ctx, k.config, policy.atLeast(strongest(ctx, k.config, keyring, policy)), keyring)
 
-	if slices.ContainsFunc(keyring, func(a authenticator) bool { return slices.Contains(factorCategories[a.Factor], possession) }) {
+	if slices.ContainsFunc(keyring, func(a authenticator) bool { return slices.Contains(a.baseCategories(), possession) }) {
 		required = required.atLeast(aal1().including(possession))
 	}
 	if level > 0 {
@@ -436,7 +438,11 @@ func codeCouldFinish(ctx context.Context, required requirement, verifications []
 // factorPriorities are how far up the confirm page offers each factor, as
 // the PHP package's factors' priority(): the higher first, 50 for any
 // other.
-var factorPriorities = map[string]int{"passkey": 100, "totp": 60, "password": 40, "recovery": 0}
+var factorPriorities = map[string]int{"passkey": 100, "totp": 60, "password": 40, "email-code": 30, "recovery": 0}
+
+// codePriority is how far up a code factor of the application's own is
+// offered, as the PHP package's CodeFactor::priority().
+const codePriority = 30
 
 // offerOrder is the authenticators in the order a page offers them: the
 // user's default first, then by factor, then oldest first, as the PHP
@@ -445,6 +451,9 @@ func offerOrder(authenticators []authenticator) []authenticator {
 	priority := func(a authenticator) int {
 		if p, ok := factorPriorities[a.Factor]; ok {
 			return p
+		}
+		if a.sendsCodes {
+			return codePriority
 		}
 
 		return 50
@@ -507,13 +516,17 @@ func (k *Keyring[U]) confirmationRequired(r *web.Request) *web.Response {
 const enrollFirstMessage = "Set up another way to sign in, like an authenticator app or a passkey, before going on."
 
 // enrollFirst answers a user who has to set up another way to sign in
-// before going on, as the PHP package's EnrollmentRequiredResponse: a 403
-// naming [Config.EnrollmentURL] as it's set for JSON, and a browser on to
-// that page with the enroll-first status, or a 403 without one, or when
-// it's that page asking, which would only go round in a loop. Saving
-// where they were going, which confirming a new sign-in method hands back
-// as continue, comes with requiring enrollment (step 9b of the port).
-func (k *Keyring[U]) enrollFirst(r *web.Request) *web.Response {
+// before going on, as the PHP package's StepUp::enrollFirst() and
+// EnrollmentRequiredResponse: a 403 naming [Config.EnrollmentURL] as it's
+// set for JSON, and a browser on to that page with the enroll-first
+// status, or a 403 without one, or when it's that page asking, which would
+// only go round in a loop. Where a page visit was going (this page, or
+// continueTo for one of Keyring's own) is saved first, with what it asks,
+// for confirming a new sign-in method that meets it to hand back as
+// continue.
+func (k *Keyring[U]) enrollFirst(r *web.Request, user *U, continueTo string, required *requirement) *web.Response {
+	k.rememberDetour(r, user, enrollmentDetour, continueTo, required)
+
 	// As the setting has it, as the PHP package answers with
 	// config('keyring.enrollment_url'), a path or a full URL.
 	var redirect *string

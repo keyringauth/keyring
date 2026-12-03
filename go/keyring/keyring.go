@@ -52,6 +52,9 @@ type Keyring[U any] struct {
 	// enrollmentGate is who may add a sign-in method, as the application
 	// decides it (AllowEnrollmentWhen), or nil for Keyring's own rule.
 	enrollmentGate func(ctx context.Context, user *U) bool
+	// codeFactors are the application's own code factors
+	// (AddCodeFactor).
+	codeFactors []CodeFactor[U]
 }
 
 // New returns the package. Each configure function changes the settings
@@ -96,7 +99,10 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	if k.users == nil {
 		k.users = auth.ModelUsers[U]{Username: cfg.Username}
 	}
-	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg)); err != nil {
+	for _, factor := range k.codeFactors {
+		cfg.codeFactors = append(cfg.codeFactors, factor.settings())
+	}
+	if err := errors.Join(checkUserType[U](), cfg.check(), k.checkAccounts(cfg), checkCodeFactors(cfg, k.codeFactors)); err != nil {
 		return err
 	}
 	if cfg.Factors.Passkeys {
@@ -175,10 +181,11 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			route.Post("/login", k.login).Middleware(BlockSession{}).Name("login.store")
 
 			// The challenge for a sign in that waits for its next factor:
-			// one page per factor, and its answer. Sending a code comes
-			// with step 9b of the port.
+			// one page per factor, sending a code for the factors that
+			// send one, and its answer.
 			route.Prefix("/login/challenge").Group(func(route *routing.Router) {
 				route.Get("/{factor?}", k.showChallenge).Middleware(BlockSession{}).Name("keyring.login.challenge")
+				route.Post("/{factor}/send", k.sendChallengeCode).Middleware(BlockSession{}).Name("keyring.login.send")
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
 			})
 
@@ -233,9 +240,10 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// Confirming it's you again (step-up): one page per factor, as
 			// the challenge at sign in has. A browser impersonating someone
 			// can't prove anything as them, which comes with impersonation
-			// (step 13 of the port), as does sending a code (step 9b).
+			// (step 13 of the port).
 			route.Prefix("/confirm").Group(func(route *routing.Router) {
 				route.Get("/{factor?}", k.showConfirm).Middleware(BlockSession{}).Name("keyring.confirm.challenge")
+				route.Post("/{factor}/send", k.sendConfirmCode).Middleware(BlockSession{}).Name("keyring.confirm.send")
 				route.Post("/{factor}", k.verifyConfirm).Middleware(BlockSession{}).Name("keyring.confirm.verify")
 			})
 

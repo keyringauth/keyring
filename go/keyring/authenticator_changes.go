@@ -147,16 +147,20 @@ func answersChallenges(factor string) bool {
 // isFactorKey reports whether adding the factor adds a factor of its own,
 // rather than recovery codes or a step like an emailed code: what adding
 // one takes the password for, and what comes with recovery codes.
-func isFactorKey(factor string) bool {
-	return factor != "recovery" && len(authenticating(factorCategories[factor])) > 0
+func isFactorKey(cfg Config, factor string) bool {
+	categories, _ := cfg.categoriesOf(factor)
+
+	return factor != "recovery" && len(authenticating(categories)) > 0
 }
 
 // addsLikeAFactor reports whether adding the factor is guarded as adding a
-// factor is, as the PHP package's addsLikeAFactor(). A step to an address
-// of its own (the PHP package's AddressStep::bringsItsOwnAddress()) comes
-// with step 9b of the port.
-func addsLikeAFactor(factor string) bool {
-	return isFactorKey(factor)
+// factor is, as the PHP package's addsLikeAFactor(): it's a factor, or a
+// step to an address of its own, which whoever adds it chooses
+// (authenticator.bringsItsOwnAddress).
+func addsLikeAFactor(cfg Config, factor string) bool {
+	categories, _ := cfg.categoriesOf(factor)
+
+	return isFactorKey(cfg, factor) || authenticator{Factor: factor, proves: categories}.bringsItsOwnAddress()
 }
 
 // proofsOf is what the authenticators would prove now.
@@ -261,9 +265,12 @@ func needsPasswordFor(ctx context.Context, cfg Config, authenticators []authenti
 
 // countedOn reports whether the account counts on the authenticator, as
 // the PHP package's countedOn(): a factor, or recovery codes with some
-// left, that it has had for EstablishedAfter.
+// left, that it has had for EstablishedAfter, or a step to an address of
+// its own it has had that long, which the owner's sign ins go through as
+// they would a factor. Not an emailed code, which isn't a factor and goes
+// to the account's own address.
 func countedOn(ctx context.Context, cfg Config, a authenticator) bool {
-	return a.isEstablished(ctx, cfg.EstablishedAfter) && len(authenticating(a.categories())) > 0
+	return a.isEstablished(ctx, cfg.EstablishedAfter) && (len(authenticating(a.categories())) > 0 || a.bringsItsOwnAddress())
 }
 
 // leftAfter is what's left once the authenticator is removed, and the
@@ -302,7 +309,7 @@ func find(authenticators []authenticator, id string) (authenticator, bool) {
 func (k *Keyring[U]) managedAuthenticators(ctx context.Context, user *U) ([]authenticator, error) {
 	all, err := loadAuthenticators(ctx, k.config, accountOf(k.config, user), passwordOf(user) != "")
 
-	return managedOf(all), err
+	return k.hinted(user, managedOf(all)), err
 }
 
 // frozen is why the account is frozen, and until when, or nil when it
@@ -584,7 +591,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		// Checked again here, where no other change can come between: a
 		// factor that was established when the enrollment began may have
 		// gone since.
-		if !passwordConfirmed && addsLikeAFactor(new.Factor) && needsPasswordFor(ctx, k.config, all) {
+		if !passwordConfirmed && addsLikeAFactor(k.config, new.Factor) && needsPasswordFor(ctx, k.config, all) {
 			refused = passwordRequiredError{}
 
 			return nil
@@ -595,7 +602,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 		// another request, is kept rather than replaced by one the user
 		// never sees again.
 		set = nil
-		if !isRecovery && answersChallenges(new.Factor) && isFactorKey(new.Factor) && !hasRecoveryCodes(all) {
+		if !isRecovery && answersChallenges(new.Factor) && isFactorKey(k.config, new.Factor) && !hasRecoveryCodes(all) {
 			made, err := k.GenerateRecoveryCodes(ctx)
 			if err != nil {
 				return err
@@ -603,8 +610,10 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			set = &made
 		}
 
-		if new.Factor == "recovery" {
-			replaced = ofFactor(all, "recovery")
+		// A factor a user has one of (recovery codes, an emailed code)
+		// replaces the old one.
+		if !k.config.multiple(new.Factor) {
+			replaced = ofFactor(all, new.Factor)
 		}
 		lost := slices.Clone(replaced)
 		if set != nil {
@@ -620,7 +629,7 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			return err
 		}
 
-		if !passwordConfirmed && addsLikeAFactor(new.Factor) {
+		if !passwordConfirmed && addsLikeAFactor(k.config, new.Factor) {
 			new.Meta = append(new.Meta, MetaField{Key: addedWithoutPassword, Value: true})
 		}
 		hasDefault := slices.ContainsFunc(all, func(a authenticator) bool {

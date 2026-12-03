@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -30,9 +31,9 @@ import (
 // one keeps can answer the other.
 //
 // Each factor plugs in by its key: challengeVerifiers says how to check an
-// answer, and errorKeyOf which field a refusal goes on. Sending a code,
-// for the factors that send one (POST .../{factor}/send), comes with step
-// 9b of the port.
+// answer, and errorKeyOf which field a refusal goes on. The factors that
+// send a code (codes.go) send one only when asked (POST .../{factor}/send),
+// never as the page is shown, so prefetching or reloading it sends nothing.
 
 // challengeVerifier checks an answer for a factor, from the request's
 // input, and returns what it proved, or nil for a wrong one. Anything
@@ -45,7 +46,8 @@ type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, curre
 // challengeVerifiers are the factors a challenge can check an answer for,
 // by key: the password, passkeys (while Factors.Passkeys is on), the
 // authenticator app and recovery codes, the same at sign in and on the
-// confirm page, as the PHP package's factors don't look at the purpose. Which of them a page takes is the attempt's to say
+// confirm page, as the PHP package's factors don't look at the purpose,
+// and every code factor the application has. Which of them a page takes is the attempt's to say
 // (usefulFor): a recovery code only stands in beside another factor, so a
 // confirm of one factor never offers it, and an answer for a factor not
 // offered is refused as a wrong one.
@@ -53,6 +55,9 @@ func challengeVerifiers[U any](cfg Config) map[string]challengeVerifier[U] {
 	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
 	if cfg.Factors.Passkeys {
 		verifiers["passkey"] = verifyPasskey[U]
+	}
+	for _, key := range cfg.codeFactorKeys() {
+		verifiers[key] = verifyCode[U]
 	}
 
 	return verifiers
@@ -112,15 +117,16 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, unavailableMessage)
 	}
 
-	return k.showOption(r, pending, options, authenticators, k.challengeURL(r))
+	return k.showOption(r, user, pending, options, authenticators, k.challengeURL(r))
 }
 
 // showOption answers with the page for the option asked for, the user's
 // default when none is named, with the others as alternatives, and keeps
 // which one it showed on the attempt, with what the factor sends the page
 // to answer with (challengeFor). A factor the attempt doesn't offer goes
-// back to the page's default, at back.
-func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options, authenticators []authenticator, back string) *web.Response {
+// back to the page's default, at back. FactorChallenged says which was
+// shown.
+func (k *Keyring[U]) showOption(r *web.Request, user *U, shown *attempt, options, authenticators []authenticator, back string) *web.Response {
 	// The query is trimmed as Laravel's TrimStrings trims it.
 	chosen, ok := choose(*shown, options, r.PathValue("factor"), laravelTrimmed(r.URL.Query().Get("authenticator")))
 	if !ok {
@@ -128,11 +134,19 @@ func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options, authent
 	}
 
 	shown.present(chosen)
-	challenge, err := k.challengeFor(shown, chosen, authenticators)
+	challenge, err := k.challengeFor(r, shown, chosen, authenticators)
 	if err != nil {
 		return web.Fail(err)
 	}
 	if err := saveAttempt(r, *shown); err != nil {
+		return web.Fail(err)
+	}
+
+	challenged := FactorChallenged[U]{User: user, Purpose: shown.Purpose, Factor: chosen.Factor}
+	if !chosen.virtual {
+		challenged.AuthenticatorID = chosen.ID
+	}
+	if err := event.Dispatch(r, challenged); err != nil {
 		return web.Fail(err)
 	}
 
@@ -161,11 +175,15 @@ func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options, authent
 
 // challengeFor is what the factor sends the page to answer with, as the
 // PHP package's Factor::challenge(): a passkey's options, kept in the
-// attempt, and nothing for the password, an authenticator app or recovery
-// codes, as PHP writes an empty array.
-func (k *Keyring[U]) challengeFor(shown *attempt, chosen authenticator, authenticators []authenticator) (any, error) {
+// attempt, a code factor's length and whether a code was sent, and
+// nothing for the password, an authenticator app or recovery codes, as
+// PHP writes an empty array.
+func (k *Keyring[U]) challengeFor(ctx context.Context, shown *attempt, chosen authenticator, authenticators []authenticator) (any, error) {
 	if chosen.Factor == "passkey" {
 		return k.passkeyChallenge(shown, authenticators)
+	}
+	if settings, ok := k.config.codeSettingsOf(chosen.Factor); ok {
+		return codeChallenge(ctx, settings, *shown)
 	}
 
 	return []any{}, nil
@@ -247,6 +265,12 @@ func (k *Keyring[U]) checkAnswer(r *web.Request, user *U, current *attempt, fact
 		message := invalidMessage
 		if current.Exhausted {
 			message = tooManyCodesMessage
+			// Kept, as the PHP package keeps what a failure changed:
+			// out of guesses, the page and every answer after send the
+			// browser back to start again.
+			if err := saveAttempt(r, *current); err != nil {
+				return false, web.Fail(err)
+			}
 		}
 
 		return false, web.Fail(k.refusedOn(r, factor, errorKeyOf(factor), *done.refused, message))
@@ -286,6 +310,9 @@ func (a authenticator) presented() map[string]any {
 	presented := map[string]any{"factor": a.Factor, "id": id, "name": a.Name}
 	if a.Factor == "recovery" {
 		presented["remaining"], presented["replace"] = a.remaining, a.codeUsed
+	}
+	if a.Factor == "email-code" {
+		presented["hint"] = a.hint
 	}
 
 	return presented
@@ -385,7 +412,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		// Inside the limits, as the PHP package validates in its pipeline:
 		// an answer that doesn't validate is counted, but not as a failure
 		// in a row.
-		if invalid := validAnswer(factor, input); invalid != nil {
+		if invalid := validAnswer(k.config, factor, input); invalid != nil {
 			return false, invalid
 		}
 		if shown == nil {

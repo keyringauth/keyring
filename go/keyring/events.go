@@ -13,6 +13,17 @@ type Attempting struct {
 	Purpose string
 }
 
+// FactorChallenged is dispatched when the challenge or confirm page was
+// shown for one of the user's sign-in methods, as the PHP package's.
+// Purpose is login or confirm, and AuthenticatorID empty for the password.
+// Nothing is logged for it.
+type FactorChallenged[U any] struct {
+	User            *U
+	Purpose         string
+	Factor          string
+	AuthenticatorID string
+}
+
 // FactorVerified is dispatched when a factor's proof was right, before the
 // steps after it, which may still refuse the sign in.
 type FactorVerified[U any] struct {

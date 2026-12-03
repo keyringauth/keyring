@@ -105,8 +105,16 @@ type Config struct {
 	// the confirm page couldn't take what a route asks from, say. It's the
 	// redirect of the 403 enroll-first answer to a JSON request, and a
 	// browser is sent there with the enroll-first status. Empty answers the
-	// browser with a 403, and gives JSON a null redirect.
+	// browser with a 403, and gives JSON a null redirect. It's where
+	// [RequireEnrollment] sends a user who hasn't set up enough, and that
+	// page is always let through it.
 	EnrollmentURL string
+	// EnrollmentExcept names more routes a user who still has to set up a
+	// second factor can reach past [RequireEnrollment], by name, with * as
+	// a wildcard, as the PHP package's enrollment_except: besides
+	// EnrollmentURL's page, Keyring's own routes, signing out, verifying
+	// their email and changing their password. An empty entry is skipped.
+	EnrollmentExcept []string
 	// AuthenticatorsURL is the application's page for the user's sign-in
 	// methods, a path or a full URL, as the PHP package's
 	// authenticators_url: the button of the emails about a sign-in method
@@ -163,6 +171,9 @@ type Config struct {
 	Devices             Devices
 	SecurityLog         SecurityLog
 	Features            Features
+	// codeFactors are the settings of the application's own code factors
+	// (Keyring.AddCodeFactor), as Register found them.
+	codeFactors []codeSettings
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -198,6 +209,15 @@ type Factors struct {
 	// and a passkey answers nothing, and a user who has one can't sign in
 	// until it's back, since skipping it would let them in on less.
 	Passkeys bool
+	// EmailCodes turns emailed codes on, a step at sign in after the
+	// password that proves the address and is never a second factor, with
+	// [EmailCodesAsExtraStep]: users add one under
+	// /user/authenticators/email-code, ask for a code at the challenge
+	// and confirm pages, and type it there. Nil, as the PHP package has
+	// none unless it's registered, leaves them off, and a user who has one
+	// can't sign in until they're back, since skipping it would let them
+	// in on less.
+	EmailCodes *EmailCodes
 }
 
 // WebAuthn is how passkeys are checked, as the PHP package's
@@ -322,6 +342,15 @@ type Limits struct {
 	// NoticesPer is how long Notices counts over, an hour. Register
 	// refuses less than a second while Notices is on.
 	NoticesPer time.Duration
+	// Codes is how many codes an account is sent for one code factor every
+	// CodesPer, in each of three buckets: sign ins from browsers that
+	// never signed in to it, sign ins from browsers that did, and the
+	// signed-in user's own (confirming it's them, adding one), as the PHP
+	// package's limits.codes: three. So it's sent three times that at
+	// most. Register refuses fewer than one while a code factor is on.
+	Codes int
+	// CodesPer is how long Codes counts over, ten minutes.
+	CodesPer time.Duration
 }
 
 // Registration is how registering answers, as the PHP package's
@@ -675,6 +704,8 @@ func configFromEnv(env *config.Env) Config {
 			Pages:                 60,
 			Notices:               5,
 			NoticesPer:            time.Hour,
+			Codes:                 3,
+			CodesPer:              10 * time.Minute,
 		},
 		Sessions: Sessions{
 			Max:          100,

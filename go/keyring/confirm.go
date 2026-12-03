@@ -48,13 +48,35 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 	options := usefulFor(r, *confirming.Requirement, confirming.Verifications, authenticators)
 
 	// With nothing to confirm with, coming back here would only loop.
+	// Once enrolled, they carry on to the page the confirm was for, if
+	// they were sent here for one: on a visit of their own, url.intended
+	// is whatever someone last left in it. It's handed back once the
+	// account can meet what the confirm asks.
 	if len(options) == 0 {
 		forgetAttempt(r, purposeConfirm)
+		continueTo := ""
+		if current != nil {
+			continueTo = confirmingFor(r)
+		}
 
-		return k.enrollFirst(r)
+		return k.enrollFirst(r, user, continueTo, confirming.Requirement)
 	}
 
-	return k.showOption(r, confirming, options, authenticators, k.confirmURL(r))
+	return k.showOption(r, user, confirming, options, authenticators, k.confirmURL(r))
+}
+
+// confirmingFor is the page a confirm is for, as the PHP package's
+// ChallengeController::confirmingFor(): where the browser was sent here
+// from (url.intended), when it's on this site. One anywhere else is
+// forgotten, so nothing after goes on to it either.
+func confirmingFor(r *web.Request) string {
+	intended, _ := r.Session().Value[string]("url.intended")
+	if page, own := ownPage(r, intended); intended != "" && own {
+		return page
+	}
+	r.Session().Forget("url.intended")
+
+	return ""
 }
 
 // confirming starts a confirm for a visit to the confirm page nobody sent

@@ -135,6 +135,11 @@ func (a authenticator) present() ordered {
 	if a.Factor == "recovery" {
 		presented = append(presented, MetaField{"remaining", a.remaining}, MetaField{"replace", a.codeUsed})
 	}
+	// An emailed code hints at the address it goes to, as the PHP
+	// package's EmailCode::present().
+	if a.Factor == "email-code" {
+		presented = append(presented, MetaField{"hint", a.hint})
+	}
 
 	return presented
 }
@@ -222,7 +227,7 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	passwordConfirmed := addsLikeAFactor(factor) && needsPasswordFor(r, k.config, all)
+	passwordConfirmed := addsLikeAFactor(k.config, factor) && needsPasswordFor(r, k.config, all)
 	if passwordConfirmed {
 		if err := k.confirmPasswordToAdd(r, user, factor, input); err != nil {
 			return web.Fail(err)
@@ -236,6 +241,14 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 	if !proved {
 		if err := k.ensureMayAdd(r, user, factor, all); err != nil {
 			return k.refusedChange(r, user, err)
+		}
+	}
+
+	// Adding a code factor sends a code, wherever the user asks for it to
+	// go, so it's counted with the step-ups' codes.
+	if _, sends := k.config.codeSettingsOf(factor); sends {
+		if err := k.sending(r, factor, accountOf(k.config, user), true); err != nil {
+			return web.Fail(err)
 		}
 	}
 
@@ -257,7 +270,7 @@ func (k *Keyring[U]) beginAdding(r *web.Request) *web.Response {
 // codes, as the PHP package's ensureMayAdd(), so the user isn't shown codes
 // that can't be saved. Saving it checks again.
 func (k *Keyring[U]) ensureMayAdd(r *web.Request, user *U, factor string, all []authenticator) error {
-	if factor != "recovery" || !slices.ContainsFunc(ofFactor(all, factor), func(a authenticator) bool { return countedOn(r, k.config, a) }) {
+	if k.config.multiple(factor) || !slices.ContainsFunc(ofFactor(all, factor), func(a authenticator) bool { return countedOn(r, k.config, a) }) {
 		return nil
 	}
 
@@ -296,7 +309,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := validateConfirm(factor, input); err != nil {
+	if err := validateConfirm(k.config, factor, input); err != nil {
 		return web.Fail(err)
 	}
 
@@ -348,7 +361,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	data := ordered{{"authenticator", result.authenticator.present()}}
+	data := ordered{{"authenticator", k.hinted(user, []authenticator{result.authenticator})[0].present()}}
 	if result.codes != nil {
 		data = append(data, MetaField{"recoveryCodes", result.codes})
 	}
@@ -711,7 +724,10 @@ type SignInMethod struct {
 	// should be asked to make a new set.
 	Remaining *int  `json:"remaining,omitempty"`
 	Replace   *bool `json:"replace,omitempty"`
-	IsDefault bool  `json:"isDefault"`
+	// Hint is an emailed code's: the address it goes to, as its first
+	// character, ••• and the domain.
+	Hint      *string `json:"hint,omitempty"`
+	IsDefault bool    `json:"isDefault"`
 	// Frozen is whether the freeze holds it just now.
 	Frozen bool `json:"frozen"`
 }
@@ -764,10 +780,14 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 			remaining, replace := a.remaining, a.codeUsed
 			method.Remaining, method.Replace = &remaining, &replace
 		}
+		if a.Factor == "email-code" {
+			hint := a.hint
+			method.Hint = &hint
+		}
 		methods.Authenticators = append(methods.Authenticators, method)
 	}
 	if k.config.Features.ManageAuthenticators && k.AllowsEnrollment(ctx, user) {
-		for _, factor := range []string{"passkey", "totp", "recovery"} {
+		for _, factor := range append([]string{"passkey", "totp", "recovery"}, k.config.codeFactorKeys()...) {
 			if !k.enrollable(factor) {
 				continue
 			}
@@ -778,7 +798,7 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 				continue
 			}
 			methods.Enrollable = append(methods.Enrollable, factor)
-			if addsLikeAFactor(factor) && needsPasswordFor(ctx, k.config, all) {
+			if addsLikeAFactor(k.config, factor) && needsPasswordFor(ctx, k.config, all) {
 				methods.PasswordToAdd = append(methods.PasswordToAdd, factor)
 			}
 		}

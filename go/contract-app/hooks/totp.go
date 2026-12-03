@@ -71,6 +71,33 @@ func AddTotp(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"secret": secret, "algorithm": "SHA1", "digits": 6, "period": 30}).WithStatus(http.StatusCreated)
 }
 
+// AddEmailCode answers POST /_keyring-test/email-code: an emailed code as a
+// sign-in method, confirmed, as if the user had added it: one row with no
+// secret, as the PHP package stores it. The answer is its ID.
+func AddEmailCode(r *web.Request) *web.Response {
+	input, err := r.Validate[Owned]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	user, res := owner(r, *input.Email)
+	if res != nil {
+		return res
+	}
+
+	id := strings.ToLower(str.ULID())
+	err = add(r, user, input.AddedDaysAgo, db.Values{
+		"id":     id,
+		"factor": "email-code",
+		"name":   "Email",
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	return web.JSON(map[string]any{"id": id}).WithStatus(http.StatusCreated)
+}
+
 // AddRecoveryCodes answers POST /_keyring-test/recovery-codes: a new set
 // of recovery codes, as the PHP app's hook adds one, made by Keyring as the
 // PHP package's RecoveryCodes::generate() makes them, its secret encrypted

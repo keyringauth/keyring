@@ -57,14 +57,17 @@ func normalizeCode(code string) string {
 
 // maxInput is the longest answer each factor's rules take, in characters,
 // as the PHP package's rules() have max: 16 for an authenticator app's
-// code, 64 for any other code, and no limit on a password, whose length
-// the password rules look at.
-func maxInput(factor string) int {
+// code, 32 for a code factor's, 64 for any other code, and no limit on a
+// password, whose length the password rules look at.
+func maxInput(cfg Config, factor string) int {
 	switch factor {
 	case "password":
 		return 0
 	case "totp":
 		return 16
+	}
+	if _, sends := cfg.codeSettingsOf(factor); sends {
+		return 32
 	}
 
 	return 64
@@ -73,7 +76,7 @@ func maxInput(factor string) int {
 // validAnswer refuses an answer the factor's rules don't take, as the PHP
 // package's VerifyFactor validates it: required, a string, and no longer
 // than maxInput.
-func validAnswer(factor string, input map[string]any) error {
+func validAnswer(cfg Config, factor string, input map[string]any) error {
 	if factor == "passkey" {
 		return requiredCredential(input)
 	}
@@ -83,7 +86,7 @@ func validAnswer(factor string, input map[string]any) error {
 		return err
 	}
 
-	if limit := maxInput(factor); limit > 0 && utf8.RuneCountInString(stringField(input, field)) > limit {
+	if limit := maxInput(cfg, factor); limit > 0 && utf8.RuneCountInString(stringField(input, field)) > limit {
 		return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{
 			"The " + field + " field must not be greater than " + strconv.Itoa(limit) + " characters.",
 		}}}}

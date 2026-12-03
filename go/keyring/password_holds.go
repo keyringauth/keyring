@@ -317,7 +317,7 @@ func (RequirePasswordChange[U]) Handle(r *web.Request, next web.Next) *web.Respo
 
 	// Saved here rather than in the answer, so the new password carries
 	// them on to it.
-	k.rememberDetour(r, user, passwordChangeDetour)
+	k.rememberDetour(r, user, passwordChangeDetour, "", nil)
 
 	return k.passwordChangeRequired(r)
 }
@@ -383,9 +383,9 @@ func pathOf(link string) string {
 // to it too. It's saved only for a page the browser navigated to, so an
 // image, a fetch() or a prefetch can't take its place, and it's only
 // handed back on this site, to the user it was saved for, within the hour.
-// A page saved with the requirement that sent the user away is handed
-// back once their sign-in methods could confirm it (pullDetour); sending a
-// user off to enroll, which saves one, comes with step 9b of the port.
+// A page saved with the requirement that sent the user away to enroll
+// (enrollFirst) is handed back once their sign-in methods could confirm it
+// (pullDetour).
 
 // passwordChangeDetour and enrollmentDetour are where a user was going
 // when held to choose a new password, and when sent to enroll, as the PHP
@@ -409,6 +409,9 @@ type detour struct {
 	URL  string      `json:"url"`
 	User detourOwner `json:"user"`
 	At   int64       `json:"at"`
+	// Requirement is what sent the user away to enroll, which the account
+	// has to be able to meet before the page is handed back, or nil.
+	Requirement *requirement `json:"requirement,omitempty"`
 }
 
 // detourOwner is who a page was saved for, as the session registry tells
@@ -426,20 +429,27 @@ func (k *Keyring[U]) detourOwnerOf(user *U) detourOwner {
 }
 
 // rememberDetour saves where this request was going under key, as the PHP
-// package's Detours::remember(): a page the browser navigated to, on this
-// site, that isn't one of Keyring's own or the page the detour sends users
-// to. Anything else leaves what's saved alone.
-func (k *Keyring[U]) rememberDetour(r *web.Request, user *U, key string) {
-	if !isNavigation(r) || r.RouteIs(ownRoutes...) {
+// package's Detours::remember(): the page itself, or for one of Keyring's
+// own pages only the page it says it was there for (page), if the browser
+// navigated to it. Anything off this site, or on the page the detour sends
+// users to, leaves what's saved alone. With a requirement, the page is
+// only handed back once the account can meet it: what sent the user away,
+// so meeting less would only send them back.
+func (k *Keyring[U]) rememberDetour(r *web.Request, user *U, key, page string, required *requirement) {
+	if !isNavigation(r) {
 		return
 	}
-
-	page := r.FullURL()
+	if page == "" {
+		if r.RouteIs(ownRoutes...) {
+			return
+		}
+		page = r.FullURL()
+	}
 	if !onSite(r, page) || k.isDetourDestination(key, page) {
 		return
 	}
 
-	r.Session().Put(key, detour{URL: page, User: k.detourOwnerOf(user), At: unixNow(r)})
+	r.Session().Put(key, detour{URL: page, User: k.detourOwnerOf(user), At: unixNow(r), Requirement: required})
 }
 
 // pullDetour is the page saved under key, if it's still one to go to for

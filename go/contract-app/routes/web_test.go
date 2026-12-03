@@ -61,5 +61,25 @@ func TestAHeldUserIsKeptFromTheAppsOwnPageUntilTheirActionSavesANewPassword(t *t
 		"current_password": "correct horse battery staple", "password": "saffron kettle orbit meadow", "password_confirmation": "saffron kettle orbit meadow",
 	}).AssertOK()
 
+	// Past the hold, the page still asks for a second factor.
+	browser.GetJSON("/enrolled").AssertForbidden().AssertJSONPath("status", "enroll-first").AssertJSONPath("redirect", "/settings/security")
+}
+
+func TestTheAppsOwnPagesAskForASecondFactorAndTheKeysPageForAPhishingResistantOne(t *testing.T) {
+	client := laraveltest.New(t, bootstrap.Options(),
+		laraveltest.Env(map[string]string{
+			"DATABASE_URL":  "sqlite::memory:",
+			"BCRYPT_ROUNDS": "4",
+			"APP_KEY":       "base64:" + base64.StdEncoding.EncodeToString(make([]byte, 32)),
+		}),
+		laraveltest.RefreshDatabase,
+	)
+	browser := client.NewBrowser().WithHeader("Accept", "application/json")
 	browser.GetJSON("/enrolled").AssertOK().AssertExactJSON(map[string]any{"page": "enrolled"})
+
+	client.PostJSON("/_keyring-test/users", map[string]any{"email": "taylor@example.test"}).AssertCreated()
+	browser.PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": "correct horse battery staple"}).AssertOK()
+
+	browser.GetJSON("/enrolled").AssertForbidden().AssertJSONPath("redirect", "/settings/security")
+	browser.GetJSON("/enrolled/keys").AssertForbidden().AssertJSONPath("status", "enroll-first")
 }

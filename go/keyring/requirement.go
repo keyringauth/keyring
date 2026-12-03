@@ -242,8 +242,18 @@ type authenticator struct {
 	// the key did when it was added. Read as it's loaded.
 	verifiesUser bool
 	// unknown is whether it's of a factor this application doesn't have:
-	// one Keyring for Go can't check yet, or passkeys turned off.
+	// one Keyring for Go can't check yet, passkeys or emailed codes turned
+	// off, or a code factor the application doesn't have.
 	unknown bool
+	// proves is what its factor proves, as the application has the factor,
+	// read as it's loaded: nil reads it from factorCategories.
+	proves []string
+	// sendsCodes is whether its factor sends codes (codes.go), read as
+	// it's loaded.
+	sendsCodes bool
+	// hint is how an emailed code's sign-in method shows the address it
+	// goes to (Keyring.hinted), or "".
+	hint string
 }
 
 // categories is what verifying it proves, as the PHP package's factors'
@@ -257,13 +267,37 @@ func (a authenticator) categories() []string {
 		return []string{possession}
 	}
 
-	return slices.Clone(factorCategories[a.Factor])
+	return slices.Clone(a.baseCategories())
 }
 
-// factorCategories are what each factor Keyring for Go knows proves. A
-// factor it doesn't know can't be checked, so an account with one is
-// refused rather than let in on less (the PHP package's
-// DetermineRequirement).
+// baseCategories is what its factor proves, before what's particular to
+// it (a used-up set of recovery codes, a passkey that doesn't verify the
+// user).
+func (a authenticator) baseCategories() []string {
+	if a.proves != nil {
+		return a.proves
+	}
+
+	return factorCategories[a.Factor]
+}
+
+// bringsItsOwnAddress reports whether it's a step to an address of its
+// own, as the PHP package's AddressStep::bringsItsOwnAddress(), rather than
+// to the account's own address as an emailed code is: a code by text
+// message to a number given as it was added, say. Whoever adds one chooses
+// where its proof goes, so it's guarded as a factor is, though it never
+// counts as one: adding it takes the password where adding a factor would,
+// and it isn't asked for until it's established. Any step to an address
+// but Keyring's own emailed code is taken to be one: Keyring can't tell
+// where a factor sends its codes.
+func (a authenticator) bringsItsOwnAddress() bool {
+	return a.Factor != "email-code" && slices.Contains(a.baseCategories(), address)
+}
+
+// factorCategories are what each of Keyring for Go's own factors proves,
+// besides the code factors (Config.categoriesOf). A factor it doesn't know
+// can't be checked, so an account with one is refused rather than let in on
+// less (the PHP package's DetermineRequirement).
 var factorCategories = map[string][]string{
 	"password": {knowledge},
 	"totp":     {possession},
@@ -338,8 +372,12 @@ func (row storedAuthenticator) read(ctx context.Context, cfg Config) authenticat
 	if row.Factor == "passkey" {
 		row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
 	}
-	_, known := factorCategories[row.Factor]
-	row.unknown = !known || row.Factor == "passkey" && !cfg.Factors.Passkeys
+	proves, known := cfg.categoriesOf(row.Factor)
+	row.unknown = !known
+	if known {
+		row.proves = slices.Clone(proves)
+	}
+	_, row.sendsCodes = cfg.codeSettingsOf(row.Factor)
 
 	return row.authenticator
 }
@@ -379,7 +417,7 @@ func (a authenticator) wouldProve(now int64) verification {
 // isFactor reports whether it's a stored factor, rather than the password,
 // recovery codes or a step like an emailed code.
 func (a authenticator) isFactor() bool {
-	return !a.virtual && a.Factor != "recovery" && len(authenticating(factorCategories[a.Factor])) > 0
+	return !a.virtual && a.Factor != "recovery" && len(authenticating(a.baseCategories())) > 0
 }
 
 // isEstablished reports whether the account has had the authenticator long
@@ -388,9 +426,10 @@ func (a authenticator) isFactor() bool {
 // its time isn't known. The password is looked at the same way, dated
 // only when it's an account's first password set from a session, by
 // keyring_sign_in_changes' password_set_at (datePassword), and undated,
-// so established, otherwise.
+// so established, otherwise. So is a step to an address of its own
+// (bringsItsOwnAddress), which a copy of a session could have added.
 func (a authenticator) isEstablished(ctx context.Context, after time.Duration) bool {
-	if !a.isFactor() && a.Factor != "recovery" && a.Factor != "password" {
+	if !a.isFactor() && a.Factor != "recovery" && a.Factor != "password" && !a.bringsItsOwnAddress() {
 		return true
 	}
 
