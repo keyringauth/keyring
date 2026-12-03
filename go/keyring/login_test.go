@@ -1,6 +1,10 @@
 package keyring_test
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	laravel "go.laravel.com"
@@ -151,4 +155,58 @@ func webRoutes(routes func(route *routing.Router)) laraveltest.Option {
 
 func ok(r *web.Request) *web.Response {
 	return web.Text("ok")
+}
+
+// intending is a route putting where to come back to once signed in in
+// the session, as an application's own setIntendedUrl would.
+func intending(route *routing.Router) {
+	route.Post("/intend", func(r *web.Request) *web.Response {
+		input, err := r.Bind[map[string]string]()
+		if err != nil {
+			return web.Fail(err)
+		}
+		r.Session().Put("url.intended", input["url"])
+
+		return web.NoContent()
+	})
+}
+
+// cameBackTo is where a sign in sends the browser once url.intended holds
+// intended.
+func cameBackTo(t testing.TB, client *laraveltest.Client, intended string) string {
+	t.Helper()
+
+	b := browser(client, "Browser 1")
+	b.PostJSON("/intend", map[string]any{"url": intended}).AssertNoContent()
+	res := signIn(b, "taylor@example.test", password).AssertOK()
+
+	return res.JSON[struct {
+		Redirect string `json:"redirect"`
+	}]().Redirect
+}
+
+func TestARequestWithNoHostTakesNoOtherSitesIntendedURL(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(intending))
+	createUser(t, client, "taylor@example.test")
+
+	for _, intended := range []string{"//evil.example", "http://evil.example/dashboard"} {
+		b := browser(client, "Browser 1")
+		b.PostJSON("/intend", map[string]any{"url": intended}).AssertNoContent()
+
+		// An HTTP/1.0 request may come with no Host. Laravel Go takes it
+		// as localhost's, so the site still has a root of its own, and
+		// onSite refuses one it hasn't.
+		body, _ := json.Marshal(map[string]any{"email": "taylor@example.test", "password": password})
+		req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+		req.Host = ""
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		redirect := b.Do(req).AssertOK().JSON[struct {
+			Redirect string `json:"redirect"`
+		}]().Redirect
+
+		if redirect != "http://localhost/dashboard" {
+			t.Errorf("url.intended %q sent the browser to %q, want Home", intended, redirect)
+		}
+	}
 }

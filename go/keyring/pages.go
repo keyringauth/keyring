@@ -92,9 +92,15 @@ func siteURL(r *web.Request, path string) string {
 // package's Url::isOwnOrigin(): the root itself, or the root followed by a
 // path or a query string. Never just anything starting with the root, which
 // would take http://localhost.evil.example or http://localhost@evil.example
-// for http://localhost's.
+// for http://localhost's. With no root nothing is, as every URL would
+// start with it, //evil.example too. A request always has one in Laravel
+// Go, which takes a request with no Host, or one that isn't a plain host,
+// as localhost's (web/proxy.go), so that's a guard against a change there.
 func onSite(r *web.Request, url string) bool {
 	root := siteRoot(r)
+	if root == "" {
+		return false
+	}
 
 	return url == root || strings.HasPrefix(url, root+"/") || strings.HasPrefix(url, root+"?")
 }
