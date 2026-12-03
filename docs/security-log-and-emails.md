@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -336,11 +337,32 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text in your app's timezone, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
 Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
+
+### Times in Emails
+
+Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and `app.timezone`, so a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
+
+The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
+
+```php
+// lang/vendor/keyring/nl/keyring.php
+'notice_time' => 'D MMMM YYYY [om] HH:mm',   // 3 december 2026 om 20:41
+```
+
+To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for your app's:
+
+```php
+use Keyring\Notifications\SecurityNotice;
+
+SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable->timezone ?? null);
+```
+
+The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get your app's. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in your app's timezone. A notice built with no `at`, by your own code say, shows `when` as it was given.
 
 ### A Support Contact
 
@@ -397,7 +419,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
     ->subject($notice->subject())
     ->view('emails.keyring.notice', [
         'intro' => $notice->intro(),
-        'when' => $notice->when,
+        'when' => $notice->whenFor($notifiable),
         'device' => $notice->device,
         'ip' => $notice->ip,
         'actionText' => $notice->action(),
@@ -424,7 +446,7 @@ class PasswordChanged extends KeyringPasswordChanged
     {
         return (new MailMessage)
             ->subject($this->subject())
-            ->view('emails.password-changed', ['when' => $this->when, 'device' => $this->device, 'ip' => $this->ip]);
+            ->view('emails.password-changed', ['when' => $this->whenFor($notifiable), 'device' => $this->device, 'ip' => $this->ip]);
     }
 }
 ```
