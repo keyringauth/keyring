@@ -277,6 +277,76 @@ func TestAlertsThatCantBeReadAreReportedAndStopNoSignIn(t *testing.T) {
 	client.AssertReported(keyring.ErrAlertsUnreadForTest)
 }
 
+func TestAlertsLoggedInTheSameSecondComeBackNewestFirst(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	k := keyring.From[user](client.Context())
+	at := client.Now().Add(-time.Minute)
+
+	// Entry IDs are ULIDs, which go by the millisecond they're made in. On
+	// SQLite the rows tend to come back in ID order anyway, so run it with
+	// KEYRING_TEST_DATABASE_URL for it to check the order.
+	var logged []string
+	for range 4 {
+		logged = append(logged, logEntry(t, client, id, "second_factor_failed", ptr("totp"), nil, at))
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	alerts := k.PullAlerts(client.Context(), &user{ID: id}, nil)
+
+	var got []string
+	for _, alert := range alerts {
+		got = append(got, alert.ID)
+	}
+	slices.Reverse(logged)
+	if !slices.Equal(got, logged) {
+		t.Errorf("PullAlerts returned %q, want %q, newest first", got, logged)
+	}
+}
+
+func TestAFailedAlertsReadLeavesTheCallersTransactionUsable(t *testing.T) {
+	captureLog(t)
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	if err := schema.Drop(client.Context(), "keyring_events"); err != nil {
+		t.Fatal(err)
+	}
+	k := keyring.From[user](client.Context())
+
+	// Only PostgreSQL aborts a transaction at a failed statement, so on
+	// SQLite this passes with or without the alerts' savepoint: run it with
+	// KEYRING_TEST_DATABASE_URL for it to check anything.
+	err := db.Transaction(client.Context(), func(ctx context.Context) error {
+		if alerts := k.PullAlerts(ctx, &user{ID: 1}, nil); len(alerts) != 0 {
+			t.Errorf("PullAlerts returned %+v from a table that isn't there", alerts)
+		}
+
+		// On PostgreSQL a failed statement aborts the transaction it's
+		// in, unless it was in a savepoint of its own.
+		_, err := db.Table("users").Count(ctx)
+
+		return err
+	})
+	if err != nil {
+		t.Errorf("the transaction couldn't carry on: %v", err)
+	}
+	client.AssertReported(keyring.ErrAlertsUnreadForTest)
+}
+
+func TestAPanicReadingAlertsIsReportedAndFindsNone(t *testing.T) {
+	client := newApp(t, quick())
+	k := keyring.From[user](client.Context())
+
+	// No user to read the ID of panics inside the read.
+	alerts := k.PullAlerts(client.Context(), nil, nil)
+
+	if len(alerts) != 0 {
+		t.Errorf("PullAlerts returned %+v after a panic", alerts)
+	}
+	client.AssertReported(keyring.ErrAlertsUnreadForTest)
+}
+
 func TestTheAlertTypesAreThePHPPackagesByDefault(t *testing.T) {
 	client := newApp(t, quick())
 	want := []string{"second_factor_failed", "device_reported", "email_change_reverted", "clone_suspected", "remember_me_reused", "session_contested"}
