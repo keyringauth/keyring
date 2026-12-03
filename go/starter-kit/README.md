@@ -1,6 +1,6 @@
 # Keyring Starter Kit for Laravel for Go
 
-A [Laravel for Go](https://laravel.com/go) application with Inertia, React 19, TypeScript and Tailwind CSS v4, signing users in with [Keyring](../keyring). Copy this directory out and you have an app with every page Keyring renders, and settings pages for the rest:
+A [Laravel for Go](https://laravel.com/go) application with Inertia, React 19, TypeScript and Tailwind CSS v4, signing users in with [Keyring](../keyring). Copy this directory out and you have an app with every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and settings pages for the rest:
 
 - Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code or a passkey.

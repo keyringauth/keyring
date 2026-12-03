@@ -50,7 +50,7 @@ laravel.Options{
 
 `share` is your function of shared props (see [Flash Messages and Alerts](#flash-messages-and-alerts)). There's no Blade-style view to fall back on, and no way to rename a page or render it your own way: a page is always the Inertia component `auth/{name}`, or `{ "page", "props" }` for a request that wants JSON. With `Config.Pages` off, anything but a JSON request for a page is a `404`. See [Pages](sign-in-flow.md#pages) and [Differences From PHP](differences.md#pages-and-responses).
 
-The starter kit's `resources/js/pages/auth` has every page Keyring renders, and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address.
+The starter kit's `resources/js/pages/auth` has every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address.
 
 ## The Pages Emailed Links Open
 
