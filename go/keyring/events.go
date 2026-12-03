@@ -144,7 +144,7 @@ type SessionsRevoked[U any] struct {
 
 // RateLimited is dispatched when a rate limit on Keyring's routes refused a
 // request, as the PHP package's event: keyring-session-changes on signing
-// out everywhere else, so far. The sign-in limits have their own event
+// out everywhere else, from the sessions or the devices list, so far. The sign-in limits have their own event
 // (Lockout). User is whoever is signed in, Route the name of the route that
 // was asked for, and RetryAfter how many seconds until a request would be
 // let through.
@@ -158,10 +158,22 @@ type RateLimited[U any] struct {
 // AccessRefused is dispatched when a signed-in user asked for something of
 // Keyring's that isn't theirs, or isn't there: ending a session whose
 // handle isn't one of their open sessions, say, which is answered with the
-// 404 a missing one gets. Resource is what kind of thing it was, such as
-// session, and ID what the request named it by.
+// 404 a missing one gets. Resource is what kind of thing it was, session
+// or device, and ID what the request named it by.
 type AccessRefused[U any] struct {
 	User     *U
 	Resource string
 	ID       string
+}
+
+// DeviceRevoked is dispatched once one of the user's devices was signed
+// out, as the PHP package's event: its sessions ended, it stopped being
+// trusted, and the user's remember token changed. Reported is whether the
+// user said it wasn't them, from the "this wasn't me" link a new device's
+// email carries, which is a good moment to ask them to change their
+// password.
+type DeviceRevoked[U any] struct {
+	User     *U
+	Device   Device
+	Reported bool
 }

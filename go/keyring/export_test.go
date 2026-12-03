@@ -216,3 +216,21 @@ func RequireForTest(cleanup func(func()), level int, ifEnrolled bool) {
 	}
 	cleanup(func() { policy = previous })
 }
+
+// RevokeDeviceForTest signs the device out as signing it out from the
+// devices list does, or as the "this wasn't me" link does when reported.
+// user is its owner, or nil for an owner who can't be loaded any more,
+// whose ID owner is.
+func RevokeDeviceForTest[U any](ctx context.Context, user *U, owner int64, id string, reported bool) error {
+	k := From[U](ctx)
+	of := account{id: owner, kind: k.config.AuthenticatableType, sessionKind: k.config.SessionUserType}
+	device, err := ownedDevice(ctx, of, id)
+	if err != nil {
+		return err
+	}
+	if device == nil {
+		return errors.New("the owner has no such device")
+	}
+
+	return k.revokeDevice(ctx, user, of, *device, reported)
+}

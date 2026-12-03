@@ -137,6 +137,9 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
+			if k.config.Features.Devices {
+				route.Get("/user/devices", k.listDevices).Name("keyring.devices.index")
+			}
 			route.Post("/logout", k.logout).Name("logout")
 
 			// Confirming it's you again (step-up): one page per factor, as
@@ -151,8 +154,9 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// Changing how someone signs in needs what Config.ChangesMiddleware
 			// asks, a recent verification unless the application says
 			// otherwise: ending sessions (DELETE /user/sessions and
-			// /user/sessions/{session}), and the changes later steps of the
-			// port add.
+			// /user/sessions/{session}), signing devices out (DELETE
+			// /user/devices and /user/devices/{device}), and the changes
+			// later steps of the port add.
 			route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})

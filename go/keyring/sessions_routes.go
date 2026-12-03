@@ -86,14 +86,16 @@ func iso8601(unix int64) string {
 // changeRoutes adds the routes that change how someone signs in, which
 // Routes places behind Config.ChangesMiddleware, as the PHP package's
 // routes have them. Sessions are kept whatever the features, so ending them
-// is always there.
+// is always there; signing devices out is there with Features.Devices.
 //
-// Signing out everywhere else counts against the PHP package's
-// keyring-session-changes limits (limitSessionChanges), and takes the
-// session lock, as the PHP package's block() does: it keeps this session while it signs the others out, and
+// Signing out everywhere else, from the sessions list or the devices list,
+// counts against the PHP package's keyring-session-changes limits
+// (limitSessionChanges), and takes the session lock, as the PHP package's
+// block() does: it keeps this session while it signs the others out, and
 // gives it a new ID, so of two sent with one session ID, a double click or
 // a stolen copy's and the owner's, the second finds the session the first
-// moved on, rather than ending the record the first moved it to.
+// moved on, rather than ending the record the first moved it to. Signing
+// one device out has neither, as in the PHP package.
 func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 	route.Delete("/user/sessions", k.endOtherSessions).
 		Middleware(limitSessionChanges[U]{}, BlockSession{}).
@@ -105,6 +107,15 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 	route.Delete("/user/sessions/{session}", k.endOneSession).
 		Where("session", routing.Matches(`[0-9a-f]{64}`)).
 		Name("keyring.sessions.destroy")
+
+	if k.config.Features.Devices {
+		route.Delete("/user/devices", k.endOtherSessions).
+			Middleware(limitSessionChanges[U]{}, BlockSession{}).
+			Name("keyring.devices.destroy-others")
+		// Any ID is looked for, and one that isn't the user's logged, as the
+		// PHP package's route takes any.
+		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
+	}
 }
 
 // endOneSession answers DELETE /user/sessions/{session}: it ends one of the
@@ -145,8 +156,9 @@ func (k *Keyring[U]) endOneSession(r *web.Request) *web.Response {
 	return statusAnswer(r, "session-revoked")
 }
 
-// endOtherSessions answers DELETE /user/sessions: it signs the user out
-// everywhere but here (signOutOthers).
+// endOtherSessions answers DELETE /user/sessions, and DELETE /user/devices
+// as the PHP package's DeviceController::destroyOthers(): it signs the
+// user out everywhere but here (signOutOthers).
 func (k *Keyring[U]) endOtherSessions(r *web.Request) *web.Response {
 	if _, err := k.signOutOthers(r, auth.User[U](r)); err != nil {
 		return web.Fail(err)
@@ -259,6 +271,7 @@ func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error
 // statusMessages are the messages for the statuses Keyring answers with,
 // as the PHP package's lang/en/status.php has them.
 var statusMessages = map[string]string{
+	"device-revoked":   "That device has been signed out.",
 	"session-revoked":  "That session has been signed out.",
 	"sessions-revoked": "You've been signed out everywhere else.",
 }

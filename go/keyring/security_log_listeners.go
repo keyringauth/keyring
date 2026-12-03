@@ -20,8 +20,7 @@ import (
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
 // them: AuthenticatorAdded and
 // AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
-// device), DeviceRevoked (device_revoked or device_reported),
-// RememberMeReused and SessionResumed, the email changes, PasswordChanged,
+// device), RememberMeReused and SessionResumed, the email changes, PasswordChanged,
 // PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
 // (RecordOrFail), CloneSuspected, RiskAssessed, the other refusals
 // (EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
@@ -41,6 +40,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedContest),
 		laravel.ListenAtDispatch(k.loggedRevocation),
 		laravel.ListenAtDispatch(k.loggedAccessRefusal),
+		laravel.ListenAtDispatch(k.loggedDeviceRevoke),
 	}
 }
 
@@ -216,6 +216,19 @@ func (k *Keyring[U]) loggedRevocation(ctx context.Context, e SessionsRevoked[U])
 // columns as the PHP package's Str::limit() cuts it.
 func (k *Keyring[U]) loggedAccessRefusal(ctx context.Context, e AccessRefused[U]) error {
 	k.RecordRefusal(ctx, Entry[U]{Type: "access_refused", User: e.User, Meta: Meta{{"resource", e.Resource}, {"id", limited(e.ID, 64)}}}, "", 0)
+
+	return nil
+}
+
+// loggedDeviceRevoke logs a device signed out as device_revoked, or
+// device_reported when the user said it wasn't them, on that device, with
+// what it was in meta.device.
+func (k *Keyring[U]) loggedDeviceRevoke(ctx context.Context, e DeviceRevoked[U]) error {
+	kind := "device_revoked"
+	if e.Reported {
+		kind = "device_reported"
+	}
+	k.Record(ctx, Entry[U]{Type: kind, User: e.User, DeviceID: e.Device.ID, Meta: Meta{{"device", e.Device.Description()}}})
 
 	return nil
 }

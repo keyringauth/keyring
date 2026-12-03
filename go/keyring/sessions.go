@@ -153,6 +153,8 @@ const (
 	reasonLoggedOut           endReason = "logged_out"
 	reasonSignedOutEverywhere endReason = "signed_out_everywhere"
 	reasonSignedInAgain       endReason = "signed_in_again"
+	reasonDeviceRevoked       endReason = "device_revoked"
+	reasonDeviceReported      endReason = "device_reported"
 	reasonDeviceLimit         endReason = "device_limit"
 	reasonSessionLimit        endReason = "session_limit"
 	reasonIdle                endReason = "idle"
