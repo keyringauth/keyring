@@ -5,6 +5,8 @@
 package settings
 
 import (
+	"time"
+
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -63,7 +65,7 @@ func UpdateProfile(r *web.Request) *web.Response {
 	// Only the name: the address changes through Keyring's flow, and a
 	// protected attribute written here would fail.
 	user := auth.User[models.User](r)
-	values := db.Values{"name": form.Name, "updated_at": date.Now(r).UTC().Truncate(1e9)}
+	values := db.Values{"name": form.Name, "updated_at": date.Now(r).UTC().Truncate(time.Second)}
 	if err := keyring.From[models.User](r).GuardChanges(r, user, values); err != nil {
 		return web.Fail(err)
 	}

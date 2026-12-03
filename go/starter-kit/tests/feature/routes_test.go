@@ -5,12 +5,17 @@ package feature_test
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
+	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
+	"go.laravel.com/mailtest"
 
 	"github.com/keyringphp/keyring/go/keyring"
 
+	"app/models"
 	"app/tests"
 )
 
@@ -44,7 +49,7 @@ func TestAUserWhoHasntVerifiedTheirAddressIsSignedOut(t *testing.T) {
 	client := tests.New(t)
 	user := tests.User(t, client, "unverified@example.com", false)
 
-	client.ActingAs(user).WithoutRedirects().Get("/dashboard").AssertRedirectContains("/login")
+	client.ActingAs(user).WithoutRedirects().Get("/dashboard").AssertRedirect("/login")
 }
 
 func TestAUserWhoHasntVerifiedTheirAddressIsSentToVerifyIt(t *testing.T) {
@@ -111,7 +116,9 @@ func TestWithTheSwitchOffAPasswordIsEnough(t *testing.T) {
 }
 
 func TestRegisteringRefusesAnAddressThatIsntOne(t *testing.T) {
-	client := tests.New(t)
+	client := tests.New(t, tests.WithKeyring(func(cfg *keyring.Config) {
+		cfg.Limits.GuestForms = 1000
+	}))
 
 	for _, email := range []string{
 		"taylor@example.com, other@example.com",
@@ -132,6 +139,7 @@ func TestRegisteringRefusesAnAddressThatIsntOne(t *testing.T) {
 
 func TestSigningUpSavesTheAddressLowercasedAndUnverifiedUntilItsLinkIsOpened(t *testing.T) {
 	client := tests.New(t, optionalSecondFactor)
+	fake := mailtest.New(client)
 	browser := client.NewBrowser().WithHeader("Accept", "application/json")
 
 	browser.PostJSON("/register", map[string]any{
@@ -143,7 +151,35 @@ func TestSigningUpSavesTheAddressLowercasedAndUnverifiedUntilItsLinkIsOpened(t *
 	client.AssertDatabaseHas("users", map[string]any{"email": "taylor@example.com", "email_verified_at": nil})
 
 	// The address isn't verified, so signing in asks for the link first.
-	browser.PostJSON("/login", map[string]any{"email": "taylor@example.com", "password": "saffron kettle orbit meadow"}).AssertClientError()
+	browser.PostJSON("/login", map[string]any{"email": "taylor@example.com", "password": "saffron kettle orbit meadow"}).
+		AssertUnprocessable().
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+
+	// Opening the link from the browser that signs in verifies it.
+	root := strings.TrimRight(config.From(client.Context()).App.URL, "/")
+	var link string
+	for _, email := range fake.Emails() {
+		if !email.HasTo("taylor@example.com") {
+			continue
+		}
+		if _, after, found := strings.Cut(email.Text, "Verify Email Address: "+root); found {
+			link, _, _ = strings.Cut(after, "\n")
+		}
+	}
+	if link == "" {
+		t.Fatal("the new address was mailed no verification link")
+	}
+
+	browser.GetJSON(link).AssertUnauthorized().AssertJSONPath("status", "sign-in-to-verify")
+	browser.PostJSON("/login", map[string]any{"email": "taylor@example.com", "password": "saffron kettle orbit meadow"}).AssertSuccessful()
+
+	user, err := db.Table("users").Where("email", "=", "taylor@example.com").First[models.User](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.EmailVerifiedAt == nil {
+		t.Error("signing in from the browser that opened the link didn't verify the address")
+	}
 }
 
 func TestTheProfileSavesTheNameAndNotTheAddress(t *testing.T) {
