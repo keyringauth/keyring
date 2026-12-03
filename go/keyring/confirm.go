@@ -54,7 +54,7 @@ func (k *Keyring[U]) showConfirm(r *web.Request) *web.Response {
 		return k.enrollFirst(r)
 	}
 
-	return k.showOption(r, confirming, options, k.confirmURL(r))
+	return k.showOption(r, confirming, options, authenticators, k.confirmURL(r))
 }
 
 // confirming starts a confirm for a visit to the confirm page nobody sent
@@ -83,7 +83,7 @@ func (k *Keyring[U]) verifyConfirm(r *web.Request) *web.Response {
 		return k.expired(r, user, expiredMessage)
 	}
 
-	verify, ok := challengeVerifiers[U]()[factor]
+	verify, ok := challengeVerifiers[U](k.config)[factor]
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}

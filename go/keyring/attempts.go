@@ -75,6 +75,9 @@ type attempt struct {
 	// Credentials stand in for the user's password hash and address, so a
 	// password or address changed since ends the sign in.
 	Credentials string `json:"credentials"`
+	// suspected is a passkey that answered with a count that didn't go up,
+	// for the failure to say so (CloneSuspected). Never kept.
+	suspected *authenticator
 }
 
 // attemptDevice is the browser's device as the steps after the first

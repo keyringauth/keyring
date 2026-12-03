@@ -67,11 +67,14 @@ func Options() laravel.Options {
 func Keyring(cfg *keyring.Config) {
 	// Every request comes from 127.0.0.1, so the limits on one address
 	// would otherwise be reached by the suite as a whole: sign-in attempts,
-	// and the form buttons a guest presses (the PHP app's keyring limiter
+	// asking for passkey options, and the form buttons a guest presses (the PHP app's keyring limiter
 	// of its own, the Rust app's limits.guest_forms). The limits on one
 	// account, and on one signed-in user's presses, still apply.
 	cfg.Limits.PerIP = 10_000
 	cfg.Limits.GuestForms = 10_000
+	// The keyring-login-options limiter on passkey options, which the PHP
+	// app raises to 10,000 a minute too.
+	cfg.Limits.LoginOptions = 10_000
 	// The PHP contract app's user model and connection, so the two write
 	// the same rows.
 	cfg.AuthenticatableType = `Workbench\App\Models\User`

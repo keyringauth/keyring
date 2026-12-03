@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring/totp"
+	"github.com/keyringphp/keyring/go/keyring/webauthn"
 )
 
 // Config is Keyring's settings, with the defaults of the PHP package's
@@ -113,6 +114,7 @@ type Config struct {
 	SupportContact string
 	Notifications  Notifications
 	Factors        Factors
+	WebAuthn       WebAuthn
 	Limits         Limits
 	Sessions       Sessions
 	Devices        Devices
@@ -136,6 +138,53 @@ type Factors struct {
 	// (see [Keyring.GenerateRecoveryCodes]). Register refuses fewer than
 	// one.
 	RecoveryCodes int
+	// Passkeys is whether the application has passkeys, the PHP package's
+	// WebAuthn::passkeys(), set up in [Config.WebAuthn]: signing in with
+	// one alone (GET /login/passkey/options and POST /login/passkey), and
+	// as a second factor on the challenge and confirm pages. On, as the PHP
+	// package's contract app registers them. Off, those routes are a 404
+	// and a passkey answers nothing, and a user who has one can't sign in
+	// until it's back, since skipping it would let them in on less.
+	Passkeys bool
+}
+
+// WebAuthn is how passkeys are checked, as the PHP package's
+// keyring.webauthn. Set the fields one at a time: assigning the whole
+// struct leaves Algorithms empty, which Register refuses while
+// Factors.Passkeys is on.
+type WebAuthn struct {
+	// RelyingPartyID is the relying party ID passkeys are made for: a
+	// host, such as example.com. Empty takes APP_URL's host, and localhost
+	// when there's none. KEYRING_WEBAUTHN_RP_ID sets it without code.
+	RelyingPartyID string
+	// Origins are where a passkey's answer may come from, as full URLs,
+	// such as https://example.com. Empty takes APP_URL's origin. Register
+	// refuses one that isn't a full URL, or whose host the relying party
+	// ID isn't (or a parent domain of), where no browser could ever answer
+	// (the Rust crate's audit fix; the PHP package refuses every answer).
+	Origins []string
+	// Timeout is how long the browser waits for the user, sent as the
+	// options' timeout, a millisecond at least.
+	Timeout time.Duration
+	// LoginOptionsFor is how long the options of a sign in with a passkey
+	// alone can be answered for: never shorter than Timeout, so a prompt
+	// that's still open isn't answered too late.
+	LoginOptionsFor time.Duration
+	// RequireUserVerification is whether a passkey has to verify the user,
+	// with a PIN or a biometric, as WebAuthn::passkeys() asks. Off, as
+	// requireUserVerification(false), a passkey that only saw the user was
+	// there is one factor on the challenge page, and the policy asks for
+	// another. Signing in with a passkey alone always asks for it.
+	RequireUserVerification bool
+	// Algorithms are the signatures keys may use, in order of preference,
+	// as the PHP package names them: ES256, EdDSA and RS256. A key that
+	// signs with any other is refused. RS256 is off unless listed: OWASP
+	// ASVS doesn't approve its padding, and its keys fall short of 128 bits
+	// of strength.
+	Algorithms []string
+	// MinimumRSABits is the shortest RSA key RS256 takes, in bits: never
+	// under 2048, whatever it says.
+	MinimumRSABits int
 }
 
 // Limits are the rate limits on signing in and on security emails, as the
@@ -192,6 +241,12 @@ type Limits struct {
 	// six. It limits the button of the "this wasn't me" page so far, and
 	// the forms later steps of the port add. Zero is no limit.
 	Forms int
+	// LoginOptions is how many times a minute one IP address may ask for
+	// the options of a sign in with a passkey alone, the PHP package's
+	// keyring-login-options limiter, sixty: the login page asks for them
+	// on every load, for passkey autofill, so it's well above PerIP. Zero
+	// is no limit.
+	LoginOptions int
 	// GuestForms is the same from one IP address while signed out (the
 	// "this wasn't me" button, and registering, asking for a reset link
 	// and resetting once the port has them): the other half of the keyring
@@ -428,6 +483,15 @@ func configFromEnv(env *config.Env) Config {
 		Factors: Factors{
 			TotpWindow:    1,
 			RecoveryCodes: 8,
+			Passkeys:      true,
+		},
+		WebAuthn: WebAuthn{
+			RelyingPartyID:          env.String("KEYRING_WEBAUTHN_RP_ID", ""),
+			Timeout:                 60 * time.Second,
+			LoginOptionsFor:         5 * time.Minute,
+			RequireUserVerification: true,
+			Algorithms:              []string{"ES256", "EdDSA"},
+			MinimumRSABits:          webauthn.ShortestRSAKey,
 		},
 		Limits: Limits{
 			PerAccount:            5,
@@ -441,6 +505,7 @@ func configFromEnv(env *config.Env) Config {
 			SessionChangesPerUser: 30,
 			Forms:                 6,
 			GuestForms:            6,
+			LoginOptions:          60,
 			Pages:                 60,
 			Notices:               5,
 			NoticesPer:            time.Hour,
@@ -521,7 +586,7 @@ func (c Config) check() error {
 		"Limits.PerIP": c.Limits.PerIP, "Limits.Consecutive": c.Limits.Consecutive,
 		"Limits.ConsecutiveElsewhere": c.Limits.ConsecutiveElsewhere, "Limits.LockAfter": c.Limits.LockAfter,
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
-		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
+		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.LoginOptions": c.Limits.LoginOptions, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
 	} {
 		if count < 0 {
@@ -579,6 +644,19 @@ func (c Config) check() error {
 		}
 		if c.Devices.TrustFor < 0 {
 			refuse("Devices.TrustFor is %s: set it to zero or longer", c.Devices.TrustFor)
+		}
+	}
+	if c.Factors.Passkeys {
+		if len(c.WebAuthn.Algorithms) == 0 {
+			refuse("WebAuthn.Algorithms is empty, which would refuse every passkey: list the signatures keys may use, such as ES256 and EdDSA, or turn Factors.Passkeys off")
+		}
+		for _, name := range c.WebAuthn.Algorithms {
+			if _, ok := webauthn.AlgorithmNamed(name); !ok {
+				refuse("WebAuthn.Algorithms has %q, but Keyring only knows the WebAuthn algorithms ES256, EdDSA and RS256", name)
+			}
+		}
+		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {
+			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)
 		}
 	}
 	for _, off := range c.Notifications.Off {

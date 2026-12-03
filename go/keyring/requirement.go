@@ -223,11 +223,24 @@ type authenticator struct {
 	IsDefault bool `db:"is_default"`
 	// virtual is whether it has no row of its own, as the password.
 	virtual bool
+	// CredentialID is a passkey's credential ID, base64url without
+	// padding, and Transports the JSON list of the ways the browser said
+	// it can reach it. Nil for any other factor.
+	CredentialID *string `db:"credential_id"`
+	Transports   *string `db:"transports"`
 	// remaining is how many codes a set of recovery codes has left, and
 	// codeUsed whether one of them has been used, read from its secret and
 	// meta as it's loaded. Nothing for any other factor.
 	remaining int
 	codeUsed  bool
+	// verifiesUser is whether a passkey counts as something the user is
+	// as well as something they have, as the PHP package's WebAuthn
+	// categories(): when the factor asks the key to verify the user, or
+	// the key did when it was added. Read as it's loaded.
+	verifiesUser bool
+	// unknown is whether it's of a factor this application doesn't have:
+	// one Keyring for Go can't check yet, or passkeys turned off.
+	unknown bool
 }
 
 // categories is what verifying it proves, as the PHP package's factors'
@@ -236,6 +249,9 @@ type authenticator struct {
 func (a authenticator) categories() []string {
 	if a.Factor == "recovery" && a.remaining == 0 {
 		return []string{}
+	}
+	if a.Factor == "passkey" && !a.verifiesUser {
+		return []string{possession}
 	}
 
 	return slices.Clone(factorCategories[a.Factor])
@@ -249,6 +265,9 @@ var factorCategories = map[string][]string{
 	"password": {knowledge},
 	"totp":     {possession},
 	"recovery": {possession},
+	// A passkey that verified the user; one that didn't is possession
+	// alone (authenticator.categories).
+	"passkey": {possession, inherence},
 }
 
 // errAuthenticatableType is returned when keyring_authenticators has rows
@@ -265,15 +284,15 @@ type storedAuthenticator struct {
 }
 
 // loadAuthenticators returns the user's confirmed authenticators, with the
-// password first when the user has one.
+// password first when the user has one, read as cfg has the factors.
 //
 // It fails closed, as the Rust crate's: rows for this user's ID under any
 // type but [Config.AuthenticatableType] mean the setting doesn't match what
 // the PHP side writes, and reading none would sign a user with a second
 // factor in on the password alone.
-func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([]authenticator, error) {
+func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassword bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
-		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret").
+		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
 		Where("authenticatable_id", "=", owner.id).
 		OrderBy("id").
 		Get[storedAuthenticator](ctx)
@@ -300,6 +319,11 @@ func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([
 				row.remaining = len(recoveryHashes(ctx, row.Secret))
 				row.codeUsed = metaValue(row.Meta, recoveryUsedAt) != nil
 			}
+			if row.Factor == "passkey" {
+				row.verifiesUser = cfg.WebAuthn.RequireUserVerification || metaValue(row.Meta, "user_verified") == true
+			}
+			_, known := factorCategories[row.Factor]
+			row.unknown = !known || row.Factor == "passkey" && !cfg.Factors.Passkeys
 			stored = append(stored, row.authenticator)
 		}
 	}
@@ -308,11 +332,11 @@ func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([
 }
 
 // unregistered is the factors of the authenticators that Keyring for Go
-// can't check yet.
+// can't check yet, or that the application has turned off.
 func unregistered(authenticators []authenticator) []string {
 	var factors []string
 	for _, a := range authenticators {
-		if _, ok := factorCategories[a.Factor]; !ok && !slices.Contains(factors, a.Factor) {
+		if a.unknown && !slices.Contains(factors, a.Factor) {
 			factors = append(factors, a.Factor)
 		}
 	}
@@ -323,6 +347,14 @@ func unregistered(authenticators []authenticator) []string {
 // wouldProve is what verifying the authenticator would prove, now.
 func (a authenticator) wouldProve(now int64) verification {
 	v := verification{Factor: a.Factor, Categories: a.categories(), At: now}
+	if a.Factor == "passkey" {
+		// Bound to the origin by the browser, so phishing resistant, and
+		// unable to leave its device when it said it may not sync.
+		// Unknown counts as synced. Attested only for a factor that asks
+		// for attestation, which passkeys don't.
+		v.PhishingResistant = true
+		v.DeviceBound = metaValue(a.Meta, "backup_eligible") == false
+	}
 	if !a.virtual {
 		id := a.ID
 		v.Authenticator = &id

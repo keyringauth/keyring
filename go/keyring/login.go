@@ -229,7 +229,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, ask
 			return false, err
 		}
 
-		authenticators, err := loadAuthenticators(r, *owner, true)
+		authenticators, err := loadAuthenticators(r, k.config, *owner, true)
 		if err != nil {
 			return false, err
 		}

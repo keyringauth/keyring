@@ -36,26 +36,37 @@ import (
 
 // challengeVerifier checks an answer for a factor, from the request's
 // input, and returns what it proved, or nil for a wrong one. Anything
-// single use is spent here. An input error is answered as one, counted
-// against the rate limits but not as a failure in a row.
-type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error)
+// single use is spent here, and what the page kept for the factor in the
+// attempt (a passkey's options) is taken out of it. An input error is
+// answered as one, counted against the rate limits but not as a failure in
+// a row.
+type challengeVerifier[U any] func(k *Keyring[U], r *web.Request, user *U, current *attempt, shown authenticator, input map[string]any) (*verification, error)
 
 // challengeVerifiers are the factors a challenge can check an answer for,
-// by key: the password, the authenticator app and recovery codes, the same
-// at sign in and on the confirm page, as the PHP package's factors don't
-// look at the purpose. Which of them a page takes is the attempt's to say
+// by key: the password, passkeys (while Factors.Passkeys is on), the
+// authenticator app and recovery codes, the same at sign in and on the
+// confirm page, as the PHP package's factors don't look at the purpose. Which of them a page takes is the attempt's to say
 // (usefulFor): a recovery code only stands in beside another factor, so a
 // confirm of one factor never offers it, and an answer for a factor not
 // offered is refused as a wrong one.
-func challengeVerifiers[U any]() map[string]challengeVerifier[U] {
-	return map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
+func challengeVerifiers[U any](cfg Config) map[string]challengeVerifier[U] {
+	verifiers := map[string]challengeVerifier[U]{"password": verifyPassword[U], "totp": verifyTotp[U], "recovery": verifyRecovery[U]}
+	if cfg.Factors.Passkeys {
+		verifiers["passkey"] = verifyPasskey[U]
+	}
+
+	return verifiers
 }
 
 // errorKeyOf is the field a refusal for a factor goes on, as the PHP
-// package's errorKey(): password for the password, code for the rest.
+// package's errorKey(): password for the password, credential for a
+// passkey, code for the rest.
 func errorKeyOf(factor string) string {
-	if factor == "password" {
+	switch factor {
+	case "password":
 		return "password"
+	case "passkey":
+		return "credential"
 	}
 
 	return "code"
@@ -101,14 +112,15 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, unavailableMessage)
 	}
 
-	return k.showOption(r, pending, options, k.challengeURL(r))
+	return k.showOption(r, pending, options, authenticators, k.challengeURL(r))
 }
 
 // showOption answers with the page for the option asked for, the user's
 // default when none is named, with the others as alternatives, and keeps
-// which one it showed on the attempt. A factor the attempt doesn't offer
-// goes back to the page's default, at back.
-func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authenticator, back string) *web.Response {
+// which one it showed on the attempt, with what the factor sends the page
+// to answer with (challengeFor). A factor the attempt doesn't offer goes
+// back to the page's default, at back.
+func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options, authenticators []authenticator, back string) *web.Response {
 	// The query is trimmed as Laravel's TrimStrings trims it.
 	chosen, ok := choose(*shown, options, r.PathValue("factor"), laravelTrimmed(r.URL.Query().Get("authenticator")))
 	if !ok {
@@ -116,6 +128,10 @@ func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authen
 	}
 
 	shown.present(chosen)
+	challenge, err := k.challengeFor(shown, chosen, authenticators)
+	if err != nil {
+		return web.Fail(err)
+	}
 	if err := saveAttempt(r, *shown); err != nil {
 		return web.Fail(err)
 	}
@@ -133,17 +149,26 @@ func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authen
 	}
 
 	return k.render(r, page, map[string]any{
-		"purpose":       shown.Purpose,
-		"factor":        chosen.Factor,
-		"authenticator": chosen.presented(),
-		// What the factor sends the page to answer with: nothing for the
-		// password, an authenticator app or recovery codes, as PHP writes
-		// an empty array.
-		"challenge":      []any{},
+		"purpose":        shown.Purpose,
+		"factor":         chosen.Factor,
+		"authenticator":  chosen.presented(),
+		"challenge":      challenge,
 		"alternatives":   alternatives,
 		"canTrustDevice": k.canTrustDevice(r, *shown, chosen),
 		"expiresAt":      iso8601(shown.ExpiresAt),
 	})
+}
+
+// challengeFor is what the factor sends the page to answer with, as the
+// PHP package's Factor::challenge(): a passkey's options, kept in the
+// attempt, and nothing for the password, an authenticator app or recovery
+// codes, as PHP writes an empty array.
+func (k *Keyring[U]) challengeFor(shown *attempt, chosen authenticator, authenticators []authenticator) (any, error) {
+	if chosen.Factor == "passkey" {
+		return k.passkeyChallenge(shown, authenticators)
+	}
+
+	return []any{}, nil
 }
 
 // canTrustDevice reports whether "don't ask again on this device" could be
@@ -173,7 +198,7 @@ func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
 		return k.startAgainAtLogin(r, expiredMessage)
 	}
 
-	verify, ok := challengeVerifiers[U]()[factor]
+	verify, ok := challengeVerifiers[U](k.config)[factor]
 	if !ok {
 		return web.Abort(http.StatusNotFound)
 	}
@@ -367,7 +392,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 			return false, nil
 		}
 
-		proof, err := verify(k, r, user, *shown, input)
+		proof, err := verify(k, r, user, confirming, *shown, input)
 		if err != nil || proof == nil {
 			return false, err
 		}
@@ -411,7 +436,15 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		failure.AuthenticatorID = shown.ID
 	}
 	onFailed := func(bool, *int64) error {
-		return event.Dispatch(r, failure)
+		// A passkey whose count didn't go up is said once the failure is
+		// counted, before it, as at sign in.
+		var said error
+		if suspected := confirming.suspected; suspected != nil {
+			confirming.suspected = nil
+			said = event.Dispatch(r, CloneSuspected[U]{User: user, Factor: suspected.Factor, AuthenticatorID: suspected.ID, Name: suspected.Name})
+		}
+
+		return errors.Join(said, event.Dispatch(r, failure))
 	}
 
 	throttled, err := throttle(r, limits, k.config.Limits, check, onFailed)
@@ -450,7 +483,7 @@ func startsSignIn(factor string) bool {
 // past what bcrypt reads never passes on its start. The hash isn't
 // upgraded here, as it isn't at sign in: auth.Session signs a fingerprint
 // of it into every session.
-func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error) {
+func verifyPassword[U any](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
 	hashed := passwordOf(user)
 	if hashed == "" || !hash.From(r).CheckLogin(forVerifying(stringField(input, "password"), hashed), hashed) {
 		return nil, nil

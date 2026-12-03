@@ -1084,8 +1084,8 @@ func TestAnAuthenticatorKeyringCantCheckAddedMidSignInRefusesTheAnswer(t *testin
 	b := browser(client, "Browser 1")
 	passwordStep(t, b, "taylor@example.test")
 
-	// The PHP side adds a passkey while the sign in waits for the app.
-	addPasskey(t, client, id)
+	// The PHP side adds a security key while the sign in waits for the app.
+	addSecurityKey(t, client, id)
 
 	answer(b, "totp", code(client, 0)).AssertUnprocessable().
 		AssertJSONPath("errors.code.0", "Your account needs a sign-in method that isn't set up. Please contact support.")

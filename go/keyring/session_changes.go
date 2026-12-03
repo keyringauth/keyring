@@ -116,11 +116,13 @@ func throttleRequest[U any](r *web.Request, next web.Next, limiter string, user 
 	return res
 }
 
-// formsLimiter and pagesLimiter are the names of the PHP package's limiters
-// on its form buttons and on the pages emailed links open.
+// formsLimiter, pagesLimiter and loginOptionsLimiter are the names of the
+// PHP package's limiters on its form buttons, on the pages emailed links
+// open, and on the options of a sign in with a passkey alone.
 const (
-	formsLimiter = "keyring"
-	pagesLimiter = "keyring-pages"
+	formsLimiter        = "keyring"
+	pagesLimiter        = "keyring-pages"
+	loginOptionsLimiter = "keyring-login-options"
 )
 
 // limitForms is the PHP package's keyring limiter, as its keyring.throttle
@@ -157,6 +159,21 @@ func (limitPages[U]) Handle(r *web.Request, next web.Next) *web.Response {
 	}
 
 	return throttleRequest(r, next, pagesLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(pagesLimiter, r.IP()), max: int64(k.config.Limits.Pages)}})
+}
+
+// limitLoginOptions is the PHP package's keyring-login-options limiter on
+// the options of a sign in with a passkey alone: Limits.LoginOptions a
+// minute by the IP address. The login page asks for them on every load, so
+// they don't draw on the sign-in limits.
+type limitLoginOptions[U any] struct{}
+
+func (limitLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Response {
+	k := From[U](r)
+	if k.config.Limits.LoginOptions <= 0 {
+		return next(r)
+	}
+
+	return throttleRequest(r, next, loginOptionsLimiter, auth.User[U](r), []sessionLimit{{key: throttleKey(loginOptionsLimiter, r.IP()), max: int64(k.config.Limits.LoginOptions)}})
 }
 
 // sessionChangeLimits are the limits the request counts against, as the

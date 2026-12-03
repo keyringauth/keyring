@@ -28,6 +28,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring/migrations"
+	"github.com/keyringphp/keyring/go/keyring/webauthn"
 )
 
 // Keyring is the package, for users of type U, which is the application's
@@ -37,6 +38,9 @@ type Keyring[U any] struct {
 	configure []func(cfg *Config)
 	config    Config
 	users     auth.Users[U]
+	// relying is the site passkeys are checked for, worked out from the
+	// settings and APP_URL as Register runs.
+	relying webauthn.RelyingParty
 }
 
 // New returns the package. Each configure function changes the settings
@@ -79,6 +83,13 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	}
 	if err := errors.Join(checkUserType[U](), cfg.check()); err != nil {
 		return err
+	}
+	if cfg.Factors.Passkeys {
+		relying, err := relyingPartyOf(cfg.WebAuthn, app.Config().App.URL)
+		if err != nil {
+			return err
+		}
+		k.relying = relying
 	}
 	k.config = cfg
 	if k.users == nil {
@@ -136,6 +147,16 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Get("/{factor?}", k.showChallenge).Middleware(BlockSession{}).Name("keyring.login.challenge")
 				route.Post("/{factor}", k.verifyChallenge).Middleware(BlockSession{}).Name("keyring.login.verify")
 			})
+
+			// Signing in with a passkey alone: the options, which the login
+			// page asks for on every load (for passkey autofill), under a
+			// limit of their own, then the answer, as the PHP package's
+			// /login/{factor}/options and /login/{factor} for the passkey
+			// factor. Other primary factors come with step 13 of the port.
+			if k.config.Factors.Passkeys {
+				route.Get("/login/passkey/options", k.showPasskeyOptions).Middleware(limitLoginOptions[U]{}, BlockSession{}).Name("keyring.login.options")
+				route.Post("/login/passkey", k.loginWithPasskey).Middleware(BlockSession{}).Name("keyring.login.factor")
+			}
 		})
 
 		// The "this wasn't me" link in a new device's email, for whoever

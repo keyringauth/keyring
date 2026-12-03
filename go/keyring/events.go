@@ -60,6 +60,17 @@ type RecoveryCodeUsed[U any] struct {
 	Remaining       int
 }
 
+// CloneSuspected is dispatched when a passkey signed an answer with a
+// signature count that didn't go up, which can mean the key was copied: the
+// answer is refused, as any wrong one is. Name is the passkey's, as the
+// user named it.
+type CloneSuspected[U any] struct {
+	User            *U
+	Factor          string
+	AuthenticatorID string
+	Name            string
+}
+
 // Lockout is dispatched when a rate limit refuses a sign in. RetryAfter is
 // how many seconds until it lets one through, or nil when waiting won't:
 // the failures in a row reached the cap.

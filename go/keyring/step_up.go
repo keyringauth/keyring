@@ -305,7 +305,7 @@ func (k *Keyring[U]) beginConfirm(r *web.Request, user *U, required requirement,
 // authenticatorsOf is the user's confirmed authenticators, the password
 // first when they have one.
 func (k *Keyring[U]) authenticatorsOf(r *web.Request, user *U) ([]authenticator, error) {
-	return loadAuthenticators(r, accountOf(k.config, user), passwordOf(user) != "")
+	return loadAuthenticators(r, k.config, accountOf(k.config, user), passwordOf(user) != "")
 }
 
 // freshRequirement is what a fresh verification asks of the user, as the
@@ -436,7 +436,7 @@ func codeCouldFinish(ctx context.Context, required requirement, verifications []
 // factorPriorities are how far up the confirm page offers each factor, as
 // the PHP package's factors' priority(): the higher first, 50 for any
 // other.
-var factorPriorities = map[string]int{"totp": 60, "password": 40, "recovery": 0}
+var factorPriorities = map[string]int{"passkey": 100, "totp": 60, "password": 40, "recovery": 0}
 
 // offerOrder is the authenticators in the order a page offers them: the
 // user's default first, then by factor, then oldest first, as the PHP

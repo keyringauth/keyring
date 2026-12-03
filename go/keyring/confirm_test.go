@@ -321,8 +321,8 @@ func TestAnAuthenticatorKeyringCantCheckRefusesTheConfirmRatherThanSkipIt(t *tes
 	b := signedInBrowserWithPasswordAlone(t, client)
 	at := client.Now().UTC().Truncate(time.Second)
 	err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
-		"id": "01kpasskey000000000000000", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
-		"factor": "passkey", "name": "Laptop", "secret": "encrypted", "confirmed_at": at, "created_at": at, "updated_at": at,
+		"id": "01ksecuritykey000000000000", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"factor": "security-key", "name": "YubiKey", "secret": "encrypted", "confirmed_at": at, "created_at": at, "updated_at": at,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -333,15 +333,15 @@ func TestAnAuthenticatorKeyringCantCheckRefusesTheConfirmRatherThanSkipIt(t *tes
 		AssertJSONPath("errors.password.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
 }
 
-// addPasskey gives the user a confirmed passkey, a factor Keyring for Go
-// can't check yet, as the PHP side would add it.
-func addPasskey(t testing.TB, client *laraveltest.Client, id int64) {
+// addSecurityKey gives the user a confirmed security key, a factor Keyring
+// for Go can't check yet, as the PHP side would add it.
+func addSecurityKey(t testing.TB, client *laraveltest.Client, id int64) {
 	t.Helper()
 
 	at := client.Now().UTC().Truncate(time.Second)
 	err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
-		"id": "01kpasskey000000000000001", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
-		"factor": "passkey", "name": "Laptop", "secret": "encrypted", "confirmed_at": at, "created_at": at, "updated_at": at,
+		"id": "01ksecuritykey000000000001", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"factor": "security-key", "name": "YubiKey", "secret": "encrypted", "confirmed_at": at, "created_at": at, "updated_at": at,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -353,12 +353,12 @@ func TestAStepUpFailsClosedForAnAuthenticatorKeyringCantCheck(t *testing.T) {
 	id := createUser(t, client, "taylor@example.test")
 	b := signedInBrowserWithPasswordAlone(t, client)
 	// The password a moment ago passes everything, until the PHP side adds
-	// a passkey.
+	// a security key.
 	b.PostJSON("/change", map[string]any{}).AssertNoContent()
 	b.GetJSON("/danger").AssertNoContent()
 	b.GetJSON("/aal1").AssertNoContent()
 
-	addPasskey(t, client, id)
+	addSecurityKey(t, client, id)
 
 	assertConfirmRequired(t, b.PostJSON("/change", map[string]any{}))
 	assertConfirmRequired(t, b.GetJSON("/danger"))

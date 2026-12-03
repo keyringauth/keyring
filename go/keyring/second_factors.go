@@ -74,6 +74,10 @@ func maxInput(factor string) int {
 // package's VerifyFactor validates it: required, a string, and no longer
 // than maxInput.
 func validAnswer(factor string, input map[string]any) error {
+	if factor == "passkey" {
+		return requiredCredential(input)
+	}
+
 	field := errorKeyOf(factor)
 	if err := requiredString(input, field); err != nil {
 		return err
@@ -93,7 +97,7 @@ func validAnswer(factor string, input map[string]any) error {
 // Factors.TotpWindow steps of now and from a later step than the last one
 // it took a code from. That step is spent on the row, so the same code, or
 // an older one, never works again, from this browser or another.
-func verifyTotp[U any](k *Keyring[U], r *web.Request, _ *U, shown authenticator, input map[string]any) (*verification, error) {
+func verifyTotp[U any](k *Keyring[U], r *web.Request, _ *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
 	code := normalizeCode(stringField(input, "code"))
 	now := totp.Timestep(date.Now(r))
 	found := func(stored spendable) (int64, bool) {
@@ -204,7 +208,7 @@ func lastStepOf(meta *string) int64 {
 // was used. RecoveryCodeUsed says how many are left. The code proves
 // possession even when it was the last, which leaves the set proving
 // nothing.
-func verifyRecovery[U any](_ *Keyring[U], r *web.Request, user *U, shown authenticator, input map[string]any) (*verification, error) {
+func verifyRecovery[U any](_ *Keyring[U], r *web.Request, user *U, _ *attempt, shown authenticator, input map[string]any) (*verification, error) {
 	code, ok := canonicalRecoveryCode(stringField(input, "code"))
 	if !ok {
 		return nil, nil
@@ -481,7 +485,33 @@ var spending = func(context.Context) {}
 // same code can't both pass. The row is stored with the new meta, the new
 // secret (encrypted again only when it changed, so a secret is never
 // rewritten for nothing) and last_used_at, as the PHP package's consume()
-// and markAsUsed() leave it.
+// and markAsUsed() leave it (holdAuthenticator).
+func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) (spendable, bool, error)) (bool, error) {
+	return holdAuthenticator(ctx, id, []string{"secret", "meta"}, func(ctx context.Context, row spendableRow) (db.Values, bool, error) {
+		before := decrypted(ctx, row)
+		after, ok, err := spend(before)
+		if err != nil || !ok {
+			return nil, false, err
+		}
+
+		values := db.Values{"meta": after.meta}
+		if after.secret != nil && (before.secret == nil || *after.secret != *before.secret) {
+			encrypted, err := crypt.EncryptString(ctx, *after.secret)
+			if err != nil {
+				return nil, false, err
+			}
+			values["secret"] = encrypted
+		}
+
+		return values, true, nil
+	})
+}
+
+// holdAuthenticator changes a confirmed authenticator under its row's lock,
+// as the PHP package's Factor::consume() does under its RowLock: use gets
+// the columns named as they stand now, read into T, and returns what to
+// store, or false to store nothing. What it stores is written with
+// last_used_at and updated_at, as consume() and markAsUsed() leave them.
 //
 // The first statement writes the row, as the Rust crate's consume does, so
 // it holds the row's lock until the transaction ends (the database's write
@@ -490,7 +520,7 @@ var spending = func(context.Context) {}
 // waits for the PHP package's lockForUpdate() as that waits for it.
 // Whether the row is there is the read's to say, not the write's count of
 // rows, which MySQL gives as 0 for a write that changes nothing.
-func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) (spendable, bool, error)) (bool, error) {
+func holdAuthenticator[T any](ctx context.Context, id string, columns []string, use func(ctx context.Context, row T) (db.Values, bool, error)) (bool, error) {
 	aboutToConsume(ctx)
 
 	return db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
@@ -504,34 +534,25 @@ func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) 
 		// snapshot taken before another request spent the code, so both
 		// would spend it. A locking read sees the latest row. SQLite has no
 		// FOR UPDATE, and needs none behind its write lock.
-		rows, err := db.Table("keyring_authenticators").Select("secret", "meta").
+		rows, err := db.Table("keyring_authenticators").Select(columns...).
 			Where("id", "=", id).WhereNotNull("confirmed_at").
 			LockForUpdate().
-			Get[spendableRow](ctx)
+			Get[T](ctx)
 		if err != nil || len(rows) == 0 {
 			return false, err
 		}
 
 		spending(ctx)
 
-		before := decrypted(ctx, rows[0])
-		after, ok, err := spend(before)
+		values, ok, err := use(ctx, rows[0])
 		if err != nil || !ok {
 			return false, err
 		}
 
 		now := storedNow(ctx)
-		values := db.Values{"meta": after.meta, "last_used_at": now, "updated_at": now}
-		if after.secret != nil && (before.secret == nil || *after.secret != *before.secret) {
-			encrypted, err := crypt.EncryptString(ctx, *after.secret)
-			if err != nil {
-				return false, err
-			}
-			values["secret"] = encrypted
-		}
-
+		values["last_used_at"], values["updated_at"] = now, now
 		if _, err := db.Table("keyring_authenticators").Where("id", "=", id).Update(ctx, values); err != nil {
-			return false, fmt.Errorf("keyring: couldn't spend a code on authenticator %s: %w", id, err)
+			return false, fmt.Errorf("keyring: couldn't spend a proof on authenticator %s: %w", id, err)
 		}
 
 		return true, nil

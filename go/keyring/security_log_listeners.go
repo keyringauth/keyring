@@ -21,7 +21,7 @@ import (
 // them: AuthenticatorAdded and
 // AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, the email changes, PasswordChanged,
 // PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
-// (RecordOrFail), CloneSuspected, RiskAssessed, the other refusals
+// (RecordOrFail), RiskAssessed, the other refusals
 // (EnrollmentRefused, AuthenticatorRemovalRefused,
 // VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
@@ -29,6 +29,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedSignIn),
 		laravel.ListenAtDispatch(k.loggedFailure),
 		laravel.ListenAtDispatch(k.loggedRecoveryCode),
+		laravel.ListenAtDispatch(k.loggedClone),
 		laravel.ListenAtDispatch(k.loggedLockout),
 		laravel.ListenAtDispatch(k.loggedRateLimit),
 		laravel.ListenAtDispatch(k.loggedAccountLock),
@@ -173,6 +174,14 @@ func (k *Keyring[U]) loggedFailure(ctx context.Context, e FactorFailed[U]) error
 // how many the set has left in meta.remaining.
 func (k *Keyring[U]) loggedRecoveryCode(ctx context.Context, e RecoveryCodeUsed[U]) error {
 	k.Record(ctx, Entry[U]{Type: "recovery_code_used", User: e.User, Factor: "recovery", Meta: Meta{{"remaining", e.Remaining}}})
+
+	return nil
+}
+
+// loggedClone logs a passkey whose count didn't go up as clone_suspected,
+// a critical entry, with the passkey's name in meta.name.
+func (k *Keyring[U]) loggedClone(ctx context.Context, e CloneSuspected[U]) error {
+	k.Record(ctx, Entry[U]{Type: "clone_suspected", User: e.User, Factor: e.Factor, Meta: Meta{{"name", e.Name}}})
 
 	return nil
 }
