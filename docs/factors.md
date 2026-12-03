@@ -138,6 +138,8 @@ Opening the link changes nothing. It opens the `sign-in-link` page, which does o
 
 So a mail scanner that opens every link signs nobody in and uses nothing up, and a link opened on another device never signs that device in. Nobody can approve a sign in from their inbox either: if someone with the password starts one, the owner would have to type the code into that person's browser. Say so on the page, as below.
 
+The link is built on `APP_URL`, or on [`Keyring::linkRootUsing()`](security.md#emailed-links) when you set it, like Keyring's other emailed links. The browser sends the session cookie only to the host it belongs to, so someone who signed in on another host, such as `www.example.com` with `APP_URL` set to `https://example.com`, or a tenant's subdomain, opens the link without the session that holds the sign in, and the page says it's the wrong browser. Make the link's root the host people sign in on, or share the session cookie across those hosts with `SESSION_DOMAIN`.
+
 The page receives these props:
 
 | Prop | |
@@ -238,6 +240,8 @@ Add it to your factors:
 ```php
 Keyring::factors([Password::class, Totp::class, SmsCode::class]);
 ```
+
+`deliver()` sends every code: at sign in, at step-up, and to confirm enrollment, when `$authenticator->exists` is `false`. To send something that needs the sign in or step-up itself, such as a link to it, also override `deliverFor(Attempt $attempt, Authenticator $authenticator, string $code)`, which sends those two and calls `deliver()` unless you change it. `$attempt->purpose` says which it is, and `$attempt->user()` who it's for. `EmailCode::withLink()` works this way.
 
 Override `$length` (default `8`, at least `6`), `$ttl` (default `600`, at most `600`) and `$maxGuesses` (default `5`, wrong guesses per sign-in or enrollment). Keyring checks the first two when it resolves the factors, and a `LogicException` names the factor if they're outside those bounds (`CodeFactor::MIN_LENGTH` and `CodeFactor::MAX_TTL`).
 
