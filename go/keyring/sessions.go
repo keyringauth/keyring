@@ -6,6 +6,7 @@ import (
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -141,15 +142,16 @@ func unixNow(ctx context.Context) int64 {
 type endReason string
 
 const (
-	reasonRevoked       endReason = "revoked"
-	reasonLoggedOut     endReason = "logged_out"
-	reasonSignedInAgain endReason = "signed_in_again"
-	reasonDeviceLimit   endReason = "device_limit"
-	reasonSessionLimit  endReason = "session_limit"
-	reasonIdle          endReason = "idle"
-	reasonExpired       endReason = "expired"
-	reasonOtherUser     endReason = "other_user"
-	reasonContested     endReason = "contested"
+	reasonRevoked             endReason = "revoked"
+	reasonLoggedOut           endReason = "logged_out"
+	reasonSignedOutEverywhere endReason = "signed_out_everywhere"
+	reasonSignedInAgain       endReason = "signed_in_again"
+	reasonDeviceLimit         endReason = "device_limit"
+	reasonSessionLimit        endReason = "session_limit"
+	reasonIdle                endReason = "idle"
+	reasonExpired             endReason = "expired"
+	reasonOtherUser           endReason = "other_user"
+	reasonContested           endReason = "contested"
 )
 
 // startedSession is a new record's details, from the sign-in request.
@@ -701,4 +703,145 @@ func latestRecord(ctx context.Context, id string) (*sessionRecord, error) {
 	}
 
 	return nil, fmt.Errorf("keyring: a session record moved more than %d times", rounds)
+}
+
+// findByHandle returns the owner's session with this handle, if it's one
+// that can still be carried on, or nil, as the PHP package's
+// Sessions::find(): only ever looked for among the owner's own, so another
+// user's handle finds nothing. A handle given under a previous application
+// key still counts. Every handle of every session is compared, whichever
+// matches, so how long it takes doesn't say which.
+func findByHandle(ctx context.Context, owner account, handle string, now int64, idle idleLimits) (*sessionRecord, error) {
+	records, err := activeSessions(ctx, owner, now, idle)
+	if err != nil {
+		return nil, err
+	}
+
+	var found *sessionRecord
+	for _, record := range records {
+		handles, err := sessionHandles(ctx, record.origin())
+		if err != nil {
+			return nil, err
+		}
+
+		matched := 0
+		for _, candidate := range handles {
+			matched |= subtle.ConstantTimeCompare([]byte(candidate), []byte(handle))
+		}
+		if matched == 1 && found == nil {
+			found = &record
+		}
+	}
+
+	return found, nil
+}
+
+// revokingLatest runs in revokeSession between finding where the record
+// is now and ending it, for a test to move it meanwhile.
+var revokingLatest = func(context.Context) {}
+
+// revokeSession ends one of the owner's sessions for reason, wherever it is
+// by now, as the PHP package's Sessions::revoke(): a confirm may have moved
+// it to another record since it was listed. It reports whether a record
+// ended here.
+//
+// Holding the owner's lock, none of Keyring's moves can land between
+// finding the latest record and ending it. One that moved anyway, from a
+// process whose cache doesn't share the lock, is followed: ending it
+// changes nothing once it has moved, so the latest is looked for again. A
+// record that isn't the owner's is never ended.
+func revokeSession(ctx context.Context, owner account, id string, reason endReason, now int64) (bool, error) {
+	revoked := false
+	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		for range rounds {
+			latest, err := latestRecord(ctx, id)
+			if err != nil || latest == nil || !latest.belongsTo(owner) {
+				return err
+			}
+			if latest.RevokedAt != nil && latest.ReplacedBy == nil {
+				return nil
+			}
+
+			revokingLatest(ctx)
+
+			done, err := endRecord(ctx, latest.ID, reason, now)
+			if err != nil {
+				return err
+			}
+			if done {
+				*ended = append(*ended, endedRecord{id: latest.ID, reason: reason, at: now})
+				revoked = true
+
+				return nil
+			}
+		}
+
+		return nil
+	})
+
+	return revoked, err
+}
+
+// revokingFound runs in revokeOthers each time it has found the records to
+// end, before ending them, for a test to move one meanwhile.
+var revokingFound = func(context.Context) {}
+
+// revokeOthers ends every one of the owner's open sessions but except (a
+// record ID, or "" for none), for reason, as the PHP package's
+// revokeAll() does for signing out everywhere else, and returns how many
+// ended. Those written for the user under another SessionUserType for the
+// same table end too, as the Rust crate's audit found: a PHP application
+// sharing the table under a type that doesn't match would otherwise keep
+// its sessions open. Each is announced once the owner's lock has gone.
+//
+// Under the owner's lock, so a move to a new record can't slip in between
+// finding a record and ending it; what moves anyway is found again where
+// it went (endWhileFound).
+func revokeOthers(ctx context.Context, owner account, except string, reason endReason, now int64) (int, error) {
+	count := 0
+	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		before := len(*ended)
+		defer func() { count = len(*ended) - before }()
+
+		return endWhileFound(ctx, func(ctx context.Context) ([]string, error) {
+			ids, err := openSessionIDs(ctx, owner, except)
+			revokingFound(ctx)
+
+			return ids, err
+		}, reason, now, ended)
+	})
+
+	return count, err
+}
+
+// openSessionIDs are the IDs of the owner's open records but except, by
+// ID, those under another user type for the same table included.
+func openSessionIDs(ctx context.Context, owner account, except string) ([]string, error) {
+	type found struct {
+		ID       string `db:"id"`
+		UserType string `db:"user_type"`
+	}
+
+	// Two ranges either side of the owner's own type, so each reads the
+	// (user_type, user_id) index.
+	rows, err := db.Select[found](ctx, `select id, user_type from keyring_sessions
+		where ((user_type = ? and user_id = ?) or (user_type < ? and user_id = ?) or (user_type > ? and user_id = ?))
+			and revoked_at is null and replaced_by is null and id != ?
+		order by id`,
+		owner.sessionKind, owner.sessionUserID(), owner.sessionKind, owner.sessionUserID(),
+		owner.sessionKind, owner.sessionUserID(), except)
+	if err != nil {
+		return nil, err
+	}
+
+	table := tableOf(owner.sessionKind)
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		// A type for another table is another user who has the same ID.
+		if tableOf(row.UserType) == table {
+			ids = append(ids, row.ID)
+		}
+	}
+
+	return ids, nil
 }

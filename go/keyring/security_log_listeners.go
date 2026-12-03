@@ -23,10 +23,10 @@ import (
 // AuthenticatorRemoved (with meta.name), RecoveryCodeUsed (meta.remaining)
 // and RecoveryCodesGenerated, UnrecordedDeviceSignedIn (new_device with no
 // device), DeviceRevoked (device_revoked or device_reported),
-// SessionsRevoked (meta.count), RememberMeReused and SessionResumed, the email changes, PasswordChanged, PasswordReset
-// (meta.sign_in_locks_cleared), ProtectionBypassed (RecordOrFail),
-// CloneSuspected, RiskAssessed, the refusals (AccessRefused,
-// EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
+// RememberMeReused and SessionResumed, the email changes, PasswordChanged,
+// PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
+// (RecordOrFail), CloneSuspected, RiskAssessed, the other refusals
+// (EnrollmentRefused, AuthenticatorRemovalRefused, LinkRefused,
 // VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
@@ -39,6 +39,8 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedSessionEnd),
 		laravel.ListenAtDispatch(k.loggedConfirm),
 		laravel.ListenAtDispatch(k.loggedContest),
+		laravel.ListenAtDispatch(k.loggedRevocation),
+		laravel.ListenAtDispatch(k.loggedAccessRefusal),
 	}
 }
 
@@ -168,6 +170,24 @@ func deviceDescription(name string) string {
 // session_ended, with why in meta.reason.
 func (k *Keyring[U]) loggedSessionEnd(ctx context.Context, e SessionEnded[U]) error {
 	k.Record(ctx, Entry[U]{Type: "session_ended", User: e.User, Meta: Meta{{"reason", e.Reason}}})
+
+	return nil
+}
+
+// loggedRevocation logs sessions the user ended from the sessions list as
+// sessions_revoked, with how many in meta.count.
+func (k *Keyring[U]) loggedRevocation(ctx context.Context, e SessionsRevoked[U]) error {
+	k.Record(ctx, Entry[U]{Type: "sessions_revoked", User: e.User, Meta: Meta{{"count", e.Count}}})
+
+	return nil
+}
+
+// loggedAccessRefusal logs something of Keyring's a user asked for that
+// isn't theirs as access_refused, a refusal, with what it was in
+// meta.resource and what it was asked for by in meta.id, cut to 64
+// columns as the PHP package's Str::limit() cuts it.
+func (k *Keyring[U]) loggedAccessRefusal(ctx context.Context, e AccessRefused[U]) error {
+	k.RecordRefusal(ctx, Entry[U]{Type: "access_refused", User: e.User, Meta: Meta{{"resource", e.Resource}, {"id", limited(e.ID, 64)}}}, "", 0)
 
 	return nil
 }

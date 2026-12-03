@@ -133,9 +133,9 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 			// Changing how someone signs in needs what Config.ChangesMiddleware
 			// asks, a recent verification unless the application says
-			// otherwise. Ending sessions (DELETE /user/sessions and
-			// /user/sessions/{session}) goes here, as do the changes later
-			// steps of the port add.
+			// otherwise: ending sessions (DELETE /user/sessions and
+			// /user/sessions/{session}), and the changes later steps of the
+			// port add.
 			route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})

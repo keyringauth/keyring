@@ -61,3 +61,19 @@ func OnAlertsReadForTest(cleanup func(func()), f func(ctx context.Context)) {
 	alertsRead = f
 	cleanup(func() { alertsRead = previous })
 }
+
+// OnRevokingLatestForTest runs f each time ending one session has found
+// where its record is now, before ending it, until the test ends.
+func OnRevokingLatestForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := revokingLatest
+	revokingLatest = f
+	cleanup(func() { revokingLatest = previous })
+}
+
+// OnRevokingFoundForTest runs f each time signing out everywhere else has
+// found the records to end, before ending them, until the test ends.
+func OnRevokingFoundForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := revokingFound
+	revokingFound = f
+	cleanup(func() { revokingFound = previous })
+}

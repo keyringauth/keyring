@@ -171,6 +171,7 @@ type sessionRow struct {
 	Remembered      bool    `db:"remembered"`
 	EndReason       *string `db:"end_reason"`
 	AnnouncedAt     *int64  `db:"announced_at"`
+	Origin          *string `db:"origin"`
 }
 
 // sessionRows are the keyring_sessions rows, oldest first.
@@ -178,8 +179,8 @@ func sessionRows(t testing.TB, client *laraveltest.Client) []sessionRow {
 	t.Helper()
 
 	rows, err := db.Select[sessionRow](client.Context(), `select id, user_id, user_type, guard, device_id, assurance, ip,
-		user_agent, authenticated_at, last_activity_at, expires_at, revoked_at, remembered, end_reason, announced_at
-		from keyring_sessions order by authenticated_at, id`)
+		user_agent, authenticated_at, last_activity_at, expires_at, revoked_at, remembered, end_reason, announced_at,
+		origin from keyring_sessions order by authenticated_at, id`)
 	if err != nil {
 		t.Fatal(err)
 	}

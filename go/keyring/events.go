@@ -101,3 +101,23 @@ type SessionContested[U any] struct {
 	DeviceID  *string
 	UserAgent *string
 }
+
+// SessionsRevoked is dispatched once the user ended sessions of their own
+// from the sessions list, as the PHP package's event: one other session
+// (Count is 1), or every other with "sign out everywhere else" (Count is
+// how many ended). Ending the one asking is signing out, LoggedOut.
+type SessionsRevoked[U any] struct {
+	User  *U
+	Count int
+}
+
+// AccessRefused is dispatched when a signed-in user asked for something of
+// Keyring's that isn't theirs, or isn't there: ending a session whose
+// handle isn't one of their open sessions, say, which is answered with the
+// 404 a missing one gets. Resource is what kind of thing it was, such as
+// session, and ID what the request named it by.
+type AccessRefused[U any] struct {
+	User     *U
+	Resource string
+	ID       string
+}

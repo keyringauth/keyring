@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/config"
 	"go.laravel.com/crypt"
 	"go.laravel.com/db"
@@ -447,4 +448,43 @@ func nullable(text string) *string {
 	}
 
 	return &text
+}
+
+// distrustDevices stops trusting the account's devices but except (a
+// device ID, or nil for none), and stops any of its browsers counting as
+// known for the rate limits until each signs in again, as the PHP
+// package's Sessions::distrustDevices().
+//
+// With devices off the trust is still ended, in case it was given while
+// they were on and they're turned on again: a browser trusted before would
+// otherwise skip the second factor after. That update runs in a savepoint
+// of its own and its failure is ignored, so a security change doesn't fail
+// on it, nor leave the caller's transaction unusable.
+func (k *Keyring[U]) distrustDevices(ctx context.Context, owner account, except *string) error {
+	// Before the update, as the PHP package does it outside its
+	// transaction: a database cache store on the same connection would
+	// otherwise be rolled back with it.
+	if err := cache.Put(ctx, markKey("known-since", owner.key()), unixNow(ctx), marksLast); err != nil {
+		return err
+	}
+
+	distrust := func(ctx context.Context) error {
+		query := db.Table("keyring_devices").
+			Where("authenticatable_type", "=", owner.kind).
+			Where("authenticatable_id", "=", owner.id).
+			WhereNotNull("trusted_until")
+		if except != nil {
+			query = query.Where("id", "!=", *except)
+		}
+		_, err := query.Update(ctx, db.Values{"trusted_until": nil, "updated_at": storedNow(ctx)})
+
+		return err
+	}
+
+	if k.config.Features.Devices {
+		return distrust(ctx)
+	}
+	_ = db.Transaction(ctx, distrust)
+
+	return nil
 }

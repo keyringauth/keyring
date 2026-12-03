@@ -1,10 +1,18 @@
 package keyring
 
 import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"reflect"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/event"
 	"go.laravel.com/routing"
+	"go.laravel.com/str"
 	"go.laravel.com/web"
 )
 
@@ -76,7 +84,177 @@ func iso8601(unix int64) string {
 }
 
 // changeRoutes adds the routes that change how someone signs in, which
-// Routes places behind Config.ChangesMiddleware. Ending sessions (DELETE
-// /user/sessions and /user/sessions/{session}) comes with the rest of
-// step 4 of the port.
-func (k *Keyring[U]) changeRoutes(_ *routing.Router) {}
+// Routes places behind Config.ChangesMiddleware, as the PHP package's
+// routes have them. Sessions are kept whatever the features, so ending them
+// is always there.
+//
+// The PHP package's keyring-session-changes rate limit on DELETE
+// /user/sessions, and the session lock (block()) on it, come with the rate
+// limits on Keyring's routes and the session lock in later steps of the
+// port.
+func (k *Keyring[U]) changeRoutes(route *routing.Router) {
+	route.Delete("/user/sessions", k.endOtherSessions).Name("keyring.sessions.destroy-others")
+	// Only something shaped like a handle gets as far as being looked for,
+	// or logged: anything else is the 404 of a route that doesn't match,
+	// before the fresh verification is asked for. A record's own ID never
+	// is one.
+	route.Delete("/user/sessions/{session}", k.endOneSession).
+		Where("session", routing.Matches(`[0-9a-f]{64}`)).
+		Name("keyring.sessions.destroy")
+}
+
+// endOneSession answers DELETE /user/sessions/{session}: it ends one of the
+// user's sessions, named by its handle, as the PHP package's
+// SessionController::destroy(). Someone else's, one that has ended and one
+// that never existed are all the 404 a missing one gets, and the attempt
+// goes on record (AccessRefused). Ending this one is signing out, answered
+// as POST /logout is.
+func (k *Keyring[U]) endOneSession(r *web.Request) *web.Response {
+	user := auth.User[U](r)
+	handle := r.PathValue("session")
+	owner := accountOf(k.config, user)
+	now := unixNow(r)
+
+	record, err := findByHandle(r, owner, handle, now, idleOf(k.config))
+	if err != nil {
+		return web.Fail(err)
+	}
+	if record == nil {
+		if err := event.Dispatch(r, AccessRefused[U]{User: user, Resource: "session", ID: handle}); err != nil {
+			return web.Fail(err)
+		}
+
+		return web.Abort(http.StatusNotFound)
+	}
+
+	if record.ID == recordOf(r) {
+		return k.logout(r)
+	}
+
+	if _, err := revokeSession(r, owner, record.ID, reasonRevoked, now); err != nil {
+		return web.Fail(err)
+	}
+	if err := event.Dispatch(r, SessionsRevoked[U]{User: user, Count: 1}); err != nil {
+		return web.Fail(err)
+	}
+
+	return statusAnswer(r, "session-revoked")
+}
+
+// endOtherSessions answers DELETE /user/sessions: it signs the user out
+// everywhere but here (signOutOthers).
+func (k *Keyring[U]) endOtherSessions(r *web.Request) *web.Response {
+	if _, err := k.signOutOthers(r, auth.User[U](r)); err != nil {
+		return web.Fail(err)
+	}
+
+	return statusAnswer(r, "sessions-revoked")
+}
+
+// signOutOthers signs user out everywhere but on r's session, as the PHP
+// package's Sessions::signOutOthers(), and returns how many sessions
+// ended: every other session of theirs ends, as signed_out_everywhere, and
+// the ways back in without a full sign in close (signOutEverywhere). This
+// session then moves to a new ID and record, so whoever copied its cookie
+// doesn't get to stay either, and SessionsRevoked says how many ended.
+//
+// The session moves whether or not signing out the others failed part
+// way: what ended stays ended, and a copy of this session is shut out too.
+// That failure is the one returned, and a failure to move is reported. A
+// failure to move alone is returned once the session has its new ID, with
+// the record it was on ended (rotateSession). SessionsRevoked is dispatched
+// last, so a listener that fails can't keep the session from its new ID.
+func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
+	count, signedOut := k.signOutEverywhere(r, user, recordOf(r), reasonSignedOutEverywhere)
+	rotated := k.rotateSession(r, user)
+
+	if signedOut != nil {
+		if rotated != nil {
+			laravel.Report(r, rotated)
+		}
+
+		return count, signedOut
+	}
+	if rotated != nil {
+		return count, rotated
+	}
+
+	return count, event.Dispatch(r, SessionsRevoked[U]{User: user, Count: count})
+}
+
+// signOutEverywhere ends every session of the user's but except (a record
+// ID, or "" for none) for reason, gives them a new remember token, and
+// stops trusting their devices, but the one except is on, as the PHP
+// package's Sessions::signOutEverywhere(). Each of those happens whether
+// or not the ones before it failed: the sessions that ended stay ended, and
+// the ways back in close as they would have. The revocation's failure is
+// the one returned. It returns how many sessions ended.
+//
+// The PHP package also cancels an email change waiting for confirmation,
+// which comes with email changes (step 13 of the port).
+func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except string, reason endReason) (int, error) {
+	owner := accountOf(k.config, user)
+
+	// The device this browser is on keeps its trust. Looked for first, as
+	// the PHP package does: without it, nothing else is done.
+	var kept *string
+	if except != "" {
+		record, err := findSession(ctx, except)
+		if err != nil {
+			return 0, err
+		}
+		if record != nil {
+			kept = record.DeviceID
+		}
+	}
+
+	count, revoked := revokeOthers(ctx, owner, except, reason, unixNow(ctx))
+	cycled := k.cycleRememberToken(ctx, user)
+	distrusted := k.distrustDevices(ctx, owner, kept)
+
+	if revoked != nil {
+		return count, revoked
+	}
+
+	return count, errors.Join(cycled, distrusted)
+}
+
+// cycleRememberToken gives a user who has a remember token a new one, as
+// the PHP package's Sessions::cycleRememberToken(), so no "remember me"
+// cookie brings another browser back. One with none, or a user type with
+// no RememberToken field, is left as it is. A panic saving it is returned
+// as an error, so what comes after it is still done.
+func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error) {
+	if !reflect.ValueOf(user).Elem().FieldByName("RememberToken").IsValid() || textOf(user, "RememberToken") == "" {
+		return nil
+	}
+
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("keyring: saving the user's new remember token panicked: %v", p)
+		}
+	}()
+
+	return k.users.UpdateRememberToken(ctx, user, str.Random(60))
+}
+
+// statusMessages are the messages for the statuses Keyring answers with,
+// as the PHP package's lang/en/status.php has them.
+var statusMessages = map[string]string{
+	"session-revoked":  "That session has been signed out.",
+	"sessions-revoked": "You've been signed out everywhere else.",
+}
+
+// statusAnswer answers an action that's done with its status, as the PHP
+// package's StatusResponse: the status and its message for JSON, or back
+// to the page the browser came from with the status flashed.
+func statusAnswer(r *web.Request, status string) *web.Response {
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}{status, statusMessages[status]})
+	}
+
+	return web.Back().With("status", status)
+}
