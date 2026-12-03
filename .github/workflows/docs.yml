@@ -1,6 +1,6 @@
 name: docs
 
-# keyringphp.com builds its docs from docs/ on main and shows the latest
+# keyringauth.com builds its docs from docs/ on main and shows the latest
 # release's version on its homepage. When either changes, ask the site's
 # repository to rebuild and deploy (its deploy workflow listens for the "docs"
 # and "release" dispatches).
@@ -20,8 +20,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # SITE_DISPATCH_TOKEN: a fine-grained token with Contents: write on
-      # keyringphp/keyringphp.com, which repository dispatches need.
-      - run: gh api repos/keyringphp/keyringphp.com/dispatches -f event_type="$EVENT_TYPE"
+      # keyringauth/keyringauth.com, which repository dispatches need.
+      - run: gh api repos/keyringauth/keyringauth.com/dispatches -f event_type="$EVENT_TYPE"
         env:
           GH_TOKEN: ${{ secrets.SITE_DISPATCH_TOKEN }}
           EVENT_TYPE: ${{ github.event_name == 'release' && 'release' || 'docs' }}

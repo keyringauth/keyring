@@ -48,7 +48,7 @@ The interface keeps the registration form from revealing who has an account, sin
 
 ## Your Pages
 
-Keyring handles the requests, and you build the pages. With Inertia it renders `auth/{page}` components, and without Inertia, the Blade views `auth.{page}`. For a frontend Laravel doesn't serve, see [Headless Frontends](headless.md), and the [example application](https://github.com/keyringphp/example) has every page in React. Build the pages for the features you turn on:
+Keyring handles the requests, and you build the pages. With Inertia it renders `auth/{page}` components, and without Inertia, the Blade views `auth.{page}`. For a frontend Laravel doesn't serve, see [Headless Frontends](headless.md), and the [example application](https://github.com/keyringauth/example) has every page in React. Build the pages for the features you turn on:
 
 | Page | When It's Needed |
 |---|---|

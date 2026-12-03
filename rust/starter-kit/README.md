@@ -94,7 +94,7 @@ Inside this repository, the starter kit uses the crate and the browser package f
 **The crate.** `laravel-keyring` isn't on crates.io yet, so depend on the repository instead of the path in `Cargo.toml`, pinned to a commit:
 
 ```toml
-laravel-keyring = { git = "https://github.com/keyringphp/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
