@@ -260,7 +260,10 @@ type LinkRefused[U any] struct {
 // Registered is dispatched once a user registered, as Laravel's event,
 // which Laravel Go's auth doesn't have. Where registration hides who has
 // an account it's dispatched after the answer, with the verification link,
-// so how long a free address took doesn't show.
+// on a goroutine of its own (r.Background), so how long a free address
+// took doesn't show, in the answer or in the next request on the same
+// connection. Its listeners get a context without the request's
+// cancellation, and what they fail with is reported.
 type Registered[U any] struct {
 	User *U
 }

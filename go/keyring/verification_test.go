@@ -6,9 +6,11 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -493,4 +495,88 @@ func TestTheApplicationsOwnEmailsAreSentInKeyringsPlace(t *testing.T) {
 	if sent := queuedTo(fake, "taylor@example.test"); len(sent) != 1 || sent[0].Subject != "Our own already_registered" {
 		t.Errorf("taylor was sent %v", sent)
 	}
+}
+
+// changeAddress gives the user with the address another.
+func changeAddress(t testing.TB, client *laraveltest.Client, from, to string) {
+	t.Helper()
+
+	if _, err := db.Table("users").Where("email", "=", from).Update(client.Context(), db.Values{"email": to}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestALinkFollowedBeforeTheAddressChangedDoesntLetTheBrowserSignIn(t *testing.T) {
+	client, _, link := registered(t)
+	b := browser(client, "Browser 1")
+	b.GetJSON(link).AssertUnauthorized()
+
+	changeAddress(t, client, "ada@example.test", "ada.new@example.test")
+
+	signIn(b, "ada.new@example.test", newcomer).AssertUnprocessable()
+	if verifiedAt(t, client, "ada.new@example.test") != nil {
+		t.Error("the new address was verified with the old one's link")
+	}
+}
+
+func TestALinkForTheAddressTheAccountHadIsRefused(t *testing.T) {
+	client := newApp(t, registering(registrar{}, revealing))
+	id := unverifiedUser(t, client, "ada@example.test")
+	link := signedVerificationLink(client, id, "ada@example.test", client.Now().Add(time.Hour))
+	path, expires, signature := parts(t, link)
+	changeAddress(t, client, "ada@example.test", "ada.new@example.test")
+	b := browser(client, "Browser 1")
+	signIn(b, "ada.new@example.test", password).AssertOK()
+
+	b.GetJSON(link).AssertForbidden()
+	press(b, path, expires, signature).AssertForbidden()
+
+	if verifiedAt(t, client, "ada.new@example.test") != nil {
+		t.Error("the new address was verified with the old one's link")
+	}
+}
+
+// usersThatFailToVerify fail to record a verified address while failures
+// is above zero.
+type usersThatFailToVerify struct {
+	auth.ModelUsers[user]
+	failures *atomic.Int32
+}
+
+func (u usersThatFailToVerify) MarkEmailAsVerified(ctx context.Context, found *user) error {
+	if u.failures.Add(-1) >= 0 {
+		return errors.New("the users table is read only just now")
+	}
+
+	return u.ModelUsers.MarkEmailAsVerified(ctx, found)
+}
+
+func TestAFollowedLinkIsKeptWhenVerifyingOnSignInFails(t *testing.T) {
+	failures := &atomic.Int32{}
+	client := newApp(t, registering(registrar{}).FindUsersWith(usersThatFailToVerify{failures: failures}))
+	fake := mailtest.New(client)
+	browser(client, "Browser 0").PostJSON("/register", registration("ada@example.test")).AssertOK()
+	link := mailedLink(t, client, fake, "ada@example.test")
+	b := browser(client, "Browser 1")
+	b.GetJSON(link).AssertUnauthorized()
+
+	failures.Store(1)
+
+	// The browser keeps the link, for whatever verifying it next.
+	signIn(b, "ada@example.test", newcomer).AssertInternalServerError().AssertSessionPresent("keyring.verifying")
+	if verifiedAt(t, client, "ada@example.test") != nil {
+		t.Error("the address was verified")
+	}
+}
+
+func TestAnotherLinkCountsDownHoweverLongTheLimitHasLeft(t *testing.T) {
+	client, _, _ := registered(t, revealing, func(cfg *keyring.Config) {
+		cfg.Limits.Notices = 1
+		cfg.Limits.LongestLock = time.Minute
+	})
+	b := browser(client, "Browser 1")
+	signIn(b, "ada@example.test", newcomer).AssertOK()
+
+	b.PostJSON("/email/verification-notification", map[string]any{}).AssertStatus(http.StatusTooManyRequests).
+		AssertJSONPath("errors.email.0", "Too many login attempts. Please try again in 3600 seconds.")
 }

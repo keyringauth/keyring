@@ -61,7 +61,7 @@ func (k *Keyring[U]) sendResetLink(r *web.Request) *web.Response {
 	}
 	address := normalizeUsername(email)
 
-	reportAfter(r, func(ctx context.Context) error { return k.mailResetLink(ctx, address) })
+	r.Background(func(ctx context.Context) error { return k.mailResetLink(ctx, address) })
 
 	return statusAnswer(r, "reset-link-sent")
 }

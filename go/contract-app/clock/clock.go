@@ -20,7 +20,7 @@ const header = "X-Keyring-Test-Clock"
 
 // MoveClock moves the application's clock for a request that asks, and
 // puts it back once the request is done, the work after its response
-// included.
+// included, whether in r.OnFinish or r.Background.
 //
 // Laravel keeps one clock per application, not one per request, so this
 // moves the clock for the whole application while the request runs. A
@@ -28,25 +28,28 @@ const header = "X-Keyring-Test-Clock"
 // writing, so it runs alone, and every other request holds it for reading,
 // so it never runs while the clock is moved, and waits for a moved request
 // that is waiting its turn. Each holds it until the last of its after-response
-// callbacks, which Laravel runs once the response is flushed: another
-// connection's request can't start in the meantime.
+// callbacks, which Laravel runs once the response is flushed, and then until
+// the application's r.Background work is done (up to a few seconds): another
+// connection's request can't start in the meantime, and work a request left
+// running sees the clock that request saw. That holds up the next request on
+// the same connection too, which only matters to a test app.
 //
 // The lock is let go exactly once, by a sync.Once. The last callback does it,
 // and so does a timer a few seconds after the request's context is done, for
 // a callback ahead of it that panics, which stops Laravel running the rest.
 //
-// Work a request hands to r.Background outlives it, and may see the real
-// time again.
-//
 // Use must have been called before the first request with the header, or
 // that request is a 500.
 type MoveClock struct {
 	clock appClock
-	lock  sync.RWMutex
+	// background waits for the application's r.Background work.
+	background func(ctx context.Context) error
+	lock       sync.RWMutex
 }
 
 // release is how long after a request's context is done its lock is let go
-// of, if its callbacks haven't done it by then.
+// of, if its callbacks haven't done it by then, and how long it waits for
+// the application's background work.
 const release = 5 * time.Second
 
 // appClock is what MoveClock needs of the application's clock.
@@ -76,6 +79,7 @@ func (m *MoveClock) Use(app *laravel.App) {
 	}
 
 	m.clock = clock
+	m.background = app.WaitBackground
 }
 
 // Handle runs a request with the header on the moved clock, refuses one
@@ -103,6 +107,11 @@ func (m *MoveClock) Handle(r *web.Request, next web.Next) *web.Response {
 	var once sync.Once
 	done := func() {
 		once.Do(func() {
+			if m.background != nil {
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), release)
+				_ = m.background(ctx)
+				cancel()
+			}
 			if moved {
 				m.clock.Run()
 				m.lock.Unlock()

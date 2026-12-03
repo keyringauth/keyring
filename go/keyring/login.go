@@ -330,8 +330,19 @@ func (k *Keyring[U]) refusedOn(r *web.Request, factor, field string, refusal sig
 		message = k.lockedOutMessage(factor, refusal.retryAfter)
 	}
 
+	if !refusal.throttled {
+		return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
+	}
+
+	return throttledOn(r, field, message)
+}
+
+// throttledOn is a refusal by the limits, its message on field: a 429 for
+// JSON, and for a page the errors a form shows, as Laravel answers a
+// ValidationException with status(429).
+func throttledOn(r *web.Request, field, message string) error {
 	invalid := &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
-	if !refusal.throttled || !r.ExpectsJSON() {
+	if !r.ExpectsJSON() {
 		return invalid
 	}
 
@@ -352,7 +363,13 @@ func (k *Keyring[U]) lockedOutMessage(factor string, retryAfter *int64) string {
 		return "Too many failed attempts. Reset your password to sign in again."
 	}
 
-	wait := max(*retryAfter, 1)
+	return countdownMessage(*retryAfter)
+}
+
+// countdownMessage is the PHP package's Throttle::exception(): Laravel's
+// auth.throttle, counting down the seconds until the limit lifts.
+func countdownMessage(retryAfter int64) string {
+	wait := max(retryAfter, 1)
 	unit := "seconds"
 	if wait == 1 {
 		unit = "second"

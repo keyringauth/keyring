@@ -1,6 +1,7 @@
 package clock_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -62,6 +63,18 @@ func newHeldApp(t *testing.T, after chan<- time.Time, held hold) *laraveltest.Cl
 				})
 				route.Get("/now", func(r *web.Request) *web.Response {
 					r.OnFinish(func() { after <- date.Now(r) })
+
+					return web.JSON(map[string]any{"now": date.Now(r).Unix()})
+				})
+				route.Get("/background", func(r *web.Request) *web.Response {
+					r.Background(func(ctx context.Context) error {
+						// Long enough for the request's own callbacks to
+						// be done.
+						time.Sleep(200 * time.Millisecond)
+						after <- date.Now(ctx)
+
+						return nil
+					})
 
 					return web.JSON(map[string]any{"now": date.Now(r).Unix()})
 				})
@@ -133,6 +146,23 @@ func within(t *testing.T, work func()) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the request never finished: the clock's lock wasn't let go")
+	}
+}
+
+func TestWorkInTheBackgroundSeesTheClockItsRequestSaw(t *testing.T) {
+	after := make(chan time.Time, 1)
+	client := newApp(t, after)
+	later := time.Now().Add(960 * time.Second)
+
+	client.WithHeader("X-Keyring-Test-Clock", "960").Get("/background").AssertOK()
+
+	select {
+	case seen := <-after:
+		if diff := seen.Unix() - later.Unix(); diff < -1 || diff > 5 {
+			t.Errorf("the background work ran at %v, want about %v", seen, later)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background work never ran")
 	}
 }
 

@@ -3,8 +3,8 @@ package keyring
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
-
 	"strings"
 
 	"go.laravel.com/db"
@@ -45,9 +45,13 @@ type CreatesNewUsers[U any] interface {
 	// under [Config.Email], as it will be stored.
 	Validate(r *web.Request) (map[string]any, error)
 	// Create creates the user from what Validate returned, hashing their
-	// password. Keyring only calls it for an address nobody has, in a
-	// database transaction of its own, and answers one the users table's
-	// unique index refuses (db.IsUniqueViolation) as a taken address.
+	// password, and returns them as stored: with their ID, their Email and
+	// their Password's hash, which Keyring reads to mail the verification
+	// link and to sign them in. Keyring only calls it for an address nobody
+	// has, in a database transaction of its own. If the users table's
+	// unique index refuses it (db.IsUniqueViolation), Keyring looks for the
+	// address again: taken by then, it's answered like any taken address,
+	// and otherwise the violation is an error like any other.
 	Create(ctx context.Context, input map[string]any) (*U, error)
 }
 
@@ -57,6 +61,14 @@ type CreatesNewUsers[U any] interface {
 // the address in the user model's table, in the [Config.Email] column,
 // whoever the application keeps from signing in, as the PHP package looks
 // without global scopes: a hidden account still holds its address.
+//
+// Where registration hides who has an account, a taken address is mailed
+// at the address its account has, which Keyring finds with the users'
+// FindForLogin when the action implements this, and otherwise in the
+// [Config.Email] column. Nothing is mailed when there's no such account,
+// or its address isn't the one typed once both are normalised (a
+// collation that matched an accent away, say), so the typed address can't
+// be told that another is registered.
 type TakenAddresses interface {
 	Taken(ctx context.Context, email string) (bool, error)
 }
@@ -140,9 +152,10 @@ func (k *Keyring[U]) storeRegistration(r *web.Request) *web.Response {
 // email goes out after the answer, and each path makes one password hash,
 // the slowest thing either does.
 //
-// Anything the action's Create fails with, or looking for the address, is
-// reported and answered like the rest, with nothing sent. A validation
-// error is the action refusing the form on purpose, and is returned.
+// Anything the action's Create fails with or panics with, or looking for
+// the address, is reported and answered like the rest, with nothing sent.
+// A validation error is the action refusing the form on purpose, and is
+// returned.
 func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 	input, err := k.validateRegistration(r)
 	if err != nil {
@@ -162,8 +175,10 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 
 	if user != nil {
 		// The verification link, which would show in how long a free
-		// address takes to answer, goes after it.
-		reportAfter(r, func(ctx context.Context) error {
+		// address takes to answer, goes after it, on a goroutine of its
+		// own: run before the handler returns, it would hold up the next
+		// request on the same connection, which would show it as well.
+		r.Background(func(ctx context.Context) error {
 			// Counted with what the address is sent if it's tried again.
 			_, counted := k.notifying(ctx, "registration", "mail:"+email)
 
@@ -178,11 +193,11 @@ func (k *Keyring[U]) registerQuietly(r *web.Request) error {
 		return err
 	}
 
-	pending, err := k.pendingUser(r, email)
+	holder, err := k.holderOf(r, email)
 	if err != nil {
 		return err
 	}
-	reportAfter(r, func(ctx context.Context) error { return k.tellTaken(ctx, email, pending) })
+	r.Background(func(ctx context.Context) error { return k.tellTaken(ctx, email, holder) })
 
 	return nil
 }
@@ -225,7 +240,7 @@ func (k *Keyring[U]) registerOpenly(r *web.Request) (*U, error) {
 
 // alreadyTaken is Laravel's unique rule's message on the address.
 func (k *Keyring[U]) alreadyTaken() string {
-	return "The " + k.config.Email + " has already been taken."
+	return "The " + attributeLabel(k.config.Email) + " has already been taken."
 }
 
 // validateRegistration is the action's validation, then Keyring's own
@@ -263,7 +278,10 @@ func (k *Keyring[U]) registeredAddress(r *web.Request, input map[string]any) str
 // or someone else registered it in the moment since it was looked for
 // (the form sent twice, say), which the users table's unique index
 // refused: either way it's nil, and the address is answered like any
-// that's taken.
+// that's taken. A unique violation for an address still free is some
+// other index's, and returned, as the PHP package looks again. A panic in
+// the action's Create is returned as an error, its transaction rolled
+// back.
 func (k *Keyring[U]) createIfFree(ctx context.Context, input map[string]any, email string) (*U, error) {
 	taken, err := k.addressTaken(ctx, email)
 	if err != nil || taken {
@@ -273,25 +291,43 @@ func (k *Keyring[U]) createIfFree(ctx context.Context, input map[string]any, ema
 	var user *U
 	// In a transaction of its own, so the refused insert doesn't leave one
 	// the caller has open unusable, as PostgreSQL would.
-	err = db.Transaction(ctx, func(ctx context.Context) error {
-		created, err := k.creator.Create(ctx, input)
-		user = created
+	err = db.Transaction(ctx, func(ctx context.Context) (err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("%w: %v", errCreatePanicked, recovered)
+			}
+		}()
+		user, err = k.creator.Create(ctx, input)
 
 		return err
 	})
 	if db.IsUniqueViolation(err) {
-		return nil, nil
+		taken, takenErr := k.addressTaken(ctx, email)
+		if takenErr != nil {
+			return nil, errors.Join(err, takenErr)
+		}
+		if taken {
+			return nil, nil
+		}
+
+		return nil, err
 	}
-	if err == nil && user == nil {
-		err = errNoUserCreated
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, errNoUserCreated
 	}
 
-	return user, err
+	return user, nil
 }
 
 // errNoUserCreated is returned when the action's Create gave no user and
 // no error.
 var errNoUserCreated = errors.New("keyring: the application's CreatesNewUsers gave no user")
+
+// errCreatePanicked is returned when the action's Create panicked.
+var errCreatePanicked = errors.New("keyring: the application's CreatesNewUsers panicked creating the user")
 
 // addressTaken reports whether nobody new can have the address: the
 // action says so, or an account has it. An address held for its previous
@@ -308,30 +344,60 @@ func (k *Keyring[U]) addressTaken(ctx context.Context, email string) (bool, erro
 	return model.Query[U]().Where(k.config.Email, "=", email).Exists(ctx)
 }
 
-// pendingUser is the account holding the address, when nobody has
-// verified it yet: whoever registered it may have lost the link, or let it
-// expire.
-func (k *Keyring[U]) pendingUser(ctx context.Context, email string) (*U, error) {
-	user, err := k.users.FindForLogin(ctx, email)
-	if err != nil || user == nil || emailVerified(user) {
+// holderOf is the account holding the address, or nil: the row with it in
+// the user model's table, in the Config.Email column, as the PHP package's
+// pending() finds it, or what the users' FindForLogin finds with it, for
+// an action that says itself which addresses are taken
+// ([TakenAddresses]), whose users may not be models.
+func (k *Keyring[U]) holderOf(ctx context.Context, email string) (*U, error) {
+	if email == "" {
+		return nil, nil
+	}
+	if _, own := k.creator.(TakenAddresses); own {
+		return k.users.FindForLogin(ctx, email)
+	}
+
+	user, err := model.Query[U]().Where(k.config.Email, "=", email).First(ctx)
+	if _, none := errors.AsType[*db.NotFoundError](err); none {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 
-	return user, nil
+	return &user, nil
 }
 
 // tellTaken mails a taken address, after the answer: another verification
-// link for an account that's still waiting for one, and otherwise that
+// link to an account that's still waiting for one, and otherwise that
 // someone tried to register with it. Counted per address like any notice,
 // so the form can't be used to mail one without end.
-func (k *Keyring[U]) tellTaken(ctx context.Context, email string, pending *U) error {
-	wait, err := k.notifying(ctx, "registration", "mail:"+email)
+//
+// It's mailed to the address the account has, and counted under it, and
+// only when that's the address typed once both are normalised. A database
+// whose collation matched one to the other (an accent, say, on MySQL)
+// would otherwise have the typed address told that the account's is
+// registered, with an allowance of its own. Where nobody holds the
+// address any more, or the action's Taken said so without an account
+// FindForLogin finds, nothing is sent: there's no address on record to
+// check the typed one against. The PHP package and the Rust crate mail the
+// typed address.
+func (k *Keyring[U]) tellTaken(ctx context.Context, email string, holder *U) error {
+	if holder == nil {
+		return nil
+	}
+	stored := normalizeUsername(emailOf(holder))
+	if stored != email {
+		return nil
+	}
+
+	wait, err := k.notifying(ctx, "registration", "mail:"+stored)
 	if err != nil || wait != nil {
 		return err
 	}
 
-	if pending != nil {
-		return k.sendVerificationLink(ctx, pending)
+	if !emailVerified(holder) {
+		return k.sendVerificationLink(ctx, holder)
 	}
 
 	notice := AccountEmail{Type: "already_registered", URL: k.linkTo(ctx, "login", "/login")}
@@ -339,7 +405,7 @@ func (k *Keyring[U]) tellTaken(ctx context.Context, email string, pending *U) er
 		notice.ResetURL = k.linkTo(ctx, "password.request", "/forgot-password")
 	}
 
-	return k.sendAccountMail(ctx, mail.Address{Email: email}, notice)
+	return k.sendAccountMail(ctx, mail.Address{Email: emailOf(holder)}, notice)
 }
 
 // linkTo is the route's path after the link root, by its name wherever
@@ -357,7 +423,14 @@ func (k *Keyring[U]) linkTo(ctx context.Context, name, path string) string {
 }
 
 // invalidOn is a validation error with one message on field, with its
-// :attribute filled in.
+// :attribute filled in as Laravel names it.
 func invalidOn(field, message string) error {
-	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{strings.ReplaceAll(message, ":attribute", field)}}}}
+	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{strings.ReplaceAll(message, ":attribute", attributeLabel(field))}}}}
+}
+
+// attributeLabel is a field as Laravel's messages name it, without an
+// attribute of the application's: its words in snake case, with spaces,
+// so email_address and emailAddress are "email address".
+func attributeLabel(field string) string {
+	return strings.ReplaceAll(str.Snake(field), "_", " ")
 }

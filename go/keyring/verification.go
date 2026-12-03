@@ -16,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/date"
 	"go.laravel.com/event"
@@ -157,18 +156,21 @@ func (k *Keyring[U]) followedLinkFor(r *web.Request, user *U) bool {
 
 // verifyOnSignIn verifies the address of a user who signed in from the
 // browser that followed their link, as the PHP package's
-// VerificationLink::signedIn(), and forgets the link.
+// VerificationLink::signedIn(), and forgets the link once it has: a
+// failure leaves the link to try again with.
 func (k *Keyring[U]) verifyOnSignIn(r *web.Request, user *U) error {
 	if !k.config.hidesRegisteredAddresses() || !k.followedLinkFor(r, user) {
 		return nil
 	}
 
-	r.Session().Forget(verifyingKey)
-	if emailVerified(user) {
-		return nil
+	if !emailVerified(user) {
+		if err := k.markVerified(r, user); err != nil {
+			return err
+		}
 	}
+	r.Session().Forget(verifyingKey)
 
-	return k.markVerified(r, user)
+	return nil
 }
 
 // verifiedByReset verifies the address of a user who finished a password
@@ -366,7 +368,9 @@ func (k *Keyring[U]) sendVerification(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if wait != nil {
-		return web.Fail(k.refusedOn(r, "password", k.config.Email, signInRefusal{throttled: true, retryAfter: wait}, ""))
+		// Throttle::exception()'s countdown, however long is left: there's
+		// no lock here for anything else to end.
+		return web.Fail(throttledOn(r, k.config.Email, countdownMessage(*wait)))
 	}
 
 	if err := k.sendVerificationLink(r, user); err != nil {
@@ -548,19 +552,3 @@ func (k *Keyring[U]) sendAccountMail(ctx context.Context, to mail.Address, email
 
 // errAccountMail is returned when Notifications.AccountMail gives no email.
 var errAccountMail = errors.New("keyring: Notifications.AccountMail gave no email")
-
-// reportAfter runs work once the answer is sent, with the request's values
-// but not its cancellation, reporting what it fails with.
-func reportAfter(r *web.Request, work func(ctx context.Context) error) {
-	ctx := context.WithoutCancel(r)
-	r.OnFinish(func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				laravel.Report(ctx, fmt.Errorf("keyring: work after the answer panicked: %v", recovered))
-			}
-		}()
-		if err := work(ctx); err != nil {
-			laravel.Report(ctx, err)
-		}
-	})
-}
