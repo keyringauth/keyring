@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"time"
 
 	"go.laravel.com/auth"
 	"go.laravel.com/event"
@@ -114,6 +115,7 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 		res := auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
 			return m.handle(r, next, recorded, &registered)
 		})
+		holdGuardsCookieTo(res, From[U](r).config.Sessions.Absolute)
 
 		// The application's own auth.Login that ticked "remember me" gets
 		// Keyring's cookie next to the guard's, which the guard only puts
@@ -126,6 +128,24 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 
 		return res
 	})
+}
+
+// holdGuardsCookieTo has the browser keep the remember cookie the guard
+// gave it on res for as long as a session lasts, in whole minutes, where
+// auth.Session would have it kept 400 days, as the PHP package's
+// configureRememberMe() sets the guard's remember duration to
+// sessions.absolute. Keyring's own cookie, and the record it names, last
+// no longer, so the guard's would bring nothing back after that.
+func holdGuardsCookieTo(res *web.Response, absolute time.Duration) {
+	cookies := res.Cookies()
+	for i, c := range cookies {
+		if c == nil || c.Name != rememberCookie || c.Value == "" || c.MaxAge <= 0 {
+			continue
+		}
+		held := *c
+		held.MaxAge = int(absolute/time.Minute) * 60
+		cookies[i] = &held
+	}
 }
 
 // guardOutside reports whether a guard already runs on the request:

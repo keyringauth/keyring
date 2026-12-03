@@ -876,3 +876,18 @@ func TestARememberedSignInThatFailsSignsOutThisBrowserAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestTheGuardsCookieLastsAsLongAsASession(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Sessions.Absolute = 2*time.Hour + 90*time.Second
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	res := rememberMe(t, browser(client, "Browser 1"))
+
+	// In whole minutes, as the PHP package sets the guard's remember
+	// duration.
+	if set := res.Cookie("remember_web"); set == nil || set.MaxAge != 121*60 {
+		t.Errorf("the guard's cookie is %+v, want it kept for 121 minutes", set)
+	}
+}

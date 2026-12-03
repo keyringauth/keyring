@@ -21,7 +21,9 @@ import (
 //
 // auth.Session's cookie (remember_web) holds the user's remember token,
 // the same in every browser they ticked it in, and nothing on the server
-// makes it run out. Keyring's, remembered_session (prefixed over HTTPS, as
+// makes it run out. AuthenticateSession has the browser keep it for
+// Sessions.Absolute, as the PHP package sets the guard's remember duration,
+// where auth.Session would have it kept 400 days. Keyring's, remembered_session (prefixed over HTTPS, as
 // the device cookie is), holds the record's ID, works once and is
 // replaced: the session moves to a new record with a new cookie, so a copy
 // of the pair brings nothing back, and gives itself away when it's tried
