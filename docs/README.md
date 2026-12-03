@@ -46,3 +46,4 @@ Keyring handles the authentication side of a PHP Laravel application: signing in
 ## Other Platforms
 
 - [Keyring for Rust](rust/README.md): the early Rust crate for Laravel for Rust, with a page for each of these, and [what it does differently](rust/differences.md).
+- [Keyring for Go](go/README.md): the early Go package for Laravel for Go, with a page for each of these, and [what it does differently](go/differences.md).
