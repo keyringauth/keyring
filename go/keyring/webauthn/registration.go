@@ -9,9 +9,8 @@ import (
 // Registration checks a key's answer to navigator.credentials.create() as
 // the PHP package does for a factor that doesn't ask for attestation:
 // webauthn-lib with only the "none" attestation format, so a key that
-// attests in any other format isn't read at all. Keyring's enrollment, which
-// keeps the options and stores what this returns, comes with step 9 of the
-// port.
+// attests in any other format isn't read at all. Keyring's enrollment
+// keeps the options and stores what this returns.
 
 // Creation is what a registration is checked against: the options sent to
 // navigator.credentials.create(), as far as webauthn-lib's creation
@@ -52,9 +51,12 @@ type Registered struct {
 // present, verified when the options require it, backup flags that agree,
 // a key with one of the options' algorithms, an empty attestation
 // statement, the attested credential, and a credential ID of at most 1023
-// bytes. The key also has to be one the relying party takes now (Takes),
-// as the PHP package's Ceremonies::canVerify() asks, so a key that could
-// never sign in isn't added. Any failure is ErrInvalid.
+// bytes. The credential's id and rawId also have to be the ID the
+// authenticator data attests, where webauthn-lib stores the attested one
+// whatever the browser posted beside it. The key also has to be one the
+// relying party takes now (Takes), as the PHP package's
+// Ceremonies::canVerify() asks, so a key that could never sign in isn't
+// added. Any failure is ErrInvalid.
 func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Registered, error) {
 	fields, ok := objectOf(credential)
 	if !ok {
@@ -137,7 +139,7 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 		flags&flagBackupEligible == 0 && flags&flagBackedUp != 0 {
 		return Registered{}, ErrInvalid
 	}
-	if authData.attested == nil || len(authData.attested.id) > 1023 {
+	if authData.attested == nil || len(authData.attested.id) > 1023 || subtle.ConstantTimeCompare(decodedID, authData.attested.id) != 1 {
 		return Registered{}, ErrInvalid
 	}
 

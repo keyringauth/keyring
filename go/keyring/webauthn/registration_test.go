@@ -112,6 +112,18 @@ func TestARegistrationThatFailsACheckIsRefused(t *testing.T) {
 	}
 }
 
+func TestARegistrationWhoseIDIsntTheAttestedCredentialIsRefused(t *testing.T) {
+	key := newKey(t, ES256)
+	creation := testCreation()
+	answer := key.attest(t, creation, nil, nil)
+	other := Encode([]byte("another credential altogether"))
+	answer["id"], answer["rawId"] = other, other
+
+	if _, err := testParty().VerifyRegistration(answer, creation); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
 func TestARegistrationWithAKeyTheSiteDoesntTakeIsRefused(t *testing.T) {
 	key := newKey(t, RS256)
 	creation := testCreation()
