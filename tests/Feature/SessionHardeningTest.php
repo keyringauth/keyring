@@ -857,6 +857,21 @@ it('asks again for laravel password confirmation after a mid-session step-up', f
     $this->withHeader('User-Agent', CHROME)->get('/billing')->assertRedirect('/password-confirm');
 });
 
+// The step-up's request uses the session, so its new record starts its
+// idle time over, as resuming a remembered session does.
+it('counts a mid-session step-up as using the session', function (string $driver) {
+    config(['keyring.sessions.driver' => $driver]);
+    Keyring::risk()->signals([SessionFingerprintChanged::class]);
+
+    signInWith();
+
+    $this->travel(119)->minutes();
+    $this->withHeader('User-Agent', CHROME)->get('/home')->assertOk();
+
+    $this->travel(2)->minutes();
+    $this->withHeader('User-Agent', CHROME)->getJson('/home')->assertOk();
+})->with('drivers');
+
 it('leaves a signed in request without a session alone, as on a stateless api route', function () {
     Route::middleware('keyring.session')->get('/api/ping', fn () => 'pong');
 
