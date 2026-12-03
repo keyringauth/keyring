@@ -29,6 +29,7 @@ mod verification;
 
 use laravel::auth::{Auth, Authenticatable, Authenticated, UserProvider};
 use laravel::container::Inject;
+use laravel::http::middleware::LimitBody;
 use laravel::http::{IntoResponse, Method, Redirect, Request, Response};
 use laravel::notification::ReceivesMail;
 use laravel::routing::Router;
@@ -240,6 +241,11 @@ where
         None => group,
     };
 
+    // The routes that take a passkey's answer, which is a few kilobytes,
+    // read no more than that: one near laravel-rust's 2 MB limit costs many
+    // times its size to decode.
+    let answers = LimitBody::bytes(login::passkeys::MOST_ANSWER_BYTES);
+
     group.middleware(SecurityHeaders).group(|route| {
         if features.registration {
             route.get("/register", register::create::<P::User>);
@@ -259,11 +265,15 @@ where
         // the application's own first factors among them, these two, which
         // answer `404` for anything else.
         route.get("/login/passkey/options", passkey::options::<P::User>);
-        route.post("/login/passkey", passkey::store::<P>);
+        route
+            .post("/login/passkey", passkey::store::<P>)
+            .middleware(answers);
         route.get("/login/{factor}/options", primary::options::<P::User>);
         route.post("/login/{factor}", primary::store::<P>);
         route.get("/login/challenge/{factor?}", challenge::show::<P>);
-        route.post("/login/challenge/{factor}", challenge::verify::<P>);
+        route
+            .post("/login/challenge/{factor}", challenge::verify::<P>)
+            .middleware(answers);
         route.post("/login/challenge/{factor}/send", challenge::send::<P>);
         // The button on the page a sign-in link opens: the code, verified
         // as typing it would be. Only while the emails carry the link, as
@@ -276,7 +286,9 @@ where
         // them.
         route.middleware(RefuseWhileImpersonating).group(|route| {
             route.get("/confirm/{factor?}", challenge::confirm_show::<P>);
-            route.post("/confirm/{factor}", challenge::confirm_verify::<P>);
+            route
+                .post("/confirm/{factor}", challenge::confirm_verify::<P>)
+                .middleware(answers);
             route.post("/confirm/{factor}/send", challenge::confirm_send::<P>);
         });
         route.post("/logout", destroy::<P::User>);
@@ -307,10 +319,12 @@ where
                 // both are `{factor}`.
                 if features.manage_authenticators {
                     route.post("/user/authenticators/{factor}", authenticators::store::<P>);
-                    route.post(
-                        "/user/authenticators/{factor}/confirm",
-                        authenticators::confirm::<P>,
-                    );
+                    route
+                        .post(
+                            "/user/authenticators/{factor}/confirm",
+                            authenticators::confirm::<P>,
+                        )
+                        .middleware(answers);
                     route.post(
                         "/user/authenticators/{factor}/proof-options",
                         authenticators::proof_options::<P>,

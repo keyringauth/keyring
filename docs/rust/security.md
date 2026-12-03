@@ -116,6 +116,8 @@ As in the PHP package: the links' tokens and signatures are in the URL of the pa
 
 As in the PHP package: Keyring reads its fields from the body, as a form or as JSON, and ignores the query string.
 
+The routes that take a passkey or security key's answer read a body of up to 64 KB rather than laravel-rust's 2 MB, and answer a larger one with a `413`, as decoding a crafted answer takes many times its size in memory. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
+
 ### Storage
 
 As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash.

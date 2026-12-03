@@ -197,6 +197,13 @@ pub(crate) async fn once(
         .then(|| options.to_owned()))
 }
 
+/// The most a browser's answer may hold, in bytes: the body of a route that
+/// takes one, and its binary fields together once they're decoded. A real
+/// answer is a few kilobytes, and decoding attestation or authenticator
+/// data as large as laravel-rust's 2 MB body limit takes many times its
+/// size in memory.
+pub(crate) const MOST_ANSWER_BYTES: usize = 64 * 1024;
+
 /// A browser's answer, read and checked once for the request.
 #[derive(Debug)]
 pub(crate) struct Answer {
@@ -210,8 +217,8 @@ impl Answer {
     /// The answer a browser posted as `credential`: the JSON
     /// `PublicKeyCredential.toJSON()` gives, or that JSON as a string. As
     /// webauthn-lib's denormalizer takes it: a `public-key` whose `id` is
-    /// its `rawId`, base64url without padding, and client data that's JSON.
-    /// `None` for anything else.
+    /// its `rawId`, base64url without padding, and client data that's JSON,
+    /// no larger than [`MOST_ANSWER_BYTES`]. `None` for anything else.
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let credential: PublicKeyCredential = match input {
             Value::String(json) => serde_json::from_str(json).ok()?,
@@ -221,6 +228,17 @@ impl Answer {
         if credential.type_ != "public-key"
             || credential.id != URL_SAFE_NO_PAD.encode(&credential.raw_id)
         {
+            return None;
+        }
+
+        let response = &credential.response;
+        let size = credential.raw_id.len()
+            + response.authenticator_data.len()
+            + response.client_data_json.len()
+            + response.signature.len()
+            + response.user_handle.as_ref().map_or(0, Vec::len);
+
+        if size > MOST_ANSWER_BYTES {
             return None;
         }
 
@@ -951,6 +969,17 @@ mod tests {
         assert!(!Answer::parse(&credential).unwrap().cross_origin);
         assert!(Answer::parse(&json!("not json")).is_none());
         assert!(Answer::parse(&json!({})).is_none());
+    }
+
+    #[test]
+    fn an_answer_too_large_to_decode_is_refused_before_it_is() {
+        let with = |data: &[u8]| {
+            answer(|c| c["response"]["authenticatorData"] = json!(URL_SAFE_NO_PAD.encode(data)))
+        };
+
+        assert!(Answer::parse(&with(&[0; 1024])).is_some());
+        // Still well under laravel-rust's 2 MB, but not under Keyring's limit.
+        assert!(Answer::parse(&with(&vec![0; MOST_ANSWER_BYTES])).is_none());
     }
 
     #[test]
