@@ -585,6 +585,8 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	if err != nil {
 		return nil, false, err
 	}
+	// For endUnsavedSignIns to end, should the request fail from here on.
+	noteSignInRecord(r, id)
 	if err := k.bindRecord(r, id, remember, started.expiresAt); err != nil {
 		return nil, false, err
 	}

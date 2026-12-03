@@ -105,7 +105,8 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // security log, globally; in the web group, the session lock for routes
 // that list BlockSession, AuthenticateSession and RequirePasswordChange,
 // and what keeps a request sent before its session got a new ID from
-// undoing it around StartSession, Sessions.OverlappingRequests), its
+// undoing it around StartSession, Sessions.OverlappingRequests, and ahead of
+// those what ends a sign in's record when its session can't be saved), its
 // routes in the web group, and its console commands (keyring:prune,
 // keyring:sweep, keyring:sign-out), with keyring:prune scheduled every day
 // at Config.PruneAt and keyring:sweep every Sessions.SweepEvery.
@@ -185,6 +186,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.
 		placeSessionLock(&m.Web, cfg.Sessions.OverlappingRequests, cfg.Sessions.RememberCookie)
+		// Ahead of both, what ends a sign in's record when its session
+		// can't be saved.
+		placeEndUnsavedSignIns(&m.Web)
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{}, RequirePasswordChange[U]{})
 		}

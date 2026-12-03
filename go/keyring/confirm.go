@@ -203,6 +203,9 @@ func (k *Keyring[U]) rotateSession(r *web.Request, user *U) error {
 	}
 	var bound error
 	if moved != "" {
+		// The session's new record, for endUnsavedSignIns to end if the
+		// session can't be saved.
+		noteSignInRecord(r, moved)
 		// The browser's "remember me" moves to the new record with it.
 		bound = k.rebindMoved(r, moved)
 	}
