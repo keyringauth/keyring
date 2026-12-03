@@ -32,7 +32,7 @@ bun run dev
 go run .
 ```
 
-Email goes to the log: to the terminal `go run .` is in. A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel's mail settings to send them for real.
+Email goes to the log: to the terminal `go run .` is in, and to `storage/logs` (`LOG_CHANNEL=stderr,daily`). A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel's mail settings to send them for real.
 
 ## Signing Up and In
 
@@ -94,10 +94,12 @@ It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.
 
 Inside this repository, the starter kit uses the Go module and the browser package from their directories here. Copied anywhere else, point both somewhere else.
 
-**The Go module.** Keyring for Go isn't released yet, so drop the `replace` line at the end of `go.mod` and require the repository at a commit instead, then run `go mod tidy`:
+**The Go module.** Keyring for Go isn't released yet, so `go.mod` requires a placeholder version that only resolves through its `replace` line. Drop both, require the repository at a commit instead, then run `go mod tidy`:
 
 ```bash
+go mod edit -dropreplace=github.com/keyringphp/keyring/go/keyring -droprequire=github.com/keyringphp/keyring/go/keyring
 go get github.com/keyringphp/keyring/go/keyring@<commit>
+go mod tidy
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:
@@ -114,7 +116,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 - **The environment.** `APP_ENV=production` and `APP_DEBUG=false`: debug pages show the request and its errors to whoever gets them. Generate a new `APP_KEY` for production and keep it: Keyring encrypts pending sign ins and authenticator apps' secrets with it, and keys recovery codes and sent codes with it.
 - **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
 - **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
-- **The schedule.** <!-- TODO(console): Keyring for Go's console commands (keyring:prune and the rest) are on their way. Once the package schedules keyring:prune, say so here as the Rust kit does: run `./app schedule:run` every minute, or `./app schedule:work`. --> Keyring keeps old devices, ended sessions, email changes and security log entries until they're pruned.
+- **The schedule.** Keyring schedules `keyring:prune` every day, to delete old devices, ended sessions, email changes and security log entries, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./app schedule:run`.
 - **Behind a proxy or load balancer,** list it in `m.Proxies` in the `Middleware` function in `bootstrap/app.go`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks.
 - **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
 
@@ -126,3 +128,5 @@ bun run build          # the production bundle in public/build
 go vet ./...
 go test ./...          # tests/: guests, unverified users, the second factor and fresh verification on the app's routes
 ```
+
+In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci go` vets and tests the Go module and the starter kit.
