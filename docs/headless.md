@@ -360,7 +360,7 @@ What changes from the rest of this guide:
 - The relying party ID and allowed origin default to `APP_URL`'s host and origin, which are the site's, so passkeys need no settings. They come from `APP_URL` or the `webauthn` settings alone, never from the forwarded headers. See [Relying Party and Origins](passkeys.md#relying-party-and-origins).
 - Sanctum's `sanctum.stateful` already lists `APP_URL`'s host.
 - Set the browser package's `baseUrl` to `https://example.com/backend`. A path the package is handed, such as the `url` prop of the pages emailed links open, or your own `/api/user`, then goes through the proxy.
-- Signing out sends `Clear-Site-Data: "cache", "storage"` for the site, so it clears what the frontend kept in the browser's storage and cache too.
+- Keyring sends `Clear-Site-Data: "cache", "storage"` for the site with signing out, the `signed-out` `401`, starting or stopping an [impersonation](impersonation.md), and the `409` of an impersonation that ended by itself. Each of those clears what the frontend kept in the browser's storage and cache too, so keep nothing there that has to outlive them.
 
 ### Troubleshooting
 
