@@ -33,7 +33,7 @@ func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
 	for _, record := range records {
 		// One someone else is signed in to as the user is left out with
 		// Impersonation.ShowInSessions off, unless it's the one asking.
-		if record.ImpersonatorID != nil && !k.config.Impersonation.ShowInSessions && record.ID != current {
+		if record.ImpersonatorID != nil && k.config.Impersonation.ShowInSessions != nil && !*k.config.Impersonation.ShowInSessions && record.ID != current {
 			continue
 		}
 		handles, err := sessionHandles(r, record.origin())

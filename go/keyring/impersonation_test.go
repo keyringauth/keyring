@@ -133,6 +133,85 @@ func impersonatingApp(t testing.TB, k *keyring.Keyring[user], options ...laravel
 
 			return web.NoContent()
 		})
+		route.Get("/own/refusal/{user}", func(r *web.Request) *web.Response {
+			k := keyring.From[user](r)
+			found, err := k.FindUserForTest(r, r.PathValue("user"))
+			if err != nil {
+				return web.Fail(err)
+			}
+			refusal, err := k.ImpersonationRefusal(r, auth.User[user](r), found)
+			if err != nil {
+				return web.Fail(err)
+			}
+			var said any
+			if refusal != "" {
+				said = refusal
+			}
+
+			return web.JSON(map[string]any{"refusal": said, "allows": k.AllowsImpersonation(r, auth.User[user](r), found)})
+		})
+		// The application's own start answering a refusal with web.Fail, as
+		// the error answers itself, having flashed a note first.
+		route.Post("/own/impersonate-plainly/{user}", func(r *web.Request) *web.Response {
+			k := keyring.From[user](r)
+			found, err := k.FindUserForTest(r, r.PathValue("user"))
+			if err != nil || found == nil {
+				return web.Fail(&web.Error{Status: 404})
+			}
+			r.Session().Flash("note", "kept for the next page")
+			res, err := k.Impersonate(r, found)
+			if err != nil {
+				return web.Fail(err)
+			}
+			if res != nil {
+				return res
+			}
+
+			return web.JSON(map[string]any{"started": found.ID})
+		})
+		route.Get("/note", func(r *web.Request) *web.Response {
+			note, _ := r.Session().Value[string]("note")
+
+			return web.JSON(map[string]any{"note": note})
+		})
+		// The application's own sign ins and sign outs, of whoever is
+		// named.
+		route.Post("/own/sign-in-as/{user}", func(r *web.Request) *web.Response {
+			k := keyring.From[user](r)
+			found, err := k.FindUserForTest(r, r.PathValue("user"))
+			if err != nil || found == nil {
+				return web.Fail(&web.Error{Status: 404})
+			}
+			if _, err := k.SignInAs(r, found, []keyring.Proved{keyring.ProvedPassword()}, false); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.JSON(map[string]any{"signed_in": found.ID})
+		})
+		route.Post("/own/attempt", func(r *web.Request) *web.Response {
+			return answerOrFail(keyring.From[user](r).Attempt(r, "password"))
+		})
+		route.Post("/own/log-in-as/{user}", func(r *web.Request) *web.Response {
+			found, err := keyring.From[user](r).FindUserForTest(r, r.PathValue("user"))
+			if err != nil || found == nil {
+				return web.Fail(&web.Error{Status: 404})
+			}
+			if r.URL.Query().Get("logout") != "" {
+				if err := auth.Logout(r); err != nil {
+					return web.Fail(err)
+				}
+			}
+			if err := auth.Login(r, found, false); err != nil {
+				return web.Fail(err)
+			}
+
+			return web.NoContent()
+		})
+		route.Post("/own/flush", func(r *web.Request) *web.Response {
+			r.Session().Flush()
+
+			return web.NoContent()
+		})
 		route.Get("/own/allows/{user}", func(r *web.Request) *web.Response {
 			found, err := keyring.From[user](r).FindUserForTest(r, r.PathValue("user"))
 			if err != nil {
@@ -560,7 +639,7 @@ func TestTheAdminsOwnSessionDoesntIdleOutWhileTheyAreBusy(t *testing.T) {
 
 func TestTheImpersonatedSessionCanBeLeftOutOfTheUsersList(t *testing.T) {
 	client := impersonatingApp(t, impersonation(&gate{}, func(cfg *keyring.Config) {
-		cfg.Impersonation.ShowInSessions = false
+		cfg.Impersonation.ShowInSessions = new(false)
 	}))
 	b, _ := started(t, client, false)
 	client.Travel(30 * time.Second)
@@ -698,7 +777,14 @@ func TestASignOutThatCantEndTheAdminsSessionStillSignsOutAndChangesTheirToken(t 
 
 func TestTheUserChangingTheirPasswordSendsTheAdminBackRemembered(t *testing.T) {
 	client := impersonatingApp(t, impersonation(&gate{}))
-	b, p := started(t, client, true)
+	admin := createUser(t, client, "admin@example.test")
+	named(t, client, admin, "Admin Ada")
+	taylor := createUser(t, client, "taylor@example.test")
+	app := addTotp(t, client, admin, 30)
+	b := browser(client, "Admin's browser")
+	held := heldAfter(b.PostJSON("/admin-in?totp="+app+"&remember=1", map[string]any{}).AssertNoContent())
+	held.update(b.PostJSON("/impersonate/"+itoa(taylor), map[string]any{}).AssertOK())
+	p := people{admin: admin, taylor: taylor, app: app}
 	hashed, err := hash.Make(client.Context(), "a brand new password for taylor")
 	if err != nil {
 		t.Fatal(err)
@@ -712,6 +798,12 @@ func TestTheUserChangingTheirPasswordSendsTheAdminBackRemembered(t *testing.T) {
 	if set := res.Cookie(rememberedSession); set == nil || set.Value == "" {
 		t.Error("the admin's remember cookie didn't move with their session")
 	}
+	// The guard took its cookie back for the user's changed password, but
+	// it's the admin's, and stays.
+	if set := res.Cookie("remember_web"); set != nil && (set.MaxAge < 0 || set.Value == "") {
+		t.Errorf("the admin's remember_web cookie was taken back: %v", set)
+	}
+	held.update(res)
 
 	sessions := listedSessions(t, b)
 	if sessions[0]["impersonated"] != false || sessions[0]["remembered"] != true {
@@ -720,6 +812,16 @@ func TestTheUserChangingTheirPasswordSendsTheAdminBackRemembered(t *testing.T) {
 	ended := metaOfType(t, client, p.taylor, "impersonation_ended")
 	if len(ended) != 1 || ended[0]["reason"] != "revoked" || ended[0]["returned"] != true || ended[0]["impersonator"] != itoa(p.admin) {
 		t.Errorf("the user's log has %v", ended)
+	}
+
+	// The browser's session lost, "remember me" brings the admin back.
+	lost := lostSession(t, client, held, "Admin's browser")
+	if !signedIn(t, lost) {
+		t.Fatal("remember me didn't bring the admin back")
+	}
+	lost.GetJSON("/banner").AssertJSONPath("active", false)
+	if sessions := listedSessions(t, lost); len(sessions) != 1 || sessions[0]["current"] != true || sessions[0]["impersonated"] != false {
+		t.Errorf("the browser that came back lists %v", sessions)
 	}
 }
 

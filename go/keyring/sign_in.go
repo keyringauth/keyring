@@ -159,6 +159,13 @@ var errNoIdentity = errors.New("keyring: no identity was given: pass the one Com
 // password, address or verified method changed while it signed in is
 // refused the same way, with the browser signed out; anything that fails
 // on the way signs it out too.
+//
+// On a browser that's impersonating someone, the impersonation ends first,
+// as signed_out, and the impersonator's parked session with it, as the PHP
+// package's SignIn::as() ends it: nothing is left to go back to. Put a
+// sign-up route behind [Guest] as well, as Keyring's own are, so a
+// signed-in browser, an impersonating one too, isn't signed in as the new
+// account at all.
 func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, remember bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	held, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")

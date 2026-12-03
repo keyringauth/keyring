@@ -384,3 +384,29 @@ var ErrLocatorPanickedForTest = errLocatorPanicked
 func ChangingProtectedForTest(ctx context.Context, only ...string) context.Context {
 	return changingProtected(ctx, only...)
 }
+
+// OnHandingOverForTest runs f each time a start has handed the browser to
+// the user, before parking the impersonation in it, failing the start with
+// its error, until the test ends.
+func OnHandingOverForTest(cleanup func(func()), f func(ctx context.Context) error) {
+	previous := handingOver
+	handingOver = f
+	cleanup(func() { handingOver = previous })
+}
+
+// OnGoingBackForTest runs f each time going back has handed the browser to
+// the impersonator, before putting back what their session proved,
+// failing it with its error, until the test ends.
+func OnGoingBackForTest(cleanup func(func()), f func(ctx context.Context) error) {
+	previous := goingBack
+	goingBack = f
+	cleanup(func() { goingBack = previous })
+}
+
+// OnEndingParkedForTest runs f each time ending an impersonator's parked
+// session has found its record, before ending it, until the test ends.
+func OnEndingParkedForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := endingParked
+	endingParked = f
+	cleanup(func() { endingParked = previous })
+}

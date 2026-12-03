@@ -495,18 +495,33 @@ func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 		return res
 	}
 
-	// The guard signed out, or the session it was on emptied: an
-	// auth.Session of the application's own, after this one, signs out
-	// without this guard knowing. One that was impersonating someone ends
-	// the impersonation, and the impersonator's parked session with it,
-	// first, as the PHP package's Logout listener does, a failure reported
-	// rather than failing the application's answer.
-	if id != "" && (!auth.Check(r) || recordOf(r) != id) {
-		if parked != nil && !auth.Check(r) && parkedOf(r) == nil {
+	// The request was impersonating someone, and the application ended that
+	// itself, rather than through Keyring: its own auth.Logout (signed in
+	// again after or not), a session it emptied without signing out, or
+	// its own auth.Login as someone else. The impersonation ends, and the
+	// impersonator's parked session with it, from what the request read
+	// before (parked), as the PHP package's Logout listener and register()
+	// end it, a failure reported rather than failing the application's
+	// answer. What Keyring ended itself, going back or signing out, it
+	// noted, and isn't ended again; a sign out of Keyring's that couldn't
+	// end the parked session is tried again here, announced once.
+	if parked != nil && id != "" {
+		if settled, _ := impersonationNoted(r); !settled && (parkedOf(r) == nil || !k.stillImpersonated(r, parked)) {
 			if err := k.impersonationSignedOut(r, parked); err != nil {
 				laravel.Report(r, err)
 			}
+			// Signed in as someone else on the impersonated record: it ends
+			// below, and the new sign in is recorded on the next request.
+			if recordOf(r) == id {
+				r.Session().Forget(sessionKey)
+			}
 		}
+	}
+
+	// The guard signed out, or the session it was on emptied: an
+	// auth.Session of the application's own, after this one, signs out
+	// without this guard knowing.
+	if id != "" && (!auth.Check(r) || recordOf(r) != id) {
 		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
 			return web.Fail(err)
 		}

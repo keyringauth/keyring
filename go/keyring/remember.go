@@ -616,6 +616,27 @@ func takeBackGuardsCookie(r *web.Request) error {
 	return nil
 }
 
+// keepGuardsCookie has the browser keep auth.Session's remember cookie as
+// it sent it, for lifetime seconds at most, made as the guard makes it:
+// it replaces one the guard took back this request, as the guard does when
+// the user it held changed their password, which wasn't the cookie's
+// owner. Nothing when the browser sent none.
+func keepGuardsCookie(r *web.Request, lifetime int64) error {
+	sent := r.CookieValue(rememberCookie)
+	if sent == "" {
+		return nil
+	}
+	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
+	if !ok {
+		return errNoCookieJar
+	}
+	kept := cookie.Forever(rememberCookie, sent)
+	kept.MaxAge = int(max(60, lifetime))
+	jar.queue(kept)
+
+	return nil
+}
+
 // sameText reports whether two optional strings are the same.
 func sameText(a, b *string) bool {
 	if a == nil || b == nil {

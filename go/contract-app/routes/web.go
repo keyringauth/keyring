@@ -24,9 +24,12 @@ func Web(route *routing.Router, _ *config.Config) {
 	// session lock, as the PHP app's runs Keyring::attempt().
 	route.Post("/contract/partner/callback", partnerCallback).Middleware(keyring.Guest[models.User]{}, keyring.BlockSession{})
 	// Signing up with the contract provider from routes of the app's own,
-	// which sign people in with Keyring.AttemptSSO and Keyring.SignInAs.
-	route.Get("/contract/sign-up", signUp)
-	route.Get("/contract/sign-up/callback", signUpBack)
+	// which sign people in with Keyring.AttemptSSO and Keyring.SignInAs, for
+	// guests, as the PHP docs' example puts them behind guest: a signed-in
+	// browser, an impersonating one too, is sent on rather than signed in
+	// as the new account.
+	route.Get("/contract/sign-up", signUp).Middleware(keyring.Guest[models.User]{})
+	route.Get("/contract/sign-up/callback", signUpBack).Middleware(keyring.Guest[models.User]{})
 
 	// Pages of the app's own behind RequireEnrollment, as
 	// contract/README.md has them: one that needs a second factor (and

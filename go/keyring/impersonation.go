@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -53,16 +54,32 @@ import (
 // go back, the PHP package's Impersonation::KEY.
 const impersonationKey = "keyring.impersonation"
 
-// The reasons a start is refused, as the PHP package's ImpersonationRefusal
-// logs them in impersonation_refused's meta.reason.
+// The reasons Keyring refuses a start, as the PHP package's
+// ImpersonationRefusal: what [Keyring.ImpersonationRefusal] and
+// [ImpersonationRefusedError].Reason say, and impersonation_refused's
+// meta.reason logs. Keyring's routes answer every one of them the same, so
+// the answer never says why.
 const (
-	refusalDisabled      = "disabled"
-	refusalNoCallback    = "no_callback"
-	refusalSelf          = "self"
-	refusalNotAllowed    = "not_allowed"
-	refusalNotFound      = "not_found"
-	refusalImpersonating = "impersonating"
-	refusalUnregistered  = "unregistered"
+	// RefusalDisabled is Features.Impersonation off.
+	RefusalDisabled = "disabled"
+	// RefusalNoCallback is the feature on, but nobody given a say in who
+	// may ([Keyring.AllowImpersonationWhen]).
+	RefusalNoCallback = "no_callback"
+	// RefusalSelf is the impersonator asking to sign in as themselves.
+	RefusalSelf = "self"
+	// RefusalNotAllowed is the application's answer not being yes, or the
+	// user being someone who may not sign in.
+	RefusalNotAllowed = "not_allowed"
+	// RefusalNotFound is an ID nobody has. It's only logged: it's
+	// answered, and returned, as RefusalNotAllowed, so the answer doesn't
+	// say which IDs have an account.
+	RefusalNotFound = "not_found"
+	// RefusalImpersonating is a session that's impersonating someone
+	// already: it's one at a time.
+	RefusalImpersonating = "impersonating"
+	// RefusalUnregistered is a session with no record of Keyring's, so
+	// there would be nothing to come back to.
+	RefusalUnregistered = "unregistered"
 )
 
 // The reasons an impersonation ends, as the PHP package's
@@ -136,6 +153,18 @@ func parkedOf(r *web.Request) *parkedImpersonation {
 	return &parked
 }
 
+// stillImpersonated reports whether the guard is still signed in as the
+// user the request's impersonation parked the impersonator's session for.
+func (k *Keyring[U]) stillImpersonated(r *web.Request, parked *parkedImpersonation) bool {
+	user := auth.User[U](r)
+	if user == nil {
+		return false
+	}
+	signedIn := accountOf(k.config, user)
+
+	return signedIn.sessionUserID() == parked.User && signedIn.sessionKind == parked.UserType
+}
+
 // AllowImpersonationWhen decides who may sign in as whom, as the PHP
 // package's allowImpersonationWhen(), given the impersonator, then the
 // user. Until it's given, nobody may. It's never asked about someone
@@ -159,7 +188,7 @@ func (k *Keyring[U]) AllowImpersonationWhen(allowed func(ctx context.Context, im
 // what [Impersonation.Middleware] asks.
 // A callback that panics is reported, and counts as a no.
 func (k *Keyring[U]) AllowsImpersonation(r *web.Request, impersonator, user *U) bool {
-	refusal, err := k.impersonationRefusal(r, impersonator, user)
+	refusal, err := k.ImpersonationRefusal(r, impersonator, user)
 	if err != nil {
 		laravel.Report(r, err)
 
@@ -169,21 +198,27 @@ func (k *Keyring[U]) AllowsImpersonation(r *web.Request, impersonator, user *U) 
 	return refusal == ""
 }
 
-// impersonationRefusal is why impersonator may not sign in as user, or ""
-// when they may, as the PHP package's impersonationRefusal(): disabled,
-// no_callback, self or not_allowed, in that order. A callback that panics
-// is the error, for the caller to fail with or count as a no, as the PHP
-// package's callback that throws is thrown on or rescued.
-func (k *Keyring[U]) impersonationRefusal(r *web.Request, impersonator, user *U) (refusal string, err error) {
+// ImpersonationRefusal is why impersonator may not sign in as user, or ""
+// when they may, as the PHP package's Keyring::impersonationRefusal():
+// [RefusalDisabled], [RefusalNoCallback], [RefusalSelf] or
+// [RefusalNotAllowed], in that order. Like [Keyring.AllowsImpersonation],
+// it doesn't ask what starting asks of the session too: that it isn't
+// impersonating already ([RefusalImpersonating]), is one Keyring keeps
+// track of ([RefusalUnregistered]), and has what
+// [Impersonation.Middleware] asks. Keyring's own answer to a refused start
+// never says why; this is for the application's own code, an admin page
+// saying why the button is off, say. A callback that panics is the error,
+// as the PHP package's callback that throws is thrown on.
+func (k *Keyring[U]) ImpersonationRefusal(r *web.Request, impersonator, user *U) (refusal string, err error) {
 	switch {
 	case !k.config.Features.Impersonation:
-		return refusalDisabled, nil
+		return RefusalDisabled, nil
 	case k.impersonationGate == nil:
-		return refusalNoCallback, nil
+		return RefusalNoCallback, nil
 	case idOf(impersonator) == idOf(user):
-		return refusalSelf, nil
+		return RefusalSelf, nil
 	case !k.allowsSignIn(r, user):
-		return refusalNotAllowed, nil
+		return RefusalNotAllowed, nil
 	}
 
 	defer func() {
@@ -192,7 +227,7 @@ func (k *Keyring[U]) impersonationRefusal(r *web.Request, impersonator, user *U)
 		}
 	}()
 	if !k.impersonationGate(r, impersonator, user) {
-		return refusalNotAllowed, nil
+		return RefusalNotAllowed, nil
 	}
 
 	return "", nil
@@ -233,19 +268,37 @@ func refuseImpersonating(r *web.Request) *web.Response {
 }
 
 // ImpersonationRefusedError is a start Keyring refused, a 403, logged on
-// the impersonator's account as impersonation_refused with Reason. What's
-// refused is answered the same whatever the reason.
+// the impersonator's account as impersonation_refused, as the PHP
+// package's ImpersonationRefused. Reason says why (a Refusal constant, but
+// for an ID nobody has, which is [RefusalNotAllowed]); the error's message,
+// and its answer, are the same whatever the reason, so web.Fail(err) never
+// tells the browser why.
 type ImpersonationRefusedError struct {
 	Reason string
 }
 
+// Error is the message every refusal answers with.
 func (e *ImpersonationRefusedError) Error() string {
-	return "keyring: impersonation refused: " + e.Reason
+	return impersonationRefusedMessage
 }
 
 // StatusCode is the refusal's 403.
 func (e *ImpersonationRefusedError) StatusCode() int {
 	return http.StatusForbidden
+}
+
+// Respond answers the refusal as Keyring's own route does: a 403 with
+// {status: impersonation-refused, message} for JSON, or the 403 page
+// saying the message.
+func (e *ImpersonationRefusedError) Respond(r *web.Request) *web.Response {
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}{"impersonation-refused", impersonationRefusedMessage}).WithStatus(http.StatusForbidden)
+	}
+
+	return web.Fail(&web.Error{Status: http.StatusForbidden, Message: impersonationRefusedMessage})
 }
 
 // impersonationRoutes adds starting and stopping, as the PHP package's
@@ -285,19 +338,12 @@ func (k *Keyring[U]) startImpersonating(r *web.Request) *web.Response {
 
 	var err error
 	if user == nil {
-		err = k.refuseImpersonation(r, k.impersonatorOr(r, impersonator), id, refusalNotFound, refusalNotAllowed)
+		err = k.refuseImpersonation(r, k.impersonatorOr(r, impersonator), id, RefusalNotFound, RefusalNotAllowed)
 	} else {
 		err = k.startImpersonation(r, impersonator, user)
 	}
-	if _, ok := errors.AsType[*ImpersonationRefusedError](err); ok {
-		if wantsJSON(r) {
-			return web.JSON(struct {
-				Status  string `json:"status"`
-				Message string `json:"message"`
-			}{"impersonation-refused", impersonationRefusedMessage}).WithStatus(http.StatusForbidden)
-		}
-
-		return web.Fail(&web.Error{Status: http.StatusForbidden, Message: impersonationRefusedMessage})
+	if refused, ok := errors.AsType[*ImpersonationRefusedError](err); ok {
+		return refused.Respond(r)
 	}
 	if err != nil {
 		return web.Fail(err)
@@ -443,14 +489,46 @@ func (k *Keyring[U]) loadAs(ctx context.Context, id, kind string) (*U, error) {
 	return k.findUser(ctx, parsed)
 }
 
-// nameOf is a user's name for people to read: their Name, else their
-// address.
-func nameOf[U any](user *U) *string {
-	if name := textOf(user, "Name"); name != "" {
-		return &name
+// displayNameOf is a user's name for people to read, as the PHP package's
+// nameOf(): their Name, a string or *string field, else what they sign in
+// with (the field of Config.Username's column), or nil when the type has
+// neither. Only a Name that's missing, or a nil *string, falls back: an
+// empty one is kept, as the PHP package keeps an empty string. A type with
+// neither, or with fields of other types, has no name, rather than a
+// panic: it's read after the user's record is saved, and on every sessions
+// list that shows the impersonated session.
+func (k *Keyring[U]) displayNameOf(user *U) *string {
+	if field, ok := reflect.TypeFor[U]().FieldByName("Name"); ok {
+		if name := textAt(user, field.Index); name != nil {
+			return name
+		}
 	}
-	if email := emailOf(user); email != "" {
-		return &email
+	for _, field := range db.Fields(reflect.TypeFor[U]()) {
+		if field.Column == k.config.Username {
+			return textAt(user, field.Index)
+		}
+	}
+
+	return nil
+}
+
+// textAt is the user's string or non-nil *string field at index, or nil
+// for one that's nil, out of reach through a nil embedded pointer, or not
+// text at all.
+func textAt[U any](user *U, index []int) *string {
+	value, err := reflect.ValueOf(user).Elem().FieldByIndexErr(index)
+	if err != nil {
+		return nil
+	}
+	switch {
+	case value.Kind() == reflect.String:
+		text := value.String()
+
+		return &text
+	case value.Kind() == reflect.Pointer && value.Type().Elem().Kind() == reflect.String && !value.IsNil():
+		text := value.Elem().String()
+
+		return &text
 	}
 
 	return nil
@@ -490,10 +568,10 @@ func impersonationPassword[U any](ctx context.Context, user *U) (*string, error)
 func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) error {
 	refusal := ""
 	if parkedOf(r) != nil {
-		refusal = refusalImpersonating
+		refusal = RefusalImpersonating
 	} else {
 		var err error
-		if refusal, err = k.impersonationRefusal(r, impersonator, user); err != nil {
+		if refusal, err = k.ImpersonationRefusal(r, impersonator, user); err != nil {
 			return err
 		}
 	}
@@ -509,25 +587,43 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 	now := unixNow(r)
 	ownID := recordOf(r)
 
+	// What going back takes, all of it read before the user's record is
+	// saved, so nothing that fails here leaves one behind.
+	password, err := impersonationPassword(r, impersonator)
+	if err != nil {
+		return err
+	}
+	parked := parkedImpersonation{
+		Impersonator: owner.sessionUserID(),
+		Type:         owner.sessionKind,
+		Name:         k.displayNameOf(impersonator),
+		User:         target.sessionUserID(),
+		UserType:     target.sessionKind,
+		Remembered:   markedRemembered(r),
+		StartedAt:    now,
+		Password:     password,
+		Parked:       pickProofs(r),
+	}
+
 	// Under the impersonator's lock, so of two starts from one session that
 	// both got this far, the second sees the first's record.
 	var own *sessionRecord
 	var record string
 	var expiresAt int64
-	err := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
+	err = holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		// A start from a record an impersonation that hasn't ended already
 		// parked: a copy of the session from before that start, or the
 		// session a request sent alongside it wrote back. This one is
-		// refused, and the other ends, so a later start from here isn't
-		// refused for an impersonation nobody can reach any more (the Rust
-		// crate's fix).
+		// refused, and the other ends, as revoked and announced, so a later
+		// start from here isn't refused for an impersonation nobody can
+		// reach any more (the Rust crate's fix).
 		if ownID != "" {
-			parkedBy, err := endParkedBy(ctx, ownID, now)
+			parkedBy, err := endParkedBy(ctx, ownID, now, ended)
 			if err != nil {
 				return err
 			}
 			if parkedBy > 0 {
-				refusal = refusalImpersonating
+				refusal = RefusalImpersonating
 
 				return nil
 			}
@@ -544,7 +640,7 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 			}
 		}
 		if own == nil {
-			refusal = refusalUnregistered
+			refusal = RefusalUnregistered
 
 			return nil
 		}
@@ -580,30 +676,11 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 
 	handles, err := sessionHandles(r, record)
 	if err != nil {
-		_ = withdrawRecord(r, record)
+		withdrawRecord(r, record)
 
 		return err
 	}
-	password, err := impersonationPassword(r, impersonator)
-	if err != nil {
-		_ = withdrawRecord(r, record)
-
-		return err
-	}
-	parked := parkedImpersonation{
-		Impersonator: owner.sessionUserID(),
-		Type:         owner.sessionKind,
-		Name:         nameOf(impersonator),
-		Session:      own.ID,
-		Handle:       handles[0],
-		User:         target.sessionUserID(),
-		UserType:     target.sessionKind,
-		Remembered:   markedRemembered(r),
-		StartedAt:    now,
-		ExpiresAt:    expiresAt,
-		Password:     password,
-		Parked:       pickProofs(r),
-	}
+	parked.Session, parked.Handle, parked.ExpiresAt = own.ID, handles[0], expiresAt
 
 	// Logged here rather than by a listener, ahead of the application's:
 	// one of those that fails can't leave it unlogged. A start that can't
@@ -622,15 +699,22 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 		if err := k.switchTo(r, user); err != nil {
 			return err
 		}
+		if err := handingOver(r); err != nil {
+			return err
+		}
 		r.Session().Put(impersonationKey, parked)
 		noteImpersonated(r, target)
 		r.Session().Put(sessionKey, record)
 		r.Session().Forget(rememberedKey)
+		// Ended if the session then can't be saved, as a sign in's is
+		// (endUnsavedSignIns): the browser stays the impersonator's, and
+		// the record would be left open for the impersonation's lifetime.
+		noteSignInRecord(r, record)
 
 		return nil
 	}()
 	if handedOver != nil {
-		_ = withdrawRecord(r, record)
+		withdrawRecord(r, record)
 		if logged {
 			putBackSession(r, before)
 			k.logImpersonationFailed(r, impersonator, user)
@@ -642,34 +726,63 @@ func (k *Keyring[U]) startImpersonation(r *web.Request, impersonator, user *U) e
 	return event.Dispatch(r, ImpersonationStarted[U]{Impersonator: impersonator, User: user, Handle: handles[0]})
 }
 
+// handingOver runs in startImpersonation once the browser is the user's,
+// before the impersonation is parked in it. Only the tests set it, to fail
+// there.
+var handingOver = func(context.Context) error { return nil }
+
 // endParkedBy ends the open impersonated records that parked the record
-// with this ID, and returns how many it ended.
-func endParkedBy(ctx context.Context, id string, now int64) (int64, error) {
-	result, err := db.Exec(ctx, "update keyring_sessions set revoked_at = ?, end_reason = ? where impersonator_session = ? and revoked_at is null and replaced_by is null and expires_at > ?",
-		now, string(reasonImpersonationEnded), id, now)
+// with this ID, as revoked, and returns how many it ended, as the Rust
+// crate ends each with end(): they're noted in ended, to be announced once
+// the owner's lock goes, so the impersonating browser's next request finds
+// its record revoked, and goes back.
+func endParkedBy(ctx context.Context, id string, now int64, ended *[]endedRecord) (int, error) {
+	ids, err := db.Table("keyring_sessions").Where("impersonator_session", "=", id).WhereNull("revoked_at").
+		WhereNull("replaced_by").Where("expires_at", ">", now).Pluck[string](ctx, "id")
 	if err != nil {
 		return 0, err
 	}
 
-	return result.RowsAffected()
+	count := 0
+	for _, parkedBy := range ids {
+		done, err := endOpen(ctx, parkedBy, reasonRevoked, now)
+		if err != nil {
+			return count, err
+		}
+		if done {
+			*ended = append(*ended, endedRecord{id: parkedBy, reason: reasonRevoked, at: now})
+			count++
+		}
+	}
+
+	return count, nil
 }
 
-// withdrawRecord takes back a record nobody used, ended without being
-// announced, as the PHP package's withdraw().
-func withdrawRecord(ctx context.Context, id string) error {
-	_, err := endRecord(ctx, id, reasonImpersonationEnded, unixNow(ctx))
+// withdrawRecord takes back a record nobody used, as the PHP package's
+// withdraw(): revoked, and noted as announced, so nothing announces it,
+// now or later. A failure is reported, not returned: it's for a failure
+// that's being returned already.
+func withdrawRecord(ctx context.Context, id string) {
+	now := unixNow(ctx)
+	_, err := db.Exec(ctx, "update keyring_sessions set revoked_at = ?, end_reason = ?, announced_at = ? where id = ? and revoked_at is null",
+		now, string(reasonRevoked), now, id)
 	if err != nil {
 		laravel.Report(ctx, err)
 	}
-
-	return err
 }
 
 // putBackSession puts the browser back as it was before a start that
-// failed handing it over, on the new session ID if it got one. Nothing of
+// failed handing it over, on the new session ID if it got one, as the PHP
+// package's putBack(): what the session held before is put back, and
+// anything the start added since is taken off. Not emptied first, so what
+// the session had flashed for the next request stays flashed. Nothing of
 // the impersonation is left parked.
 func putBackSession(r *web.Request, before map[string]any) {
-	r.Session().Flush()
+	for key := range r.Session().All() {
+		if _, held := before[key]; !held && key != "_token" {
+			r.Session().Forget(key)
+		}
+	}
 	for key, value := range before {
 		if key != "_token" {
 			r.Session().Put(key, value)
@@ -714,9 +827,9 @@ func (k *Keyring[U]) refuseImpersonation(r *web.Request, impersonator *U, id, re
 func (k *Keyring[U]) warnIfNotSetUp(ctx context.Context, refusal string) {
 	missing := ""
 	switch refusal {
-	case refusalDisabled:
+	case RefusalDisabled:
 		missing = "Features.Impersonation is off"
-	case refusalNoCallback:
+	case RefusalNoCallback:
 		missing = "Keyring.AllowImpersonationWhen was never called"
 	default:
 		return
@@ -896,6 +1009,7 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	// again, and nothing else is touched, "remember me" cookies included.
 	if !claimImpersonationEnd(r, handle, expiresAt) {
 		r.Session().Invalidate()
+		noteImpersonationSettled(r)
 
 		return endedLost, nil
 	}
@@ -911,6 +1025,7 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 	}
 
 	r.Session().Forget(impersonationKey)
+	noteImpersonationSettled(r)
 	if target != nil {
 		noteImpersonated(r, accountOf(k.config, target))
 	}
@@ -939,25 +1054,35 @@ func (k *Keyring[U]) endImpersonation(r *web.Request, parked *parkedImpersonatio
 // with what it proved put back at AAL1 at most and none of it fresh, and
 // on a new record, so a copy of the session from while impersonating
 // finds the one it parked ended. The browser's "remember me" moves with
-// it. A failure ends the impersonator's session too and signs the browser
-// out, rather than leaving it signed in on a record a copy could come back
-// to.
+// it, the guard's cookie too: auth.Session takes it back when the user's
+// password changed since the impersonation started, and auth.Login, which
+// comes back without "remember me", doesn't give it again. A failure ends
+// the impersonator's session too and signs the browser out, rather than
+// leaving it signed in on a record a copy could come back to.
 func (k *Keyring[U]) goBack(r *web.Request, back *returning[U], parked *parkedImpersonation) error {
 	wentBack := func() error {
 		if err := k.switchTo(r, back.impersonator); err != nil {
 			return err
 		}
+		if err := goingBack(r); err != nil {
+			return err
+		}
 
 		// What it proved, at AAL1 at most and none of it fresh: a page of
-		// the user's could have stopped the impersonation.
+		// the user's could have stopped the impersonation. The level it's
+		// back at goes by the session's own clocks, as SessionAssurance's
+		// level(): one that lapsed meanwhile isn't rebuilt from what's kept.
 		now := unixNow(r)
 		restored := parked.Parked.touched(k.config, now).neverRecent().loweredToAAL1()
 		restored.putInto(r)
-		level := assuranceOf(restored.verifications())
+		level := proved{all: restored.verifications(), lapsed: restored.Lapsed, now: now, cfg: k.config}.level(0)
 
 		r.Session().Put(sessionKey, back.own.ID)
 		if parked.Remembered {
 			r.Session().Put(rememberedKey, true)
+			if err := keepGuardsCookie(r, back.own.ExpiresAt-now); err != nil {
+				return err
+			}
 		} else {
 			r.Session().Forget(rememberedKey)
 		}
@@ -984,6 +1109,10 @@ func (k *Keyring[U]) goBack(r *web.Request, back *returning[U], parked *parkedIm
 
 	return wentBack
 }
+
+// goingBack runs in goBack once the browser is the impersonator's again,
+// before what it proved is put back. Only the tests set it, to fail there.
+var goingBack = func(context.Context) error { return nil }
 
 // signOutImpersonatingBrowser signs the browser out of the impersonation,
 // and only this browser, as the PHP package's SignIn::out() with
@@ -1045,7 +1174,15 @@ func (k *Keyring[U]) returnable(r *web.Request, parked *parkedImpersonation, imp
 // revoked was carried on by "remember me": the impersonator's cookies were
 // used in another browser while this one impersonated. That's a cookie
 // used twice, so the session ends where it moved to, and the reuse is
-// said. Otherwise the record itself ends.
+// said. Otherwise the record itself ends. One that moved and was revoked, a
+// confirm on a copy of the session say, is left as it is.
+//
+// Decided under the owner's lock and holding the user's row, as the PHP
+// package's Sessions::endOrReportReuse() and endLatest do, so a resume on
+// the PHP side, which takes the row alone, can't land between looking and
+// ending: it lands first and is followed, or waits and finds the record
+// ended. The record only ends while it hasn't moved, so a resume that
+// landed anyway is followed too.
 func (k *Keyring[U]) endParked(r *web.Request, id string, impersonator *U) error {
 	now := unixNow(r)
 	if impersonator == nil {
@@ -1057,21 +1194,39 @@ func (k *Keyring[U]) endParked(r *web.Request, id string, impersonator *U) error
 	owner := accountOf(k.config, impersonator)
 	var carriedOn *sessionRecord
 	err := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
-		record, err := findSession(ctx, id)
-		if err != nil {
-			return err
-		}
-		if record != nil && record.ReplacedBy != nil && record.RevokedAt == nil && record.belongsTo(owner) {
-			carriedOn = record
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			carriedOn = nil
+			record, err := findSession(ctx, id)
+			if err != nil || record == nil {
+				return err
+			}
+			endingParked(ctx)
+			for range 2 {
+				if record.ReplacedBy != nil && record.RevokedAt == nil && record.belongsTo(owner) {
+					carriedOn = record
+
+					return nil
+				}
+				if record.ReplacedBy != nil || record.RevokedAt != nil {
+					return nil
+				}
+				done, err := endOpen(ctx, id, reasonImpersonationEnded, now)
+				if err != nil {
+					return err
+				}
+				if done {
+					*ended = append(*ended, endedRecord{id: id, reason: reasonImpersonationEnded, at: now})
+
+					return nil
+				}
+				// It moved or ended since it was found: looked at again.
+				if record, err = findSession(ctx, id); err != nil || record == nil {
+					return err
+				}
+			}
 
 			return nil
-		}
-		if done, err := endRecord(ctx, id, reasonImpersonationEnded, now); err != nil || !done {
-			return err
-		}
-		*ended = append(*ended, endedRecord{id: id, reason: reasonImpersonationEnded, at: now})
-
-		return nil
+		})
 	})
 	if err != nil || carriedOn == nil {
 		return err
@@ -1089,6 +1244,10 @@ func (k *Keyring[U]) endParked(r *web.Request, id string, impersonator *U) error
 
 	return event.Dispatch(r, RememberMeReused[U]{User: impersonator, Handle: handles[0], Handles: handles, DeviceID: said.DeviceID, UserAgent: said.UserAgent})
 }
+
+// endingParked runs in endParked between finding the parked record and
+// ending it. Only the tests set it.
+var endingParked = func(context.Context) {}
 
 // impersonationSignedOut is the browser being signed out while it
 // impersonates, as the PHP package's signedOut(): Keyring's own sign out,
@@ -1109,6 +1268,9 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 	if user != nil {
 		noteImpersonated(r, accountOf(k.config, user))
 	}
+	if _, announced := impersonationNoted(r); announced {
+		parked.Announced = true
+	}
 	announce := !parked.Announced && (impersonator != nil || user != nil)
 	ended := ImpersonationEnded[U]{Impersonator: impersonator, User: user, Reason: endedSignedOut, Handle: parked.Handle}
 
@@ -1123,6 +1285,7 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 			if r.Session().Has(impersonationKey) {
 				r.Session().Put(impersonationKey, *parked)
 			}
+			noteImpersonationAnnounced(r)
 			err = errors.Join(err, event.Dispatch(r, ended))
 		}
 
@@ -1130,6 +1293,7 @@ func (k *Keyring[U]) impersonationSignedOut(r *web.Request, parked *parkedImpers
 	}
 
 	r.Session().Forget(impersonationKey)
+	noteImpersonationSettled(r)
 
 	// Whoever else finds it over, a stale copy of the session say, leaves it
 	// to this one: it's announced once, not again as lost.
@@ -1162,7 +1326,7 @@ func (k *Keyring[U]) impersonationEnding(r *web.Request, parked *parkedImpersona
 	if impersonator != nil {
 		// A callback that panics counts as a no, as the PHP package
 		// rescues it here.
-		refusal, err := k.impersonationRefusal(r, impersonator, user)
+		refusal, err := k.ImpersonationRefusal(r, impersonator, user)
 		if err != nil {
 			laravel.Report(r, err)
 		}
@@ -1304,7 +1468,7 @@ func (k *Keyring[U]) describeImpersonator(ctx context.Context, record sessionRec
 
 	return struct {
 		Name *string `json:"name"`
-	}{nameOf(impersonator)}, nil
+	}{k.displayNameOf(impersonator)}, nil
 }
 
 // Impersonating reports whether the request's browser is impersonating
@@ -1363,6 +1527,12 @@ func (k *Keyring[U]) Impersonation(r *web.Request) *ImpersonationBanner {
 // when that session had ended and the browser was signed out instead.
 // Check [Keyring.Impersonating] first: with nobody being impersonated it's
 // an error.
+//
+// Signed out, the session is emptied, but Laravel Go has no way to make
+// the guard forget a user without auth.Logout, which would change the
+// impersonated user's remember token: auth.User still returns them for the
+// rest of the request. Answer at once, with a redirect say, rather than
+// carry on as them.
 func (k *Keyring[U]) StopImpersonating(r *web.Request) (*U, error) {
 	parked := parkedOf(r)
 	if parked == nil {

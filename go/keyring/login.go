@@ -467,6 +467,19 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		return nil, &web.InputError{Fields: validation.Errors{{Field: k.config.Username, Messages: []string{"These credentials do not match our records."}}}}
 	}
 
+	// Signing in on a session that still holds an impersonation, an
+	// application's own SignInAs while impersonating say, ends it first, as
+	// the PHP package's SignIn::complete(): signed out, with the
+	// impersonator's parked session, so nothing is left parked for the next
+	// request to go back to. When that fails, the browser is signed out
+	// before the failure is returned, rather than carrying on as whoever it
+	// was impersonating, on an impersonation announced as ended.
+	if parked := parkedOf(r); parked != nil {
+		if err := k.impersonationSignedOut(r, parked); err != nil {
+			return nil, errors.Join(err, k.signOutImpersonatingBrowser(r, reasonImpersonationEnded))
+		}
+	}
+
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)

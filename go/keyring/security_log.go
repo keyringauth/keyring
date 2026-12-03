@@ -296,9 +296,17 @@ type impersonatedKey struct{}
 // until the request ended it, as the PHP package's
 // Impersonation::impersonates() reads the session and what the request
 // noted.
+//
+// It also notes what Keyring did with the impersonation the request
+// started with: ended it (settled), or announced its end without managing
+// to end the impersonator's parked session (announced), as the PHP package
+// notes them on the request's attributes, so an application's own sign out
+// after doesn't end it again, or announce it twice.
 type impersonatedNote struct {
-	mu    sync.Mutex
-	owner *account
+	mu        sync.Mutex
+	owner     *account
+	settled   bool
+	announced bool
 }
 
 // noteImpersonated notes that the request is the impersonator's, signed in
@@ -309,6 +317,41 @@ func noteImpersonated(ctx context.Context, owner account) {
 		note.owner = &owner
 		note.mu.Unlock()
 	}
+}
+
+// noteImpersonationSettled notes that Keyring ended the impersonation the
+// request started with, going back or signing out.
+func noteImpersonationSettled(ctx context.Context) {
+	if note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote); ok {
+		note.mu.Lock()
+		note.settled = true
+		note.mu.Unlock()
+	}
+}
+
+// noteImpersonationAnnounced notes that the end of the impersonation the
+// request started with was announced, though what it parked couldn't be
+// ended.
+func noteImpersonationAnnounced(ctx context.Context) {
+	if note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote); ok {
+		note.mu.Lock()
+		note.announced = true
+		note.mu.Unlock()
+	}
+}
+
+// impersonationNoted reports what Keyring noted of the impersonation the
+// request started with: whether it ended it, and whether it announced its
+// end.
+func impersonationNoted(ctx context.Context) (settled, announced bool) {
+	note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote)
+	if !ok {
+		return false, false
+	}
+	note.mu.Lock()
+	defer note.mu.Unlock()
+
+	return note.settled, note.announced
 }
 
 // impersonatedIn reports whether the request ctx belongs to is

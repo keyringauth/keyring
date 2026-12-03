@@ -236,17 +236,24 @@ type EmailChanges struct {
 // Impersonation are the settings of signing in as another user, as the
 // PHP package's keyring.impersonation. Who may impersonate whom is the
 // application's to say, with [Keyring.AllowImpersonationWhen]. Set them one
-// at a time: assigning the whole struct leaves ShowInSessions off.
+// at a time: assigning the whole struct leaves Lifetime at zero, which
+// Register refuses while Features.Impersonation is on.
 type Impersonation struct {
 	// Lifetime is how long an impersonation lasts before it ends by
 	// itself, going back to the impersonator: an hour. Never longer than a
 	// session lasts (Sessions.Absolute).
 	Lifetime time.Duration
 	// ShowInSessions is whether the user sees the impersonated session in
-	// their sessions list, with who is in it, and can end it: on. Off, it's
-	// left out, but for the impersonating browser's own list, and still
-	// counts in the sessions "sign out everywhere else" ends.
-	ShowInSessions bool
+	// their sessions list, with who is in it, and can end it, as the PHP
+	// package's show_in_sessions: nil is on. Off, it's left out, but for
+	// the impersonating browser's own list, and still counts in the
+	// sessions "sign out everywhere else" ends.
+	ShowInSessions *bool
+	// ShowInActivity is whether an impersonation's start and end are in
+	// the user's activity, as the PHP package's show_in_activity: nil is
+	// on. They're in the security log either way. Keyring for Go has no
+	// activity feed yet, so nothing reads it until one comes.
+	ShowInActivity *bool
 	// Middleware is what starting asks of the impersonator's session, after
 	// the refusal while impersonating already: by default two factors
 	// (RequireAssurance at AAL2) proved in the last 15 minutes
@@ -928,8 +935,7 @@ func configFromEnv(env *config.Env) Config {
 			CacheFor:   time.Hour,
 		},
 		Impersonation: Impersonation{
-			Lifetime:       time.Hour,
-			ShowInSessions: true,
+			Lifetime: time.Hour,
 		},
 		EmailChanges: EmailChanges{
 			ConfirmableFor:   24 * time.Hour,
