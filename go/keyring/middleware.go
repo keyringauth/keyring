@@ -9,7 +9,6 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/event"
 	"go.laravel.com/session"
-	"go.laravel.com/urls"
 	"go.laravel.com/web"
 )
 
@@ -36,7 +35,7 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 		return next(r)
 	}
 
-	return web.Redirect(urls.To(r, From[U](r).config.Home))
+	return web.Redirect(siteURL(r, From[U](r).config.Home))
 }
 
 // AuthenticateSession checks every signed-in request against the session

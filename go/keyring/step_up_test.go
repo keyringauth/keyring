@@ -185,8 +185,40 @@ func TestConfirmingWithThePasswordLetsTheChangeThrough(t *testing.T) {
 
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).
 		AssertOK().
-		AssertExactJSON(map[string]any{"status": "authenticated", "redirect": site("/")})
+		AssertExactJSON(map[string]any{"status": "authenticated", "redirect": site("")})
 	b.PostJSON("/change", map[string]any{}).AssertNoContent()
+}
+
+func TestAConfirmGoesBackToThePageItCameFromOnlyOnThisSite(t *testing.T) {
+	for from, want := range map[string]string{
+		// Without a Referer, the root, as Laravel's url('/') writes it.
+		"":                    site(""),
+		site(""):              site(""),
+		site("?tab=security"): site("?tab=security"),
+		site("/settings"):     site("/settings"),
+		// Starting with the root isn't enough: these are other sites.
+		"http://example.com.evil.example/settings": site("/dashboard"),
+		"http://example.com@evil.example/settings": site("/dashboard"),
+		"http://example.community/settings":        site("/dashboard"),
+	} {
+		// A test of its own for each, so each app's database transaction
+		// ends before the next one starts.
+		t.Run(from, func(t *testing.T) {
+			client := steppingUp(t, quick())
+			createUser(t, client, "taylor@example.test")
+			b := signedInBrowser(t, client, "Browser 1")
+			client.Travel(stale)
+
+			changing := b
+			if from != "" {
+				changing = b.From(from)
+			}
+			assertConfirmRequired(t, changing.PostJSON("/change", map[string]any{}))
+
+			b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertOK().
+				AssertJSONPath("redirect", want)
+		})
+	}
 }
 
 func TestAConfirmMovesTheBrowserToANewSessionAndRecord(t *testing.T) {

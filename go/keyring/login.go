@@ -593,7 +593,7 @@ func (k *Keyring[U]) logout(r *web.Request) *web.Response {
 		return clearSiteData(web.NoContent())
 	}
 
-	return clearSiteData(web.Redirect(urls.To(r, "/")))
+	return clearSiteData(web.Redirect(siteURL(r, "/")))
 }
 
 // clearSiteData has the browser drop what the session cached, as the PHP
@@ -627,7 +627,7 @@ func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
 		return intended
 	}
 
-	return urls.To(r, fallback)
+	return siteURL(r, fallback)
 }
 
 // challenged answers a sign in that waits for a second factor, as the PHP

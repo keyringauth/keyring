@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -447,6 +448,17 @@ func TestASignedInBrowserAtTheLoginPageIsSentHome(t *testing.T) {
 
 	b.WithoutRedirects().GetJSON("/login").AssertFound().AssertHeader("Location", site("/dashboard"))
 	b.WithoutRedirects().PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password}).AssertFound()
+}
+
+func TestRedirectsToTheRootAreWrittenAsPHPWritesThem(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Home = "/" }))
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	// Laravel's url('/') has no trailing slash, where urls.To keeps it.
+	signIn(b, "taylor@example.test", password).AssertOK().AssertJSONPath("redirect", site(""))
+	b.WithoutRedirects().GetJSON("/login").AssertFound().AssertHeader("Location", site(""))
+	b.WithHeader("Accept", "text/html").WithoutRedirects().Post("/logout", url.Values{}).AssertFound().AssertHeader("Location", site(""))
 }
 
 func TestSigningInAgainEndsTheRecordTheBrowserWasOn(t *testing.T) {

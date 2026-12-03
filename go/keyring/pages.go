@@ -60,9 +60,43 @@ func (k *Keyring[U]) challengeURL(r *web.Request) string {
 	return strings.TrimSuffix(k.loginURL(r), "/") + "/challenge"
 }
 
-// onSite reports whether an absolute URL is on this site.
+// siteRoot is this site's root URL without a trailing slash, as Laravel's
+// url('/') writes it.
+func siteRoot(r *web.Request) string {
+	return strings.TrimSuffix(urls.To(r, "/"), "/")
+}
+
+// siteURL is a path on this site as an absolute URL, as Laravel's
+// url()->to() writes it, which Laravel Go's urls.To doesn't quite: without
+// a trailing slash on the path, so the root is the bare origin
+// (http://localhost, not http://localhost/), and with its query string as
+// given. A URL that's absolute already is left as it is.
+func siteURL(r *web.Request, path string) string {
+	if absolute := urls.To(r, path); absolute == path {
+		return path
+	}
+
+	path, query, hasQuery := strings.Cut(path, "?")
+	url := siteRoot(r)
+	if trimmed := strings.Trim(path, "/"); trimmed != "" {
+		url += "/" + trimmed
+	}
+	if hasQuery {
+		url += "?" + query
+	}
+
+	return url
+}
+
+// onSite reports whether an absolute URL is on this site, as the PHP
+// package's Url::isOwnOrigin(): the root itself, or the root followed by a
+// path or a query string. Never just anything starting with the root, which
+// would take http://localhost.evil.example or http://localhost@evil.example
+// for http://localhost's.
 func onSite(r *web.Request, url string) bool {
-	return strings.HasPrefix(url, strings.TrimSuffix(urls.To(r, "/"), "/")+"/")
+	root := siteRoot(r)
+
+	return url == root || strings.HasPrefix(url, root+"/") || strings.HasPrefix(url, root+"?")
 }
 
 // intendedURL is where to come back to once signed in, as the PHP
@@ -83,9 +117,9 @@ func (k *Keyring[U]) intendedURL(r *web.Request) string {
 	if previous == "" {
 		previous = "/"
 	}
-	if previous = urls.To(r, previous); onSite(r, previous) {
+	if previous = siteURL(r, previous); onSite(r, previous) {
 		return previous
 	}
 
-	return urls.To(r, k.config.Home)
+	return siteURL(r, k.config.Home)
 }

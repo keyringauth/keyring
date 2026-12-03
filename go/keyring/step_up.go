@@ -533,7 +533,7 @@ func (k *Keyring[U]) enrollFirst(r *web.Request) *web.Response {
 		return web.Abortf(http.StatusForbidden, "%s", enrollFirstMessage)
 	}
 
-	return web.Redirect(urls.To(r, *redirect)).With("status", "enroll-first")
+	return web.Redirect(siteURL(r, *redirect)).With("status", "enroll-first")
 }
 
 // samePath reports whether the request is for the URL's path.
