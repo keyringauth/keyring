@@ -177,6 +177,15 @@ jobs:
         working-directory: rust/starter-kit
       - run: bun run build
         working-directory: rust/starter-kit
+      # The Go starter kit's frontend, the same way.
+      - run: bun install --frozen-lockfile
+        working-directory: go/starter-kit
+      - run: bun audit
+        working-directory: go/starter-kit
+      - run: bun run types
+        working-directory: go/starter-kit
+      - run: bun run build
+        working-directory: go/starter-kit
 
   # The HTTP contract in contract/: the package served over HTTP by the
   # contract app in workbench/, and checked from outside, as a frontend
@@ -321,6 +330,8 @@ jobs:
         working-directory: go/keyring
       - run: go test ./...
         working-directory: go/contract-app
+      - run: go vet ./... && go test ./...
+        working-directory: go/starter-kit
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the Go port passes,

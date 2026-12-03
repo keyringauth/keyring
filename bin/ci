@@ -115,6 +115,13 @@ js() {
         step bun audit &&
         step bun run types &&
         step bun run build
+    ) &&
+    (
+        cd go/starter-kit &&
+        step bun install --frozen-lockfile &&
+        step bun audit &&
+        step bun run types &&
+        step bun run build
     )
 }
 
@@ -193,6 +200,7 @@ go() {
 
     (cd go/keyring && step command go vet ./... && step command go test ./...) &&
     (cd go/contract-app && step command go vet ./... && step command go test ./...) &&
+    (cd go/starter-kit && step command go vet ./... && step command go test ./...) &&
     (cd contract && step bun install --frozen-lockfile) &&
     step contract/bin/run-go --randomize
 }
