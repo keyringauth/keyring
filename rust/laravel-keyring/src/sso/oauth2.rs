@@ -11,7 +11,7 @@ use std::fmt;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use laravel::http::client::PendingRequest;
+use laravel::http::client::{Client, PendingRequest};
 use serde_json::{Map, Value};
 
 use super::metadata;
@@ -405,6 +405,20 @@ impl OAuth2 {
         request: &AuthorizationRequest,
         code: &str,
     ) -> laravel::Result<Tokens> {
+        self.exchange_through(&metadata::http(), token_endpoint, method, request, code)
+            .await
+    }
+
+    /// As [`exchange_with`](Self::exchange_with), calling the endpoint with
+    /// `client`, such as one held to the addresses Keyring checked.
+    pub(crate) async fn exchange_through(
+        &self,
+        client: &Client,
+        token_endpoint: &str,
+        method: &str,
+        request: &AuthorizationRequest,
+        code: &str,
+    ) -> laravel::Result<Tokens> {
         let mut form = vec![
             ("grant_type", "authorization_code".to_owned()),
             ("code", code.to_owned()),
@@ -412,7 +426,7 @@ impl OAuth2 {
             ("code_verifier", request.code_verifier.clone()),
         ];
 
-        let mut pending = metadata::http().post(token_endpoint).accept_json();
+        let mut pending = client.post(token_endpoint).accept_json();
 
         match self
             .config

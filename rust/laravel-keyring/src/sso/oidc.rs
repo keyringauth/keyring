@@ -18,6 +18,7 @@
 use std::future::Future;
 use std::sync::OnceLock;
 
+use laravel::http::client::Client;
 use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
 
@@ -549,18 +550,42 @@ pub async fn endpoint<P: OpenIdConnect + ?Sized>(
     provider: &P,
     key: &str,
 ) -> laravel::Result<String> {
+    if FETCHED_ENDPOINTS.contains(&key) {
+        return Ok(fetched_endpoint(provider, key).await?.0);
+    }
+
+    Ok(secure_endpoint_in(
+        provider.oidc(),
+        discovery(provider).await?,
+        key,
+    )?)
+}
+
+/// One of [`FETCHED_ENDPOINTS`], as [`endpoint`] gives it, with the client
+/// Keyring requests it with: one that connects only to the addresses
+/// [`may_fetch`] checked, unless the provider needn't be held to the public
+/// internet.
+async fn fetched_endpoint<P: OpenIdConnect + ?Sized>(
+    provider: &P,
+    key: &str,
+) -> laravel::Result<(String, Client)> {
     let oidc = provider.oidc();
     let url = secure_endpoint_in(oidc, discovery(provider).await?, key)?;
 
-    if FETCHED_ENDPOINTS.contains(&key) && !may_fetch(oidc, &url).await {
-        return Err(oidc
+    let client = if may_fetch_anywhere(oidc, &url) {
+        Some(metadata::http())
+    } else {
+        metadata::public_http(&url).await
+    };
+
+    match client {
+        Some(client) => Ok((url, client)),
+        None => Err(oidc
             .unavailable(&format!(
                 "'s discovery document names {key} on a private or local address. Set \"private_endpoints\" if that's where it is."
             ))
-            .into());
+            .into()),
     }
-
-    Ok(url)
 }
 
 /// Whether Keyring may send its own requests to the URL, so that a provider
@@ -570,11 +595,21 @@ pub async fn endpoint<P: OpenIdConnect + ?Sized>(
 /// which the app chose and Keyring already read discovery from. An issuer
 /// on this machine may name anywhere, as may one whose config says
 /// `private_endpoints`.
+///
+/// Keyring's own requests to an endpoint on the public internet connect
+/// only to the addresses this checked, so the name can't be pointed
+/// somewhere else in between (DNS rebinding).
 pub async fn may_fetch(oidc: &Oidc, url: &str) -> bool {
+    may_fetch_anywhere(oidc, url) || !metadata::is_inward(url).await
+}
+
+/// Whether the URL needn't be on the public internet: it's on the issuer's
+/// own host and port, the issuer is on this machine, or the config says
+/// `private_endpoints`.
+fn may_fetch_anywhere(oidc: &Oidc, url: &str) -> bool {
     oidc.config().private_endpoints
         || metadata::is_local(oidc.issuer())
         || metadata::same_host(url, oidc.issuer())
-        || !metadata::is_inward(url).await
 }
 
 /// Where to send the user, as the PHP package's `authorizationUrl()`: the
@@ -756,13 +791,13 @@ pub async fn exchange<P: OpenIdConnect + ?Sized>(
     request: &AuthorizationRequest,
     code: &str,
 ) -> laravel::Result<Tokens> {
-    let endpoint = endpoint(provider, "token_endpoint").await?;
+    let (endpoint, client) = fetched_endpoint(provider, "token_endpoint").await?;
     let method = provider.auth_method(discovery(provider).await?);
 
     provider
         .oidc()
         .oauth2()
-        .exchange_with(&endpoint, &method, request, code)
+        .exchange_through(&client, &endpoint, &method, request, code)
         .await
 }
 
@@ -969,8 +1004,8 @@ async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
     token: &SignedToken,
 ) -> laravel::Result<bool> {
     let metadata = Metadata::current();
-    let url = endpoint(provider, "jwks_uri").await?;
-    let keys = metadata.keys(&url).await?;
+    let (url, client) = fetched_endpoint(provider, "jwks_uri").await?;
+    let keys = metadata.keys(&client, &url).await?;
     let discovered = discovered_issuer(provider).await?;
 
     if signed_by_one_of(provider, token, &keys, &discovered) {
@@ -988,7 +1023,7 @@ async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
         return Ok(false);
     }
 
-    Ok(match metadata.refresh_keys(&url).await? {
+    Ok(match metadata.refresh_keys(&client, &url).await? {
         Some(keys) => signed_by_one_of(provider, token, &keys, &discovered),
         None => false,
     })
@@ -1029,10 +1064,10 @@ pub async fn userinfo<P: OpenIdConnect + ?Sized>(
     subject: &str,
 ) -> laravel::Result<Map<String, Value>> {
     let oidc = provider.oidc();
-    let url = endpoint(provider, "userinfo_endpoint").await?;
+    let (url, client) = fetched_endpoint(provider, "userinfo_endpoint").await?;
     let unreadable = || oidc.unavailable("'s userinfo endpoint could not be read.");
 
-    let response = metadata::http()
+    let response = client
         .get(&url)
         .token(access_token)
         .accept_json()
