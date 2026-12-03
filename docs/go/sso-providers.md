@@ -116,7 +116,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-`Label`, `Scopes`, `Parameters`, `Freshness` and `TokenEndpointAuthMethod` are there for your driver to read, as are `ClientID` and `ClientSecret`. Keyring checks the name, and that a driver reporting `Reauthenticate` can reauthenticate; the rest is up to the driver. `Issuer`, `Tenant` and `PrivateEndpoints` belong to the OpenID Connect and Microsoft drivers. The issuer is a constant of the driver: never change it once users have linked accounts, since a link is the pair of the issuer and the subject.
+`Label`, `Scopes`, `Parameters`, `Freshness` and `TokenEndpointAuthMethod` are there for your driver to read, as are `ClientID` and `ClientSecret`. Keyring checks the name, that the freshness (the config's, else the driver's) is one of the three, and that a driver reporting `Reauthenticate` can reauthenticate; the rest is up to the driver. `Issuer`, `Tenant` and `PrivateEndpoints` belong to the OpenID Connect and Microsoft drivers. The issuer is a constant of the driver: never change it once users have linked accounts, since a link is the pair of the issuer and the subject.
 
 ### Discord
 
@@ -270,6 +270,8 @@ func discordHTTP() *httpclient.Client {
 		CheckRedirect(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })
 }
 ```
+
+`discordHTTP` starts from your application's HTTP client, so any headers, tokens or retries you give that client in `laravel.Options.HTTP` go to Discord too. Keyring's own drivers leave them behind.
 
 Keyring sets the identity's `Provider` and `Request` to the ones it knows whatever the driver says, and refuses one with no issuer or subject.
 

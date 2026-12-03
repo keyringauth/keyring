@@ -7,14 +7,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	laravel "go.laravel.com"
-	"go.laravel.com/str"
 )
 
 // Single sign-on, the PHP package's Keyring\Sso: signing in with an
@@ -185,14 +184,24 @@ const (
 	Never SSOFreshness = "never"
 )
 
+// known reports whether it's one of the three freshnesses there are.
+func (f SSOFreshness) known() bool {
+	return f == Reauthenticate || f == RoundTrip || f == Never
+}
+
 // strictestFreshness is the one that counts for least, as the PHP
 // package's SsoFreshness::strictest(): never over reauthenticate over a
-// round trip. One that isn't known ("") loosens nothing, and with none
-// known, nothing counts.
+// round trip. One that isn't known ("", a provider renamed or removed)
+// loosens nothing, and with none known, nothing counts. Anything else
+// counts as never, so a freshness nobody checked can't count for more.
 func strictestFreshness(modes ...SSOFreshness) SSOFreshness {
 	var known []SSOFreshness
 	for _, mode := range modes {
-		if mode != "" {
+		switch {
+		case mode == "":
+		case !mode.known():
+			return Never
+		default:
 			known = append(known, mode)
 		}
 	}
@@ -411,26 +420,28 @@ func (q CallbackQuery) Has(name string) bool {
 	return ok
 }
 
-// callbackQuery reads a raw query string as PHP's parse_str does for what
-// a callback reads: a later value wins, and a name with brackets is an
-// array under the part before them.
+// callbackQuery reads a raw query string as PHP's parse_str() does, as
+// far as a callback's names go: pairs split on &, each half decoded as
+// urldecode() decodes it (+ a space, an escape that isn't one left as it
+// is), a name cut at a NUL and without its leading spaces, its spaces and
+// dots up to a [ written as _, and a later value winning. A name with a [
+// and a ] after it is an array under the part before them, kept here as
+// a list of its value, as no string; one with a [ and no ] is a plain name
+// with the [ (and any space, dot or [ after it) written as _.
 func callbackQuery(raw string) CallbackQuery {
 	query := CallbackQuery{}
 	for pair := range strings.SplitSeq(raw, "&") {
 		if pair == "" {
 			continue
 		}
-		name, value, _ := strings.Cut(pair, "=")
-		name, err := url.QueryUnescape(name)
-		if err != nil || name == "" {
+		rawName, rawValue, _ := strings.Cut(pair, "=")
+		name, array := phpVariableName(phpURLDecode(rawName))
+		if name == "" {
 			continue
 		}
-		value, err = url.QueryUnescape(value)
-		if err != nil {
-			continue
-		}
-		if base, _, array := strings.Cut(name, "["); array && base != "" {
-			query[base] = []any{value}
+		value := phpURLDecode(rawValue)
+		if array {
+			query[name] = []any{value}
 
 			continue
 		}
@@ -438,6 +449,77 @@ func callbackQuery(raw string) CallbackQuery {
 	}
 
 	return query
+}
+
+// phpVariableName is the name parse_str() registers a decoded name under,
+// and whether it's an array, as php_register_variable_ex() reads it.
+func phpVariableName(name string) (string, bool) {
+	name, _, _ = strings.Cut(name, "\x00")
+	name = strings.TrimLeft(name, " ")
+
+	var out strings.Builder
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; c {
+		case ' ', '.':
+			out.WriteByte('_')
+		case '[':
+			if strings.IndexByte(name[i+1:], ']') >= 0 {
+				return out.String(), true
+			}
+			out.WriteByte('_')
+			for _, c := range []byte(name[i+1:]) {
+				if c == ' ' || c == '.' || c == '[' {
+					c = '_'
+				}
+				out.WriteByte(c)
+			}
+
+			return out.String(), false
+		default:
+			out.WriteByte(c)
+		}
+	}
+
+	return out.String(), false
+}
+
+// phpURLDecode is PHP's urldecode(): + is a space, %XX the byte, and a %
+// that doesn't start an escape is kept as it is.
+func phpURLDecode(text string) string {
+	unhex := func(c byte) (byte, bool) {
+		switch {
+		case '0' <= c && c <= '9':
+			return c - '0', true
+		case 'a' <= c && c <= 'f':
+			return c - 'a' + 10, true
+		case 'A' <= c && c <= 'F':
+			return c - 'A' + 10, true
+		}
+
+		return 0, false
+	}
+
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '+':
+			out.WriteByte(' ')
+		case c == '%' && i+2 < len(text):
+			high, highOK := unhex(text[i+1])
+			low, lowOK := unhex(text[i+2])
+			if !highOK || !lowOK {
+				out.WriteByte(c)
+
+				continue
+			}
+			out.WriteByte(high<<4 | low)
+			i += 2
+		default:
+			out.WriteByte(c)
+		}
+	}
+
+	return out.String()
 }
 
 // ssoNamePattern is what a provider's name may be: it goes in the routes'
@@ -518,12 +600,13 @@ func (s SSO) provider(name string) (*ssoProvider, error) {
 		return nil, fmt.Errorf("keyring: identity provider configured as [%s] reports the name [%s]", name, built.Name())
 	}
 
+	// The config's freshness, else the driver's, which is checked as the
+	// config's is: a driver of the application's own can say anything.
 	freshness := configured.Freshness
-	switch freshness {
-	case "":
+	if freshness == "" {
 		freshness = built.Freshness()
-	case Reauthenticate, RoundTrip, Never:
-	default:
+	}
+	if !freshness.known() {
 		return nil, fmt.Errorf("keyring: identity provider [%s] has a \"freshness\" that isn't reauthenticate, round_trip or never", name)
 	}
 	// A provider that can't be asked for a new sign in would have every
@@ -575,7 +658,48 @@ func (p *ssoProvider) identify(ctx context.Context, request AuthorizationRequest
 }
 
 // headline is a provider's name as its button says it without a label of
-// its own, as Laravel's Str::headline().
+// its own, as Laravel's Str::headline() writes it, which Laravel Go's
+// str.Headline doesn't: split before each capital letter, each piece in
+// title case, and - and _ as spaces. So my_provider is "My Provider",
+// AzureAD "Azure A D", OKTA "O K T A" and b2c "B2C", as in the PHP
+// package, which keyring_authenticators.name keeps. A provider's name has
+// no spaces, so Str::headline()'s way with several words never applies.
 func headline(name string) string {
-	return str.Headline(name)
+	var pieces []string
+	for _, character := range name {
+		if len(pieces) == 0 || unicode.IsUpper(character) {
+			pieces = append(pieces, string(character))
+
+			continue
+		}
+		pieces[len(pieces)-1] += string(character)
+	}
+
+	titled := make([]string, len(pieces))
+	for i, piece := range pieces {
+		titled[i] = titleCase(piece)
+	}
+	words := strings.FieldsFunc(strings.Join(titled, "_"), func(character rune) bool {
+		return character == '-' || character == '_' || character == ' '
+	})
+
+	return strings.Join(words, " ")
+}
+
+// titleCase is PHP's mb_convert_case() with MB_CASE_TITLE: each word's
+// first letter in capitals and the rest in lower case, a word starting
+// after anything that isn't a letter.
+func titleCase(piece string) string {
+	var titled strings.Builder
+	inWord := false
+	for _, character := range piece {
+		if inWord {
+			titled.WriteRune(unicode.ToLower(character))
+		} else {
+			titled.WriteRune(unicode.ToUpper(character))
+		}
+		inWord = unicode.IsLetter(character)
+	}
+
+	return titled.String()
 }

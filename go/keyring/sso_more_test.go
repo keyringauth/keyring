@@ -1250,6 +1250,8 @@ func TestAnApplicationsDriverThatCantBeBuiltIsLeftOff(t *testing.T) {
 		"under another name":            {corp{name: "elsewhere", freshness: keyring.Never}, func(*keyring.SSOProvider) {}, "reports the name [elsewhere]"},
 		"reauthenticate it can't do":    {corp{name: "corp"}, func(provider *keyring.SSOProvider) { provider.Freshness = keyring.Reauthenticate }, `so its "freshness" can't be reauthenticate`},
 		"its own reauthenticate either": {corp{name: "corp", freshness: keyring.Reauthenticate}, func(*keyring.SSOProvider) {}, `so its "freshness" can't be reauthenticate`},
+		"its own freshness there isn't": {corp{name: "corp", freshness: "roundtrip"}, func(*keyring.SSOProvider) {}, `has a "freshness" that isn't reauthenticate, round_trip or never`},
+		"none of its own":               {corp{name: "corp"}, func(*keyring.SSOProvider) {}, `has a "freshness" that isn't reauthenticate, round_trip or never`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client := newApp(t, quick(corpOn(c.built, c.configure)))

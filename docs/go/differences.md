@@ -209,6 +209,8 @@ Code factors of your own are there (see [Code Factors](#code-factors)). Primary 
 - **`Factors.SingleSignOn` starts off**, as it needs a provider.
 - **An `amr` given as an object** is read in key order. It counts toward nothing.
 - **Discovery documents** are cached as their checked body and read from the cache each time.
+- **Only a `2xx` answer from a provider counts**, as the Rust crate's, where the PHP package takes a `3xx` too. Keyring reads at most 1 MiB of one.
+- **Your application's HTTP client settings don't reach a provider**: the headers, tokens, query, retries and transport given in `laravel.Options.HTTP` stay behind, where the PHP package's requests go through Laravel's `Http` facade with whatever it was given.
 
 ### Signing In From Your Own Routes
 

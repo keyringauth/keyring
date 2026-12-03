@@ -118,10 +118,10 @@ Each `SSOProvider` has the PHP package's options as fields:
 | `ClientID`, `ClientSecret` | `ClientSecret` is `""` for a public client. Every request uses PKCE either way. |
 | `Issuer` | The `oidc` driver's issuer. |
 | `Tenant` | The `microsoft` driver's tenant. `""` is `common`. |
-| `Label` | The button's text, the PHP package's `name`. `""` is the driver's own. |
+| `Label` | The button's text, the PHP package's `name`. `""` is the driver's own: for `oidc`, the name as Laravel's `Str::headline()` writes it, so `my_idp` is `My Idp` and `AzureAD` is `Azure A D`. |
 | `Scopes` | Replaces the driver's. Nil keeps the driver's. |
 | `Parameters` | More to send the user with, in order, as `[]keyring.SSOParameter`, such as `{Name: "prompt", Value: "select_account"}`. Keyring's own can't be set. |
-| `Freshness` | `keyring.Reauthenticate`, `RoundTrip` or `Never`, or `""` for the driver's own. |
+| `Freshness` | `keyring.Reauthenticate`, `RoundTrip` or `Never`, or `""` for the driver's own, which has to be one of the three too. |
 | `TokenEndpointAuthMethod` | `client_secret_basic` (the default), `client_secret_post` or `none`. |
 | `PrivateEndpoints` | Lets an OpenID Connect provider's endpoints be on a private address. Only for an issuer you run or trust. |
 | `Options` | Anything else a driver of your own reads. Keyring's drivers read none of it. |
@@ -240,7 +240,7 @@ A [headless frontend](headless.md) can offer providers as with the PHP package: 
 
 The PHP package's [notes](../sso.md#security-notes) hold: `PrivateEndpoints` is only for an issuer you run or trust, keep `SESSION_SAME_SITE` at `lax`, `Reauthenticate` behind a broker only means something when users type their credentials at the broker, Google and Microsoft sign with RS256, and Keyring's session carries on after the provider's ends.
 
-Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine, never follows a redirect, and gives up after 5 seconds connecting and 10 in all. Host names are resolved through the system's resolver, and a name the HTTP client then resolves again can still answer differently, as in the PHP package.
+Keyring only fetches HTTPS endpoints, or plain HTTP to an issuer on this machine, never follows a redirect, and gives up after 5 seconds connecting and 10 in all. It only takes a `2xx` answer, reads at most 1 MiB of one, and sends a provider only what it writes itself: the headers, tokens, query, retries and transport your application gives its HTTP client in `laravel.Options.HTTP` stay behind. Its requests still go through that client, so `httpclienttest` fakes answer them, and its `BeforeSending` and `AfterResponse` hooks and its log see them. Host names are resolved through the system's resolver, and a name the HTTP client then resolves again can still answer differently, as in the PHP package.
 
 ## Custom Drivers
 

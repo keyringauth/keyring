@@ -2,6 +2,7 @@ package keyring
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"regexp"
 	"slices"
@@ -152,8 +153,8 @@ func (k *Keyring[U]) ssoFreshness(link authenticator, identity *Identity) SSOFre
 // ssoProvedBy is the verification a sign in or a new link brings, as its
 // freshness says, as the PHP package's SingleSignOn::provedBy(): with
 // reauthenticate, proved when the provider says the user signed in there
-// (unknown without an auth_time), with never at an unknown time, so it
-// never counts as recent, and with round_trip now.
+// (unknown without an auth_time), with round_trip now, and with never, or
+// anything else, at an unknown time, so it never counts as recent.
 func (k *Keyring[U]) ssoProvedBy(ctx context.Context, link authenticator, identity *Identity) verification {
 	switch k.ssoFreshness(link, identity) {
 	case Reauthenticate:
@@ -163,13 +164,12 @@ func (k *Keyring[U]) ssoProvedBy(ctx context.Context, link authenticator, identi
 		}
 
 		return ssoProved(ctx, link, identity, &at)
-	case Never:
-		unknown := unknownProvedAt
-
-		return ssoProved(ctx, link, identity, &unknown)
+	case RoundTrip:
+		return ssoProved(ctx, link, identity, nil)
 	}
+	unknown := unknownProvedAt
 
-	return ssoProved(ctx, link, identity, nil)
+	return ssoProved(ctx, link, identity, &unknown)
 }
 
 // ssoProved is a verification of the link now, proved at authenticatedAt
@@ -299,7 +299,7 @@ func verifySSO[U any](k *Keyring[U], r *web.Request, user *U, current *attempt, 
 	}
 
 	proved := ssoProved(r, shown, identity, nil)
-	if k.ssoFreshness(shown, identity) == Never {
+	if freshness := k.ssoFreshness(shown, identity); freshness != Reauthenticate && freshness != RoundTrip {
 		unknown := unknownProvedAt
 		proved.AuthenticatedAt = &unknown
 	}
@@ -367,7 +367,7 @@ func (k *Keyring[U]) beginSSO(r *web.Request, user *U, input map[string]any) (be
 		"enrollment": id,
 		"return":     k.intendedURL(r),
 	}})
-	if failed, ok := err.(*SSOFailed); ok {
+	if failed, ok := errors.AsType[*SSOFailed](err); ok {
 		reportSSO(r, failed)
 
 		return begun{}, invalidOn("provider", k.ssoFailure(provider, ssoFailedMessage))
