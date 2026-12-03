@@ -289,11 +289,66 @@ func refusalKey(about string) string {
 	return "keyring-log:" + hex.EncodeToString(sum[:])
 }
 
+// impersonatedKey is the context key of the request's impersonatedNote.
+type impersonatedKey struct{}
+
+// impersonatedNote is the account the request is impersonating, or was
+// until the request ended it, as the PHP package's
+// Impersonation::impersonates() reads the session and what the request
+// noted.
+type impersonatedNote struct {
+	mu    sync.Mutex
+	owner *account
+}
+
+// noteImpersonated notes that the request is the impersonator's, signed in
+// as owner, for the security log's entries on owner's account.
+func noteImpersonated(ctx context.Context, owner account) {
+	if note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote); ok {
+		note.mu.Lock()
+		note.owner = &owner
+		note.mu.Unlock()
+	}
+}
+
+// impersonatedIn reports whether the request ctx belongs to is
+// impersonating owner.
+func impersonatedIn(ctx context.Context, owner account) bool {
+	note, ok := ctx.Value(impersonatedKey{}).(*impersonatedNote)
+	if !ok {
+		return false
+	}
+	note.mu.Lock()
+	defer note.mu.Unlock()
+
+	return note.owner != nil && note.owner.id == owner.id && note.owner.kind == owner.kind
+}
+
+// aboutImpersonated reports whether an entry on the user's account is
+// written while someone is impersonating them, or is the start or end of
+// that, as the PHP package's aboutImpersonated(): the request is then the
+// impersonator's, so its address and browser are theirs, and are left
+// off, as off the user's sessions list. The start and end say so with
+// their role.
+func (k *Keyring[U]) aboutImpersonated(ctx context.Context, entry Entry[U], owner account) bool {
+	if entry.Type == "impersonation_started" || entry.Type == "impersonation_ended" {
+		for _, field := range entry.Meta {
+			if field.Key == "role" {
+				return field.Value == "impersonated"
+			}
+		}
+
+		return false
+	}
+
+	return k.config.Features.Impersonation && impersonatedIn(ctx, owner)
+}
+
 // prepare makes the row an entry is kept as, as the PHP package's
 // SecurityLog::entry(). Details that can't be kept as JSON are left off,
 // and returned as the error. Entries on an impersonated user's account
-// leave off the address and browser, which are the impersonator's, when
-// impersonation comes with step 13 of the port.
+// leave off the address and browser, which are the impersonator's
+// (aboutImpersonated).
 func (k *Keyring[U]) prepare(ctx context.Context, entry Entry[U]) (*SecurityEvent, error) {
 	visitor := visitorOf(ctx)
 	severity := entry.Severity
@@ -315,6 +370,9 @@ func (k *Keyring[U]) prepare(ctx context.Context, entry Entry[U]) (*SecurityEven
 	if entry.User != nil {
 		owner := accountOf(k.config, entry.User)
 		event.AuthenticatableType, event.AuthenticatableID = &owner.kind, &owner.id
+		if k.aboutImpersonated(ctx, entry, owner) {
+			event.IP, event.UserAgent = nil, nil
+		}
 	}
 
 	var err error
@@ -498,6 +556,9 @@ func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	// Somewhere to keep where the request comes from, so the locator is
 	// asked once whoever asks first.
 	ctx = withLocation(ctx)
+	// Somewhere to note an account the request is impersonating, whose
+	// entries leave the request's address and browser off.
+	ctx = context.WithValue(ctx, impersonatedKey{}, &impersonatedNote{})
 	// A request is work of its own, on a db.Concurrent branch. Outside a
 	// transaction that changes nothing. It's for a test's
 	// laraveltest.RefreshDatabase, which runs every request in the one

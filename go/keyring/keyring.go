@@ -51,6 +51,9 @@ type Keyring[U any] struct {
 	updater  UpdatesUserPasswords[U]
 	// emailValidator is the application's check of a new address.
 	emailValidator ValidatesEmailChanges[U]
+	// impersonationGate is who may impersonate whom, as the application
+	// decides it (AllowImpersonationWhen), or nil for nobody.
+	impersonationGate func(ctx context.Context, impersonator, user *U) bool
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -115,6 +118,11 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg.ChangesMiddleware = []web.Middleware{RequireFreshVerification[U]{}}
 	for _, change := range k.configure {
 		change(&cfg)
+	}
+	// keyring:aal2 and keyring.fresh:15m, the PHP package's
+	// impersonation.middleware, which need the user type.
+	if cfg.Impersonation.Middleware == nil {
+		cfg.Impersonation.Middleware = []web.Middleware{RequireAssurance[U]{Level: AAL2}, RequireFreshVerification[U]{Within: defaultWindow}}
 	}
 	if k.users == nil {
 		k.users = auth.ModelUsers[U]{Username: cfg.Username}
@@ -270,19 +278,20 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			// Asking to verify the address, the link's button, which posts
-			// its signature in the body, and another link. Refusing them
-			// while impersonating comes with step 13 of the port.
+			// its signature in the body, and another link. Following it and
+			// sending another are the user's to do, so both are refused
+			// while impersonating.
 			if k.config.Features.EmailVerification {
 				route.Get("/email/verify", k.showVerificationNotice).Name("verification.notice")
-				route.Post("/email/verify/{id}/{hash}", k.verifyEmail).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("verification.verify.store")
-				route.Post("/email/verification-notification", k.sendVerification).Middleware(limitForms[U]{}).Name("verification.send")
+				route.Post("/email/verify/{id}/{hash}", k.verifyEmail).Middleware(RefuseWhileImpersonating{}, limitForms[U]{}, validPostedSignature[U]{}).Name("verification.verify.store")
+				route.Post("/email/verification-notification", k.sendVerification).Middleware(RefuseWhileImpersonating{}, limitForms[U]{}).Name("verification.send")
 			}
 
 			// The change of address waiting for confirmation, and
 			// cancelling it.
 			if k.config.Features.EmailChanges {
 				route.Get("/user/email", k.showEmailChange).Name("keyring.email.show")
-				route.Delete("/user/email", k.cancelEmailChange).Name("keyring.email.destroy")
+				route.Delete("/user/email", k.cancelEmailChange).Middleware(RefuseWhileImpersonating{}).Name("keyring.email.destroy")
 			}
 
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
@@ -293,9 +302,8 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 			// Confirming it's you again (step-up): one page per factor, as
 			// the challenge at sign in has. A browser impersonating someone
-			// can't prove anything as them, which comes with impersonation
-			// (step 13 of the port).
-			route.Prefix("/confirm").Group(func(route *routing.Router) {
+			// can't prove anything as them.
+			route.Prefix("/confirm").Middleware(RefuseWhileImpersonating{}).Group(func(route *routing.Router) {
 				route.Get("/{factor?}", k.showConfirm).Middleware(BlockSession{}).Name("keyring.confirm.challenge")
 				route.Post("/{factor}/send", k.sendConfirmCode).Middleware(BlockSession{}).Name("keyring.confirm.send")
 				route.Post("/{factor}", k.verifyConfirm).Middleware(BlockSession{}).Name("keyring.confirm.verify")
@@ -310,10 +318,15 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			// /user/sessions/{session}), signing devices out (DELETE
 			// /user/devices and /user/devices/{device}), changing the
 			// password, managing sign-in methods (/user/authenticators),
-			// and the changes later steps of the port add.
-			route.Middleware(k.config.ChangesMiddleware...).Group(func(route *routing.Router) {
+			// and asking for a new address.
+			// The refusal while impersonating comes first: the impersonated
+			// session proved nothing, and a confirm would be refused anyway.
+			route.Middleware(append([]web.Middleware{RefuseWhileImpersonating{}}, k.config.ChangesMiddleware...)...).Group(func(route *routing.Router) {
 				k.changeRoutes(route)
 			})
+
+			// Signing in as someone else, and coming back.
+			k.impersonationRoutes(route)
 		})
 	})
 }

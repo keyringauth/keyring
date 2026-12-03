@@ -19,7 +19,8 @@ import (
 // through, so it can sit in the web group and leave them to
 // auth.Authenticate, and so are Keyring's own routes, signing out,
 // verifying an address, changing the password, Config.EnrollmentExcept's
-// routes and EnrollmentURL's page. A user held until they choose a new
+// routes and EnrollmentURL's page, and a browser impersonating someone,
+// which can't add anything for them. A user held until they choose a new
 // password ([Keyring.RequirePasswordChange]) is let through to
 // [Config.PasswordChangeURL]'s page too: the hold comes first, and sends
 // them nowhere else.
@@ -60,7 +61,8 @@ func (m RequireEnrollment[U]) Handle(r *web.Request, next web.Next) *web.Respons
 		return next(r)
 	}
 	k := From[U](r)
-	if k.enrollmentExcepted(r) {
+	// A browser impersonating someone can't add anything for them.
+	if k.enrollmentExcepted(r) || parkedOf(r) != nil {
 		return next(r)
 	}
 	// The hold sends a held user to change their password, and here they'd

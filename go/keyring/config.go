@@ -179,6 +179,9 @@ type Config struct {
 	// EmailChanges are how long an email change's links work, for
 	// Features.EmailChanges.
 	EmailChanges EmailChanges
+	// Impersonation is how signing in as another user goes, for
+	// Features.Impersonation.
+	Impersonation Impersonation
 	// Protected are the user's attributes, besides the password and the
 	// address, that only Keyring's flows may change, as the PHP package's
 	// keyring.protected: see [Keyring.GuardChanges]. The password is
@@ -209,6 +212,33 @@ type EmailChanges struct {
 	// SignOutOthers is whether a change that applies signs out the
 	// account's other sessions, as the PHP package's sign_out_others: on.
 	SignOutOthers bool
+}
+
+// Impersonation are the settings of signing in as another user, as the
+// PHP package's keyring.impersonation. Who may impersonate whom is the
+// application's to say, with [Keyring.AllowImpersonationWhen]. Set them one
+// at a time: assigning the whole struct leaves ShowInSessions off.
+type Impersonation struct {
+	// Lifetime is how long an impersonation lasts before it ends by
+	// itself, going back to the impersonator: an hour. Never longer than a
+	// session lasts (Sessions.Absolute).
+	Lifetime time.Duration
+	// ShowInSessions is whether the user sees the impersonated session in
+	// their sessions list, with who is in it, and can end it: on. Off, it's
+	// left out, but for the impersonating browser's own list, and still
+	// counts in the sessions "sign out everywhere else" ends.
+	ShowInSessions bool
+	// Middleware is what starting asks of the impersonator's session, after
+	// the refusal while impersonating already: by default two factors
+	// (RequireAssurance at AAL2) proved in the last 15 minutes
+	// (RequireFreshVerification), as the PHP package's
+	// ['keyring:aal2', 'keyring.fresh:15m']. Register fills it in when it's
+	// nil; an empty list asks for nothing more.
+	Middleware []web.Middleware
+	// RedirectURL is where starting goes, and ReturnURL where stopping, or
+	// running out, goes back to: Home when empty.
+	RedirectURL string
+	ReturnURL   string
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -734,6 +764,11 @@ type Features struct {
 	// address itself (or the action does, as a [SavesEmails]). Off, as the
 	// Rust crate starts it, where the PHP package's config turns it on.
 	EmailChanges bool
+	// Impersonation is signing in as another user (POST
+	// /impersonate/{user}) and coming back (DELETE /impersonate), for whoever
+	// [Keyring.AllowImpersonationWhen] lets, as the PHP package's
+	// Features::impersonation(). Off, as in the PHP package's config.
+	Impersonation bool
 	// ManageAuthenticators is adding, renaming, choosing the default of and
 	// removing sign-in methods under /user/authenticators: authenticator
 	// apps, passkeys (with Factors.Passkeys) and recovery codes, as the PHP
@@ -841,6 +876,10 @@ func configFromEnv(env *config.Env) Config {
 			RequestFor: 10 * time.Minute,
 			CacheFor:   time.Hour,
 		},
+		Impersonation: Impersonation{
+			Lifetime:       time.Hour,
+			ShowInSessions: true,
+		},
 		EmailChanges: EmailChanges{
 			ConfirmableFor:   24 * time.Hour,
 			RevertableFor:    7 * 24 * time.Hour,
@@ -939,6 +978,9 @@ func (c Config) check() error {
 				refuse("email changes are on, and mail the addresses they're confirmed from, but Notifications.Off has %q: take it out, or turn Features.EmailChanges off", needed)
 			}
 		}
+	}
+	if c.Features.Impersonation && c.Impersonation.Lifetime < time.Second {
+		refuse("Impersonation.Lifetime is %s, which would end every impersonation as it began: set how long one lasts, such as an hour", c.Impersonation.Lifetime)
 	}
 	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {
 		refuse("VerificationLinkFor is %s, which would send verification links that never work: set how long one works, such as an hour", c.VerificationLinkFor)

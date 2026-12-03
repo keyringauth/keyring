@@ -15,9 +15,8 @@ import (
 // they run before the application's, and one of those that fails can't
 // keep an entry from being written (see Register).
 //
-// The PHP package's other events get a listener here as the step of the
-// port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: ImpersonationEnded.
+// An impersonation's start is logged by Keyring itself, before the browser
+// changes hands, so it never starts unlogged; its end by a listener here.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
@@ -52,6 +51,7 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedEmailChange),
 		laravel.ListenAtDispatch(k.loggedEmailChangeRevert),
 		laravel.ListenAtDispatch(k.loggedProtectionBypass),
+		laravel.ListenAtDispatch(k.loggedImpersonationEnd),
 	}
 }
 

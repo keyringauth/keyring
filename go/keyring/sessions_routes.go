@@ -31,13 +31,19 @@ func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
 
 	sessions := make([]listedSession, 0, len(records))
 	for _, record := range records {
+		// One someone else is signed in to as the user is left out with
+		// Impersonation.ShowInSessions off, unless it's the one asking.
+		if record.ImpersonatorID != nil && !k.config.Impersonation.ShowInSessions && record.ID != current {
+			continue
+		}
 		handles, err := sessionHandles(r, record.origin())
 		if err != nil {
 			return web.Fail(err)
 		}
 
-		// Someone else signed in as the user, with impersonation (step 13
-		// of the port): what the record holds is theirs, not the user's.
+		// Someone else signed in as the user, with impersonation: what the
+		// record holds is theirs, not the user's, and who it is is said by
+		// name.
 		listed := listedSession{
 			ID:           handles[0],
 			Remembered:   record.Remembered,
@@ -52,6 +58,8 @@ func (k *Keyring[U]) listSessions(r *web.Request) *web.Response {
 				listed.Name = nullable(k.describeDevice(r, *record.UserAgent))
 			}
 			listed.IP, listed.Device = record.IP, record.DeviceID
+		} else if listed.Impersonator, err = k.describeImpersonator(r, record); err != nil {
+			return web.Fail(err)
 		}
 		sessions = append(sessions, listed)
 	}
@@ -72,8 +80,8 @@ type listedSession struct {
 	ExpiresAt    string  `json:"expiresAt"`
 	Current      bool    `json:"current"`
 	Impersonated bool    `json:"impersonated"`
-	// Impersonator is who is signed in as the user, which comes with
-	// impersonation.
+	// Impersonator is who is signed in as the user, {name}, for an
+	// impersonated session whose impersonator is still there.
 	Impersonator any `json:"impersonator"`
 }
 
@@ -312,6 +320,11 @@ var statusMessages = map[string]string{
 	"email-change-requested": "Check your inbox to confirm the new address.",
 	"email-change-reverted":  "Your old email address is back and every session was signed out. Please reset your password.",
 	"email-changed":          "Your email address has been changed.",
+	"impersonating":          impersonatingMessage,
+	"impersonation-ended":    "You're back in your own account.",
+	"impersonation-refused":  impersonationRefusedMessage,
+	"impersonation-started":  "You're now signed in as someone else. Stop impersonating to go back to your own account.",
+	"not-impersonating":      "You're not signed in as someone else.",
 	"enroll-first":           enrollFirstMessage,
 	"session-revoked":        "That session has been signed out.",
 	"sessions-revoked":       "You've been signed out everywhere else.",

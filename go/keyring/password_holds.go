@@ -285,14 +285,15 @@ func (k *Keyring[U]) restoreHold(ctx context.Context, user *U) error {
 // changing the password (user-password.update), confirming
 // (keyring.confirm.*), signing out (logout) and verifying their email
 // (verification.*), by their names, the PasswordChangeURL page itself for
-// every method, and the routes [Config.PasswordChangeExcept] names.
+// every method, and the routes [Config.PasswordChangeExcept] names. So is
+// a browser impersonating the user: only they can choose their password.
 // Keyring appends it to the web group after [AuthenticateSession], unless
 // [Sessions.Middleware] is off: then add both, this one inside.
 type RequirePasswordChange[U any] struct{}
 
 // passwordChangeExcept are the routes a held user still needs, as the PHP
 // package's RequirePasswordChange::$except. A browser impersonating
-// someone isn't held either (step 13 of the port), nor is an identity
+// someone isn't held either, nor is an identity
 // provider's callback for a confirm (confirmsAtProvider).
 var passwordChangeExcept = []string{"user-password.update", "keyring.confirm.*", "keyring.sso.confirm", "logout", "verification.*"}
 
@@ -303,7 +304,9 @@ func (RequirePasswordChange[U]) Handle(r *web.Request, next web.Next) *web.Respo
 	}
 	user := auth.User[U](r)
 	k := From[U](r)
-	if user == nil || k.passwordChangeExcepted(r) || k.confirmsAtProvider(r, user) {
+	// A browser impersonating someone isn't held: only the user can choose
+	// their password, and the impersonator can't.
+	if user == nil || parkedOf(r) != nil || k.passwordChangeExcepted(r) || k.confirmsAtProvider(r, user) {
 		return next(r)
 	}
 

@@ -53,7 +53,7 @@ func (k *Keyring[U]) ssoSignedInRoutes(route *routing.Router) {
 		return
 	}
 	route.Get("/confirm/sso/redirect", k.ssoReauthenticate).
-		Middleware(limitLoginOptions[U]{}, BlockSession{}).
+		Middleware(RefuseWhileImpersonating{}, limitLoginOptions[U]{}, BlockSession{}).
 		Name("keyring.sso.confirm")
 }
 
@@ -229,13 +229,13 @@ func (k *Keyring[U]) ssoCallback(r *web.Request) *web.Response {
 
 	switch purpose {
 	case ssoLink:
-		middleware := append([]web.Middleware{auth.Authenticate{}}, k.config.ChangesMiddleware...)
+		middleware := append([]web.Middleware{auth.Authenticate{}, RefuseWhileImpersonating{}}, k.config.ChangesMiddleware...)
 
 		return through(r, func(r *web.Request) *web.Response { return k.ssoLinkBack(r, provider, *pending) }, append(middleware, limitForms[U]{})...)
 	case ssoConfirm:
 		// A confirm needs no recent verification: it's how the user gets
 		// one.
-		return through(r, func(r *web.Request) *web.Response { return k.ssoConfirmBack(r, provider, *pending) }, auth.Authenticate{}, limitForms[U]{})
+		return through(r, func(r *web.Request) *web.Response { return k.ssoConfirmBack(r, provider, *pending) }, auth.Authenticate{}, RefuseWhileImpersonating{}, limitForms[U]{})
 	}
 
 	// A guest's callback can fail as often as it's sent, and each failure

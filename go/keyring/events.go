@@ -503,3 +503,28 @@ type ProtectionBypassed[U any] struct {
 	Actor  *U
 	Reason string
 }
+
+// ImpersonationStarted is dispatched once the browser was handed to the
+// user, as the PHP package's event: Handle is the impersonated session's,
+// as the user's sessions list knows it. The start is logged by Keyring
+// itself (impersonation_started on both accounts) before the browser
+// changes hands, not by a listener, so it's never unlogged.
+type ImpersonationStarted[U any] struct {
+	Impersonator *U
+	User         *U
+	Handle       string
+}
+
+// ImpersonationEnded is dispatched once an impersonation ended, as the PHP
+// package's event: Reason is stopped, expired, revoked,
+// impersonator_session_ended, lost or signed_out, and Returned whether the
+// browser went back to the impersonator's own session. Either user is nil
+// when they can't be loaded any more. The security log has it as
+// impersonation_ended on both accounts.
+type ImpersonationEnded[U any] struct {
+	Impersonator *U
+	User         *U
+	Reason       string
+	Returned     bool
+	Handle       string
+}

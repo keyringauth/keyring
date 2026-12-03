@@ -2,6 +2,7 @@
 package bootstrap
 
 import (
+	"context"
 	"os"
 	"strings"
 
@@ -52,7 +53,12 @@ func Options() laravel.Options {
 		Pipeline(policies.Pipeline).
 		// Every signal that runs without the network, each only for a
 		// request that names it, as the PHP app has them.
-		RiskSignals(risk.Signals()...)
+		RiskSignals(risk.Signals()...).
+		// Someone whose name starts with "Admin" may sign in as anyone
+		// whose name doesn't, as the PHP app has it.
+		AllowImpersonationWhen(func(_ context.Context, impersonator, user *models.User) bool {
+			return strings.HasPrefix(impersonator.Name, "Admin") && !strings.HasPrefix(user.Name, "Admin")
+		})
 
 	return laravel.Options{
 		Env:      Env(),
@@ -114,6 +120,7 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.UpdatePasswords = true
 	cfg.Features.ManageAuthenticators = true
 	cfg.Features.EmailChanges = true
+	cfg.Features.Impersonation = true
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"

@@ -274,8 +274,12 @@ func withRecoveryCodesIf(required requirement, verifications []verification) []v
 // proved (nothing, to ask afresh), and answers with the 423, as the PHP
 // package's StepUp::require(): or the 403 enroll-first when the confirm
 // page couldn't meet it with what the account has, where the user would
-// prove what they can and be stuck.
+// prove what they can and be stuck. Whoever is impersonating the user
+// can't prove anything as them: that's the 403 impersonating.
 func (k *Keyring[U]) require(r *web.Request, user *U, authenticators []authenticator, required requirement, proved []verification) (*web.Response, error) {
+	if parkedOf(r) != nil {
+		return refuseImpersonating(r), nil
+	}
 	if !canConfirm(r, required, proved, answering(authenticators, purposeConfirm)) {
 		return k.enrollFirst(r, user, "", &required), nil
 	}

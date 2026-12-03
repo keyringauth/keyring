@@ -3,6 +3,7 @@ package keyring
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -140,23 +141,32 @@ func touchAssurance(r *web.Request, cfg Config) {
 	now := unixNow(r)
 
 	if active, ok := r.Session().Value[int64](activeKey); ok {
-		for level := 1; level <= 3; level++ {
-			idle := levelIdle(cfg, level)
-			if idle <= 0 || now-active <= idle {
-				continue
-			}
-
-			lapsed := lapsedLevels(r)
-			for above := level; above <= 3; above++ {
-				lapsed[strconv.Itoa(above)] = now
-			}
+		if lapsed, changed := lapsedSince(cfg, active, lapsedLevels(r), now); changed {
 			r.Session().Put(lapsedKey, lapsed)
-
-			break
 		}
 	}
 
 	r.Session().Put(activeKey, now)
+}
+
+// lapsedSince is when each level lapsed, with the first whose idle limit
+// passed since the session was last active (and the ones above it) lapsed
+// now, and whether any did.
+func lapsedSince(cfg Config, active int64, lapsed map[string]int64, now int64) (map[string]int64, bool) {
+	for level := 1; level <= 3; level++ {
+		idle := levelIdle(cfg, level)
+		if idle <= 0 || now-active <= idle {
+			continue
+		}
+
+		for above := level; above <= 3; above++ {
+			lapsed[strconv.Itoa(above)] = now
+		}
+
+		return lapsed, true
+	}
+
+	return lapsed, false
 }
 
 // lapsedLevels is when inactivity last lapsed each level, by the level's
@@ -192,9 +202,14 @@ func lapseOf(r *web.Request, cfg Config) endReason {
 		return ""
 	}
 
-	now := unixNow(r)
-	from := countsFrom(cfg, lapsedLevels(r), level, now)
-	counting := slices.DeleteFunc(recordedVerifications(r), func(v verification) bool { return v.At < from })
+	return lapseFor(cfg, level, lapsedLevels(r), recordedVerifications(r), unixNow(r))
+}
+
+// lapseFor is lapseOf for a session that signed in at level, with these
+// lapses and verifications.
+func lapseFor(cfg Config, level int, lapsed map[string]int64, verifications []verification, now int64) endReason {
+	from := countsFrom(cfg, lapsed, level, now)
+	counting := slices.DeleteFunc(slices.Clone(verifications), func(v verification) bool { return v.At < from })
 	if forLevel(level).isMetBy(counting) {
 		return ""
 	}
@@ -324,4 +339,136 @@ func (p proved) level(since int64) int {
 // freshness asks.
 func (p proved) provedSince(since int64) []verification {
 	return slices.DeleteFunc(slices.Clone(p.all), func(v verification) bool { return v.provedAt() < since })
+}
+
+// parkedProofs is what a session proved, kept aside while the browser
+// impersonates someone, as the PHP package's Impersonation parks
+// SessionAssurance's keys, under the same keys, until the impersonator
+// comes back.
+type parkedProofs struct {
+	Verified      map[string]verification `json:"keyring.verified,omitempty"`
+	ActiveAt      *int64                  `json:"keyring.active_at,omitempty"`
+	Lapsed        map[string]int64        `json:"keyring.lapsed_at,omitempty"`
+	SignedInLevel int                     `json:"keyring.signed_in_level,omitempty"`
+}
+
+// pickProofs is what the session proved, to keep aside.
+func pickProofs(r *web.Request) parkedProofs {
+	picked := parkedProofs{Lapsed: lapsedLevels(r), SignedInLevel: signedInLevel(r)}
+	if stored, ok := r.Session().Value[map[string]verification](verifiedKey); ok {
+		picked.Verified = stored
+	}
+	if active, ok := r.Session().Value[int64](activeKey); ok {
+		picked.ActiveAt = &active
+	}
+
+	return picked
+}
+
+// putInto puts what was kept aside back in the session.
+func (p parkedProofs) putInto(r *web.Request) {
+	if p.Verified != nil {
+		r.Session().Put(verifiedKey, p.Verified)
+	}
+	if p.ActiveAt != nil {
+		r.Session().Put(activeKey, *p.ActiveAt)
+	}
+	if len(p.Lapsed) > 0 {
+		r.Session().Put(lapsedKey, p.Lapsed)
+	}
+	if p.SignedInLevel > 0 {
+		r.Session().Put(signedInLevelKey, p.SignedInLevel)
+	}
+}
+
+// verifications are what was proved, oldest first, as
+// recordedVerifications orders them.
+func (p parkedProofs) verifications() []verification {
+	all := make([]verification, 0, len(p.Verified))
+	for _, v := range p.Verified {
+		all = append(all, v)
+	}
+	slices.SortFunc(all, func(a, b verification) int {
+		return cmp.Or(cmp.Compare(a.At, b.At), cmp.Compare(a.keyOf(), b.keyOf()))
+	})
+
+	return all
+}
+
+// touched is what was kept aside noted for a request now, by the rules the
+// session it's from goes by (touchAssurance): a level whose idle limit
+// passed since the last request has lapsed.
+func (p parkedProofs) touched(cfg Config, now int64) parkedProofs {
+	if p.Lapsed == nil {
+		p.Lapsed = map[string]int64{}
+	} else {
+		p.Lapsed = maps.Clone(p.Lapsed)
+	}
+	if p.ActiveAt != nil {
+		p.Lapsed, _ = lapsedSince(cfg, *p.ActiveAt, p.Lapsed, now)
+	}
+	p.ActiveAt = &now
+
+	return p
+}
+
+// lapse is why the level the session it's from signed in at no longer
+// holds, under Sessions.EndOnLapse (lapseOf), or "".
+func (p parkedProofs) lapse(cfg Config, now int64) endReason {
+	if !cfg.Sessions.EndOnLapse || p.SignedInLevel <= 0 {
+		return ""
+	}
+
+	return lapseFor(cfg, p.SignedInLevel, p.Lapsed, p.verifications(), now)
+}
+
+// loweredToAAL1 is what was kept aside brought down to AAL1 at most, as
+// the PHP package's SessionAssurance::lowerToAal1(), so anything that asks
+// for more asks for the second factor again: of what it proved, only as
+// much as stays short of AAL2, what isn't something the user has first. A
+// password beside an authenticator app keeps the password, while an app's
+// code on its own is kept as it is; a passkey that verified the user,
+// both factors at once, keeps nothing. The level it signed in at isn't
+// touched.
+func (p parkedProofs) loweredToAAL1() parkedProofs {
+	ordered := p.verifications()
+	slices.SortStableFunc(ordered, func(a, b verification) int {
+		return cmp.Compare(boolRank(slices.Contains(a.Categories, possession)), boolRank(slices.Contains(b.Categories, possession)))
+	})
+
+	kept := map[string]verification{}
+	var proofs []verification
+	for _, v := range ordered {
+		if assuranceOf(append(slices.Clone(proofs), v)) < 2 {
+			kept[v.keyOf()] = v
+			proofs = append(proofs, v)
+		}
+	}
+	p.Verified = kept
+
+	return p
+}
+
+// neverRecent is what was kept aside with none of it counting as fresh:
+// each verification's AuthenticatedAt unknown, as the PHP package's
+// restore() marks them.
+func (p parkedProofs) neverRecent() parkedProofs {
+	marked := make(map[string]verification, len(p.Verified))
+	for key, v := range p.Verified {
+		unknown := unknownProvedAt
+		v.AuthenticatedAt = &unknown
+		marked[key] = v
+	}
+	p.Verified = marked
+
+	return p
+}
+
+// boolRank orders false before true.
+func boolRank(b bool) int {
+	if b {
+		return 1
+	}
+
+	return 0
 }

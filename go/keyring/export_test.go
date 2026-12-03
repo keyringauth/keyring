@@ -3,6 +3,7 @@ package keyring
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"go.laravel.com/cache"
@@ -36,6 +37,30 @@ func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
 
 	return err
 }
+
+// SignInRememberedProvingForTest is SignInProvingForTest with "remember
+// me" ticked.
+func SignInRememberedProvingForTest[U any](r *web.Request, user *U, totp string) error {
+	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, true, false)
+
+	return err
+}
+
+// FindUserForTest is the user with this ID, as an impersonation's start
+// finds them, or nil.
+func (k *Keyring[U]) FindUserForTest(ctx context.Context, id string) (*U, error) {
+	parsed, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		return nil, nil
+	}
+
+	return k.findUser(ctx, parsed)
+}
+
+// ErrImpersonationGatePanickedForTest is errImpersonationGatePanicked, for
+// the tests to find among the errors reported.
+var ErrImpersonationGatePanickedForTest = errImpersonationGatePanicked
 
 // ErrAuthenticatableTypeForTest is errAuthenticatableType, for the tests to
 // find among the errors reported.

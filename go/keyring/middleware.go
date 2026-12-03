@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/event"
 	"go.laravel.com/session"
@@ -77,6 +78,14 @@ func (Guest[U]) Handle(r *web.Request, next web.Next) *web.Response {
 // out a browser "remember me" would bring back, as risk, since the cookie
 // signs in with nothing proved.
 //
+// A browser impersonating someone ([Features.Impersonation]) is held to
+// the impersonation in place of all that, as the PHP package's: it ends,
+// back to the impersonator, once it has run for Impersonation.Lifetime,
+// its session was ended or the user's password changed, or the
+// application no longer allows it, and signs out when the impersonator's
+// own session has ended meanwhile. Nothing it does counts as the user's
+// activity, and the request risk signals don't run.
+//
 // A browser auth.Session's remember cookie signed back in is carried on
 // by "remember me" (remember.go): the session Keyring's own cookie names
 // comes back on a new record, or the browser is signed out. A record
@@ -134,10 +143,11 @@ func (m AuthenticateSession[U]) Handle(r *web.Request, next web.Next) *web.Respo
 	return withCookieJar(r, func(r *web.Request) *web.Response {
 		// Read first: a guard that lets the user go empties the session.
 		recorded := recordOf(r)
+		parked := parkedOf(r)
 		registered := ""
 
 		res := auth.Session[U]{Username: From[U](r).config.Username}.Handle(r, func(r *web.Request) *web.Response {
-			return m.handle(r, next, recorded, &registered)
+			return m.handle(r, next, recorded, parked, &registered)
 		})
 		holdGuardsCookieTo(res, From[U](r).config.Sessions.Absolute)
 
@@ -209,9 +219,32 @@ func hasGuard(r *web.Request) (has bool) {
 	return true
 }
 
-func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string, registered *string) *web.Response {
+func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded string, parked *parkedImpersonation, registered *string) *web.Response {
 	k := From[U](r)
 	user := auth.User[U](r)
+
+	// Impersonating a user the guard let go of, deleted say, or whose
+	// password changed: what's parked isn't left for the next sign in on
+	// this session to go back with. It ends, back to the impersonator when
+	// it's still this browser's impersonation and they can go back, and
+	// otherwise the browser is signed out.
+	if user == nil && parked != nil {
+		intended := k.intendedURL(r)
+		var current *sessionRecord
+		if recorded != "" {
+			found, err := findSession(r, recorded)
+			if err != nil {
+				return web.Fail(err)
+			}
+			current = found
+		}
+		reason, err := k.endImpersonation(r, parked, current, nil, endedRevoked)
+		if err != nil {
+			return web.Fail(err)
+		}
+
+		return k.impersonationEndedAnswer(r, reason, intended)
+	}
 
 	if user == nil {
 		// A session Keyring recorded whose user the guard let go of: the
@@ -261,6 +294,23 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return res
 	}
 
+	id := recordOf(r)
+	var record *sessionRecord
+	if id != "" {
+		found, err := findSession(r, id)
+		if err != nil {
+			return web.Fail(err)
+		}
+		record = found
+	}
+
+	// A browser that's impersonating someone is held to the impersonation,
+	// in place of what the user's own sessions are: it ends, back to the
+	// impersonator, rather than signing anyone out.
+	if parked != nil || record != nil && record.ImpersonatorID != nil {
+		return k.impersonating(r, next, user, parked, record)
+	}
+
 	// Someone Keyring no longer lets sign in (AllowSignInWhen, or an
 	// address that isn't verified where that keeps them out) isn't left
 	// signed in, whatever kept them so: a session, a "remember me" cookie,
@@ -270,7 +320,6 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return k.keepOut(r, user)
 	}
 
-	id := recordOf(r)
 	if id == "" {
 		// A signed-in session with no record that was moved to a new ID
 		// before Keyring could look at it: auth.Session's remember cookie
@@ -307,11 +356,6 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		}
 
 		return k.carryOn(r, next)
-	}
-
-	record, err := findSession(r, id)
-	if err != nil {
-		return web.Fail(err)
 	}
 
 	now := unixNow(r)
@@ -441,12 +485,28 @@ func (k *Keyring[U]) endedBeforeGuard(r *web.Request, recorded string) (*Session
 // Keyring's own sign out has ended it already.
 func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 	id := recordOf(r)
+	// Read first: signing out empties the session.
+	parked := parkedOf(r)
 	res := next(r)
+
+	// The session started impersonating someone: its record is parked,
+	// for the impersonator to come back to.
+	if started := parkedOf(r); id != "" && started != nil && started.Session == id {
+		return res
+	}
 
 	// The guard signed out, or the session it was on emptied: an
 	// auth.Session of the application's own, after this one, signs out
-	// without this guard knowing.
+	// without this guard knowing. One that was impersonating someone ends
+	// the impersonation, and the impersonator's parked session with it,
+	// first, as the PHP package's Logout listener does, a failure reported
+	// rather than failing the application's answer.
 	if id != "" && (!auth.Check(r) || recordOf(r) != id) {
+		if parked != nil && !auth.Check(r) && parkedOf(r) == nil {
+			if err := k.impersonationSignedOut(r, parked); err != nil {
+				laravel.Report(r, err)
+			}
+		}
 		if _, err := endSession(r, id, reasonLoggedOut, unixNow(r)); err != nil {
 			return web.Fail(err)
 		}

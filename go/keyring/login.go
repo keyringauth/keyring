@@ -644,7 +644,18 @@ func keepsItsAuthenticators(r *web.Request, owner account, proved []verification
 // As the PHP package's Auth::logout(), the new remember token signs the
 // user's other remembered browsers out too. A session that ended signs
 // out this browser alone (signOutThisBrowser).
+//
+// Signing out of an impersonation is the impersonator's doing, so it
+// signs out this browser alone, leaving the user's remember token as it
+// is, and the impersonator's parked session ends with it
+// (impersonationSignedOut), as the PHP package's SignIn::out().
 func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
+	if parked := parkedOf(r); parked != nil {
+		signedOut := k.impersonationSignedOut(r, parked)
+
+		return errors.Join(signedOut, k.signOutImpersonatingBrowser(r, reason))
+	}
+
 	// Before the record ends, which would sign out a copy of a cookie
 	// session sent alongside, and before the session is emptied.
 	replaceSession(r)
