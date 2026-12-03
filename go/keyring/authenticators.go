@@ -771,6 +771,12 @@ func (k *Keyring[U]) SignInMethods(ctx context.Context, user *U) (SignInMethods,
 			if !k.enrollable(factor) {
 				continue
 			}
+			// Recovery codes back up a factor, so they're offered to an
+			// account with one, or a set to replace, as the confirm takes
+			// them.
+			if factor == "recovery" && !hasFactorToRecover(all) && !hasRecoveryCodes(all) {
+				continue
+			}
 			methods.Enrollable = append(methods.Enrollable, factor)
 			if addsLikeAFactor(factor) && needsPasswordFor(ctx, k.config, all) {
 				methods.PasswordToAdd = append(methods.PasswordToAdd, factor)

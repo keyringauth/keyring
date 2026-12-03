@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/web"
@@ -177,9 +179,35 @@ func hasSecondFactorIn(ctx context.Context, authenticators []authenticator) bool
 
 // hasFactorToRecover reports whether there's a factor of its own, asked
 // for at the challenge, for recovery codes to stand in for, as the PHP
-// package's UserKeyring::hasFactorToRecover().
+// package's UserKeyring::hasFactorToRecover(). One of a factor Keyring for
+// Go can't check (uncheckedFactors) counts, as the PHP package would most
+// likely count it.
 func hasFactorToRecover(authenticators []authenticator) bool {
-	return slices.ContainsFunc(authenticators, func(a authenticator) bool { return a.isFactor() && answersChallenges(a.Factor) })
+	return slices.ContainsFunc(authenticators, func(a authenticator) bool {
+		return (a.isFactor() || mayBeFactor(a)) && answersChallenges(a.Factor)
+	})
+}
+
+// mayBeFactor reports whether it's of a factor Keyring for Go can't check,
+// or that's turned off, which the PHP package may count as a factor: a
+// security key, say, or passkeys turned off here. What it can't tell
+// apart, it takes to be one, so the freeze and the recovery codes that go
+// with the last factor fail closed. Never an emailed code, which goes to
+// the account's own address, nor a link to an identity provider, which
+// only starts a sign in.
+func mayBeFactor(a authenticator) bool {
+	return a.unknown && !a.virtual && a.Factor != "recovery" && a.Factor != "email-code" && answersChallenges(a.Factor)
+}
+
+// uncheckedFactors are the user's authenticators of factors Keyring for Go
+// can't check, or that are turned off, that the PHP package may count as
+// factors (mayBeFactor): left out of what can be listed, renamed or
+// removed here (managedOf), but not out of the freeze, nor out of what
+// recovery codes back up.
+func uncheckedFactors(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
+	all, err := loadAuthenticators(ctx, cfg, owner, false)
+
+	return slices.DeleteFunc(all, func(a authenticator) bool { return !mayBeFactor(a) }), err
 }
 
 // hasRecoveryCodes reports whether there's a set of recovery codes with
@@ -293,9 +321,23 @@ func (k *Keyring[U]) frozen(ctx context.Context, owner account, authenticators [
 		}
 	}
 
+	// A factor Keyring for Go can't check, added by the PHP side, freezes
+	// the account as it would there.
+	unchecked, err := uncheckedFactors(ctx, k.config, owner)
+	if err != nil {
+		return nil, err
+	}
+	newer := func(a authenticator) bool {
+		if mayBeFactor(a) {
+			return a.CreatedAt != nil && a.CreatedAt.After(date.Now(ctx).Add(-k.config.EstablishedAfter))
+		}
+
+		return !a.isEstablished(ctx, k.config.EstablishedAfter)
+	}
+
 	var added *int64
-	for _, a := range authenticators {
-		if a.Factor == "recovery" || a.isEstablished(ctx, k.config.EstablishedAfter) || a.CreatedAt == nil {
+	for _, a := range append(slices.Clone(authenticators), unchecked...) {
+		if a.Factor == "recovery" || !newer(a) || a.CreatedAt == nil {
 			continue
 		}
 		at := a.CreatedAt.Unix()
@@ -525,23 +567,11 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 	owner := accountOf(k.config, user)
 	isRecovery := new.Factor == "recovery"
 
-	before, err := k.managedAuthenticators(r, user)
-	if err != nil {
-		return nil, err
-	}
 	var set *RecoveryCodes
-	if !isRecovery && answersChallenges(new.Factor) && isFactorKey(new.Factor) && !hasRecoveryCodes(before) {
-		made, err := k.GenerateRecoveryCodes(r)
-		if err != nil {
-			return nil, err
-		}
-		set = &made
-	}
-
 	var saved, savedSet *authenticator
 	var replaced []authenticator
 	var refused error
-	err = changing(r, owner, func(ctx context.Context) error {
+	err := changing(r, owner, func(ctx context.Context) error {
 		addingAuthenticator(ctx)
 		if err := k.stillSignedIn(ctx, r, owner); err != nil {
 			return err
@@ -558,6 +588,19 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			refused = passwordRequiredError{}
 
 			return nil
+		}
+
+		// Decided here, where no other change can come between, rather than
+		// before the lock as the PHP package does: a set made meanwhile, in
+		// another request, is kept rather than replaced by one the user
+		// never sees again.
+		set = nil
+		if !isRecovery && answersChallenges(new.Factor) && isFactorKey(new.Factor) && !hasRecoveryCodes(all) {
+			made, err := k.GenerateRecoveryCodes(ctx)
+			if err != nil {
+				return err
+			}
+			set = &made
 		}
 
 		if new.Factor == "recovery" {
@@ -588,6 +631,21 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			if err := deleteAuthenticators(ctx, owner, replaced); err != nil {
 				return err
 			}
+			// In the transaction, as the PHP package's add() has it, so a
+			// method is never saved without it. New recovery codes are
+			// upkeep, not a change of sign-in method. Any other new one may
+			// be asked for at sign in, so browsers that signed in without it
+			// stop counting as known for the rate limits until they sign in
+			// again. Devices stay trusted unless something was replaced.
+			if !isRecovery && len(replaced) > 0 {
+				if err := k.distrustDevices(ctx, owner, nil); err != nil {
+					return err
+				}
+			} else if !isRecovery {
+				if err := forgetBrowsers(ctx, owner); err != nil {
+					return err
+				}
+			}
 			stored, err := k.insertAuthenticator(ctx, owner, new, !isRecovery && answersChallenges(new.Factor) && !hasDefault)
 			if err != nil {
 				return err
@@ -613,21 +671,6 @@ func (k *Keyring[U]) addAuthenticator(r *web.Request, user *U, new adding, ignor
 			return nil
 		})
 	})
-	if err == nil && refused == nil && !isRecovery {
-		// Outside the transaction, as the Rust crate's audit has it: any
-		// other new one may be asked for at sign in, so browsers that
-		// signed in without it stop counting as known for the rate limits
-		// until they sign in again. Devices stay trusted unless something
-		// was replaced.
-		if len(replaced) > 0 {
-			err = k.distrustDevices(r, owner, nil)
-		} else {
-			err = forgetBrowsers(r, owner)
-		}
-		if err != nil {
-			return &added{authenticator: *saved}, err
-		}
-	}
 	if err != nil {
 		if saved != nil && savedStill(r, saved.ID) {
 			return &added{authenticator: *saved}, err
@@ -688,18 +731,25 @@ func forgetBrowsers(ctx context.Context, owner account) error {
 // frozen, unless ignoreFreeze: a session could give the owner's key a name
 // that makes it look like the one to remove, or its own the name of the
 // owner's. Renaming a newer one, or choosing the default, always works.
+// One removed since the request found it is a 404.
 func (k *Keyring[U]) updateAuthenticator(r *web.Request, user *U, chosen authenticator, name *string, isDefault *bool, ignoreFreeze bool) (authenticator, error) {
 	owner := accountOf(k.config, user)
 	updated := chosen
 
 	err := changing(r, owner, func(ctx context.Context) error {
+		updatingAuthenticator(ctx)
 		all, err := k.managedAuthenticators(ctx, user)
 		if err != nil {
 			return err
 		}
-		if current, ok := find(all, chosen.ID); ok {
-			updated = current
+		// Removed since the request found it: there's nothing to change,
+		// where the PHP package would save its stale copy to no row and
+		// answer that it did.
+		current, ok := find(all, chosen.ID)
+		if !ok {
+			return &web.Error{Status: http.StatusNotFound}
 		}
+		updated = current
 
 		if name != nil && *name != updated.Name {
 			if _, err := k.ensureMayLose(ctx, owner, all, []authenticator{updated}, ignoreFreeze); err != nil {
@@ -738,6 +788,11 @@ func (k *Keyring[U]) updateAuthenticator(r *web.Request, user *U, chosen authent
 
 	return updated, err
 }
+
+// updatingAuthenticator runs in updateAuthenticator once the owner's lock
+// and the user's row are held, before anything is looked at, for a test to
+// change something meanwhile.
+var updatingAuthenticator = func(context.Context) {}
 
 // removal is how a removal went under the lock.
 type removal int
@@ -809,10 +864,19 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return err
 		}
 
+		// The recovery codes stay while a factor Keyring for Go can't
+		// check is left for them to back up, as the PHP package would see
+		// it. What's left is then asked about as Keyring for Go knows it.
+		unchecked, err := uncheckedFactors(ctx, k.config, owner)
+		if err != nil {
+			return err
+		}
+		left, cascade := leftAfter(append(slices.Clone(all), unchecked...), found)
+		left = managedOf(left)
+
 		// As the PHP package asks it, about a sign in Keyring knows
 		// nothing of: what's left has to start a sign in, and meet a
 		// policy that isn't only for those who have what it asks.
-		left, cascade := leftAfter(all, found)
 		asked := policy(ctx)
 		if !canSignIn(left) || !asked.IfEnrolled && !asked.isMetBy(proofsOf(ctx, left)) {
 			outcome = keptLast
@@ -827,8 +891,14 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 			return invalidOn("password", passwordToRemoveMessage)
 		}
 
+		// Distrusting the devices is part of the removal, as in the PHP
+		// package's transaction: when it fails, nothing is removed, and
+		// nothing is said to have been.
 		err = db.Transaction(ctx, func(ctx context.Context) error {
 			if err := deleteAuthenticators(ctx, owner, append([]authenticator{found}, cascade...)); err != nil {
+				return err
+			}
+			if err := k.distrustDevices(ctx, owner, nil); err != nil {
 				return err
 			}
 			if destructive {
@@ -842,15 +912,9 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		}
 		outcome = removed
 
-		return k.distrustDevices(ctx, owner, nil)
+		return nil
 	})
 	if err != nil {
-		if outcome == removed {
-			// Removed, and then distrusting the devices failed: it's
-			// still gone, and announced.
-			err = errors.Join(err, event.Dispatch(r, AuthenticatorRemoved[U]{User: user, ID: gone.ID, Factor: gone.Factor, Name: gone.Name}))
-		}
-
 		return err
 	}
 

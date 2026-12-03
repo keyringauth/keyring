@@ -320,3 +320,12 @@ func OnAddingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	addingAuthenticator = f
 	cleanup(func() { addingAuthenticator = previous })
 }
+
+// OnUpdatingForTest runs f each time a sign-in method is about to be
+// renamed or made the default, once the owner's lock and the user's row
+// are held, until the test ends.
+func OnUpdatingForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := updatingAuthenticator
+	updatingAuthenticator = f
+	cleanup(func() { updatingAuthenticator = previous })
+}
