@@ -591,6 +591,9 @@ func keepsItsAuthenticators(r *web.Request, owner account, proved []verification
 // ended is returned as the error, never left signed in for the next
 // request to take up.
 //
+// A session a request sent alongside moved to a new record is followed
+// there and ended too (endWhereMoved).
+//
 // As the PHP package's Auth::logout(), the new remember token signs the
 // user's other remembered browsers out too. A session that ended signs
 // out this browser alone (signOutThisBrowser).
@@ -601,7 +604,11 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 
 	var ended error
 	if id := recordOf(r); id != "" {
-		_, ended = endSession(r, id, reason, unixNow(r))
+		now := unixNow(r)
+		ended = k.endWhereMoved(r, id, reason, now)
+		if _, err := endSession(r, id, reason, now); err != nil {
+			ended = errors.Join(ended, err)
+		}
 	}
 
 	// auth.Logout returns before it empties the session when the user's new
@@ -614,6 +621,28 @@ func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
 	}
 
 	return errors.Join(ended, loggedOut, k.forgetRemembered(r))
+}
+
+// endWhereMoved ends, for reason, the record the session on record id has
+// moved to since this request was let through, as the PHP package's
+// SignIn::out() calls endLatest(): a request sent alongside gave the
+// session a new record (a confirm, a sign out everywhere else), and ending
+// only the one this request started on would leave the browser signed in
+// on the new one, as this request's answer, sent with the session from
+// before, isn't saved. A record that hasn't moved is left to signOut.
+func (k *Keyring[U]) endWhereMoved(r *web.Request, id string, reason endReason, now int64) error {
+	user := auth.User[U](r)
+	if user == nil {
+		return nil
+	}
+
+	record, err := findSession(r, id)
+	if err != nil || record == nil || record.ReplacedBy == nil {
+		return err
+	}
+	_, err = endLatest(r, accountOf(k.config, user), id, reason, now)
+
+	return err
 }
 
 // logOut is auth.Logout, with a panic returned as an error, so the session

@@ -140,6 +140,20 @@ func TestARouteThatBlocksTheSessionFailsOnACookieWithNoIDInIt(t *testing.T) {
 // group, after its session started and just ahead of AuthenticateSession,
 // until release is closed. It closes held as it holds it.
 func pausedBeforeAuthenticateSession(path string, held chan<- struct{}, release <-chan struct{}) laraveltest.Option {
+	return pausedNextToAuthenticateSession(path, 0, held, release)
+}
+
+// pausedAfterAuthenticateSession holds the first request to path just
+// after AuthenticateSession has let it through, before its handler, until
+// release is closed. It closes held as it holds it.
+func pausedAfterAuthenticateSession(path string, held chan<- struct{}, release <-chan struct{}) laraveltest.Option {
+	return pausedNextToAuthenticateSession(path, 1, held, release)
+}
+
+// pausedNextToAuthenticateSession holds the first request to path in the
+// web group, offset places after where AuthenticateSession is (0 just
+// ahead of it), until release is closed.
+func pausedNextToAuthenticateSession(path string, offset int, held chan<- struct{}, release <-chan struct{}) laraveltest.Option {
 	var once sync.Once
 	pause := web.MiddlewareFunc(func(r *web.Request, next web.Next) *web.Response {
 		if r.URL.Path == path {
@@ -159,7 +173,7 @@ func pausedBeforeAuthenticateSession(path string, held chan<- struct{}, release 
 
 				return authenticates
 			})
-			m.Web = slices.Insert(m.Web, at, web.Middleware(pause))
+			m.Web = slices.Insert(m.Web, at+offset, web.Middleware(pause))
 		}
 	})
 }
@@ -337,4 +351,31 @@ func TestARequestQueuedOnTheSessionLockCountsFromWhenItArrived(t *testing.T) {
 	if !signedIn(t, b) {
 		t.Error("the browser was signed out")
 	}
+}
+
+func TestASignOutFollowsTheSessionToTheRecordARequestAlongsideMovedItTo(t *testing.T) {
+	sessionDrivers(t, func(t *testing.T, driver laraveltest.Option) {
+		held, release := make(chan struct{}), make(chan struct{})
+		client := newApp(t, quick(), driver, pausedAfterAuthenticateSession("/logout", held, release))
+		createUser(t, client, "taylor@example.test")
+		b := signedInBrowser(t, client, "Browser 1")
+
+		// The sign out is let through on the record the session was on,
+		// and a sign out everywhere else moves the session to a new one
+		// before the sign out ends it.
+		signedOut := make(chan *webtest.Response, 1)
+		go func() { signedOut <- b.PostJSON("/logout", nil) }()
+		<-held
+		b.DeleteJSON("/user/sessions").AssertOK()
+		moved := carriedOn(t, client)
+		close(release)
+		(<-signedOut).AssertNoContent()
+
+		if signedIn(t, b) {
+			t.Error("the browser is still signed in on the record the session moved to")
+		}
+		if len(moved) != 1 || endReasonOf(t, client, moved[0]) != "logged_out" {
+			t.Errorf("the record the session moved to, %v, didn't end as logged_out", moved)
+		}
+	})
 }
