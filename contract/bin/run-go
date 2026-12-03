@@ -27,11 +27,11 @@ cd "$(dirname "$0")/../.."
 # or the value counts as a file.
 passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.ts tests/security-log.test.ts tests/sessions.test.ts tests/own-sign-out.test.ts tests/challenge.test.ts tests/devices.test.ts tests/remember.test.ts tests/passkey-login.test.ts tests/registration.test.ts tests/email-verification.test.ts tests/password-rules.test.ts tests/password-reset.test.ts tests/password-change.test.ts tests/authenticators.test.ts tests/email-codes.test.ts tests/enrollment.test.ts tests/pages.test.ts tests/guest-pages.test.ts tests/policies.test.ts tests/risk.test.ts tests/sso.test.ts tests/email-changes.test.ts tests/impersonation.test.ts tests/own-sign-in.test.ts tests/primary-factors.test.ts)
 
-# Tests in those files that wait for a later step of go/PLAN.md, by their
-# full name (the describe blocks' names and the test's, joined by spaces, as
-# bun test's -t matches them), each after the step that will pass it. They're
-# left out of the default run, and listed as skipped, so the rest of the file
-# can be on the list above. Naming files runs every test in them, these
+# Tests in those files the module doesn't pass yet, each as "why|name": a
+# few words on what it waits for, then its full name (the describe blocks'
+# names and the test's, joined by spaces, as bun test's -t matches them).
+# They're left out of the default run, and listed as skipped with why, so
+# the rest of the file can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
 )
@@ -56,7 +56,7 @@ if [ -z "$named" ]; then
         names=
         for entry in "${pending[@]}"; do
             name=${entry#*|}
-            echo "skipped, pending step ${entry%%|*}: $name"
+            echo "skipped, pending ${entry%%|*}: $name"
             # Each character a regular expression gives a meaning to, escaped.
             escaped=$(printf '%s' "$name" | sed -e 's/[][\\.^$*+?(){}|\/]/\\&/g')
             names=${names:+$names|}$escaped

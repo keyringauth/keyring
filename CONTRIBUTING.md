@@ -36,7 +36,7 @@ createdb keyring_rust_test
 cd rust && KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test
 ```
 
-The Go port's tests (`go test ./...` in `go/keyring` and `go/contract-app`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, and `bin/ci go go-databases` does the same here.
+The Go port's tests (`go test ./...` in `go/keyring`, `go/contract-app` and `go/starter-kit`) run on SQLite in memory too. Set `KEYRING_TEST_DATABASE_URL` to run `go/keyring`'s on PostgreSQL, where its row-lock tests make schemas of their own in that database and drop them after. MySQL isn't checked for the Go port yet. `contract/bin/run-go` runs the contract files the port passes. CI runs all of it, and `bin/ci go go-databases` does the same here.
 
 ```bash
 createdb keyring_go_test

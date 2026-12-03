@@ -24,10 +24,16 @@ import (
 
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
-// So far that's a sign in from a new device, a new password (changed or
-// reset), a sign-in method added or removed, and new recovery codes; each
-// later step of the port adds its own. Registering and verifying an address send emails of their
-// own, which aren't notices (AccountEmail).
+// That's a sign in from a new device, a new password (changed or reset), a
+// sign-in method added or removed, new recovery codes, a sign in the risk
+// signals stepped up and asked to tell the user about, an address changed
+// (to the new address and the old one) and an address change undone (to
+// the user, and to the address it was changed to). The PHP package's
+// second_factor_failed, recovery_code_used, account_locked and
+// clone_suspected aren't sent: their log entries and events are there.
+// Registering, verifying an address, resetting a password and changing an
+// address send emails of their own, which aren't notices (AccountEmail),
+// and so do emailed codes.
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
