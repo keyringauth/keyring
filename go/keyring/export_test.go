@@ -416,3 +416,25 @@ func OnEndingParkedForTest(cleanup func(func()), f func(ctx context.Context)) {
 func EndSessionForTest(ctx context.Context, id string) (bool, error) {
 	return endSession(ctx, id, reasonRevoked, unixNow(ctx))
 }
+
+// EndParkedByForTest ends the open impersonations parked by the record
+// with this ID, under the user's lock, as a second start from that session
+// does, announcing them, and returns how many ended.
+func EndParkedByForTest[U any](ctx context.Context, user *U, id string) (int, error) {
+	count := 0
+	err := holding(ctx, accountOf(From[U](ctx).config, user), func(ctx context.Context, ended *[]endedRecord) error {
+		var err error
+		count, err = endParkedBy(ctx, id, unixNow(ctx), ended)
+
+		return err
+	})
+
+	return count, err
+}
+
+// RevokeOthersForTest ends every one of the user's open sessions but
+// except, as revoked, as signing out everywhere else does, and returns how
+// many ended.
+func RevokeOthersForTest[U any](ctx context.Context, user *U, except string) (int, error) {
+	return revokeOthers(ctx, accountOf(From[U](ctx).config, user), except, reasonRevoked, unixNow(ctx))
+}

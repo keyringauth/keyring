@@ -735,9 +735,11 @@ var handingOver = func(context.Context) error { return nil }
 // with this ID, as revoked, and returns how many it ended, as the Rust
 // crate ends each with end(): they're noted in ended, to be announced once
 // the owner's lock goes, so the impersonating browser's next request finds
-// its record revoked, and goes back.
+// its record revoked, and goes back. They're found on the writer, as
+// findSession reads: a replica a moment behind would miss the
+// impersonation a first start from this session just parked.
 func endParkedBy(ctx context.Context, id string, now int64, ended *[]endedRecord) (int, error) {
-	ids, err := db.Table("keyring_sessions").Where("impersonator_session", "=", id).WhereNull("revoked_at").
+	ids, err := db.Table("keyring_sessions").On(db.Writer(ctx)).Where("impersonator_session", "=", id).WhereNull("revoked_at").
 		WhereNull("replaced_by").Where("expires_at", ">", now).Pluck[string](ctx, "id")
 	if err != nil {
 		return 0, err

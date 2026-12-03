@@ -1204,7 +1204,9 @@ func revokeOthers(ctx context.Context, owner account, except string, reason endR
 }
 
 // openSessionIDs are the IDs of the owner's open records but except, by
-// ID, those under another user type for the same table included.
+// ID, those under another user type for the same table included. They're
+// read from the writer, as findSession reads: a replica a moment behind
+// would miss a session that just opened, and leave it signed in.
 func openSessionIDs(ctx context.Context, owner account, except string) ([]string, error) {
 	type found struct {
 		ID       string `db:"id"`
@@ -1213,7 +1215,7 @@ func openSessionIDs(ctx context.Context, owner account, except string) ([]string
 
 	// Two ranges either side of the owner's own type, so each reads the
 	// (user_type, user_id) index.
-	rows, err := db.Select[found](ctx, `select id, user_type from keyring_sessions
+	rows, err := db.Writer(ctx).Select[found](ctx, `select id, user_type from keyring_sessions
 		where ((user_type = ? and user_id = ?) or (user_type < ? and user_id = ?) or (user_type > ? and user_id = ?))
 			and revoked_at is null and replaced_by is null and id != ?
 		order by id`,

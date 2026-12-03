@@ -175,13 +175,15 @@ func inForce(owner account) *db.Query {
 }
 
 // holdsUser reports whether an account whose password hash is password is
-// held: a hold on an account with no password counts for nothing.
+// held: a hold on an account with no password counts for nothing. It's
+// read from the writer, so a hold placed a moment ago holds the user
+// straight away, however far behind a read replica is.
 func holdsUser(ctx context.Context, owner account, password string) (bool, error) {
 	if password == "" {
 		return false, nil
 	}
 
-	return inForce(owner).Exists(ctx)
+	return inForce(owner).On(db.Writer(ctx)).Exists(ctx)
 }
 
 // holdsSession reports whether the signed-in user is held, asked on every
