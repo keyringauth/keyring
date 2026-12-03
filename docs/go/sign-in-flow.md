@@ -260,7 +260,7 @@ k.Pipeline(func(steps keyring.Steps[models.User]) keyring.Steps[models.User] {
 ```
 
 > [!WARNING]
-> Dangerous changes log a warning as Keyring registers, and `k.DangerouslyChangedSteps()` lists them, for a test to acknowledge.
+> Dangerous changes log a warning as Keyring registers, and `k.DangerouslyChangedSteps()` lists them, for a test to acknowledge: the [conformance suite](testing.md#the-conformance-suite) fails until `AcknowledgedDangerousSteps` lists them.
 
 <!-- TODO(go): fill in once the testing package lands -->
 

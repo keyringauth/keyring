@@ -45,7 +45,6 @@ These are being added now:
 - **Signing in from your own routes.** The PHP package's `Keyring::attempt()` and `SignIn::as()`.
 - **Primary factors of your own.** Only `POST /login/passkey` and its options are routed, not the PHP package's `POST /login/{factor}` for any primary factor.
 - **Console commands.** `keyring:prune`, `keyring:sweep`, `keyring:sign-out`, `keyring:install` and `keyring:import`. Until they land, nothing prunes old rows or sweeps ended sessions, and lifted password holds and `keyring_sign_in_changes` rows are kept.
-- **Test helpers.** The PHP package's `Keyring\Testing`, as a `keyringtest` package.
 - **The starter kit.** A React and Inertia application in `go/starter-kit`.
 
 These need something Laravel Go doesn't have (see [What Laravel Go Would Need](#what-laravel-go-would-need)):
@@ -318,7 +317,13 @@ Code factors of your own are there (see [Code Factors](#code-factors)). Primary 
 
 ### Test Helpers
 
-<!-- TODO(go): fill in once the testing package lands -->
+- **`keyringtest.New[U](t, client)`** gives the helpers for one test's application, and has its refusals answer at once, as `InteractsWithKeyring` does for a test case.
+- **`kt.Fake()`** replaces an earlier fake rather than returning it, its assertions with a count are `Times` methods, and it's undone when the test ends.
+- **Acting as a session that proved something** is `kt.ActingAs(&user, proofs)`, with `keyringtest.Assurance(level)` or `VerifiedWith(...)` and `FreshAt(at)` for a time, not methods on the test case.
+- **Factory states** are values given to `kt.Add(&user, ...)`. `RecoveryCodes()` is a new set Keyring made, returned with its codes, rather than the PHP factory's fixed ones, and there's no `securityKey()` or `attested()`, as Keyring for Go has no security keys or attestation.
+- **`VirtualAuthenticator`** registers with a `none` attestation only, and there's no `VirtualManufacturer`.
+- **`FakeIdentityProvider`** goes in Keyring's settings with `Register(name)` and is `Serve`d in the test, through `httpclienttest`.
+- **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update`, and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel Go only hashes with bcrypt).
 
 ## What Laravel Go Would Need
 

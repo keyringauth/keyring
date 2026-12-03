@@ -280,11 +280,35 @@ See [Differences From PHP](differences.md#single-sign-on).
 
 ## Testing
 
-`SSO.ResolveHosts` stands in for DNS, so a test never asks it. Laravel Go's HTTP client fake (`httpclienttest`) can answer Keyring's requests to a provider: discovery, signing keys, the token endpoint and GitHub's API.
+`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests.
 
-The PHP package's `FakeIdentityProvider`, which signs real ID tokens so every check runs in your tests, comes with the testing package.
+Its `Register(name)` goes in Keyring's settings, as the PHP package's `register()`: it adds the provider under that name, turns `Factors.SingleSignOn` on, and, unless you set `SSO.ResolveHosts` yourself, has every host resolve to a public address, as `HostResolver::fake()`. `Serve(t, client)` answers the application's requests from then on:
 
-<!-- TODO(go): fill in once the testing package lands -->
+```go
+func TestSignsInWithGoogle(t *testing.T) {
+    google := keyringtest.GoogleIdentityProvider("")
+    options := bootstrap.Options()
+    // Your Keyring, with the provider added to its settings.
+    options.Packages = []laravel.Package{keyring.New[models.User](bootstrap.Keyring, google.Register("google"))}
+    client := laraveltest.New(t, options, laraveltest.RefreshDatabase)
+    google.Serve(t, client)
+    kt := keyringtest.New[models.User](t, client)
+    user := client.Create(factories.User)
+    kt.Add(&user, keyringtest.SSO("google", "42", "https://accounts.google.com", ""))
+
+    b := client.NewBrowser().WithHeader("Accept", "application/json")
+    authorize := b.GetJSON("/auth/google/redirect").JSON[map[string]any]()["url"].(string)
+    b.Get(google.SignIn(map[string]any{"sub": "42"}).Approve(authorize))
+
+    b.GetJSON("/user/sessions").AssertOK()
+}
+```
+
+`NewFakeIdentityProvider(issuer, algorithm)` is any OpenID Connect provider (`https://idp.test` and ES256 when they're empty), `GoogleIdentityProvider`, `MicrosoftIdentityProvider(tenant, tenantID)` and `GitHubIdentityProvider` the drivers'. `Serve` makes a new `httpclienttest` fake, as a client takes one: a test that fakes the HTTP client itself, or has two providers, passes its fake to `Answer` instead.
+
+`Approve(url)` checks the authorization URL the way the provider would and gives the callback URL, and `Deny(url, error)` the callback for a user who said no. `SignIn`, `WithEmails`, `SignedInAt`, `IgnoringReauthentication` and `WithAuthTimeClaim` say who signs in and when, and `WithClaims`, `WithHeader`, `WithDiscovery`, `Expired`, `Unsigned`, `SignedWithPublicKeyAsSecret`, `SignedWithUnpublishedKey`, `RotateKeys`, `WithKeyIssuer`, `SendsIssuer`, `AuthMethods`, `FailExchange` and `Down` what Keyring refuses, as the PHP package's methods of those names. `DiscoveryFetches` and `KeyFetches` count Keyring's reads.
+
+`SSO.ResolveHosts` stands in for DNS, so a test never asks it.
 
 ## Migrating From the Socialite Recipe
 

@@ -339,6 +339,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::normalizeUsernamesUsing()` | Not available: usernames are trimmed and lowercased. |
 | `Keyring::signInAfterRegistering()` | `Registration.RevealTaken` in the config. |
 | `Keyring::withoutProtection()` | `WithoutProtection()`. |
+| `Keyring::fake()` | `keyringtest.New[U](t, client).Fake()`. See [Faking Factors](testing.md#faking-factors). |
 | `Keyring::activity()`, `unlistedActivityTypes()` | Not available yet. `PullAlerts()`, `CountEntries()` and `AccountsFrom()` read the log. |
 | `Keyring::for($user)` | `SignInMethods()` for what a settings page shows. `UserHandle()` gives the handle a new passkey of the user's knows them by, and `GenerateRecoveryCodes()` makes a set of codes. |
 
@@ -349,8 +350,6 @@ Not ported yet, and on their own pages once they are:
 | `Keyring::attempt($request, $factor)` | <!-- TODO(go): fill in once own sign-in lands --> |
 | `Keyring::extend()` for a primary factor | <!-- TODO(go): fill in once primary factors lands --> |
 | `Keyring::allowImpersonationWhen()`, `impersonate()`, `stopImpersonating()` | <!-- TODO(go): fill in once impersonation lands --> |
-| `Keyring::fake()` | <!-- TODO(go): fill in once the testing package lands --> |
-
 These answer questions about your setup:
 
 | PHP | Go |
