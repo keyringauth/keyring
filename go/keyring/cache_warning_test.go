@@ -62,3 +62,24 @@ func TestTestsArentWarnedOfTheirMemoryCache(t *testing.T) {
 		t.Errorf("a test's memory store was warned of %d times", count)
 	}
 }
+
+// The discard store keeps nothing, so its locks hold nothing back either,
+// as the Rust crate's cache_is_process_local() has it.
+func TestACacheThatKeepsNothingIsWarnedOf(t *testing.T) {
+	capture := captureLog(t)
+	client := newApp(t, keyring.New[user](), laraveltest.Env(map[string]string{"APP_ENV": "local", "CACHE_STORE": "discard"}))
+
+	client.GetJSON("/login").AssertOK()
+
+	if count := warnings(capture); count != 1 {
+		t.Errorf("the discard store was warned of %d times, want once", count)
+	}
+}
+
+func TestSigningOutWarnsOfACacheThatKeepsNothing(t *testing.T) {
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"CACHE_STORE": "discard"}))
+	createUser(t, client, consoleEmail)
+
+	client.Command("keyring:sign-out " + consoleEmail).AssertSuccessful().
+		AssertErrorOutputContains("The default cache store is this process's alone")
+}

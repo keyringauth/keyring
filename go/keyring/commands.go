@@ -13,8 +13,8 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/cache"
-	"go.laravel.com/config"
 	"go.laravel.com/console"
+	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/schedule"
 )
@@ -56,16 +56,10 @@ func (k *Keyring[U]) commands() []laravel.Command {
 // Laravel's day, so a server that dies mid-sweep doesn't stop the sweep for
 // longer than it keeps trying for (sweepLockFor). Then keyring:prune every
 // day at Config.PruneAt, as the PHP package's schedulePruning(). A
-// Sessions.SweepEvery it can't use as it is is warned of in the log, once
-// a day: the schedule is read every minute.
-func (k *Keyring[U]) schedule(ctx context.Context, s *schedule.Schedule) {
-	if problem := sweepProblem(k.config); problem != "" {
-		sum := sha1.Sum([]byte(problem))
-		if first, err := cache.Add(ctx, "keyring:sweep:problem:"+hex.EncodeToString(sum[:]), true, time.Duration(sweepGiveUpAfter)*time.Second); err != nil || first {
-			slog.Default().WarnContext(ctx, problem)
-		}
-	}
-
+// Sessions.SweepEvery it can't use as it is is warned of by the sweep
+// (sweepCommand.Run): the schedule is built as the application starts,
+// before App.Run gives slog the application's logger.
+func (k *Keyring[U]) schedule(_ context.Context, s *schedule.Schedule) {
 	if minutes := sweepMinutes(k.config); minutes > 0 {
 		s.Command("keyring:sweep").Cron(sweepCron(minutes)).WithoutOverlappingFor(sweepLockFor(minutes)).OnOneRunner()
 	}
@@ -76,16 +70,34 @@ func (k *Keyring[U]) schedule(ctx context.Context, s *schedule.Schedule) {
 }
 
 // isTimeOfDay reports whether at is a 24-hour time, such as "03:00", as
-// the scheduler's DailyAt takes one.
+// the scheduler's DailyAt takes one: one or two digits of hours, and two of
+// minutes, with no sign.
 func isTimeOfDay(at string) bool {
 	hours, minutes, found := strings.Cut(at, ":")
-	if !found || len(minutes) != 2 || len(hours) < 1 || len(hours) > 2 {
+	if !found || len(minutes) != 2 || len(hours) < 1 || len(hours) > 2 || !allDigits(hours) || !allDigits(minutes) {
 		return false
 	}
 	h, errH := strconv.Atoi(hours)
 	m, errM := strconv.Atoi(minutes)
 
-	return errH == nil && errM == nil && h >= 0 && h < 24 && m >= 0 && m < 60 && !strings.HasPrefix(hours, "+") && !strings.HasPrefix(minutes, "+")
+	return errH == nil && errM == nil && h < 24 && m < 60
+}
+
+// allDigits reports whether text is made of ASCII digits alone.
+func allDigits(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r < '0' || r > '9' })
+}
+
+// warnOfSweepProblem logs what's wrong with Sessions.SweepEvery, if
+// anything, once a day across the application's processes, as the PHP
+// package's schedule warns of it, behind the same cache key. It's logged
+// from the sweep, which App.Run has given slog the application's logger
+// by then.
+func warnOfSweepProblem(ctx context.Context, problem string) {
+	sum := sha1.Sum([]byte(problem))
+	if first, err := cache.Add(ctx, "keyring:sweep:problem:"+hex.EncodeToString(sum[:]), true, time.Duration(sweepGiveUpAfter)*time.Second); err != nil || first {
+		slog.Default().WarnContext(ctx, problem)
+	}
 }
 
 // invalid is the exit of a command given arguments that don't go
@@ -111,6 +123,7 @@ func (*pruneCommand[U]) Description() string {
 // saying how many rows went from each as model:prune says it of a model,
 // and stops at the first that fails.
 func (p *pruneCommand[U]) Run(ctx context.Context, c *console.Console) error {
+	ctx = db.ReadFromWriter(ctx)
 	for _, pruner := range tablePruners {
 		if err := prunedFrom(ctx, c, pruner, p.k.config); err != nil {
 			return err
@@ -157,9 +170,15 @@ func (*sweepCommand[U]) Description() string {
 }
 
 func (s *sweepCommand[U]) Run(ctx context.Context, c *console.Console) error {
+	// The records are read where they're written, as the PHP package's
+	// useWritePdo(): a replica a moment behind would miss a session that
+	// ended, or end one that's in use.
+	ctx = db.ReadFromWriter(ctx)
+
 	cfg := s.k.config
 	if problem := sweepProblem(cfg); problem != "" {
 		c.Warn(problem)
+		warnOfSweepProblem(ctx, problem)
 	}
 
 	limit := sweepLimitOf(cfg)
@@ -208,10 +227,13 @@ func (s *signOutCommand[U]) Run(ctx context.Context, c *console.Console) error {
 		return invalid
 	}
 
+	// The sessions are read where they're written, as the PHP package's
+	// useWritePdo(): a replica a moment behind would miss one.
+	ctx = db.ReadFromWriter(ctx)
+
 	// Rust's audit: a lock only this process sees doesn't keep the web
 	// server's requests out while this runs.
-	cfg := config.From(ctx)
-	if _, ok := cache.Named(ctx, cfg.Cache.Store).Store().(*cache.MemoryStore); ok {
+	if cacheIsProcessLocal(ctx) {
 		c.Warn("The default cache store is this process's alone, so its locks don't keep the web server's requests out while this runs. Keyring looks for the user's sessions again until none are left open, but use a store every process shares, such as database or redis, wherever the app runs.")
 	}
 

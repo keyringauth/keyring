@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -218,6 +219,74 @@ func TestTheSweepLeavesWhatOneRunCantTakeForTheNext(t *testing.T) {
 	client.Command("keyring:sweep").AssertSuccessful().
 		AssertErrorOutputContains("Ended 1 timed-out sessions").
 		AssertErrorOutputMissing("More are left")
+}
+
+// A reason the PHP package doesn't know is announced as revoked, as its
+// SessionEndReason::tryFrom() ?? Revoked.
+func TestTheSweepAnnouncesAnUnknownReasonAsRevoked(t *testing.T) {
+	var announced []keyring.RegisteredSessionEnded
+	client := newApp(t, quick(), announcements(&announced))
+	client.FreezeSecond()
+	ctx := client.Context()
+	now := client.Now().Unix()
+	for id, reason := range map[string]any{"unknown": "made_up", "known": "account_deleted", "empty": "", "none": nil} {
+		if err := db.Table("keyring_sessions").Insert(ctx, db.Values{
+			"id": id, "user_id": id, "user_type": keyring.From[user](ctx).Config().SessionUserType, "guard": "web",
+			"authenticated_at": now - 3600, "last_activity_at": now - 3600, "expires_at": now + 3600,
+			"revoked_at": now - 600, "end_reason": reason,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	client.Command("keyring:sweep").AssertSuccessful().
+		AssertErrorOutputContains("announced 4 ended sessions again")
+
+	reasons := map[string]string{}
+	for _, e := range announced {
+		reasons[e.UserID] = e.Reason
+	}
+	if want := map[string]string{"unknown": "revoked", "known": "account_deleted", "empty": "revoked", "none": "revoked"}; !maps.Equal(reasons, want) {
+		t.Errorf("the sweep announced %v, want %v", reasons, want)
+	}
+}
+
+// The sweep logs a SweepEvery it can't use as it is once a day, from the
+// command, which App.Run has given slog the application's logger by then:
+// not as the application starts, before it has.
+func TestASweepEveryTooLongIsLoggedByTheSweepOnceADay(t *testing.T) {
+	capture := captureLog(t)
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Sessions.SweepEvery = 24 * time.Hour }))
+	const problem = "Keyring's Sessions.SweepEvery is longer than 12 hours, so the sweep runs every 12 hours: a revocation it misses for a day is given up on."
+	logged := func() int {
+		capture.mu.Lock()
+		defer capture.mu.Unlock()
+
+		count := 0
+		for _, record := range capture.records {
+			if record.Message == problem {
+				count++
+			}
+		}
+
+		return count
+	}
+
+	if count := logged(); count != 0 {
+		t.Fatalf("the problem was logged %d times as the application started", count)
+	}
+
+	client.Command("keyring:sweep").AssertSuccessful().AssertErrorOutputContains(problem)
+	client.Command("keyring:sweep").AssertSuccessful().AssertErrorOutputContains(problem)
+	if count := logged(); count != 1 {
+		t.Errorf("two sweeps logged the problem %d times, want once", count)
+	}
+
+	client.Travel(24*time.Hour + time.Second)
+	client.Command("keyring:sweep").AssertSuccessful()
+	if count := logged(); count != 2 {
+		t.Errorf("a sweep a day on logged the problem %d times in all, want twice", count)
+	}
 }
 
 // Rust's audit (fb54b008): what the sweep ended before a failure is still
@@ -647,6 +716,193 @@ func TestPruningKeepsEachRecordAsLongAsThePHPPackageDoes(t *testing.T) {
 	}
 }
 
+// prunable are rows of the tables keyring:prune goes through, each named
+// and inserted with when its time started, for a test to see which go.
+type prunable struct {
+	t      testing.TB
+	client *laraveltest.Client
+	owner  int64
+}
+
+// stored is the time ago before now, as a timestamp column keeps it.
+func (p prunable) stored(ago time.Duration) time.Time {
+	return p.client.Now().UTC().Truncate(time.Second).Add(-ago)
+}
+
+func (p prunable) insert(table, name string, values db.Values) {
+	p.t.Helper()
+
+	id := fmt.Sprintf("%026s", name)
+	values["id"], values["authenticatable_type"] = id, `App\Models\User`
+	if _, set := values["authenticatable_id"]; !set {
+		values["authenticatable_id"] = p.owner
+	}
+	if _, set := values["created_at"]; !set {
+		values["created_at"] = p.stored(1000 * 24 * time.Hour)
+	}
+	if table != "keyring_events" {
+		values["updated_at"] = values["created_at"]
+	}
+	if err := db.Table(table).Insert(p.client.Context(), values); err != nil {
+		p.t.Fatal(table, err)
+	}
+}
+
+// device is a device last seen seenAgo, signed out revokedAgo when it's
+// not zero.
+func (p prunable) device(name string, seenAgo, revokedAgo time.Duration) {
+	p.t.Helper()
+
+	values := db.Values{"token_hash": name, "last_seen_at": p.stored(seenAgo)}
+	if revokedAgo > 0 {
+		values["revoked_at"] = p.stored(revokedAgo)
+	}
+	p.insert("keyring_devices", name, values)
+}
+
+// change is an email change that ended at column, endedAgo, and expires
+// tomorrow unless the column is its expiry.
+func (p prunable) change(name, column string, endedAgo time.Duration) {
+	p.t.Helper()
+
+	values := db.Values{
+		"attribute": "email", "value": "encrypted", "confirm_token": name, "revert_token": name,
+		"expires_at": p.stored(-24 * time.Hour), column: p.stored(endedAgo),
+	}
+	if column == "revertable_until" {
+		values["applied_at"] = p.stored(endedAgo + time.Hour)
+	}
+	p.insert("keyring_pending_changes", name, values)
+}
+
+func (p prunable) event(name string, ago time.Duration) {
+	p.t.Helper()
+
+	p.insert("keyring_events", name, db.Values{"type": "signed_in", "created_at": p.stored(ago)})
+}
+
+// left are the names of the rows table has left.
+func (p prunable) left(table string) []string {
+	p.t.Helper()
+
+	ids, err := db.Table(table).Pluck[string](p.client.Context(), "id")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	for n, id := range ids {
+		ids[n] = strings.TrimLeft(id, "0")
+	}
+	slices.Sort(ids)
+
+	return ids
+}
+
+// Each keep-for setting goes by its own time, with each way an email change
+// ends, as the PHP package's prunable() scopes have them.
+func TestPruningGoesByEachKeepFor(t *testing.T) {
+	day := 24 * time.Hour
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.SecurityLog.KeepFor = 10 * day
+		cfg.Devices.KeepRevokedFor = 5 * day
+		cfg.Devices.KeepUnseenFor = 20 * day
+		cfg.EmailChanges.KeepEndedFor = 3 * day
+	}))
+	client.FreezeSecond()
+	rows := prunable{t, client, createUser(t, client, consoleEmail)}
+
+	rows.event("event-old", 11*day)
+	rows.event("event-kept", 9*day)
+	rows.device("unseen-old", 21*day, 0)
+	rows.device("unseen-kept", 19*day, 0)
+	rows.device("revoked-old", day, 6*day)
+	rows.device("revoked-kept", day, 4*day)
+	for _, column := range []string{"revertable_until", "cancelled_at", "reverted_at"} {
+		rows.change(column+"-old", column, 4*day)
+		rows.change(column+"-kept", column, 2*day)
+	}
+	rows.change("expired-old", "expires_at", 4*day)
+	rows.change("expired-kept", "expires_at", 2*day)
+
+	client.Command("keyring:prune").AssertSuccessful().
+		AssertErrorOutputContains("Pruned 1 [keyring_events] records.").
+		AssertErrorOutputContains("Pruned 2 [keyring_devices] records.").
+		AssertErrorOutputContains("Pruned 4 [keyring_pending_changes] records.")
+
+	if left := rows.left("keyring_events"); !slices.Equal(left, []string{"event-kept"}) {
+		t.Errorf("the security log has %v left", left)
+	}
+	if left := rows.left("keyring_devices"); !slices.Equal(left, []string{"revoked-kept", "unseen-kept"}) {
+		t.Errorf("the devices left are %v", left)
+	}
+	if left := rows.left("keyring_pending_changes"); !slices.Equal(left, []string{"cancelled_at-kept", "expired-kept", "revertable_until-kept", "reverted_at-kept"}) {
+		t.Errorf("the email changes left are %v", left)
+	}
+}
+
+// A Config that sets a struct whole leaves its keep-for at zero, which
+// keeps the PHP package's default rather than deleting the whole table.
+func TestAZeroKeepForKeepsThePHPPackagesDefault(t *testing.T) {
+	day := 24 * time.Hour
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.SecurityLog = keyring.SecurityLog{}
+		cfg.Devices = keyring.Devices{CookieLifetime: cfg.Devices.CookieLifetime}
+		cfg.EmailChanges = keyring.EmailChanges{}
+	}))
+	client.FreezeSecond()
+	rows := prunable{t, client, createUser(t, client, consoleEmail)}
+
+	// Inside each default (180, 30, 365 and 30 days), and past it.
+	rows.event("event-kept", 179*day)
+	rows.event("event-old", 181*day)
+	rows.device("revoked-kept", day, 29*day)
+	rows.device("revoked-old", day, 31*day)
+	rows.device("unseen-kept", 364*day, 0)
+	rows.device("unseen-old", 366*day, 0)
+	rows.change("cancelled-kept", "cancelled_at", 29*day)
+	rows.change("cancelled-old", "cancelled_at", 31*day)
+
+	client.Command("keyring:prune").AssertSuccessful()
+
+	if left := rows.left("keyring_events"); !slices.Equal(left, []string{"event-kept"}) {
+		t.Errorf("the security log has %v left", left)
+	}
+	if left := rows.left("keyring_devices"); !slices.Equal(left, []string{"revoked-kept", "unseen-kept"}) {
+		t.Errorf("the devices left are %v", left)
+	}
+	if left := rows.left("keyring_pending_changes"); !slices.Equal(left, []string{"cancelled-kept"}) {
+		t.Errorf("the email changes left are %v", left)
+	}
+}
+
+// A sign-in change goes only once neither of its times holds anything
+// back.
+func TestPruningKeepsASignInChangeWhileEitherOfItsTimesCounts(t *testing.T) {
+	client := newApp(t, quick())
+	client.FreezeSecond()
+	rows := prunable{t, client, createUser(t, client, consoleEmail)}
+	old, recent := rows.stored(400*24*time.Hour), rows.stored(time.Hour)
+
+	// One row an account.
+	owner := int64(1000)
+	for name, times := range map[string][2]any{
+		"method-recent":   {recent, old},
+		"password-recent": {old, recent},
+		"password-only":   {nil, recent},
+		"both-old":        {old, old},
+		"method-old-only": {old, nil},
+	} {
+		owner++
+		rows.insert("keyring_sign_in_changes", name, db.Values{"changed_at": times[0], "password_set_at": times[1], "authenticatable_id": owner})
+	}
+
+	client.Command("keyring:prune").AssertSuccessful().
+		AssertErrorOutputContains("Pruned 2 [keyring_sign_in_changes] records.")
+
+	if left := rows.left("keyring_sign_in_changes"); !slices.Equal(left, []string{"method-recent", "password-only", "password-recent"}) {
+		t.Errorf("the sign-in changes left are %v", left)
+	}
+}
+
 // Scheduling.
 
 // scheduled is the task whose command line ends with command, as
@@ -707,5 +963,11 @@ func TestRegisterRefusesPruningAndSweepSettingsThatCantWork(t *testing.T) {
 				t.Errorf("Register answered %v, want it to refuse %s", err, name)
 			}
 		})
+	}
+
+	// Zero is the default, not no limit.
+	_, err := laravel.New(laravel.Options{Packages: []laravel.Package{quick(func(cfg *keyring.Config) { cfg.Sessions.SweepLimit = -1 })}})
+	if err == nil || !strings.Contains(err.Error(), "Sessions.SweepLimit is -1: set how many sessions one sweep takes, such as 1000, or zero for 1000") {
+		t.Errorf("Register answered %v for a negative SweepLimit", err)
 	}
 }

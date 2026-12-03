@@ -179,6 +179,27 @@ const (
 	reasonReplaced endReason = "replaced"
 )
 
+// storedEndReasons are the reasons the PHP package's SessionEndReason has,
+// which either side may have written to end_reason on a shared database:
+// Keyring for Go's, and the PHP package's account_deleted.
+var storedEndReasons = []endReason{
+	reasonRevoked, reasonLoggedOut, reasonSignedOutEverywhere, reasonSignedInAgain, reasonDeviceRevoked,
+	reasonDeviceReported, reasonDeviceLimit, reasonSessionLimit, "account_deleted", reasonPasswordChanged,
+	reasonPasswordReset, reasonEmailChanged, reasonEmailChangeUndone, reasonRisk, reasonIdle, reasonExpired,
+	reasonOtherUser, reasonReused, reasonContested, reasonNotAllowed, reasonImpersonationEnded,
+}
+
+// endReasonOf is the reason end_reason holds, or revoked for one that's
+// empty or that the PHP package doesn't know, as its
+// SessionEndReason::tryFrom() ?? Revoked.
+func endReasonOf(stored *string) endReason {
+	if stored != nil && slices.Contains(storedEndReasons, endReason(*stored)) {
+		return endReason(*stored)
+	}
+
+	return reasonRevoked
+}
+
 // startedSession is a new record's details, from the sign-in request.
 type startedSession struct {
 	owner     account
@@ -675,8 +696,12 @@ func endWhileFound(ctx context.Context, find func(ctx context.Context) ([]string
 }
 
 // findSession returns the record with this ID, whatever its state, or nil.
+// It's read from the writer, never a read replica, as the PHP package's
+// registry reads with useWritePdo(): a replica a moment behind would have
+// a session that just ended carry on, or a record that just moved not
+// found.
 func findSession(ctx context.Context, id string) (*sessionRecord, error) {
-	record, err := db.SelectOne[sessionRecord](ctx, "select "+recordColumns+" from keyring_sessions where id = ?", id)
+	record, err := db.Writer(ctx).SelectOne[sessionRecord](ctx, "select "+recordColumns+" from keyring_sessions where id = ?", id)
 	if _, missing := errors.AsType[*db.NotFoundError](err); missing {
 		return nil, nil
 	}
@@ -824,7 +849,9 @@ func announce(ctx context.Context, ended []endedRecord) {
 
 func announceOne(ctx context.Context, ended endedRecord) error {
 	// One whose end rolled back isn't ended, and one that moved carried on
-	// where it went.
+	// where it went. Both are read from the writer (findSession), as an
+	// announcement goes out after the row's transaction from a request as
+	// well as from the sweep: a replica may not have the end yet.
 	record, err := findSession(ctx, ended.id)
 	if err != nil || record == nil || record.RevokedAt == nil || record.ReplacedBy != nil {
 		return err
@@ -852,7 +879,7 @@ func announceOne(ctx context.Context, ended endedRecord) error {
 	}
 
 	attempts := int64(1)
-	if tried, readErr := db.Table("keyring_sessions").Where("id", "=", ended.id).Value[int64](ctx, "announce_attempts"); readErr == nil {
+	if tried, readErr := db.Table("keyring_sessions").On(db.Writer(ctx)).Where("id", "=", ended.id).Value[int64](ctx, "announce_attempts"); readErr == nil {
 		attempts = tried + 1
 	}
 	_, _ = db.Table("keyring_sessions").Where("id", "=", ended.id).Update(ctx, db.Values{

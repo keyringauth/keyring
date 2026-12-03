@@ -229,7 +229,8 @@ type EmailChanges struct {
 	// KeepEndedFor is how long keyring:prune keeps a change once it ended
 	// (expired unconfirmed, cancelled, undone, or past the time to undo
 	// it), as the PHP package's keep_ended_for: 30 days. Each holds both
-	// addresses, encrypted. Register refuses a negative one.
+	// addresses, encrypted. Zero is 30 days, so an EmailChanges set whole
+	// doesn't delete every change. Register refuses a negative one.
 	KeepEndedFor time.Duration
 }
 
@@ -689,11 +690,12 @@ type Devices struct {
 	Describe func(userAgent string) string
 	// KeepRevokedFor is how long keyring:prune keeps a device once it was
 	// signed out, as the PHP package's devices.keep_revoked_for: 30 days.
+	// Zero is 30 days, so a Devices set whole doesn't delete every device.
 	// Register refuses a negative one.
 	KeepRevokedFor time.Duration
 	// KeepUnseenFor is how long keyring:prune keeps a device nobody has
 	// signed in from since, as the PHP package's devices.keep_unseen_for:
-	// 365 days. Register refuses a negative one.
+	// 365 days. Zero is 365 days. Register refuses a negative one.
 	KeepUnseenFor time.Duration
 	// Locator says roughly where a request came from, as the PHP package's
 	// devices.locator: a device keeps where it was last seen, the devices
@@ -735,8 +737,9 @@ type RiskLevels struct {
 // [Features.SecurityLog].
 type SecurityLog struct {
 	// KeepFor is how long an entry is kept before keyring:prune deletes
-	// it, as the PHP package's security_log.keep_for: 180 days. Register
-	// refuses a negative one.
+	// it, as the PHP package's security_log.keep_for: 180 days. Zero is 180
+	// days, so a SecurityLog set whole doesn't delete the whole log.
+	// Register refuses a negative one.
 	KeepFor time.Duration
 	// ContextKey is the key under which the application names its requests
 	// in its log context (log.With, or hidden with log.WithHidden), such as
@@ -909,8 +912,8 @@ func configFromEnv(env *config.Env) Config {
 			Limit:          50,
 			TrustFor:       30 * 24 * time.Hour,
 			ReportLinkFor:  7 * 24 * time.Hour,
-			KeepRevokedFor: 30 * 24 * time.Hour,
-			KeepUnseenFor:  365 * 24 * time.Hour,
+			KeepRevokedFor: defaultKeepRevokedFor,
+			KeepUnseenFor:  defaultKeepUnseenFor,
 		},
 		Risk: RiskSettings{
 			Levels:       RiskLevels{Medium: 30, High: 60, Critical: 90},
@@ -918,7 +921,7 @@ func configFromEnv(env *config.Env) Config {
 		},
 		PruneAt: "03:00",
 		SecurityLog: SecurityLog{
-			KeepFor:     180 * 24 * time.Hour,
+			KeepFor:     defaultKeepSecurityLogFor,
 			ContextKey:  "trace_id",
 			Refusals:    20,
 			RefusalsPer: time.Hour,
@@ -942,7 +945,7 @@ func configFromEnv(env *config.Env) Config {
 			RevertableFor:    7 * 24 * time.Hour,
 			EstablishedAfter: 7 * 24 * time.Hour,
 			SignOutOthers:    true,
-			KeepEndedFor:     30 * 24 * time.Hour,
+			KeepEndedFor:     defaultKeepEndedFor,
 		},
 	}
 }
@@ -1052,11 +1055,13 @@ func (c Config) check() error {
 		"Limits.SessionChanges": c.Limits.SessionChanges, "Limits.SessionChangesPerUser": c.Limits.SessionChangesPerUser,
 		"Limits.Forms": c.Limits.Forms, "Limits.GuestForms": c.Limits.GuestForms, "Limits.LoginOptions": c.Limits.LoginOptions, "Limits.Pages": c.Limits.Pages, "Limits.Notices": c.Limits.Notices,
 		"Sessions.Max": c.Sessions.Max, "SecurityLog.Refusals": c.SecurityLog.Refusals,
-		"Sessions.SweepLimit": c.Sessions.SweepLimit,
 	} {
 		if count < 0 {
 			refuse("%s is %d: set it to zero for no limit, or a count above it", name, count)
 		}
+	}
+	if c.Sessions.SweepLimit < 0 {
+		refuse("Sessions.SweepLimit is %d: set how many sessions one sweep takes, such as 1000, or zero for 1000", c.Sessions.SweepLimit)
 	}
 	for name, idle := range map[string]time.Duration{"Sessions.Idle": c.Sessions.Idle, "Sessions.RememberIdle": c.Sessions.RememberIdle} {
 		if idle < 0 || idle > 0 && idle < time.Second {

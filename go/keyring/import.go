@@ -91,6 +91,11 @@ type fortifyUser struct {
 }
 
 func (i *importCommand[U]) Run(ctx context.Context, c *console.Console) error {
+	// What users have is read where it's written, as the PHP package's
+	// useWritePdo(): a replica a moment behind would have a run import
+	// what it already had.
+	ctx = db.ReadFromWriter(ctx)
+
 	if c.Args[0] != "fortify" {
 		c.Error("Only \"fortify\" can be imported for now.")
 
@@ -148,9 +153,24 @@ func (i *importCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	}
 
 	if hasTwoFactor {
+		// Fortify's other columns are read as null where the table hasn't
+		// got them, as the PHP package's getAttribute() reads them: an
+		// application that never turned confirming on may not have
+		// two_factor_confirmed_at.
+		columns := []string{"id", "two_factor_secret"}
+		for _, column := range []string{"two_factor_recovery_codes", "two_factor_confirmed_at"} {
+			has, err := schema.HasColumn(ctx, table, column)
+			if err != nil {
+				return err
+			}
+			if has {
+				columns = append(columns, column)
+			}
+		}
+
 		for after := int64(0); ; {
 			users, err := db.Table(table).
-				Select("id", "two_factor_secret", "two_factor_recovery_codes", "two_factor_confirmed_at").
+				Select(columns...).
 				WhereNotNull("two_factor_secret").Where("id", ">", after).OrderBy("id").Limit(200).
 				Get[fortifyUser](ctx)
 			if err != nil {
@@ -355,11 +375,17 @@ func fortifySecrets(ctx context.Context, user fortifyUser) (string, []string, st
 		if !ok {
 			return "", nil, unreadable
 		}
-		var decoded []any
+		// A list, as the PHP package's is_array() and array_is_list() of
+		// json_decode(): JSON null, an object or a lone string isn't one.
+		var decoded any
 		if json.Unmarshal([]byte(listed), &decoded) != nil {
 			return "", nil, unexpected
 		}
-		for _, code := range decoded {
+		list, isList := decoded.([]any)
+		if !isList {
+			return "", nil, unexpected
+		}
+		for _, code := range list {
 			text, isText := code.(string)
 			if !isText {
 				return "", nil, unexpected

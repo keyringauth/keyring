@@ -78,6 +78,7 @@ func TestATimeOfDayIsTwentyFourHourHoursAndMinutes(t *testing.T) {
 	for at, want := range map[string]bool{
 		"03:00": true, "3:00": true, "23:59": true, "00:00": true,
 		"24:00": false, "12:60": false, "3am": false, "03": false, "03:0": false, "": false, "+3:00": false, "03:+1": false,
+		"-0:30": false, "-1:00": false, "03:-1": false, " 3:00": false, "3:00 ": false,
 	} {
 		if got := isTimeOfDay(at); got != want {
 			t.Errorf("%q is a time of day: %t, want %t", at, got, want)

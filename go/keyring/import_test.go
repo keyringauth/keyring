@@ -3,8 +3,12 @@ package keyring_test
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -274,6 +278,50 @@ func TestRecoveryCodesTooShortToKeepStayBehind(t *testing.T) {
 	}
 }
 
+// Recovery codes that aren't a list of strings fail the user, as in the
+// PHP package and the Rust crate, rather than come across as no codes.
+func TestRecoveryCodesThatArentAListFailTheUser(t *testing.T) {
+	for _, codes := range []string{"null", `{"a":"abcdefghij-KLMNOPQRST"}`, `"abcdefghij-KLMNOPQRST"`, `[1]`, "not json"} {
+		t.Run(codes, func(t *testing.T) {
+			client := fortifyApp(t, quick())
+			id := fortifyUser(t, client, consoleEmail, true, nil)
+			if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"two_factor_recovery_codes": fortified(t, client, codes)}); err != nil {
+				t.Fatal(err)
+			}
+
+			client.Command("keyring:import fortify").AssertExitCode(1).
+				AssertErrorOutputContains(fmt.Sprintf("Failed user %d: its two factor secret or recovery codes are in an unexpected format", id))
+			if rows := importedFactors(t, client, id); len(rows) != 1 || importedMeta(t, rows[0])["import_failed_from"] != "fortify" {
+				t.Errorf("the failed import left %+v, want its stand-in", rows)
+			}
+		})
+	}
+}
+
+// A users table without two_factor_confirmed_at (or the recovery codes)
+// reads it as null, as the PHP package's getAttribute() does: the secret
+// was never confirmed.
+func TestATableWithoutFortifysOtherColumnsReadsThemAsNull(t *testing.T) {
+	client := newApp(t, quick())
+	if err := schema.Alter(client.Context(), "users", func(table *schema.Blueprint) {
+		table.Text("two_factor_secret").Nullable()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	id := createUser(t, client, consoleEmail)
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"two_factor_secret": fortified(t, client, appSecret)}); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Command("keyring:import fortify").AssertExitCode(1).
+		AssertErrorOutputContains(fmt.Sprintf("Failed user %d: its secret was never confirmed and Fortify's confirm option can't be read.", id))
+
+	client.Command("keyring:import fortify --fortify-confirm=off").AssertSuccessful()
+	if rows := importedFactors(t, client, id); len(rows) != 1 || rows[0].Factor != "totp" {
+		t.Errorf("the import stored %+v, want the authenticator app alone", rows)
+	}
+}
+
 // Rust's audit (79999b00): the import reads the provider's table, and says
 // so, unless told otherwise.
 func TestImportingReadsTheProvidersTableUnlessToldOtherwise(t *testing.T) {
@@ -500,5 +548,189 @@ func TestAUserWithAPasskeyAndFortifyGetsThemAll(t *testing.T) {
 	rows := importedFactors(t, client, id)
 	if len(rows) != 3 || rows[0].Factor != "passkey" || rows[1].Factor != "recovery" || rows[2].Factor != "totp" {
 		t.Errorf("the import stored %+v, want the passkey with Fortify's factors", rows)
+	}
+}
+
+// madeByLaravelPasskeys adds a passkey laravel/passkeys registered for the
+// user, as row id, with change made to its record first.
+func madeByLaravelPasskeys(t testing.TB, client *laraveltest.Client, row, id int64, change func(record *keyring.PasskeyRecord)) *virtualPasskey {
+	t.Helper()
+
+	key := newPasskey(t)
+	laravelPasskey(t, client, row, id, "MacBook", key.credentialID(), key.recordFor(t, client, id, change))
+
+	return key
+}
+
+// importedPasskeys are the user's passkeys in Keyring.
+func importedPasskeys(t testing.TB, client *laraveltest.Client, id int64) []importedRow {
+	t.Helper()
+
+	var passkeys []importedRow
+	for _, row := range importedFactors(t, client, id) {
+		if row.Factor == "passkey" {
+			passkeys = append(passkeys, row)
+		}
+	}
+
+	return passkeys
+}
+
+// factorsOf are the factors of the user's sign-in methods in Keyring, in
+// order.
+func factorsOf(t testing.TB, client *laraveltest.Client, id int64) []string {
+	t.Helper()
+
+	var factors []string
+	for _, row := range importedFactors(t, client, id) {
+		factors = append(factors, row.Factor)
+	}
+
+	return factors
+}
+
+// rs256Key is an RSA key of so many bits as COSE: its type (RSA), its
+// algorithm (RS256), its modulus and its exponent.
+func rs256Key(t testing.TB, bits int) []byte {
+	t.Helper()
+
+	key, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modulus := key.N.Bytes()
+
+	return slices.Concat([]byte{0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, byte(len(modulus) >> 8), byte(len(modulus))},
+		modulus, []byte{0x21, 0x43, 0x01, 0x00, 0x01})
+}
+
+func TestADryRunCountsPasskeysAndWritesNothing(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	madeByLaravelPasskeys(t, client, 1, id, nil)
+
+	ran := client.Command("keyring:import fortify --dry-run").AssertSuccessful().
+		AssertErrorOutputContains("Dry run: nothing was written.")
+	if count := countOf(ran.Stdout, "Passkeys"); count != 1 {
+		t.Errorf("the dry run counted %d passkeys, want 1", count)
+	}
+	if rows := importedFactors(t, client, id); len(rows) != 0 {
+		t.Errorf("a dry run stored %+v", rows)
+	}
+}
+
+func TestAFailedTwoFactorImportIsFinishedThoughThePasskeyCameAcross(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := fortifyUser(t, client, consoleEmail, true, nil)
+	// Not what Fortify writes, so it can't be read.
+	unreadable, err := crypt.EncryptString(client.Context(), appSecret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"two_factor_secret": unreadable}); err != nil {
+		t.Fatal(err)
+	}
+	madeByLaravelPasskeys(t, client, 1, id, nil)
+
+	client.Command("keyring:import fortify").AssertExitCode(1)
+	if factors := factorsOf(t, client, id); !slices.Equal(factors, []string{"passkey", "totp"}) {
+		t.Fatalf("the failed run left %v, want the passkey and the stand-in", factors)
+	}
+
+	if _, err := db.Table("users").Where("id", "=", id).Update(client.Context(), db.Values{"two_factor_secret": fortified(t, client, appSecret)}); err != nil {
+		t.Fatal(err)
+	}
+	client.Command("keyring:import fortify").AssertSuccessful()
+
+	if factors := factorsOf(t, client, id); !slices.Equal(factors, []string{"passkey", "totp"}) {
+		t.Fatalf("the second run left %v", factors)
+	}
+	secret, err := db.Table("keyring_authenticators").Where("authenticatable_id", "=", id).Where("factor", "=", "totp").Value[*string](client.Context(), "secret")
+	if err != nil || secret == nil {
+		t.Errorf("the authenticator app has no secret (%v): the stand-in wasn't replaced", err)
+	}
+}
+
+func TestAPasskeyAnEarlierRunLeftOutStaysOut(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := fortifyUser(t, client, consoleEmail, true, nil)
+	laravelPasskey(t, client, 1, id, "MacBook", "YWJjZGVmZ2g", `{}`)
+
+	client.Command("keyring:import fortify").AssertExitCode(1)
+
+	// Mended since, but it can't tell a row that failed from one the user
+	// removed, so it stays out, and the run says which.
+	if _, err := db.Table("passkeys").Delete(client.Context()); err != nil {
+		t.Fatal(err)
+	}
+	madeByLaravelPasskeys(t, client, 1, id, nil)
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("Skipped passkey 1 of user %d: an earlier import left this out, or they removed it since", id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 0 {
+		t.Errorf("the import stored %+v", passkeys)
+	}
+}
+
+func TestAUserWithSignInMethodsAlreadyKeepsThemOverAPasskey(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	addApp(t, client, id, otherSecret, "sha1")
+	madeByLaravelPasskeys(t, client, 1, id, nil)
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("Skipped passkey 1 of user %d: they already have sign-in methods in Keyring, so Fortify's are left out", id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 0 {
+		t.Errorf("the import stored %+v alongside the user's own", passkeys)
+	}
+}
+
+func TestAnRSAKeyShorterThanTheAppAllowsIsSaidToBeRefused(t *testing.T) {
+	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ES256", "RS256"}
+		cfg.WebAuthn.MinimumRSABits = 3072
+	}))
+	id := createUser(t, client, consoleEmail)
+	madeByLaravelPasskeys(t, client, 1, id, func(record *keyring.PasskeyRecord) { record.PublicKey = rs256Key(t, 2048) })
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("1 imported passkey signing with RS256 will be refused at sign in: the RSA key is shorter than WebAuthn.MinimumRSABits allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey. User %d.", id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 1 {
+		t.Errorf("the refused passkey didn't come across: %+v", passkeys)
+	}
+}
+
+func TestAPasskeyWhoseKeyCantBeReadComesAcrossAndIsSaidToBeRefused(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	// Not CBOR, CBOR that isn't a key, and a key that names no algorithm.
+	for row, key := range [][]byte{{0xff, 0x00}, {0x01}, {0xa1, 0x01, 0x02}} {
+		madeByLaravelPasskeys(t, client, int64(row+1), id, func(record *keyring.PasskeyRecord) { record.PublicKey = key })
+	}
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("3 imported passkeys signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User %d.", id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 3 {
+		t.Errorf("the import stored %d passkeys, want all 3", len(passkeys))
+	}
+}
+
+func TestANameThatIsntValidTextComesAcrossAsWhatCanBeRead(t *testing.T) {
+	// PostgreSQL refuses to store text that isn't UTF-8.
+	if os.Getenv("KEYRING_TEST_DATABASE_URL") != "" {
+		t.Skip("only SQLite keeps text that isn't UTF-8")
+	}
+
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	madeByLaravelPasskeys(t, client, 1, id, nil)
+	if _, err := db.Exec(client.Context(), "update passkeys set name = cast(x'4d6163426f6f6b20ff00' as text)"); err != nil {
+		t.Fatal(err)
+	}
+
+	client.Command("keyring:import fortify").AssertSuccessful()
+
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 1 || orNil(passkeys[0].Name) != "MacBook ?" {
+		t.Errorf("the passkey came across as %+v, want named \"MacBook ?\"", passkeys)
 	}
 }

@@ -28,6 +28,31 @@ var tablePruners = []tablePruner{
 // holdsPruner is pruning's last table.
 var holdsPruner = tablePruner{"keyring_password_holds", prunePasswordHolds}
 
+// How long keyring:prune keeps what it prunes, unless the settings say,
+// as the PHP package's config has them.
+const (
+	// defaultKeepSecurityLogFor is SecurityLog.KeepFor's.
+	defaultKeepSecurityLogFor = 180 * 24 * time.Hour
+	// defaultKeepRevokedFor is Devices.KeepRevokedFor's.
+	defaultKeepRevokedFor = 30 * 24 * time.Hour
+	// defaultKeepUnseenFor is Devices.KeepUnseenFor's.
+	defaultKeepUnseenFor = 365 * 24 * time.Hour
+	// defaultKeepEndedFor is EmailChanges.KeepEndedFor's.
+	defaultKeepEndedFor = 30 * 24 * time.Hour
+)
+
+// keptFor is how long a keep-for setting keeps rows: the default when it's
+// zero, as a Config that sets the struct it's in whole leaves it, so a
+// forgotten setting doesn't delete the whole table. Go can't tell zero from
+// unset, and the PHP package's config has the default unless it's changed.
+func keptFor(setting, fallback time.Duration) time.Duration {
+	if setting <= 0 {
+		return fallback
+	}
+
+	return setting
+}
+
 // ago is the time d before now, as a timestamp column keeps it.
 func ago(ctx context.Context, d time.Duration) time.Time {
 	return storedNow(ctx).Add(-d)
@@ -38,8 +63,8 @@ func ago(ctx context.Context, d time.Duration) time.Time {
 // Devices.KeepUnseenFor, as the PHP package's Device::prunable().
 func pruneDevices(ctx context.Context, cfg Config) (int64, error) {
 	return db.Table("keyring_devices").
-		Where("revoked_at", "<", ago(ctx, cfg.Devices.KeepRevokedFor)).
-		OrWhere("last_seen_at", "<", ago(ctx, cfg.Devices.KeepUnseenFor)).
+		Where("revoked_at", "<", ago(ctx, keptFor(cfg.Devices.KeepRevokedFor, defaultKeepRevokedFor))).
+		OrWhere("last_seen_at", "<", ago(ctx, keptFor(cfg.Devices.KeepUnseenFor, defaultKeepUnseenFor))).
 		Delete(ctx)
 }
 
@@ -48,7 +73,7 @@ func pruneDevices(ctx context.Context, cfg Config) (int64, error) {
 // than EmailChanges.KeepEndedFor ago, as the PHP package's
 // PendingChange::prunable(). They hold both addresses, encrypted.
 func prunePendingChanges(ctx context.Context, cfg Config) (int64, error) {
-	before := ago(ctx, cfg.EmailChanges.KeepEndedFor)
+	before := ago(ctx, keptFor(cfg.EmailChanges.KeepEndedFor, defaultKeepEndedFor))
 
 	return db.Table("keyring_pending_changes").
 		WhereGroup(func(q *db.Query) *db.Query {
@@ -63,7 +88,7 @@ func prunePendingChanges(ctx context.Context, cfg Config) (int64, error) {
 // pruneSecurityLog deletes the security log's entries older than
 // SecurityLog.KeepFor, as the PHP package's SecurityEvent::prunable().
 func pruneSecurityLog(ctx context.Context, cfg Config) (int64, error) {
-	return db.Table("keyring_events").Where("created_at", "<", ago(ctx, cfg.SecurityLog.KeepFor)).Delete(ctx)
+	return db.Table("keyring_events").Where("created_at", "<", ago(ctx, keptFor(cfg.SecurityLog.KeepFor, defaultKeepSecurityLogFor))).Delete(ctx)
 }
 
 // pruneSignInChanges deletes the sign-in changes that no longer hold

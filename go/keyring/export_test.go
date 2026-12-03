@@ -410,3 +410,9 @@ func OnEndingParkedForTest(cleanup func(func()), f func(ctx context.Context)) {
 	endingParked = f
 	cleanup(func() { endingParked = previous })
 }
+
+// EndSessionForTest ends the record with this ID as revoked, and announces
+// it, as a request that ends a session does once its transaction is done.
+func EndSessionForTest(ctx context.Context, id string) (bool, error) {
+	return endSession(ctx, id, reasonRevoked, unixNow(ctx))
+}

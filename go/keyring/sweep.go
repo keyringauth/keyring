@@ -182,8 +182,8 @@ func dispatchReported(ctx context.Context, e any) bool {
 // whose announcement never went out, and that are due a try at now, oldest
 // first, and whether more are left, as the PHP package's unannounced().
 // One a sign out of everyone ended is left to its EveryoneSignedOut. A
-// record revoked before the reason was kept is announced as plain
-// revoked.
+// record revoked before the reason was kept, or with a reason the PHP
+// package doesn't know, is announced as plain revoked (endReasonOf).
 func unannounced(ctx context.Context, from, until, now int64, limit int) ([]endedRecord, bool, error) {
 	type row struct {
 		ID        string  `db:"id"`
@@ -202,11 +202,7 @@ func unannounced(ctx context.Context, from, until, now int64, limit int) ([]ende
 	more := len(rows) > limit
 	var found []endedRecord
 	for _, one := range rows[:min(len(rows), limit)] {
-		reason := reasonRevoked
-		if one.EndReason != nil && *one.EndReason != "" {
-			reason = endReason(*one.EndReason)
-		}
-		found = append(found, endedRecord{id: one.ID, reason: reason, at: one.RevokedAt})
+		found = append(found, endedRecord{id: one.ID, reason: endReasonOf(one.EndReason), at: one.RevokedAt})
 	}
 
 	return found, more, nil
