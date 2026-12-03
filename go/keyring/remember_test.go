@@ -797,3 +797,82 @@ func TestTheGuardsCookieIsTakenBackAsTheGuardSetIt(t *testing.T) {
 		t.Errorf("the guard's cookie was set as %+v and taken back as %+v, want the same path, domain and Secure", set, forgot)
 	}
 }
+
+// refuseRecording has the database refuse every new keyring_sessions
+// record from now on.
+func refuseRecording(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+
+	statements := []string{`create function keyring_refuse_recording() returns trigger as $$
+			begin raise exception 'no recording'; end
+		$$ language plpgsql`,
+		`create trigger keyring_refuse_recording before insert on keyring_sessions
+			for each row execute function keyring_refuse_recording()`,
+	}
+	if onSQLite() {
+		statements = []string{`create trigger keyring_refuse_recording before insert on keyring_sessions
+			begin select raise(abort, 'no recording'); end`}
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(client.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// allowRecording takes refuseRecording's refusal off, if there is one.
+func allowRecording(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+
+	drop := "drop trigger if exists keyring_refuse_recording on keyring_sessions"
+	if onSQLite() {
+		drop = "drop trigger if exists keyring_refuse_recording"
+	}
+	if _, err := db.Exec(client.Context(), drop); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARememberedSignInThatFailsSignsOutThisBrowserAlone(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		status int
+		fail   func(t *testing.T, client *laraveltest.Client, id int64)
+	}{
+		{"recording it fails", 500, func(t *testing.T, client *laraveltest.Client, _ int64) {
+			refuseRecording(t, client)
+		}},
+		{"the address changed meanwhile", 422, func(t *testing.T, client *laraveltest.Client, id int64) {
+			keyring.OnSignInRecordedForTest(t.Cleanup, func(ctx context.Context) {
+				if _, err := db.Table("users").Where("id", "=", id).Update(ctx, db.Values{"email": "changed@example.test"}); err != nil {
+					t.Error(err)
+				}
+			})
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			client := newApp(t, quick())
+			id := createUser(t, client, "taylor@example.test")
+			other := heldAfter(rememberMe(t, browser(client, "Browser 1")))
+			token := rememberToken(t, client, id)
+			c.fail(t, client, id)
+
+			res := browser(client, "Browser 2").PostJSON("/login", map[string]any{"email": "taylor@example.test", "password": password, "remember": true}).
+				AssertStatus(c.status)
+
+			// The guard's cookie auth.Login queued is taken back, and the
+			// user's remember token, and so their other remembered
+			// browser, stays.
+			if set := res.Cookie("remember_web"); set != nil && set.MaxAge >= 0 {
+				t.Errorf("the failed sign in gave the browser the guard's cookie %+v", set)
+			}
+			if rememberToken(t, client, id) != token {
+				t.Error("the user's remember token changed")
+			}
+			allowRecording(t, client)
+			if !signedIn(t, lostSession(t, client, other, "Browser 1")) {
+				t.Error("the user's other remembered browser was signed out")
+			}
+		})
+	}
+}

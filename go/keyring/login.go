@@ -389,9 +389,12 @@ func (e *lockedOutError) Unwrap() error {
 // it also flashes as keyring.alerts.
 //
 // If signing the guard in or recording the sign in fails, the record (if
-// it was made) is ended and the browser signed out before the error is
-// returned. Once it's recorded the browser is signed in: a listener that
-// fails after that returns its error with the sign in done.
+// it was made) is ended and this browser alone signed out before the error
+// is returned, as the PHP package's SignIn::complete() signs it out
+// (onlyThisBrowser): the user's remember token stays, so their other
+// remembered browsers do too, and the guard's remember cookie auth.Login
+// queued is taken back. Once it's recorded the browser is signed in: a
+// listener that fails after that returns its error with the sign in done.
 func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, remember, trust bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
@@ -401,7 +404,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
-		_ = k.signOut(r, reasonLoggedOut)
+		_ = k.signOutFailedSignIn(r, remember)
 
 		return nil, err
 	}
@@ -416,7 +419,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		// out whatever happens to that, as the PHP package's
 		// SignIn::complete().
 		distrusted := k.distrustDevices(r, owner, nil)
-		if err := errors.Join(distrusted, k.signOut(r, reasonLoggedOut)); err != nil {
+		if err := errors.Join(distrusted, k.signOutFailedSignIn(r, remember)); err != nil {
 			return nil, err
 		}
 
@@ -447,6 +450,19 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	}
 
 	return alerts, nil
+}
+
+// signOutFailedSignIn signs out this browser alone, as the PHP package's
+// SignIn::complete() does when a sign in fails after the guard signed it
+// in, and takes back the remember cookie auth.Login queued for it, which
+// the guard would otherwise still give the browser.
+func (k *Keyring[U]) signOutFailedSignIn(r *web.Request, remember bool) error {
+	signedOut := k.signOutThisBrowser(r, reasonLoggedOut)
+	if !remember {
+		return signedOut
+	}
+
+	return errors.Join(signedOut, takeBackGuardsCookie(r))
 }
 
 // earnedTrust reports whether a sign in may mark the device trusted, once

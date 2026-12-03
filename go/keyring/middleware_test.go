@@ -181,14 +181,16 @@ func TestASignOutWhoseGuardPanicsStillEmptiesTheSession(t *testing.T) {
 
 func TestASignInEndedWhoseGuardCantSignOutIsntRecordedAfresh(t *testing.T) {
 	// The password changes while the sign in is checked, which ends it, and
-	// the guard can't save the new remember token as it signs out.
+	// the guard couldn't save a new remember token. Signing out this
+	// browser alone, as the PHP package does, asks it for none, so the sign
+	// in is refused as any ended one is.
 	k := quick()
 	k.FindUsersWith(changingUsers{})
 	client := newApp(t, k, withBrokenRememberTokens())
 	createUser(t, client, "taylor@example.test")
 	b := browser(client, "Browser 1")
 
-	signIn(b, "taylor@example.test", password).AssertStatus(500)
+	signIn(b, "taylor@example.test", password).AssertUnprocessable()
 
 	rows := sessionRows(t, client)
 	if len(rows) != 1 || rows[0].RevokedAt == nil {

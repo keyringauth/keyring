@@ -576,6 +576,15 @@ func forgetGuardsCookie(r *web.Request) error {
 	if r.CookieValue(rememberCookie) == "" {
 		return nil
 	}
+
+	return takeBackGuardsCookie(r)
+}
+
+// takeBackGuardsCookie has the browser drop auth.Session's remember cookie,
+// whether it sent one or not: the guard queued one this request that it's
+// not to have. Made as the guard makes it, it replaces the guard's on the
+// response, as Keyring's cookie jar sets its cookies once the guard has.
+func takeBackGuardsCookie(r *web.Request) error {
 	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
 	if !ok {
 		return errNoCookieJar
