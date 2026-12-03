@@ -11,17 +11,18 @@ interface Props {
 
 /**
  * Keyring's `email-change` page, which the links emailed about a change of
- * address open: to confirm the new address, or to undo the change from the
- * old one. The token is posted in the body to `url`.
+ * address open: to confirm the change, from the new address or the current
+ * one (the page isn't told which), or to undo it from the old one. The
+ * token is posted in the body to `url`.
  */
 export default function EmailChange({ action, url, token }: Props) {
   const confirm = action === 'confirm'
 
   return (
     <AuthLayout
-      title={confirm ? 'Confirm your new email' : 'Undo the email change'}
+      title={confirm ? 'Confirm the email change' : 'Undo the email change'}
       description={confirm
-        ? 'Confirm that this address is yours, and it becomes the one you sign in with.'
+        ? 'Confirm the change to the email address you sign in with. It applies once every address we emailed has confirmed it.'
         : 'Didn’t change your email address? Undo the change, and your account goes back to this address.'}
     >
       <Form action={url} method="post" transform={data => ({ ...data, token })} className="grid gap-4">
@@ -29,7 +30,7 @@ export default function EmailChange({ action, url, token }: Props) {
           <>
             <InputError message={errors.token ?? errors.email} />
             <Button type="submit" variant={confirm ? 'primary' : 'danger'} disabled={processing}>
-              {confirm ? 'Confirm my new email' : 'Undo the change'}
+              {confirm ? 'Confirm the change' : 'Undo the change'}
             </Button>
           </>
         )}
