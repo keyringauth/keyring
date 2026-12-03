@@ -203,8 +203,8 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // for the password), and the account's sign-in limits are cleared. A
 // second factor stays: a reset only proves the address. A first password
 // dated as set from a session (datePassword) isn't any more: whoever chose
-// this one proved the address. Lifting the risk locks comes with step 11
-// of the port.
+// this one proved the address. A risk lock is lifted too, so one can't keep
+// the owner out for good.
 //
 // password is the one they sent. When it's the one the account already
 // had, or the one a hold was placed over, the reset goes through like any
@@ -362,6 +362,9 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 		failures.note(ctx, k.restoreHold(ctx, saved))
 	}
 	failures.note(ctx, k.signOutAfterReset(ctx, saved))
+	// A risk lock is lifted, as the PHP package's reset unlocks it, so a
+	// lock can't keep the owner out for good.
+	failures.note(ctx, k.liftRiskLock(ctx, owner))
 	failures.note(ctx, k.ClearAccount(ctx, saved))
 	if failures.err != nil {
 		return nil, failures.err

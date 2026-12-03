@@ -330,6 +330,14 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		return k.signedOutBy(r, reason)
 	}
 
+	// The cheap signals that run on every signed-in request, such as the
+	// session turning up in another browser.
+	if len(k.SignalsAt(CheckpointRequest)) > 0 {
+		if res := k.assessRequest(r, user, *record, now); res != nil {
+			return res
+		}
+	}
+
 	if now-record.LastActivityAt >= 60 {
 		if err := touchSession(r, record.ID, now); err != nil {
 			return web.Fail(err)

@@ -106,7 +106,8 @@ func TestThePolicyIsShownWhatTheAttemptHasProvedAndTheBrowsersDevice(t *testing.
 		t.Fatalf("the password asked the policy %d times, want once", len(attempts))
 	}
 	first := attempts[0]
-	if first.Purpose != keyring.PurposeLogin || !first.Remember || first.Risk != nil || first.StepUp ||
+	// The risk was assessed, and with no signals found nothing.
+	if first.Purpose != keyring.PurposeLogin || !first.Remember || first.Risk == nil || len(first.Risk.Findings) != 0 || first.StepUp ||
 		len(first.Verifications) != 1 || first.Verifications[0].Factor != "password" || first.Verifications[0].AuthenticatorID != "" ||
 		!slices.Equal(first.Verifications[0].Categories, []string{keyring.Knowledge}) || first.Verifications[0].At.IsZero() {
 		t.Errorf("the password showed the policy %+v", first)

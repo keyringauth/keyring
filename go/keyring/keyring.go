@@ -68,6 +68,11 @@ type Keyring[U any] struct {
 	// (Pipeline), and steps the steps they made, as Register left them.
 	pipelineChanges []func(steps Steps[U]) Steps[U]
 	steps           Steps[U]
+	// riskSignals are the risk signals the application picked
+	// (RiskSignals), and riskResponder its answer to what they find
+	// (RespondToRisk), or nil for Keyring's own.
+	riskSignals   []Signal
+	riskResponder func(ctx context.Context, risk *Risk, at Checkpoint) Action
 }
 
 // New returns the package. Each configure function changes the settings
@@ -139,7 +144,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
-		laravel.ListenAtDispatch(k.noticedRecoveryCodes),
+		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
 	)
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.

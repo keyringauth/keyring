@@ -59,9 +59,9 @@ import (
 // [VerificationRefused] (verification_refused in the security log) and
 // refuses it as a wrong proof, as the PHP package's CompleteAttempt does.
 //
-// Risk locks and the risk signals come with step 11 of the port: until
-// then StepEnsureNotRiskLocked only marks the lock checked, and
-// StepAssessRisk finds nothing.
+// A risk lock refuses only a sign in (its first factor and its second
+// factors alike), never a confirm, and the risk signals run once per sign
+// in, for its first factor: see [Signal].
 
 // The names of Keyring's own steps, which [Steps.Before], [Steps.After],
 // [Steps.Replace] and [Steps.Remove] find them by.
@@ -124,7 +124,9 @@ type StepContext[U any] struct {
 	Identifying bool
 	// Attempt is the attempt, with what was just proved among its
 	// verifications. A step that runs its own risk check sets its Risk and
-	// StepUp here, before StepDetermineRequirement.
+	// StepUp here, before StepDetermineRequirement (see
+	// [Keyring.AssessmentOf]): both are kept with a sign in that goes on to
+	// the challenge page, so its answers see them too.
 	Attempt Attempt
 	// Requirement is what the user must prove, once
 	// StepDetermineRequirement has run: a sign in's from the policy, a
@@ -497,11 +499,29 @@ func (k *Keyring[U]) runSteps(r *web.Request, c *StepContext[U], authenticators 
 				c.Attempt.ResolveDevice(device)
 			}
 		case entry.name == StepEnsureNotRiskLocked:
-			// Risk locks come with step 11 of the port: until then nobody
-			// is under one, so it's only marked as looked at.
+			// A sign in, its second factors too, for an account a risk
+			// response locked is refused as a wrong proof, as the PHP
+			// package's EnsureNotRiskLocked. A confirm isn't: the session
+			// is signed in already.
 			c.RiskLockChecked = true
+			if login {
+				locked, err := k.riskLocked(r, c.owner)
+				if err != nil {
+					return nil, err
+				}
+				if locked {
+					c.Fail()
+				}
+			}
 		case entry.name == StepAssessRisk:
-			// The risk signals come with step 11 of the port.
+			// Once per sign in, as the PHP package's AssessRisk: the
+			// signals run for its first factor, and what they found is kept
+			// on the attempt for the answers at the challenge page.
+			if login && c.Attempt.Risk == nil {
+				if err := k.assessSignIn(r, c); err != nil {
+					return nil, err
+				}
+			}
 		case entry.name == StepDetermineRequirement:
 			if err := k.refuseUnregistered(r, c.User, authenticators, c.errorKey); err != nil {
 				return nil, err
@@ -589,4 +609,27 @@ func (k *Keyring[U]) refuseUnregistered(ctx context.Context, user *U, authentica
 	laravel.Report(ctx, fmt.Errorf("keyring: user %d has authenticators of factors Keyring for Go doesn't have yet: %s", idOf(user), strings.Join(factors, ", ")))
 
 	return unavailable(field)
+}
+
+// assessSignIn is the StepAssessRisk step, as the PHP package's
+// AssessRisk: the signals run, what they found is noted on the attempt,
+// with whether it asked for another factor, and what's to be done about
+// it is carried out. One that denies the sign in fails the step.
+func (k *Keyring[U]) assessSignIn(r *web.Request, c *StepContext[U]) error {
+	found, err := k.Assess(k.AssessmentOf(r, c))
+	if err != nil {
+		return err
+	}
+	action, err := k.Enforce(r, c.User, found, CheckpointLogin)
+	if err != nil {
+		return err
+	}
+
+	c.Attempt.Risk = found
+	c.Attempt.StepUp = action.StepUp
+	if action.Deny {
+		c.Fail()
+	}
+
+	return nil
 }

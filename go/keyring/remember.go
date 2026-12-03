@@ -170,11 +170,19 @@ func (k *Keyring[U]) rememberedRecord(r *web.Request) (*sessionRecord, error) {
 // Sessions.RememberGrace and from the same browser.
 //
 // An account the application no longer lets sign in (AllowSignInWhen) is
-// signed out before this is reached (keepOut), as in the PHP package. The
-// PHP package also refuses an account a risk lock holds, which comes with
-// risk (step 11 of the port).
+// signed out before this is reached (keepOut), as in the PHP package, and
+// one a risk lock holds is signed out here, as the cookie signs in with
+// nothing proved: like any other sign in, it's refused.
 func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 	owner := accountOf(k.config, user)
+
+	locked, err := k.riskLocked(r, owner)
+	if err != nil {
+		return k.failSignedOut(r, err)
+	}
+	if locked {
+		return k.signedOutForRisk(r, user)
+	}
 
 	// No cookie, or no record left for it: both are kept for as long as
 	// the session could last, so it has run out.
@@ -303,7 +311,7 @@ func (k *Keyring[U]) resume(r *web.Request, user *U, retry bool) *web.Response {
 
 	switch {
 	case device != nil && device.isNew:
-		err = event.Dispatch(r, NewDeviceSignedIn[U]{User: user, DeviceID: device.id, DeviceName: device.name})
+		err = event.Dispatch(r, NewDeviceSignedIn[U]{User: user, DeviceID: device.id, DeviceName: device.name, DeviceLocation: device.location.fields()})
 	case unrecorded:
 		err = event.Dispatch(r, UnrecordedDeviceSignedIn[U]{User: user, Handle: handles[0], DeviceName: k.describeDevice(r, agent)})
 	}

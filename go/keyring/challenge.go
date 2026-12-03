@@ -445,7 +445,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		// confirm keeps the requirement it was started with. One Keyring
 		// can't check would be skipped, letting less through, so the
 		// attempt is refused instead.
-		seen, err := attemptFrom(r, *confirming, owner)
+		seen, err := attemptFrom(r, k.config, *confirming, owner)
 		if err != nil {
 			return false, err
 		}

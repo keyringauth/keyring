@@ -23,6 +23,7 @@ import (
 	"app/factors"
 	"app/models"
 	"app/policies"
+	"app/risk"
 	"app/routes"
 	"app/services"
 )
@@ -47,7 +48,10 @@ func Options() laravel.Options {
 		// all, and a step of the app's own, as the PHP app has them.
 		Require(policies.Policy).
 		AllowSignInWhen(policies.AllowSignIn).
-		Pipeline(policies.Pipeline)
+		Pipeline(policies.Pipeline).
+		// Every signal that runs without the network, each only for a
+		// request that names it, as the PHP app has them.
+		RiskSignals(risk.Signals()...)
 
 	return laravel.Options{
 		Env:      Env(),
@@ -122,6 +126,9 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep()
 	// The app's own name for its own user agent, KeyringContractApp, and
 	// Keyring's reading of every other, as the PHP app has it.
+	// Locations from Cloudflare's headers, which only the risk tests send,
+	// as the PHP app's HeaderLocator.
+	cfg.Devices.Locator = keyring.CloudflareLocator()
 	cfg.Devices.Describe = func(agent string) string {
 		if strings.Contains(agent, "KeyringContractApp/") {
 			return "Contract App"

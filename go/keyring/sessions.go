@@ -168,6 +168,9 @@ const (
 	// in (AllowSignInWhen), or whose address isn't verified where that
 	// keeps it out.
 	reasonNotAllowed endReason = "not_allowed"
+	// reasonRisk is a risk response that ended the session, or every
+	// session of the account, or a risk lock that refused "remember me".
+	reasonRisk endReason = "risk"
 
 	// reasonReplaced is no reason a record ends for: ended gives it for a
 	// record "remember me" carried on from, which ends as reused.

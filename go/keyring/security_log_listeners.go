@@ -2,7 +2,6 @@ package keyring
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	laravel "go.laravel.com"
@@ -18,8 +17,8 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: the email changes, ProtectionBypassed (RecordOrFail),
-// RiskAssessed and ImpersonationEnded.
+// them: the email changes, ProtectionBypassed (RecordOrFail) and
+// ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
@@ -49,7 +48,23 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedEnrollmentRefusal),
 		laravel.ListenAtDispatch(k.loggedRemovalRefusal),
 		laravel.ListenAtDispatch(k.loggedVerificationRefusal),
+		laravel.ListenAtDispatch(k.loggedRisk),
 	}
+}
+
+// loggedRisk logs what the risk signals found, and what was done about
+// it, as risk_ and the action's name (risk_step_up, risk_denied, ...),
+// with the checkpoint, the score and each finding's reason in meta.
+func (k *Keyring[U]) loggedRisk(ctx context.Context, e RiskAssessed[U]) error {
+	score := 0
+	if e.Risk != nil {
+		score = e.Risk.Score
+	}
+	k.Record(ctx, Entry[U]{Type: "risk_" + e.Action.Name(), User: e.User, Meta: Meta{
+		{"checkpoint", string(e.Checkpoint)}, {"score", score}, {"reasons", e.Risk.Reasons()},
+	}})
+
+	return nil
 }
 
 // loggedAuthenticatorAddition logs a new sign-in method as
@@ -316,21 +331,13 @@ func (k *Keyring[U]) loggedSignOut(ctx context.Context, e LoggedOut[U]) error {
 // loggedNewDevice logs a sign in from a browser the account hadn't used as
 // new_device, on that device, with what it was in meta.device.
 func (k *Keyring[U]) loggedNewDevice(ctx context.Context, e NewDeviceSignedIn[U]) error {
-	k.Record(ctx, Entry[U]{Type: "new_device", User: e.User, DeviceID: e.DeviceID, Meta: Meta{{"device", deviceDescription(e.DeviceName)}}})
+	device := Device{ID: e.DeviceID, Location: e.DeviceLocation}
+	if e.DeviceName != "" {
+		device.Name = &e.DeviceName
+	}
+	k.Record(ctx, Entry[U]{Type: "new_device", User: e.User, DeviceID: e.DeviceID, Meta: Meta{{"device", device.Description()}}})
 
 	return nil
-}
-
-// deviceDescription is a device as people read it, as the PHP package's
-// Device::description(): its name, or "Unknown device". Devices have no
-// location in Keyring for Go yet (step 11 of the port), so there's no
-// "near" after it.
-func deviceDescription(name string) string {
-	if name == "" {
-		name = "Unknown device"
-	}
-
-	return strings.Trim(name, " \t\n\r\x00\x0B")
 }
 
 // loggedSessionEnd logs a session Keyring signed out on its own as

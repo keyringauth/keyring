@@ -156,6 +156,8 @@ type signedInDevice struct {
 	// name is the browser's name for people, or "".
 	name      string
 	createdAt *time.Time
+	// location is where the locator placed this sign in, or nil.
+	location Location
 }
 
 // deviceProof is what a sign in proved, for recordDevice.
@@ -215,8 +217,20 @@ func (k *Keyring[U]) recordDevice(r *web.Request, owner account, proved devicePr
 	name := k.describeDevice(r, agent)
 	stored := storedUserAgent(agent)
 	ip := recordedIP(r)
+	// Where it is now, as the locator says, or where it was last seen when
+	// that's unknown, as the PHP package's Location::of($request) ??
+	// $device->location.
+	var location *string
+	here := k.locationOfRequest(r)
+	if here != nil {
+		encoded, err := here.json()
+		if err != nil {
+			return nil, err
+		}
+		location = &encoded
+	}
 
-	device := &signedInDevice{name: name}
+	device := &signedInDevice{name: name, location: here}
 	if found != nil {
 		device.id, device.createdAt = found.ID, found.CreatedAt
 	} else {
@@ -257,7 +271,7 @@ func (k *Keyring[U]) recordDevice(r *web.Request, owner account, proved devicePr
 				"name":                 nullable(name),
 				"user_agent":           stored,
 				"ip":                   ip,
-				"location":             nil,
+				"location":             location,
 				"first_seen_at":        now,
 				"last_seen_at":         now,
 				"trusted_until":        trustedUntil,
@@ -284,6 +298,9 @@ func (k *Keyring[U]) recordDevice(r *web.Request, owner account, proved devicePr
 		}
 		if trustedUntil != nil {
 			values["trusted_until"] = trustedUntil
+		}
+		if location != nil {
+			values["location"] = *location
 		}
 		if _, err := db.Table("keyring_devices").Where("id", "=", device.id).Update(r, values); err != nil {
 			return nil, err

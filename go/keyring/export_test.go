@@ -304,3 +304,26 @@ func OnUpdatingForTest(cleanup func(func()), f func(ctx context.Context)) {
 	updatingAuthenticator = f
 	cleanup(func() { updatingAuthenticator = previous })
 }
+
+// MoveRecordQuietlyForTest moves the user's record id as a risk step-up on
+// a signed-in request does, to the address and browser given, and returns
+// the record the session is on now ("" to stay).
+func MoveRecordQuietlyForTest[U any](ctx context.Context, user *U, id, ip, agent string) (string, error) {
+	k := From[U](ctx)
+	record, err := findSession(ctx, id)
+	if err != nil || record == nil {
+		return "", err
+	}
+
+	return moveRecordQuietly(ctx, accountOf(k.config, user), *record, &ip, &agent, unixNow(ctx))
+}
+
+// RiskLockKeyForTest is the cache key of a risk lock on the account of
+// that type and ID.
+func RiskLockKeyForTest(kind string, id int64) string {
+	return riskLockKey(account{id: id, kind: kind})
+}
+
+// ErrLocatorPanickedForTest is errLocatorPanicked, for the tests to find
+// it reported.
+var ErrLocatorPanickedForTest = errLocatorPanicked

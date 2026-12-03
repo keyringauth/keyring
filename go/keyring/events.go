@@ -118,6 +118,9 @@ type NewDeviceSignedIn[U any] struct {
 	User       *U
 	DeviceID   string
 	DeviceName string
+	// DeviceLocation is where the locator placed the sign in
+	// ([Devices.Locator]), or nil.
+	DeviceLocation map[string]any
 }
 
 // LoggedOut is dispatched once a user signed out with Keyring's POST
@@ -399,4 +402,17 @@ type VerificationRefused[U any] struct {
 	Purpose string
 	Factor  string
 	Skipped []string
+}
+
+// RiskAssessed is dispatched when the risk signals found something worth
+// acting on, at sign in or on a signed-in request, as the PHP package's
+// event: what they found, what's done about it, and where. The security
+// log has it as risk_ and the action's name ([Action.Name]), such as
+// risk_step_up, with the checkpoint, the score and the reasons, and an
+// action that notifies emails the owner (suspicious_activity).
+type RiskAssessed[U any] struct {
+	User       *U
+	Risk       *Risk
+	Action     Action
+	Checkpoint Checkpoint
 }

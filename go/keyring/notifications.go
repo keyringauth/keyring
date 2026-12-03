@@ -68,6 +68,9 @@ type SecurityNotice struct {
 	// Name is the name of the sign-in method it's about, for
 	// authenticator_added and authenticator_removed, or "".
 	Name string
+	// Reasons are what the risk signals found, each finding's reason one
+	// after another, for suspicious_activity, or "".
+	Reasons string
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
 	// changed from a reset link, say.
@@ -98,6 +101,11 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		action:   "Review your sign-in methods",
 		ifNotYou: "If you didn't add it, someone else may be signed in to your account. Remove it, sign out of your account everywhere, and change your password straight away.",
 	},
+	"suspicious_activity": {
+		subject:  "Unusual activity on your account",
+		intro:    "We noticed something unusual and asked for extra verification: :reasons",
+		ifNotYou: noticeIfNotYou,
+	},
 	"recovery_codes_generated": {
 		subject:  "New recovery codes were made for your account",
 		intro:    "A new set of recovery codes was made for your account. Any codes you saved before no longer work.",
@@ -118,7 +126,7 @@ func (n SecurityNotice) Subject() string {
 // Intro is what happened, the email's first line, with the sign-in
 // method's Name in it for a notice about one.
 func (n SecurityNotice) Intro() string {
-	return strings.ReplaceAll(noticeTexts[n.Type].intro, ":name", n.Name)
+	return strings.NewReplacer(":name", n.Name, ":reasons", n.Reasons).Replace(noticeTexts[n.Type].intro)
 }
 
 // Action is the label of the button to URL, for a notice that has one, or
@@ -460,6 +468,17 @@ func (k *Keyring[U]) noticedAuthenticatorRemoval(ctx context.Context, e Authenti
 // they didn't add.
 func (k *Keyring[U]) noticedAuthenticatorAddition(ctx context.Context, e AuthenticatorAdded[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "authenticator_added", Name: e.Name, URL: k.authenticatorsPage(ctx)})
+
+	return nil
+}
+
+// noticedRisk tells the user the risk signals found something unusual,
+// with each finding's reason, when the answer to it notifies, as the PHP
+// package's SendSecurityNotifications::riskAssessed().
+func (k *Keyring[U]) noticedRisk(ctx context.Context, e RiskAssessed[U]) error {
+	if e.Action.Notify {
+		k.notify(ctx, e.User, SecurityNotice{Type: "suspicious_activity", Reasons: strings.Join(e.Risk.Reasons(), " ")})
+	}
 
 	return nil
 }

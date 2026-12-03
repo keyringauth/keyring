@@ -495,6 +495,9 @@ type noteRequest struct{}
 func (noteRequest) Handle(r *web.Request, next web.Next) *web.Response {
 	ctx := context.WithValue(r.Context(), visitorKey{}, visitorFrom(r))
 	ctx = log.WithHidden(ctx, requestIDKey, str.UUID())
+	// Somewhere to keep where the request comes from, so the locator is
+	// asked once whoever asks first.
+	ctx = withLocation(ctx)
 	// A request is work of its own, on a db.Concurrent branch. Outside a
 	// transaction that changes nothing. It's for a test's
 	// laraveltest.RefreshDatabase, which runs every request in the one

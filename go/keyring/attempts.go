@@ -65,10 +65,12 @@ type attempt struct {
 	// factor.
 	Presented map[string]string `json:"presented"`
 	Device    attemptDevice     `json:"device"`
-	// Risk is what the risk signals found, once they've run.
-	Risk      any  `json:"risk"`
-	StepUp    bool `json:"step_up"`
-	Exhausted bool `json:"exhausted"`
+	// Risk is what the risk signals found, once they've run (an empty
+	// list for nothing), as the PHP package's Risk::toArray() keeps it,
+	// or nil before.
+	Risk      *[]Finding `json:"risk"`
+	StepUp    bool       `json:"step_up"`
+	Exhausted bool       `json:"exhausted"`
 	// Carried is how many of the verifications it started with: what a
 	// confirm built on. The rest were proved during the attempt.
 	Carried int `json:"carried"`
@@ -82,7 +84,7 @@ type attempt struct {
 
 // attemptDevice is the browser's device as the steps after the first
 // factor found it (StepResolveDevice): which device it is (ID, Resolved),
-// for the policy, and the risk signals that come with step 11 of the port.
+// for the policy and the risk signals.
 type attemptDevice struct {
 	ID       *string `json:"id"`
 	Resolved bool    `json:"resolved"`

@@ -171,6 +171,7 @@ type Config struct {
 	Limits              Limits
 	Sessions            Sessions
 	Devices             Devices
+	Risk                RiskSettings
 	SecurityLog         SecurityLog
 	Features            Features
 	// codeFactors are the settings of the application's own code factors
@@ -573,6 +574,39 @@ type Devices struct {
 	// "Firefox on Windows": with a real user agent parser, say. Return ""
 	// for one it can't name. Nil uses Keyring's.
 	Describe func(userAgent string) string
+	// Locator says roughly where a request came from, as the PHP package's
+	// devices.locator: a device keeps where it was last seen, the devices
+	// list says "near" it, and the location risk signals go by it. Nil
+	// knows nowhere, as the PHP package's NullLocator. [CloudflareLocator]
+	// reads Cloudflare's headers.
+	Locator LocatesIPs
+}
+
+// RiskSettings are how risk is judged, as the PHP package's keyring.risk.
+// The signals and the answer to what they find are the application's,
+// given with [Keyring.RiskSignals] and [Keyring.RespondToRisk]. Set them
+// one at a time: assigning the whole struct leaves Levels at zero, which
+// Register refuses.
+type RiskSettings struct {
+	// Levels are the scores at which risk reaches each level: 30, 60 and
+	// 90. Register refuses a medium under 1, and a level under the one
+	// below it.
+	Levels RiskLevels
+	// RecentChange is how long an address that changed counts as recent
+	// for [RecentlyChangedRecovery]: seven days. Register refuses a
+	// negative one.
+	RecentChange time.Duration
+	// Store is the cache store risk locks are kept in, by name, as the PHP
+	// package's risk.store. Empty is the default store. One the
+	// application hasn't configured fails the first request that looks
+	// for a lock, as Register can't tell.
+	Store string
+}
+
+// RiskLevels are the scores at which risk reaches each [RiskLevel], as
+// the PHP package's risk.levels.
+type RiskLevels struct {
+	Medium, High, Critical int
 }
 
 // SecurityLog is the security log's settings, as the PHP package's
@@ -737,6 +771,10 @@ func configFromEnv(env *config.Env) Config {
 			Limit:          50,
 			TrustFor:       30 * 24 * time.Hour,
 			ReportLinkFor:  7 * 24 * time.Hour,
+		},
+		Risk: RiskSettings{
+			Levels:       RiskLevels{Medium: 30, High: 60, Critical: 90},
+			RecentChange: 7 * 24 * time.Hour,
 		},
 		SecurityLog: SecurityLog{
 			ContextKey:  "trace_id",
@@ -928,9 +966,18 @@ func (c Config) check() error {
 			refuse("Notifications.Off is %q, but %q isn't a notification Keyring sends: it sends %s", c.Notifications.Off, off, strings.Join(notificationTypes, ", "))
 		}
 	}
+	// Each level from the one below it, so a score reaches them in order:
+	// one over the next would never be reached, as the PHP package's
+	// Level::forScore() looks from the top. A medium of zero would make
+	// every assessment at least medium, and levels left at zero (a Risk
+	// set whole) every one critical, refusing every sign in.
+	if levels := c.Risk.Levels; levels.Medium < 1 || levels.High < levels.Medium || levels.Critical < levels.High {
+		refuse("Risk.Levels is medium %d, high %d and critical %d: each level must be at least the one below it, and medium at least 1, such as 30, 60 and 90", levels.Medium, levels.High, levels.Critical)
+	}
 	for name, d := range map[string]time.Duration{
 		"Limits.RememberNamesFor": c.Limits.RememberNamesFor, "EstablishedAfter": c.EstablishedAfter,
 		"Devices.CookieLifetime": c.Devices.CookieLifetime, "Sessions.RememberGrace": c.Sessions.RememberGrace,
+		"Risk.RecentChange": c.Risk.RecentChange,
 	} {
 		if d < 0 {
 			refuse("%s is %s: set it to zero or longer", name, d)

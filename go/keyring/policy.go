@@ -227,26 +227,6 @@ func (v Verification) internal() verification {
 	return kept
 }
 
-// Risk is what the risk signals found for a sign in, as the PHP package's
-// Risk. The signals come with step 11 of the port: until then no sign in
-// has any, and [Attempt.Risk] is nil.
-type Risk struct {
-	Findings []Finding
-}
-
-// Finding is one signal's finding, as the PHP package's Finding.
-type Finding struct {
-	// Signal is the signal's name, such as new_device.
-	Signal string
-	Score  int
-	Reason string
-}
-
-// Has reports whether the signal found something. A nil Risk has nothing.
-func (risk *Risk) Has(signal string) bool {
-	return risk != nil && slices.ContainsFunc(risk.Findings, func(f Finding) bool { return f.Signal == signal })
-}
-
 // Attempt is a sign in or a confirm as a policy and a pipeline step see
 // it, as the PHP package's Attempt: what it's for, what it has proved so
 // far, whether "remember me" was ticked, what the risk signals found, and
@@ -258,9 +238,9 @@ type Attempt struct {
 	Verifications []Verification
 	// Remember is whether "remember me" was ticked with the first factor.
 	Remember bool
-	// Risk is what the risk signals found at sign in, once they've run, or
-	// nil: always nil for a confirm, and when the policy is asked outside a
-	// sign in.
+	// Risk is what the risk signals found at sign in, once they've run
+	// (StepAssessRisk), or nil: always nil for a confirm, and when the
+	// policy is asked outside a sign in.
 	Risk *Risk
 	// StepUp is whether risk asked for another factor: the requirement is
 	// raised to a second factor whatever the policy answers.
@@ -331,8 +311,12 @@ func (a Attempt) verifications() []verification {
 // as the PHP package's Attempt::device() loads it each time it's asked.
 // Only the owner's device that hasn't been signed out is shown; the ID
 // stays either way, so the browser isn't taken for a new one.
-func attemptFrom(ctx context.Context, kept attempt, owner account) (Attempt, error) {
+func attemptFrom(ctx context.Context, cfg Config, kept attempt, owner account) (Attempt, error) {
 	seen := Attempt{Purpose: kept.Purpose, Remember: kept.Remember, StepUp: kept.StepUp, Verifications: []Verification{}}
+	// At the levels as they are now, as the PHP package's Risk::fromArray().
+	if kept.Risk != nil {
+		seen.Risk = NewRisk(slices.Clone(*kept.Risk), cfg.Risk.Levels)
+	}
 	for _, v := range kept.Verifications {
 		seen.Verifications = append(seen.Verifications, verificationOf(v))
 	}
@@ -356,9 +340,18 @@ func attemptFrom(ctx context.Context, kept attempt, owner account) (Attempt, err
 }
 
 // noteOn keeps what the steps found about the attempt on the stored one:
-// the device, and whether risk asked for more.
+// the device, what the risk signals found, and whether that asked for
+// more.
 func (a Attempt) noteOn(kept *attempt) {
 	kept.StepUp = a.StepUp
+	kept.Risk = nil
+	if a.Risk != nil {
+		findings := slices.Clone(a.Risk.Findings)
+		if findings == nil {
+			findings = []Finding{}
+		}
+		kept.Risk = &findings
+	}
 	kept.Device.Resolved = a.deviceResolved
 	kept.Device.ID = nil
 	if a.deviceID != "" {

@@ -485,7 +485,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	r.Session().Flash(alertsKey, alerts)
 
 	if device != nil && device.isNew {
-		if err := event.Dispatch(r, NewDeviceSignedIn[U]{User: user, DeviceID: device.id, DeviceName: device.name}); err != nil {
+		if err := event.Dispatch(r, NewDeviceSignedIn[U]{User: user, DeviceID: device.id, DeviceName: device.name, DeviceLocation: device.location.fields()}); err != nil {
 			return nil, err
 		}
 	}
