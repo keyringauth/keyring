@@ -343,7 +343,7 @@ export { proxy as DELETE, proxy as GET, proxy as HEAD, proxy as PATCH, proxy as 
 
 `x-real-ip` stands in for whatever header your load balancer sets. Without one, there's no address to trust, so put a load balancer or web server in front that sets it.
 
-A `rewrites()` entry in `next.config.js` that points at Laravel is shorter, and passes `Accept`, cookies and redirects through, but gives you no say over the forwarded headers. Next.js passes it on through `http-proxy` with `xfwd`, which keeps an `X-Forwarded-Host` the browser sent, adds to its `X-Forwarded-For` rather than replacing it, and sets no `X-Forwarded-Prefix`. Use a rewrite only when something in front of Next.js already replaces the forwarded headers, and check what your version of Next.js sends.
+A `rewrites()` entry in `next.config.js` that points at Laravel is shorter, and passes `Accept`, cookies and redirects through, but gives you no say over the forwarded headers. It doesn't replace the ones the browser sent: current versions set `X-Forwarded-Host` from the request's `Host`, and pass the browser's `X-Forwarded-For`, `-Proto`, `-Port` and `-Prefix` on exactly as sent, so the browser picks the address and prefix Laravel sees. Use a rewrite only when something in front of Next.js replaces all of those headers, the prefix included.
 
 ### What Changes
 
