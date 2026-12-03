@@ -28,8 +28,10 @@ interface Props {
 export default function Security({ methods }: Props) {
   const { status } = usePage().props
   const [added, setAdded] = useState<Added | null>(null)
-  // Offered once any codes shown are saved.
-  const carryOn = added?.continue && (
+  // Offered once any codes shown are saved, while the account has a second
+  // factor: emailed codes aren't one, and once the only one is removed the
+  // page it leads to sends the user back here.
+  const carryOn = added?.continue && methods.hasSecondFactor && (
     <Link href={added.continue} className={buttonClasses('primary', 'justify-self-start')}>Continue</Link>
   )
 
