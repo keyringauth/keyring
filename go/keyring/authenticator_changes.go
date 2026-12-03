@@ -111,8 +111,6 @@ func humanSpan(span int64) string {
 // gets with the freeze and which factors could prove the change now.
 type frozenError struct {
 	freeze freeze
-	// skip are the factors that could make the change now, by key.
-	skip []string
 	// now is when it was refused, for the message.
 	now int64
 }
