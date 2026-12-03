@@ -155,6 +155,14 @@ func ConfirmStandsForTest[U any](r *web.Request, user *U) (bool, error) {
 	return current != nil, err
 }
 
+// WaitForSessionForTest has a route that blocks the session wait this long
+// for its lock, until the test ends.
+func WaitForSessionForTest(cleanup func(func()), wait time.Duration) {
+	previous := waitForSession
+	waitForSession = wait
+	cleanup(func() { waitForSession = previous })
+}
+
 // EndOnDevicesForTest ends user's open sessions on devices, as signing a
 // device out does.
 func EndOnDevicesForTest[U any](ctx context.Context, user *U, devices []string) error {

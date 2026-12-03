@@ -19,10 +19,9 @@ import (
 // How long the session lock is held at most, and how long a request waits
 // for it: Laravel's block() defaults, session.block_lock_seconds and
 // session.block_wait_seconds.
-const (
-	lockSessionFor = 10 * time.Second
-	waitForSession = 10 * time.Second
-)
+const lockSessionFor = 10 * time.Second
+
+var waitForSession = 10 * time.Second
 
 // BlockSession is the PHP package's ->block() on a route: two requests
 // with the same session ID run one after the other on it, so they can't

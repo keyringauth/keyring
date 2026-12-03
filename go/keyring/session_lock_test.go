@@ -1,0 +1,152 @@
+package keyring_test
+
+import (
+	"context"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"go.laravel.com/cache"
+	"go.laravel.com/laraveltest"
+	"go.laravel.com/routing"
+	"go.laravel.com/web"
+	"go.laravel.com/webtest"
+
+	"github.com/keyringphp/keyring/go/keyring"
+)
+
+// sessionIDAt is the ID of the session a request was answered on.
+func sessionIDAt(t testing.TB, res *webtest.Response) string {
+	t.Helper()
+
+	if res.Request == nil || !res.Request.HasSession() {
+		t.Fatal("the request had no session")
+	}
+
+	return res.Request.Session().ID()
+}
+
+// holdSessionLock takes the lock on the session with this ID, as another
+// request on it holds it, until the test ends.
+func holdSessionLock(t testing.TB, client *laraveltest.Client, id string) {
+	t.Helper()
+
+	lock := cache.Lock(client.Context(), "session:"+id, time.Minute)
+	held, err := lock.Acquire(client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Fatal("the session lock is held already")
+	}
+	t.Cleanup(func() { _, _ = lock.Release(context.Background()) })
+}
+
+// assertWaitedForTheSessionLock checks a request waited for the session
+// lock, then failed with a server error: not the 423 Laravel Go answers its
+// own lock timeout with, which a Keyring client reads as a step-up.
+func assertWaitedForTheSessionLock(t testing.TB, send func() *webtest.Response) {
+	t.Helper()
+
+	started := time.Now()
+	send().AssertStatus(500)
+	if waited := time.Since(started); waited < 300*time.Millisecond {
+		t.Errorf("it waited %s for the session lock, want 300ms", waited)
+	}
+}
+
+func TestSigningInWaitsForTheSessionLock(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+	holdSessionLock(t, client, sessionIDAt(t, b.GetJSON("/login").AssertOK()))
+
+	assertWaitedForTheSessionLock(t, func() *webtest.Response { return signIn(b, "taylor@example.test", password) })
+}
+
+func TestBothConfirmPagesWaitForTheSessionLock(t *testing.T) {
+	keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+	client := newApp(t, quick())
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	holdSessionLock(t, client, sessionIDAt(t, b.GetJSON("/user/sessions").AssertOK()))
+
+	assertWaitedForTheSessionLock(t, func() *webtest.Response { return b.GetJSON("/confirm") })
+	assertWaitedForTheSessionLock(t, func() *webtest.Response {
+		return b.PostJSON("/confirm/password", map[string]any{"password": password})
+	})
+}
+
+// counting is a route that blocks the session and counts its requests in
+// it, reading the count, waiting a little, then writing it back one up.
+func counting(route *routing.Router) {
+	route.Post("/count", func(r *web.Request) *web.Response {
+		count, _ := r.Session().Value[string]("count")
+		n, _ := strconv.Atoi(count)
+		time.Sleep(100 * time.Millisecond)
+		r.Session().Put("count", strconv.Itoa(n+1))
+
+		return web.NoContent()
+	}).Middleware(keyring.BlockSession{})
+	route.Get("/count", func(r *web.Request) *web.Response {
+		count, _ := r.Session().Value[string]("count")
+
+		return web.Text(count)
+	})
+	route.Post("/slow", func(r *web.Request) *web.Response {
+		time.Sleep(200 * time.Millisecond)
+
+		return web.NoContent()
+	}).Middleware(keyring.BlockSession{})
+}
+
+func TestTheSessionIsReadOnlyOnceTheLockIsTaken(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(counting))
+	b := browser(client, "Browser 1")
+	b.GetJSON("/count").AssertOK()
+
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { b.PostJSON("/count", nil).AssertNoContent() })
+	}
+	wg.Wait()
+
+	// The second read the session once the first had saved it. With the
+	// lock taken after the session started, both read none and wrote 1.
+	if count := b.GetJSON("/count").AssertOK().Body; count != "2" {
+		t.Errorf("the session counted %q requests, want 2", count)
+	}
+}
+
+func TestTwoSessionsDontWaitForEachOthersLock(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(counting))
+	first, second := browser(client, "Browser 1"), browser(client, "Browser 2")
+	first.GetJSON("/count").AssertOK()
+	second.GetJSON("/count").AssertOK()
+
+	started := time.Now()
+	var wg sync.WaitGroup
+	for _, b := range []*laraveltest.Client{first, second} {
+		wg.Go(func() { b.PostJSON("/slow", nil).AssertNoContent() })
+	}
+	wg.Wait()
+
+	if took := time.Since(started); took >= 400*time.Millisecond {
+		t.Errorf("two sessions took %s between them, as if they took turns", took)
+	}
+}
+
+func TestTheLockIsKeyedOnTheSessionIDWhicheverDriverKeepsIt(t *testing.T) {
+	for _, driver := range []string{"memory", "cookie"} {
+		t.Run(driver, func(t *testing.T) {
+			keyring.WaitForSessionForTest(t.Cleanup, 300*time.Millisecond)
+			client := newApp(t, quick(), webRoutes(counting), laraveltest.Env(map[string]string{"SESSION_DRIVER": driver}))
+			b := browser(client, "Browser 1")
+			holdSessionLock(t, client, sessionIDAt(t, b.GetJSON("/count").AssertOK()))
+
+			assertWaitedForTheSessionLock(t, func() *webtest.Response { return b.PostJSON("/slow", nil) })
+		})
+	}
+}
