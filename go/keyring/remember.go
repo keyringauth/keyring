@@ -8,6 +8,7 @@ import (
 
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
+	"go.laravel.com/cookie"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
 	"go.laravel.com/web"
@@ -562,7 +563,26 @@ func (k *Keyring[U]) signOutThisBrowser(r *web.Request, reason endReason) error 
 
 	r.Session().Invalidate()
 
-	return errors.Join(ended, forgetCookie(r, rememberCookie), k.forgetRemembered(r))
+	return errors.Join(ended, forgetGuardsCookie(r), k.forgetRemembered(r))
+}
+
+// forgetGuardsCookie has the browser drop auth.Session's remember cookie,
+// if it sent one, made exactly as the guard makes it (cookie.Forget, with
+// its path, domain, Secure and SameSite left to the session's when the
+// response is written), so the browser takes it as the one it holds. One
+// made as Keyring's own cookies are would be Secure wherever APP_URL is
+// HTTPS, which a browser on plain HTTP ignores, keeping the guard's.
+func forgetGuardsCookie(r *web.Request) error {
+	if r.CookieValue(rememberCookie) == "" {
+		return nil
+	}
+	jar, ok := r.Context().Value(cookieJarKey{}).(*cookieJar)
+	if !ok {
+		return errNoCookieJar
+	}
+	jar.queue(cookie.Forget(rememberCookie))
+
+	return nil
 }
 
 // sameText reports whether two optional strings are the same.

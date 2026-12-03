@@ -775,3 +775,22 @@ func TestARecallThatFailsSignsTheBrowserOut(t *testing.T) {
 	}
 	back.GetJSON("/user/sessions").AssertUnauthorized().AssertExactJSON(map[string]any{"message": "Unauthenticated."})
 }
+
+func TestTheGuardsCookieIsTakenBackAsTheGuardSetIt(t *testing.T) {
+	// Served as HTTPS, reached over plain HTTP, with a session domain: the
+	// guard's cookie isn't Secure, so taking it back mustn't be either.
+	client := newApp(t, quick(), laraveltest.Env(map[string]string{"APP_URL": "https://example.com", "SESSION_DOMAIN": "example.test"}))
+	createUser(t, client, "taylor@example.test")
+	set := rememberMe(t, browser(client, "Browser 1")).Cookie("remember_web")
+	if set == nil {
+		t.Fatal("the guard's remember cookie wasn't set")
+	}
+
+	res := lostSession(t, client, remembering{cookies: map[string]*http.Cookie{"remember_web": set}}, "Browser 1").GetJSON("/user/sessions")
+
+	assertSignedOut(t, res)
+	forgot := res.Cookie("remember_web")
+	if forgot == nil || forgot.MaxAge >= 0 || forgot.Path != set.Path || forgot.Domain != set.Domain || forgot.Secure != set.Secure {
+		t.Errorf("the guard's cookie was set as %+v and taken back as %+v, want the same path, domain and Secure", set, forgot)
+	}
+}
