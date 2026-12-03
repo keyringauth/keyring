@@ -259,8 +259,15 @@ var errNoticeMail = errors.New("keyring: Notifications.Mail gave no email")
 var errNoticePanicked = errors.New("keyring: a security notice panicked")
 
 // noticeKey is the cache key the notices of a type sent to an account are
-// counted under, as the PHP package's Throttle::notifying() keys them: the
-// SHA-1 of the type and the account, by its type and ID.
+// counted under, in the shape of the PHP package's Throttle::notifying():
+// the SHA-1 of the type and the account, as type:ID. The PHP package names
+// the account by its class ($user::class), and Keyring for Go by
+// Config.AuthenticatableType, which is set to the user model's morph class.
+// The two are the same by default (App\Models\User), so both sides count
+// one account's notices under one key. When the PHP application maps the
+// class to another name (Relation::morphMap), AuthenticatableType is that
+// name while the PHP package still keys on the class, so each side counts
+// its own notices to the account against its own cap.
 func noticeKey(kind string, owner account) string {
 	sum := sha1.Sum([]byte(kind + "|" + owner.kind + ":" + strconv.FormatInt(owner.id, 10)))
 

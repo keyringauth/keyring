@@ -80,7 +80,8 @@ type Config struct {
 	EstablishedAfter time.Duration
 	// ChangesMiddleware is what Keyring's routes that change how someone
 	// signs in run, after the session's user is known: ending sessions
-	// (DELETE /user/sessions and /user/sessions/{session}), and the
+	// (DELETE /user/sessions and /user/sessions/{session}) and signing
+	// devices out (DELETE /user/devices and /user/devices/{device}), and the
 	// authenticator, password and email changes as later steps of the port
 	// add them. It starts as RequireFreshVerification for the user type, a
 	// verification from the last 15 minutes, as the PHP package's
