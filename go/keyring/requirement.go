@@ -466,9 +466,10 @@ func (a authenticator) confirms() bool {
 
 // answers reports whether a challenge (purposeLogin) or a step-up
 // (purposeConfirm) could ask for the authenticator, as the PHP package's
-// UserKeyring::answers(): anything but a link to an identity provider,
-// whose proof is who it identified, except that a step-up can send the
-// user back to the provider of a link it confirms with.
+// UserKeyring::answers(): anything but a link to an identity provider or a
+// primary factor of the application's own, whose proof is who it
+// identified, except that a step-up can send the user back to the
+// provider of a link it confirms with.
 func (a authenticator) answers(purpose string) bool {
 	return answersChallenges(a.Factor) || purpose == purposeConfirm && a.confirms()
 }

@@ -41,6 +41,16 @@ type PrimaryFactor[U any] struct {
 	Identifies IdentifiesUsers[U]
 	// Categories are what its proofs prove ([Knowledge], [Possession],
 	// [Inherence]): at least one, as the PHP package's categories().
+	//
+	// A row of the factor in keyring_authenticators proves them too, so
+	// with [Possession] it counts as a second factor the account has:
+	// the default policy (AAL2.Requirement().IfEnrolled()) then asks
+	// every sign in for one, and RequireEnrollment sees one. The challenge
+	// never asks for this factor, as it only starts a sign in, so an
+	// account whose only possession is such a row is sent to a challenge
+	// with nothing to ask it for. Give rows to a factor that proves Possession only
+	// alongside another second factor, or keep its sign ins on no row of
+	// their own (Identified.AuthenticatorID "").
 	Categories []string
 	// IdentifiedBy are the fields that name the user, as the PHP package's
 	// identificationRules() keys: a refused sign in is reported on the
@@ -209,6 +219,31 @@ func isPrimaryKey(factor string) bool {
 	return ok
 }
 
+// codeRegistry is every code factor's key registered in the process, so a
+// key can't be a primary factor's in one application and a code factor's
+// in another: isPrimaryKey would answer for both.
+var codeRegistry sync.Map
+
+// checkProcessKeys refuses a primary factor whose key a code factor has in
+// another application in this process, or the other way round, as the
+// Rust crate refuses a primary factor registered twice in the process,
+// differently: a primary factor's key is the process's (isPrimaryKey).
+func checkProcessKeys[U any](codes []CodeFactor[U], primaries []PrimaryFactor[U]) error {
+	var problems []error
+	for _, factor := range primaries {
+		if _, taken := codeRegistry.Load(factor.Key); taken {
+			problems = append(problems, fmt.Errorf("keyring: the primary factor %q has the key of a code factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
+		}
+	}
+	for _, factor := range codes {
+		if isPrimaryKey(factor.Key) {
+			problems = append(problems, fmt.Errorf("keyring: the code factor %q has the key of a primary factor registered in this process: a primary factor's key is the process's, so give each its own", factor.Key))
+		}
+	}
+
+	return errors.Join(problems...)
+}
+
 // knownCategories are the categories a factor can prove.
 var knownCategories = []string{knowledge, possession, inherence}
 
@@ -337,19 +372,6 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 	}
 
 	return nil, k.refusedOn(r, factor, k.config.Username, refusal, authFailed)
-}
-
-// ipLimits are the limits of a factor that names its own account before
-// its proof is checked: the address's alone, as the PHP package's
-// Throttle::limitsFor() for an attempt that doesn't know its account yet.
-func ipLimits(factor, ip string, settings Limits) []limit {
-	if settings.PerIP <= 0 {
-		return nil
-	}
-	ipLimit := perMinuteLimit(factor+"|ip|"+ip, settings.PerIP, false)
-	ipLimit.kind = shared
-
-	return []limit{ipLimit}
 }
 
 // signInWithFactor signs in with a first factor of the application's own,

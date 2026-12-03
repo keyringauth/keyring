@@ -165,8 +165,10 @@ func boolean(value any) bool {
 	return false
 }
 
-// signInResult is where a password sign in got to: signed in (user and
-// proved), on to the challenge (pending), or refused.
+// signInResult is where a sign in with a primary factor (the password, a
+// passkey, a link to an identity provider or a primary factor of the
+// application's own) got to: signed in (user and proved), on to the
+// challenge (pending), or refused.
 type signInResult[U any] struct {
 	user    *U
 	proved  []verification

@@ -360,12 +360,7 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		return signInResult[U]{}, err
 	}
 
-	var limits []limit
-	if k.config.Limits.PerIP > 0 {
-		ipLimit := perMinuteLimit(factor+"|ip|"+r.IP(), k.config.Limits.PerIP, false)
-		ipLimit.kind = shared
-		limits = append(limits, ipLimit)
-	}
+	limits := ipLimits(factor, r.IP(), k.config.Limits)
 
 	var identified *U
 	var link *authenticator

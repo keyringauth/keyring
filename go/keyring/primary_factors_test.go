@@ -2,13 +2,16 @@ package keyring_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/crypt"
+	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -325,6 +328,31 @@ func TestRegisterRefusesAPrimaryFactorThatCantWork(t *testing.T) {
 	}
 }
 
+// A primary factor's key is the process's, as the Rust crate has it: one
+// application's primary factor and another's code factor can't share it,
+// though two applications can have the same primary factor.
+func TestAPrimaryFactorsKeyIsTheProcesss(t *testing.T) {
+	primary := tokenFactor(tokens{})
+	primary.Key = "process-primary"
+	code := keyring.CodeFactor[user]{Key: "process-code", DefaultName: "Text", Sender: &texts{}}
+	if err := registerError(t, quick().AddPrimaryFactor(primary).AddCodeFactor(code)); err != nil {
+		t.Fatalf("the first application: Register answered %v", err)
+	}
+
+	if err := registerError(t, quick().AddPrimaryFactor(primary)); err != nil {
+		t.Errorf("the same primary factor again: Register answered %v", err)
+	}
+	asCode := keyring.CodeFactor[user]{Key: "process-primary", DefaultName: "Text", Sender: &texts{}}
+	if err := registerError(t, quick().AddCodeFactor(asCode)); err == nil || !strings.Contains(err.Error(), "the process's") {
+		t.Errorf("a code factor with a primary factor's key: Register answered %v", err)
+	}
+	asPrimary := tokenFactor(tokens{})
+	asPrimary.Key = "process-code"
+	if err := registerError(t, quick().AddPrimaryFactor(asPrimary)); err == nil || !strings.Contains(err.Error(), "the process's") {
+		t.Errorf("a primary factor with a code factor's key: Register answered %v", err)
+	}
+}
+
 func TestARouteOfTheAppsOwnSignsInWithAPrimaryFactor(t *testing.T) {
 	client := newApp(t, withTokens(), webRoutes(attempting))
 	id := createUser(t, client, "taylor@example.test")
@@ -353,4 +381,288 @@ func attempting(route *routing.Router) {
 
 		return res
 	}).Middleware(keyring.Guest[user]{}, keyring.BlockSession{})
+}
+
+// magic is a primary factor of a test's own named by the address typed
+// beside its code, so it counts under the name's and the account's limits
+// as the password does, as the Rust crate's MagicCode: the code "magic" is
+// right for anyone. It counts how often it's asked to stall.
+type magic struct {
+	stalls *atomic.Int32
+}
+
+func (magic) Validate(_ *web.Request, input map[string]any) error {
+	var errors validation.Errors
+	for _, field := range []string{"email", "code"} {
+		if value, _ := input[field].(string); value == "" {
+			errors = append(errors, validation.FieldError{Field: field, Messages: []string{"The " + field + " field is required."}})
+		}
+	}
+	if len(errors) > 0 {
+		return &web.InputError{Fields: errors}
+	}
+
+	return nil
+}
+
+func (magic) Identify(r *web.Request, input map[string]any) (*keyring.Identified[user], error) {
+	email, _ := input["email"].(string)
+	found, err := db.Table("users").Where("email", "=", email).Get[user](r)
+	if err != nil || len(found) == 0 {
+		return nil, err
+	}
+
+	return &keyring.Identified[user]{User: &found[0]}, nil
+}
+
+func (magic) Verify(_ *web.Request, _ *user, _ keyring.PrimaryAuthenticator, input map[string]any) (bool, error) {
+	return input["code"] == "magic", nil
+}
+
+func (f magic) Stall(context.Context) {
+	if f.stalls != nil {
+		f.stalls.Add(1)
+	}
+}
+
+// magicFactor is the magic factor under the key "magic".
+func magicFactor(stalls *atomic.Int32) keyring.PrimaryFactor[user] {
+	return keyring.PrimaryFactor[user]{
+		Key: "magic", DefaultName: "Magic code", Identifies: magic{stalls: stalls},
+		Categories: []string{keyring.Knowledge}, IdentifiedBy: []string{"email", "code"},
+	}
+}
+
+func TestTheAppsOwnStepsRunAfterAPrimaryFactorsProof(t *testing.T) {
+	client := newApp(t, withTokens().Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] {
+		return steps.After(keyring.StepResolveDevice, refuseBlocked{})
+	}))
+	id := createUser(t, client, "taylor@example.test")
+	rename(t, client, "taylor@example.test", "Blocked Taylor")
+	b := browser(client, "Browser 1")
+
+	b.PostJSON("/login/token", map[string]any{"token": tokenFor(t, client, id)}).AssertStatus(422).
+		AssertJSONPath("errors", map[string]any{"token": []any{"These credentials do not match our records."}})
+	if signedIn(t, b) {
+		t.Fatal("a step's refusal signed in")
+	}
+
+	// Right, then refused: no wrong answer.
+	if failures := loggedOf(t, client, "factor_failed"); len(failures) != 0 {
+		t.Errorf("factor_failed was logged: %+v", failures)
+	}
+}
+
+func TestAFactorNamedByTheUsernameHasTheNamesLimits(t *testing.T) {
+	client := newApp(t, quick().AddPrimaryFactor(magicFactor(nil)))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 5 {
+		b.PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "wrong"}).AssertStatus(422).
+			AssertJSONPath("errors", map[string]any{"email": []any{"These credentials do not match our records."}})
+	}
+	b.PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "magic"}).AssertStatus(429).
+		AssertJSONPath("errors.email.0", "Too many login attempts. Please try again in 60 seconds.")
+	if signedIn(t, b) {
+		t.Fatal("a factor over its limit signed in")
+	}
+
+	// Each factor counts under its own key: the password is still fine.
+	signIn(b, "taylor@example.test", password).AssertOK()
+}
+
+func TestFailuresInARowLockAPrimaryFactorForTheAccountItFound(t *testing.T) {
+	var locked []keyring.AccountLocked[user]
+	listening := laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.AccountLocked[user]) error {
+			locked = append(locked, e)
+
+			return nil
+		}))
+	})
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerIP = 0
+		cfg.Limits.PerAccount = 100
+		cfg.Limits.Consecutive = 3
+	}).AddPrimaryFactor(magicFactor(nil)), listening)
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	b := browser(client, "Browser 1")
+
+	for range 3 {
+		b.PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "wrong"}).AssertStatus(422)
+	}
+
+	// The third failure locked the factor for Taylor, and said so.
+	if len(locked) != 1 || locked[0].User == nil || locked[0].User.Email != "taylor@example.test" || locked[0].Factor != "magic" {
+		t.Errorf("AccountLocked was dispatched as %+v", locked)
+	}
+
+	// From then on the right code is refused too, whoever sends it.
+	browser(client, "Browser 2").PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "magic"}).AssertStatus(429).
+		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.")
+	if signedIn(t, b) {
+		t.Fatal("a locked factor signed in")
+	}
+
+	// The password counts its failures apart.
+	signIn(b, "taylor@example.test", password).AssertOK()
+}
+
+// A refusal the account's limits make without saying so is answered as a
+// wrong code, after the time the factor's proof would have taken; and a
+// missing field is answered by the factor's own validation first, alike
+// for that account and anyone else.
+func TestAMissingFieldIsAnsweredAlikeWhetherOrNotTheAccountIsRefused(t *testing.T) {
+	stalls := &atomic.Int32{}
+	client := newApp(t, quick().AddPrimaryFactor(magicFactor(stalls)))
+	client.FreezeSecond()
+	refused := createUser(t, client, "taylor@example.test")
+	createUser(t, client, "abigail@example.test")
+	// Taylor's magic code is refused without saying so: failures in a row
+	// past the cap, on record.
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	if err := db.Table("keyring_failure_counts").Insert(client.Context(), db.Values{
+		"id": "01kmfailure000000000000000", "authenticatable_type": `App\Models\User`, "authenticatable_id": refused,
+		"factor": "magic", "authenticator": "magic", "failures": 100, "known_failures": 0,
+		"locked_at": now, "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	// The right code is refused as a wrong one, having spent the time.
+	b.PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "magic"}).AssertStatus(422).
+		AssertJSONPath("errors", map[string]any{"email": []any{"These credentials do not match our records."}})
+	if stalls.Load() != 1 {
+		t.Errorf("a quiet refusal stalled %d times, want once", stalls.Load())
+	}
+
+	for _, email := range []string{"taylor@example.test", "abigail@example.test"} {
+		b.PostJSON("/login/magic", map[string]any{"email": email}).AssertStatus(422).
+			AssertJSONPath("errors", map[string]any{"code": []any{"The code field is required."}})
+	}
+}
+
+// Someone the application keeps out is nobody, after the time checking
+// their proof would have taken.
+func TestAUserKeptOutIsNobodyAfterAStall(t *testing.T) {
+	stalls := &atomic.Int32{}
+	client := newApp(t, quick().AllowSignInWhen(notBanned).AddPrimaryFactor(tokenFactor(tokens{stalls: stalls})))
+	id := createUser(t, client, "taylor@example.test")
+	ban(t, client)
+	b := browser(client, "Browser 1")
+
+	b.PostJSON("/login/token", map[string]any{"token": tokenFor(t, client, id)}).AssertStatus(422).
+		AssertJSONPath("errors.token.0", "These credentials do not match our records.")
+	if signedIn(t, b) {
+		t.Fatal("a user kept out signed in")
+	}
+	if stalls.Load() != 1 {
+		t.Errorf("stalled %d times, want once", stalls.Load())
+	}
+}
+
+func TestAPartnersLinkIsNeverOfferedOnTheChallengePage(t *testing.T) {
+	client := newApp(t, withTokens())
+	client.FreezeSecond()
+	id, _ := userWithApp(t, client, "taylor@example.test")
+	// A row of the factor's, as an application might keep a link.
+	addAuthenticator(t, client, id, db.Values{"factor": "token", "name": "Token"})
+	b := browser(client, "Browser 1")
+
+	signIn(b, "taylor@example.test", password).AssertStatus(202)
+	page := b.GetJSON("/login/challenge").AssertOK().JSON[map[string]any]()
+	props, _ := page["props"].(map[string]any)
+	var offered []string
+	if shown, ok := props["authenticator"].(map[string]any); ok {
+		offered = append(offered, shown["factor"].(string))
+	}
+	alternatives, _ := props["alternatives"].([]any)
+	for _, alternative := range alternatives {
+		offered = append(offered, alternative.(map[string]any)["factor"].(string))
+	}
+	if strings.Join(offered, ",") != "totp" {
+		t.Errorf("the challenge offers %v", offered)
+	}
+
+	if status := b.PostJSON("/login/challenge/token", map[string]any{"code": "anything"}).Status; status < 400 {
+		t.Errorf("the challenge took the factor's answer with %d", status)
+	}
+	if signedIn(t, b) {
+		t.Error("the factor answered the challenge")
+	}
+}
+
+// nothingToOffer is tokens with no options to give.
+type nothingToOffer struct{ tokens }
+
+func (nothingToOffer) LoginOptions(*web.Request) (any, error) {
+	return nil, nil
+}
+
+func TestAFactorWithNoOptionsToGiveAnswers404(t *testing.T) {
+	client := newApp(t, quick().AddPrimaryFactor(tokenFactor(nothingToOffer{})))
+
+	browser(client, "Browser 1").GetJSON("/login/token/options").AssertStatus(404)
+}
+
+func TestAFactorsOptionsAreLimitedAsThePasskeysAre(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) { cfg.Limits.LoginOptions = 2 }).AddPrimaryFactor(tokenFactor(discovering{})))
+	client.FreezeSecond()
+	b := browser(client, "Browser 1")
+
+	b.GetJSON("/login/token/options").AssertOK()
+	b.GetJSON("/login/token/options").AssertOK()
+	b.GetJSON("/login/token/options").AssertStatus(429)
+}
+
+// A factor that says its proofs are phishing resistant and bound to their
+// device has them count so, from its route and from SignInAs alike.
+func TestAPrimaryFactorsPhishingResistanceAndDeviceBindingReachItsProof(t *testing.T) {
+	for _, bound := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bound %v", bound), func(t *testing.T) {
+			factor := tokenFactor(tokens{})
+			factor.PhishingResistant, factor.DeviceBound = bound, bound
+			client := newApp(t, quick(ssoOn).AddPrimaryFactor(factor), webRoutes(func(route *routing.Router) {
+				signingUp(route)
+				route.Get("/strong", ok).Middleware(keyring.RequireAssurance[user]{Level: keyring.AAL1, PhishingResistant: true, DeviceBound: true})
+			}))
+			client.FreezeSecond()
+			reached := func(b *laraveltest.Client, how string) {
+				t.Helper()
+
+				if got := b.GetJSON("/strong").Status == 200; got != bound {
+					t.Errorf("%s: the route let the proof through: %v", how, got)
+				}
+			}
+
+			id := createUser(t, client, "taylor@example.test")
+			fromRoute := browser(client, "Browser 1")
+			fromRoute.PostJSON("/login/token", map[string]any{"token": tokenFor(t, client, id)}).AssertOK()
+			reached(fromRoute, "its route")
+
+			newcomer := newUserWithoutPassword(t, client, "new@example.test")
+			row := addAuthenticator(t, client, newcomer.ID, db.Values{"factor": "token", "name": "Token"})
+			signedUp := browser(client, "Browser 2")
+			signedUp.PostJSON("/sign-in-as", map[string]any{"user": newcomer.ID, "link": row}).AssertOK()
+			reached(signedUp, "SignInAs")
+		})
+	}
+}
+
+func TestAPrimaryAuthenticatorKeepsItsSecretsOutOfItsFormatting(t *testing.T) {
+	secret, meta := "s3cret", `{"pin":"1234"}`
+	shown := keyring.PrimaryAuthenticator{ID: "a", Name: "Token", Secret: &secret, Meta: &meta}
+
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		for _, value := range []any{shown, &shown} {
+			got := fmt.Sprintf(format, value)
+			if !strings.Contains(got, "[redacted]") || strings.Contains(got, "s3cret") || strings.Contains(got, "1234") {
+				t.Errorf("%s of %T is %s", format, value, got)
+			}
+		}
+	}
 }

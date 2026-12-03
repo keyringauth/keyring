@@ -221,8 +221,9 @@ func hasRecoveryCodes(authenticators []authenticator) bool {
 }
 
 // canSignIn reports whether one of them can start a sign in on its own, as
-// the PHP package's UserKeyring::canSignIn(): the password, a passkey or a
-// link to an identity provider.
+// the PHP package's UserKeyring::canSignIn(): the password, a passkey, a
+// link to an identity provider or a row of a primary factor of the
+// application's own.
 func canSignIn(authenticators []authenticator) bool {
 	return slices.ContainsFunc(authenticators, func(a authenticator) bool { return startsSignIn(a.Factor) })
 }

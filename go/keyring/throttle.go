@@ -122,11 +122,26 @@ type outcome struct {
 	accountLocked bool
 }
 
+// ipLimits are the limits of a factor that names its own account before
+// its proof is checked (a passkey, a link to an identity provider, or a
+// primary factor of the application's own not named by the username): the
+// address's alone, as the PHP package's Throttle::limitsFor() for an
+// attempt that doesn't know its account yet.
+func ipLimits(factor, ip string, settings Limits) []limit {
+	if settings.PerIP <= 0 {
+		return nil
+	}
+	ipLimit := perMinuteLimit(factor+"|ip|"+ip, settings.PerIP, false)
+	ipLimit.kind = shared
+
+	return []limit{ipLimit}
+}
+
 // factorLimits are the limits a sign in with a factor that names its user
 // by the username runs under, as the PHP package's Throttle::limitsFor()
 // gives a primary factor (the Rust crate's limits_for_factor): the
-// password, or later a first factor of the application's own, each counting
-// under its own key. They're in the order the PHP package checks them: the
+// password, or a primary factor of the application's own whose
+// IdentifiedBy has Config.Username, each counting under its own key. They're in the order the PHP package checks them: the
 // address first, so an attempt it refuses is never counted against the
 // account. known says whether the browser is one the account has signed in
 // from, and devices whether Features.Devices is on. cleared is the mark the

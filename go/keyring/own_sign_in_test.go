@@ -1,6 +1,8 @@
 package keyring_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -127,7 +129,9 @@ func signUpApp(t testing.TB, configure ...func(cfg *keyring.Config)) (*laravelte
 }
 
 func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
-	client, p := signUpApp(t)
+	// The provider's sign ins never count as fresh, as the Rust crate's
+	// test has it, so only the sign up itself can.
+	client, p := signUpApp(t, func(cfg *keyring.Config) { cfg.SSO.Providers[0].Freshness = keyring.Never })
 	b := browser(client, "Browser 1")
 
 	signUpAt(t, p, b, account{subject: "taylor", email: "taylor@example.test"}, "").AssertOK().
@@ -152,8 +156,8 @@ func TestANewAccountIsSignedInWithWhatCreatingItProved(t *testing.T) {
 		}
 	}
 
-	// It counts as a fresh verification: a sign-in method can be added
-	// straight away.
+	// It counts as a fresh verification, though the provider's sign ins
+	// never do: a sign-in method can be added straight away.
 	b.PostJSON("/user/authenticators/totp", map[string]any{}).AssertOK().AssertJSONPath("status", "enrollment-started")
 }
 
@@ -278,13 +282,41 @@ func TestLinkNewAccountOnlyLinksAnAccountWithNoSignInMethod(t *testing.T) {
 	if _, err := k.LinkNewAccount(client.Context(), &newcomer, identity); err != nil {
 		t.Fatal(err)
 	}
-	other := identity
-	if _, err := k.LinkNewAccount(client.Context(), &found, other); err == nil {
-		t.Error("an account at the provider was linked twice")
+	// Another new account, with no sign-in method either, so it's the
+	// link that's refused.
+	second := newUserWithoutPassword(t, client, "second@example.test")
+	if _, err := k.LinkNewAccount(client.Context(), second, identity); err == nil || !strings.Contains(err.Error(), "linked already") {
+		t.Errorf("linking an account at the provider twice answered %v", err)
 	}
 	if rows := ssoRows(t, client); len(rows) != 1 {
 		t.Errorf("%d links, want 1", len(rows))
 	}
+
+	// No identity is refused, not a panic.
+	if _, err := k.LinkNewAccount(client.Context(), second, nil); err == nil {
+		t.Error("LinkNewAccount took a nil identity")
+	}
+	if _, err := k.LinkedSSO(client.Context(), nil); err == nil {
+		t.Error("LinkedSSO took a nil identity")
+	}
+}
+
+// newUserWithoutPassword is a user with no sign-in method at all, as a
+// sign-up route creates one.
+func newUserWithoutPassword(t testing.TB, client *laraveltest.Client, email string) *user {
+	t.Helper()
+
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	id, err := db.Table("users").InsertGetID(client.Context(), db.Values{"name": "New", "email": email, "email_verified_at": now, "created_at": now, "updated_at": now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := db.Table("users").Where("id", "=", id).First[user](client.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &created
 }
 
 // A password changed while it signed in signs nobody in, from the
@@ -380,5 +412,172 @@ func TestASignInOfTheAppsOwnForgetsTheOneHalfDone(t *testing.T) {
 	}
 	if signedIn(t, b) {
 		t.Error("the half-done sign in finished")
+	}
+}
+
+// A sign-in method of a factor the application has turned off proves
+// nothing, as the PHP package throws UnknownFactor: a passkey with
+// passkeys off signs nobody in.
+func TestSignInAsRefusesAFactorTheAppDoesntHave(t *testing.T) {
+	for _, passkeys := range []bool{true, false} {
+		t.Run(fmt.Sprintf("passkeys %v", passkeys), func(t *testing.T) {
+			client, _ := signUpApp(t, func(cfg *keyring.Config) { cfg.Factors.Passkeys = passkeys })
+			newcomer := newUserWithoutPassword(t, client, "taylor@example.test")
+			key := newPasskey(t).add(t, client, newcomer.ID, nil)
+			b := browser(client, "Browser 1")
+
+			res := b.PostJSON("/sign-in-as", map[string]any{"user": newcomer.ID, "link": key})
+			if passkeys {
+				res.AssertOK()
+				if rows := sessionRows(t, client); len(rows) != 1 || rows[0].Assurance != 2 {
+					t.Errorf("the records are %+v", rows)
+				}
+
+				return
+			}
+			res.AssertStatus(500)
+			if signedIn(t, b) {
+				t.Error("a passkey signed in with passkeys off")
+			}
+			if rows := sessionRows(t, client); len(rows) != 0 {
+				t.Errorf("the records are %+v", rows)
+			}
+		})
+	}
+}
+
+// A user the application keeps out is refused as a wrong password, and
+// whoever was signed in on the browser stays so.
+func TestSignInAsRefusesAUserWhoMayNotSignIn(t *testing.T) {
+	client := newApp(t, quick(ssoOn).AllowSignInWhen(notBanned), webRoutes(signingUp))
+	client.FreezeSecond()
+	refused := createUser(t, client, "taylor@example.test")
+	other := createUser(t, client, "other@example.test")
+	ban(t, client)
+	b := browser(client, "Browser 1")
+	signIn(b, "other@example.test", password).AssertOK()
+
+	b.PostJSON("/sign-in-as", map[string]any{"user": refused}).AssertUnprocessable().
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+
+	if !signedIn(t, b) {
+		t.Fatal("the browser was signed out")
+	}
+	var live []sessionRow
+	for _, row := range sessionRows(t, client) {
+		if row.RevokedAt == nil {
+			live = append(live, row)
+		}
+	}
+	if len(live) != 1 || live[0].UserID != itoa(other) {
+		t.Errorf("the live records are %+v", live)
+	}
+}
+
+func TestRiskRefusesASignInFromTheAppsOwnRouteAsAWrongPasswordWouldBe(t *testing.T) {
+	client := newApp(t, quick(ssoOn).RiskSignals(found{signal: "critical", score: 90}), webRoutes(signingUp))
+	client.FreezeSecond()
+	p := newIdP(t, client)
+	taylor := account{subject: "taylor", email: "taylor@example.test"}
+
+	// A new account isn't assessed: nothing outside the pipeline is.
+	signUpAt(t, p, browser(client, "Browser 1"), taylor, "").AssertOK().AssertJSONPath("signedUp", true)
+
+	b := browser(client, "Browser 2")
+	signUpAt(t, p, b, taylor, "").AssertUnprocessable().
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+	if signedIn(t, b) {
+		t.Error("a sign in risk denied went through")
+	}
+	if denied := loggedOf(t, client, "risk_denied"); len(denied) != 1 {
+		t.Errorf("risk_denied was logged %d times, want once", len(denied))
+	}
+}
+
+func TestAPasskeySignsInFromARouteOfTheAppsOwn(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(signingUp))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	key.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+
+	b.PostJSON("/own/passkey", map[string]any{"credential": key.assert(t, loginOptions(t, b))}).AssertOK().
+		AssertJSONPath("status", "authenticated")
+	if !signedIn(t, b) {
+		t.Fatal("the passkey didn't sign in")
+	}
+	if got := signedInFactors(t, client); got != `{"factors":["passkey"]}` {
+		t.Errorf("signed_in's meta is %s", got)
+	}
+}
+
+// A passkey taken off the account while it signed in signs nobody in, as
+// the Rust crate's audit has it.
+func TestAPasskeyTakenOffWhileItSignedInSignsNobodyIn(t *testing.T) {
+	takingOff := stepFuncR{name: "TakeOffPasskeys", handle: func(r *web.Request, c *keyring.StepContext[user]) error {
+		if c.Factor != "passkey" {
+			return nil
+		}
+		_, err := db.Table("keyring_authenticators").Where("factor", "=", "passkey").Delete(r)
+
+		return err
+	}}
+	client := newApp(t, quick().Pipeline(func(steps keyring.Steps[user]) keyring.Steps[user] {
+		return steps.After(keyring.StepResolveDevice, takingOff)
+	}))
+	client.FreezeSecond()
+	id := createUser(t, client, "taylor@example.test")
+	key := newPasskey(t)
+	key.add(t, client, id, nil)
+	b := browser(client, "Browser 1")
+
+	signInWithPasskey(b, key.assert(t, loginOptions(t, b))).AssertUnprocessable().
+		AssertJSONPath("errors.email.0", "These credentials do not match our records.")
+	if signedIn(t, b) {
+		t.Fatal("a passkey taken off signed in")
+	}
+	for _, row := range sessionRows(t, client) {
+		if row.RevokedAt == nil {
+			t.Fatal("a live record was left")
+		}
+	}
+}
+
+func TestABrowserWithASecondFactorToProveGoesOnToTheChallenge(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(signingUp))
+	client.FreezeSecond()
+	userWithApp(t, client, "taylor@example.test")
+	form := client.NewBrowser().WithHeader("User-Agent", "Browser 1").From("/partner").WithoutRedirects()
+
+	form.Post("/own/password", url.Values{"email": {"taylor@example.test"}, "password": {password}}).
+		AssertRedirect(site("/login/challenge"))
+	if signedIn(t, form) {
+		t.Error("the password alone signed in a user with a second factor")
+	}
+}
+
+// LinkedSSO finds a link whoever it's for, as the PHP package's
+// SingleSignOn::linked(), so the sign-up route signs in rather than making
+// an account, and the sign in finds nobody of this type.
+func TestAnAccountAnotherUserTypeLinkedIsTakenAndSignsNobodyIn(t *testing.T) {
+	client, p := signUpApp(t)
+	sum := sha256.Sum256([]byte(idpIssuer + "\x00taylor"))
+	now := date.Now(client.Context()).UTC().Truncate(time.Second)
+	if err := db.Table("keyring_authenticators").Insert(client.Context(), db.Values{
+		"id": "01jtakenbyanadmin000000000", "authenticatable_type": `App\Models\Admin`, "authenticatable_id": 1,
+		"factor": "sso", "name": "IdP", "credential_id": "sso:" + hexOf(sum[:]),
+		"confirmed_at": now, "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	b := browser(client, "Browser 1")
+
+	signUpAt(t, p, b, account{subject: "taylor", email: "taylor@example.test"}, "").AssertUnprocessable()
+	if signedIn(t, b) {
+		t.Error("another type's link signed someone in")
+	}
+	if made, err := db.Table("users").Count(client.Context()); err != nil || made != 0 {
+		t.Errorf("%d users were made (%v)", made, err)
 	}
 }

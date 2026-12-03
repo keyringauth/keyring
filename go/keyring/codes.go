@@ -343,7 +343,8 @@ func (c Config) multiple(factor string) bool {
 }
 
 // ownKeys are the keys of the PHP package's own factors and the challenge's
-// routes, which a code factor of the application's own can't have.
+// routes, which neither a code factor nor a primary factor of the
+// application's own can have.
 var ownKeys = []string{"password", "passkey", "totp", "recovery", "email-code", "sso", "security-key", "challenge"}
 
 // check refuses code factors that can't work, so a mistake stops the

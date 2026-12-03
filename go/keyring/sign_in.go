@@ -36,9 +36,10 @@ import (
 // challenge (a 202 for JSON, or a redirect to the challenge page). Use
 // [Keyring.AttemptSSO] for an identity a provider vouched for.
 //
-// A browser someone is already signed in on is sent Home, as Keyring's own
-// routes send it: put the route behind [Guest], with [BlockSession], as
-// Keyring's own are. A sign in that was half done in this browser is over
+// A browser someone is already signed in on is sent on as [Guest] sends
+// it (the route named dashboard, else home, else the site's root), and
+// nobody is signed in: put the route behind [Guest], with [BlockSession],
+// as Keyring's own are. A sign in that was half done in this browser is over
 // before this one starts.
 //
 // A refusal is the error, as the PHP package throws a ValidationException:
@@ -125,6 +126,13 @@ func (v Proved) String() string {
 // sign-in methods.
 var errNotTheirs = errors.New("keyring: SignInAs was given something that isn't one of the user's sign-in methods")
 
+// errUnknownFactor is SignInAs given a sign-in method of a factor the
+// application doesn't have, as the PHP package's UnknownFactor.
+var errUnknownFactor = errors.New("keyring: SignInAs was given a sign-in method of a factor this application doesn't have")
+
+// errNoIdentity is LinkedSSO or LinkNewAccount given no identity.
+var errNoIdentity = errors.New("keyring: no identity was given: pass the one CompleteSSO returned")
+
 // SignInAs signs in a user who just proved something outside the pipeline,
 // as the PHP package's SignIn::as(): an account the application created at
 // sign up, with what creating it proved. Nothing more is asked of them:
@@ -142,12 +150,15 @@ var errNotTheirs = errors.New("keyring: SignInAs was given something that isn't 
 // Config.EnrollmentURL until they have the second factor it asks for.
 //
 // Something in verified that isn't one of the user's sign-in methods, the
-// password included, is an error, and nobody is signed in. A user who may
-// not sign in here (an unverified address where registration hides who
-// has an account), or whose password, address or verified method changed
-// while it signed in, is refused as a wrong password, on Config.Username,
-// with the browser signed out; anything that fails on the way signs it
-// out too.
+// password included, or that's of a factor this application doesn't have
+// (as the PHP package throws UnknownFactor), is an error, and nobody is
+// signed in. A user who may not sign in here (one the application keeps
+// out, or an unverified address where registration hides who has an
+// account) is refused as a wrong password, on Config.Username, and
+// whoever was signed in on the browser stays signed in. A user whose
+// password, address or verified method changed while it signed in is
+// refused the same way, with the browser signed out; anything that fails
+// on the way signs it out too.
 func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, remember bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	held, err := loadAuthenticators(r, k.config, owner, passwordOf(user) != "")
@@ -169,6 +180,11 @@ func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, rememb
 		// A used-up set of recovery codes proves nothing.
 		if found == nil || len(found.categories()) == 0 {
 			return nil, fmt.Errorf("%w: %s", errNotTheirs, v)
+		}
+		// Nor does a row of a factor this application doesn't have, such
+		// as a passkey with passkeys turned off.
+		if found.unknown {
+			return nil, fmt.Errorf("%w: %s is of %q, which this application doesn't have", errUnknownFactor, v, found.Factor)
 		}
 
 		// Proved now, so a link whose provider's sign ins are never fresh
@@ -192,8 +208,11 @@ func (k *Keyring[U]) SignInAs(r *web.Request, user *U, verified []Proved, rememb
 // linked it, as the PHP package's SingleSignOn::linked(): for a sign-up
 // route of the application's own, which signs someone who signed up
 // already in with [Keyring.AttemptSSO] and creates an account for anyone
-// else.
+// else. A nil identity is an error.
 func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string, error) {
+	if identity == nil {
+		return "", errNoIdentity
+	}
 	linked, err := k.ssoLinked(ctx, identity)
 	if err != nil || linked == nil {
 		return "", err
@@ -215,10 +234,18 @@ func (k *Keyring[U]) LinkedSSO(ctx context.Context, identity *Identity) (string,
 // (the password, the freeze), so it only links to an account with no
 // sign-in method at all, password included: anyone else links from their
 // settings, with POST /user/authenticators/sso. An account at the provider
-// someone already linked is refused too.
+// someone already linked is refused too, as is a nil identity.
+//
+// Nothing is dispatched, AuthenticatorAdded included, as the PHP package's
+// example creates the row: the account is new, so there's nobody to tell,
+// and the security log and the new device email come with the sign in
+// ([Keyring.SignInAs]) that follows.
 func (k *Keyring[U]) LinkNewAccount(ctx context.Context, user *U, identity *Identity) (string, error) {
 	if !k.config.Factors.SingleSignOn {
 		return "", errors.New("keyring: single sign-on is off, so nothing can be linked")
+	}
+	if identity == nil {
+		return "", errNoIdentity
 	}
 	adding, err := k.ssoNewLink(identity)
 	if err != nil {
