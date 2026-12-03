@@ -460,13 +460,16 @@ func nullable(text string) *string {
 // otherwise skip the second factor after. That update runs in a savepoint
 // of its own and its failure is ignored, so a security change doesn't fail
 // on it, nor leave the caller's transaction unusable.
+//
+// The trust ends even when the mark can't be written, where the PHP
+// package throws before reaching the update: the browsers would still
+// count as known, but none of them is trusted past the second factor. The
+// mark's failure is returned with the update's.
 func (k *Keyring[U]) distrustDevices(ctx context.Context, owner account, except *string) error {
 	// Before the update, as the PHP package does it outside its
 	// transaction: a database cache store on the same connection would
 	// otherwise be rolled back with it.
-	if err := cache.Put(ctx, markKey("known-since", owner.key()), unixNow(ctx), marksLast); err != nil {
-		return err
-	}
+	marked := cache.Put(ctx, markKey("known-since", owner.key()), unixNow(ctx), marksLast)
 
 	distrust := func(ctx context.Context) error {
 		query := db.Table("keyring_devices").
@@ -482,9 +485,9 @@ func (k *Keyring[U]) distrustDevices(ctx context.Context, owner account, except 
 	}
 
 	if k.config.Features.Devices {
-		return distrust(ctx)
+		return errors.Join(marked, distrust(ctx))
 	}
 	_ = db.Transaction(ctx, distrust)
 
-	return nil
+	return marked
 }

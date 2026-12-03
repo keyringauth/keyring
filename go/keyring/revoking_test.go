@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
@@ -707,5 +711,161 @@ func TestMovingARecordLeavesAnotherUsersAlone(t *testing.T) {
 	}
 	if !signedIn(t, theirs) {
 		t.Error("the stranger was signed out")
+	}
+}
+
+// reportsInto keeps every error the application reports, to read what
+// each says.
+func reportsInto(reported *[]error) laraveltest.Option {
+	var mu sync.Mutex
+
+	return laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Errors.Report = func(_ context.Context, err error) {
+			mu.Lock()
+			defer mu.Unlock()
+			*reported = append(*reported, err)
+		}
+	})
+}
+
+// anyReported reports whether an error reported says text.
+func anyReported(reported []error, text string) bool {
+	return slices.ContainsFunc(reported, func(err error) bool { return strings.Contains(err.Error(), text) })
+}
+
+// trustEveryDevice trusts every device for a day.
+func trustEveryDevice(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+
+	trusted := client.Now().UTC().Add(24 * time.Hour).Truncate(time.Second)
+	if _, err := db.Table("keyring_devices").Update(client.Context(), db.Values{"trusted_until": trusted}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// trustedDevices are the IDs of the devices still trusted.
+func trustedDevices(t testing.TB, client *laraveltest.Client) []string {
+	t.Helper()
+
+	ids, err := db.Table("keyring_devices").WhereNotNull("trusted_until").OrderBy("id").Pluck[string](client.Context(), "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ids
+}
+
+// deviceOf is the device the browser with this user agent signed in on.
+func deviceOf(t testing.TB, client *laraveltest.Client, agent string) string {
+	t.Helper()
+
+	record := recordOn(t, client, agent)
+	for _, row := range sessionRows(t, client) {
+		if row.ID == record && row.DeviceID != nil {
+			return *row.DeviceID
+		}
+	}
+	t.Fatalf("%s signed in on no device", agent)
+
+	return ""
+}
+
+// refuseTrustChanges has the database refuse to change a device's trust.
+func refuseTrustChanges(t testing.TB, client *laraveltest.Client) {
+	t.Helper()
+
+	statements := []string{`create function keyring_refuse_trust() returns trigger as $$
+			begin
+				raise exception 'no trust change';
+			end
+		$$ language plpgsql`,
+		`create trigger keyring_refuse_trust before update on keyring_devices
+			for each row execute function keyring_refuse_trust()`,
+	}
+	if onSQLite() {
+		statements = []string{`create trigger keyring_refuse_trust before update on keyring_devices
+			begin select raise(abort, 'no trust change'); end`}
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(client.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAFailedSignOutEverywhereStillEndsTheDevicesTrust(t *testing.T) {
+	client := newApp(t, quick(withDevices))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	signedInBrowser(t, client, "Browser 2")
+	kept := deviceOf(t, client, "Browser 1")
+	trustEveryDevice(t, client)
+	refuseEnding(t, client, "new.end_reason = 'signed_out_everywhere'")
+
+	b.DeleteJSON("/user/sessions").AssertStatus(500)
+
+	if trusted := trustedDevices(t, client); !slices.Equal(trusted, []string{kept}) {
+		t.Errorf("the trusted devices are %v, want this browser's %s alone", trusted, kept)
+	}
+}
+
+func TestAFailedSignOutEverywhereReportsWhatElseFailed(t *testing.T) {
+	var reported []error
+	client := newApp(t, quick(withDevices).FindUsersWith(brokenRememberTokens{}), reportsInto(&reported))
+	id := createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	signedInBrowser(t, client, "Browser 2")
+	rememberUser(t, client, id)
+	trustEveryDevice(t, client)
+	refuseEnding(t, client, "new.end_reason = 'signed_out_everywhere'")
+	refuseTrustChanges(t, client)
+
+	b.DeleteJSON("/user/sessions").AssertStatus(500)
+
+	// The revocation's failure is the one answered; the others are
+	// reported rather than lost.
+	if !anyReported(reported, "no ending") {
+		t.Errorf("the revocation's failure wasn't reported: %v", reported)
+	}
+	if !anyReported(reported, "the users table can't be written") {
+		t.Errorf("the remember token's failure wasn't reported: %v", reported)
+	}
+	if !anyReported(reported, "no trust change") {
+		t.Errorf("the devices' failure wasn't reported: %v", reported)
+	}
+}
+
+// forgetfulCache is a cache that can't keep when an account's browsers
+// were forgotten.
+type forgetfulCache struct {
+	*cache.MemoryStore
+}
+
+func (c forgetfulCache) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if strings.Contains(key, "known-since") {
+		return errors.New("the cache can't be written")
+	}
+
+	return c.MemoryStore.Put(ctx, key, value, ttl)
+}
+
+func TestTheDevicesTrustEndsEvenWhenTheBrowsersCantBeForgotten(t *testing.T) {
+	client := newApp(t, quick(withDevices), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Cache = forgetfulCache{cache.NewMemoryStore()}
+	}))
+	createUser(t, client, "taylor@example.test")
+	b := signedInBrowser(t, client, "Browser 1")
+	signedInBrowser(t, client, "Browser 2")
+	kept := deviceOf(t, client, "Browser 1")
+	trustEveryDevice(t, client)
+
+	b.DeleteJSON("/user/sessions").AssertStatus(500)
+
+	if trusted := trustedDevices(t, client); !slices.Equal(trusted, []string{kept}) {
+		t.Errorf("the trusted devices are %v, want this browser's %s alone", trusted, kept)
+	}
+	// The other sessions ended all the same.
+	if open := carriedOn(t, client); len(open) != 1 {
+		t.Errorf("the records %v carry on, want this browser's new one alone", open)
 	}
 }

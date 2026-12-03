@@ -194,7 +194,8 @@ func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
 // have, and the sessions that ended stay ended, unless the revocation held
 // the user's row, whose transaction rolls back whole, as the PHP package's
 // database registry does (revokeOthers). The revocation's failure is the
-// one returned. It returns how many sessions ended.
+// one returned, with the others' reported. It returns how many sessions
+// ended.
 //
 // The PHP package also cancels an email change waiting for confirmation,
 // which comes with email changes (step 13 of the port).
@@ -219,6 +220,14 @@ func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except stri
 	distrusted := k.distrustDevices(ctx, owner, kept)
 
 	if revoked != nil {
+		// Only the first is returned, so the others are reported, as
+		// signOutOthers reports a failure to move.
+		for _, err := range []error{cycled, distrusted} {
+			if err != nil {
+				laravel.Report(ctx, err)
+			}
+		}
+
 		return count, revoked
 	}
 
