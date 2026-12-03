@@ -283,6 +283,9 @@ func loadAuthenticators(ctx context.Context, owner account, hasPassword bool) ([
 
 	var stored []authenticator
 	if hasPassword {
+		// Undated, so established. A slot for the date the PHP package
+		// gives a first password set from a session (password_set_at),
+		// which step 8 of the port brings.
 		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true})
 	}
 	for _, row := range rows {
@@ -336,8 +339,12 @@ func (a authenticator) isFactor() bool {
 
 // isEstablished reports whether the account has had the authenticator long
 // enough to count on it, as the PHP package's UserKeyring::isEstablished():
-// a factor, recovery codes or the password must be older than
-// EstablishedAfter, unless its time isn't known.
+// a factor or recovery codes must be older than EstablishedAfter, unless
+// its time isn't known. The password is looked at the same way, but has no
+// time yet, so it's always established: the PHP package dates an account's
+// first password set from a session by keyring_sign_in_changes'
+// password_set_at (UserKeyring::datePassword()), which comes with changing
+// the password, in step 8 of the port.
 func (a authenticator) isEstablished(ctx context.Context, after time.Duration) bool {
 	if !a.isFactor() && a.Factor != "recovery" && a.Factor != "password" {
 		return true
