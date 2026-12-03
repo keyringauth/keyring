@@ -29,6 +29,7 @@ use Keyring\Events\PasswordChanged;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\Totp;
+use Keyring\Http\Middleware\AuthenticateSession;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PasswordHold;
 use Keyring\Models\PendingChange;
@@ -856,6 +857,42 @@ it('asks again for laravel password confirmation after a mid-session step-up', f
 
     $this->withHeader('User-Agent', CHROME)->get('/billing')->assertRedirect('/password-confirm');
 });
+
+// The step-up's request uses the session, so its new record starts its
+// idle time over, as resuming a remembered session does.
+it('counts a mid-session step-up as using the session', function (string $driver) {
+    config(['keyring.sessions.driver' => $driver]);
+    Keyring::risk()->signals([SessionFingerprintChanged::class]);
+
+    signInWith();
+    $before = session(Sessions::KEY);
+
+    $this->travel(119)->minutes();
+    $this->withHeader('User-Agent', CHROME)->getJson('/home')->assertOk();
+
+    expect(session(Sessions::KEY))->not->toBe($before);
+
+    $this->travel(2)->minutes();
+    $this->withHeader('User-Agent', CHROME)->getJson('/home')->assertOk();
+})->with('drivers');
+
+// A route outside the session middleware never checks the idle limit, so
+// moving the session there mustn't bring one that idled out back.
+it('keeps an idled-out session idle when an app route moves it to a new record', function (string $driver) {
+    config(['keyring.sessions.driver' => $driver]);
+    Route::middleware(['web', 'auth'])->withoutMiddleware(AuthenticateSession::class)
+        ->post('/rotate', fn (Request $request) => tap('rotated', fn () => app(Sessions::class)->rotate($request)));
+
+    signInWith();
+    $before = session(Sessions::KEY);
+
+    $this->travel(121)->minutes();
+    $this->post('/rotate')->assertOk();
+
+    expect(session(Sessions::KEY))->not->toBe($before);
+
+    $this->getJson('/home')->assertUnauthorized();
+})->with('drivers');
 
 it('leaves a signed in request without a session alone, as on a stateless api route', function () {
     Route::middleware('keyring.session')->get('/api/ping', fn () => 'pong');
