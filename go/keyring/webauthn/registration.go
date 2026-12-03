@@ -50,8 +50,9 @@ type Registered struct {
 // not from another page's frame, the relying party ID's hash, the user
 // present, verified when the options require it, backup flags that agree,
 // a key with one of the options' algorithms, an empty attestation
-// statement, the attested credential, and a credential ID of at most 1023
-// bytes. The credential's id and rawId also have to be the ID the
+// statement, the attested credential, and a credential ID of 1 to 1023
+// bytes. An attestation object over LongestData bytes is refused before
+// it's read. The credential's id and rawId also have to be the ID the
 // authenticator data attests, where webauthn-lib stores the attested one
 // whatever the browser posted beside it. The key also has to be one the
 // relying party takes now (Takes), as the PHP package's
@@ -87,8 +88,11 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 	if !ok {
 		return Registered{}, ErrInvalid
 	}
+	if tooLong(encodedObject) {
+		return Registered{}, ErrInvalid
+	}
 	object, ok := DecodeAny(encodedObject)
-	if !ok {
+	if !ok || len(object) > LongestData {
 		return Registered{}, ErrInvalid
 	}
 	var transports []string
@@ -139,7 +143,7 @@ func (rp RelyingParty) VerifyRegistration(credential any, options Creation) (Reg
 		flags&flagBackupEligible == 0 && flags&flagBackedUp != 0 {
 		return Registered{}, ErrInvalid
 	}
-	if authData.attested == nil || len(authData.attested.id) > 1023 || subtle.ConstantTimeCompare(decodedID, authData.attested.id) != 1 {
+	if authData.attested == nil || len(authData.attested.id) == 0 || len(authData.attested.id) > 1023 || subtle.ConstantTimeCompare(decodedID, authData.attested.id) != 1 {
 		return Registered{}, ErrInvalid
 	}
 

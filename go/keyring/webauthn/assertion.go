@@ -3,6 +3,7 @@ package webauthn
 import (
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,17 @@ const (
 	flagAttested       = 0x40
 	flagExtensions     = 0x80
 )
+
+// LongestData is the most authenticator data, or attestation object, an
+// answer may carry, in bytes, decoded: real ones are under 2 KB, and one
+// past this is refused before its CBOR is read.
+const LongestData = 64 << 10
+
+// tooLong reports whether base64 of data is longer than LongestData bytes
+// could be, padded, so it's refused before it's decoded.
+func tooLong(encoded string) bool {
+	return len(encoded) > base64.StdEncoding.EncodedLen(LongestData)
+}
 
 // ErrInvalid is an answer that isn't right: it can't be read, or a check
 // refused it. Every such answer is refused alike.
@@ -102,7 +114,8 @@ type attestedCredential struct {
 // PublicKeyCredential.toJSON() gives, as an object or as that JSON in a
 // string. It's a public-key credential whose id and rawId are the same
 // bytes, with an assertion response: base64url authenticator data,
-// signature and client data, and a user handle or none. The client data
+// signature and client data, and a user handle or none. The authenticator
+// data is at most LongestData bytes. The client data
 // is JSON with a type, a challenge and an origin, and the authenticator
 // data has nothing after what its flags say it holds. Anything else is
 // ErrInvalid.
@@ -140,8 +153,11 @@ func ParseAssertion(credential any) (*Assertion, error) {
 	}
 
 	a := &Assertion{RawID: decodedRaw}
+	if tooLong(authData) {
+		return nil, ErrInvalid
+	}
 	var decodedData []byte
-	if decodedData, ok = decodeStrict(authData); !ok {
+	if decodedData, ok = decodeStrict(authData); !ok || len(decodedData) > LongestData {
 		return nil, ErrInvalid
 	}
 	if a.signature, ok = decodeStrict(signature); !ok {

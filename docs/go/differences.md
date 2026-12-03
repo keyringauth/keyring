@@ -167,6 +167,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **WebAuthn is Keyring's own** package (`go/keyring/webauthn`, standard library only), running webauthn-lib's checks in its order, so what passes and what's refused matches the PHP package. Ed25519 keys are checked, which the Rust crate can't do.
 - **Records are written back as webauthn-lib writes them**: its keys in its order, nulls left out, unknown fields dropped, IDs as unpadded base64url, the AAGUID lowercased. The Rust crate keeps unknown fields and the stored order.
+- **Answers are capped**: authenticator data or an attestation object over 64 KiB is refused before it's read, and so is a registration with an empty credential ID. webauthn-lib reads any size and only caps a credential ID at 1023 bytes.
 - **Cross-origin answers are refused**: `crossOrigin: true` with no `topOrigin`, and a `topOrigin` of `null`, which webauthn-lib lets through.
 - **Settings are checked at boot**: origins, the relying party ID and algorithm names, where the PHP package throws on the first ceremony.
 - **International hosts** follow the URL Standard's bidi and joiner rules, as browsers do. A few hosts PHP takes stop `Register` with passkeys on.

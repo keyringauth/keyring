@@ -50,7 +50,7 @@ The PHP package has two profiles, as its [docs](../passkeys.md#the-two-profiles)
 
 A user with a security key added on the PHP side is refused at sign in with the `unavailable` `422`, as one with any factor Keyring for Go can't check is, rather than let in on less. See [Passkeys and Attestation](differences.md#passkeys-and-attestation).
 
-Users add passkeys through the [authenticator routes](authenticators.md). Keyring excludes credentials the user already has, and refuses any credential registered to any account. A posted credential whose `id` or `rawId` isn't the credential ID it attested is refused, stricter than webauthn-lib, which stores the attested ID whatever the browser posted.
+Users add passkeys through the [authenticator routes](authenticators.md). Keyring excludes credentials the user already has, and refuses any credential registered to any account. A posted credential whose `id` or `rawId` isn't the credential ID it attested is refused, stricter than webauthn-lib, which stores the attested ID whatever the browser posted. An empty credential ID, and an attestation object or authenticator data over 64 KiB, are refused too.
 
 ## What a Key Proves
 

@@ -140,3 +140,62 @@ func TestARegistrationWithAKeyTheSiteDoesntTakeIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestARegistrationWithAnEmptyCredentialIDIsRefused(t *testing.T) {
+	key := newKey(t, ES256)
+	key.id = []byte{}
+	creation := testCreation()
+
+	if _, err := testParty().VerifyRegistration(key.attest(t, creation, nil, nil), creation); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+func TestARegistrationWithASmallOrderEd25519KeyIsRefused(t *testing.T) {
+	key := newKey(t, EdDSA)
+	creation := testCreation()
+	answer := key.attest(t, creation, nil, func(authData []byte) []byte {
+		// The identity point in place of the key's x, which ends the data.
+		return noneObject(slices.Concat(authData[:len(authData)-32], identityPoint()))
+	})
+
+	if _, err := testParty().VerifyRegistration(answer, creation); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+// withExtension is authenticator data with the extensions flag set and
+// {1: n zero bytes} as its extensions, so it reads but is n + 7 bytes
+// longer.
+func withExtension(authData []byte, n int) []byte {
+	data := slices.Clone(authData)
+	data[32] |= flagExtensions
+
+	return slices.Concat(data, []byte{0xa1, 0x01, 0x5a}, binary.BigEndian.AppendUint32(nil, uint32(n)), make([]byte, n))
+}
+
+// longNoneObject is noneObject for authenticator data of any length.
+func longNoneObject(authData []byte) []byte {
+	return slices.Concat([]byte{0xa3, 0x63, 'f', 'm', 't', 0x64, 'n', 'o', 'n', 'e', 0x67, 'a', 't', 't', 'S', 't', 'm', 't', 0xa0, 0x68, 'a', 'u', 't', 'h', 'D', 'a', 't', 'a', 0x5a},
+		binary.BigEndian.AppendUint32(nil, uint32(len(authData))), authData)
+}
+
+func TestAnAttestationObjectOverTheLimitIsRefused(t *testing.T) {
+	creation := testCreation()
+	key := newKey(t, ES256)
+	sized := func(extra int) map[string]any {
+		return key.attest(t, creation, nil, func(authData []byte) []byte {
+			return longNoneObject(withExtension(authData, LongestData-len(longNoneObject(authData))-7+extra))
+		})
+	}
+
+	// LongestData bytes long, it registers.
+	if _, err := testParty().VerifyRegistration(sized(0), creation); err != nil {
+		t.Fatal(err)
+	}
+
+	// A byte over, it's refused, though it would read otherwise.
+	if _, err := testParty().VerifyRegistration(sized(1), creation); !errors.Is(err, ErrInvalid) {
+		t.Fatal(err)
+	}
+}

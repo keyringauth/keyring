@@ -102,6 +102,22 @@ func TestAnswersThatCantBeReadAreInvalid(t *testing.T) {
 	}
 }
 
+func TestAuthenticatorDataOverTheLimitIsRefused(t *testing.T) {
+	sized := func(extra int) map[string]any {
+		return changed(t, func(_, r map[string]any) {
+			data, _ := DecodeNoPadding(r["authenticatorData"].(string))
+			r["authenticatorData"] = Encode(withExtension(data, LongestData-len(data)-7+extra))
+		})
+	}
+
+	if _, err := ParseAssertion(sized(0)); err != nil {
+		t.Fatalf("LongestData bytes: %v", err)
+	}
+	if _, err := ParseAssertion(sized(1)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a byte over: %v", err)
+	}
+}
+
 func TestExtensionsInTheAuthenticatorDataAreRead(t *testing.T) {
 	answer := changed(t, func(_, r map[string]any) {
 		data, _ := DecodeNoPadding(r["authenticatorData"].(string))
