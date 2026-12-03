@@ -4,6 +4,20 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Published Config
+
+If you published `config/keyring.php`, you may add the `last_login_method` section. Leaving it out is the same.
+
+```php
+'last_login_method' => [
+    'cookie' => null,
+    'cookie_lifetime' => '30d',
+    'http_only' => false,
+],
+```
+
 ## From 0.3 to 0.4
 
 ### Published Config

@@ -440,6 +440,27 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Last Login Method
+    |--------------------------------------------------------------------------
+    |
+    | With Features::lastLoginMethod(), a cookie remembers how each browser
+    | last signed in, and the login page gets it as "lastLoginMethod", for a
+    | "Last used" hint. "cookie" names it: null is last_login_method,
+    | prefixed over HTTPS like the device cookie. The browser keeps it for
+    | "cookie_lifetime" after each sign in (null for 30 days). With
+    | "http_only" the page's scripts can't read it, and only the login
+    | page's prop has it.
+    |
+    */
+
+    'last_login_method' => [
+        'cookie' => null,
+        'cookie_lifetime' => '30d',
+        'http_only' => false,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Protected Attributes
     |--------------------------------------------------------------------------
     |
