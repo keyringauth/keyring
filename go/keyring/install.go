@@ -57,8 +57,7 @@ const noFactors = "none"
 var secondFactors = []string{"totp", "passkeys"}
 
 // installFeatures are the features keyring:install takes, each with its
-// switch in Config.Features. The PHP package's impersonation isn't in
-// Keyring for Go yet.
+// switch in Config.Features.
 var installFeatures = []struct{ name, field string }{
 	{"registration", "Registration"},
 	{"reset-passwords", "ResetPasswords"},
@@ -68,6 +67,7 @@ var installFeatures = []struct{ name, field string }{
 	{"devices", "Devices"},
 	{"email-changes", "EmailChanges"},
 	{"security-log", "SecurityLog"},
+	{"impersonation", "Impersonation"},
 }
 
 // defaultFeatures are the features turned on unless others are picked, as
@@ -86,7 +86,7 @@ func (*installCommand[U]) Description() string {
 
 func (i *installCommand[U]) Flags(flags *flag.FlagSet) {
 	flags.Var(&i.factors, "factor", "A sign-in method to add besides the password: totp, passkeys or email-codes. Without one, or with none, users sign in with the password alone")
-	flags.Var(&i.features, "feature", "A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes or security-log")
+	flags.Var(&i.features, "feature", "A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log or impersonation")
 	flags.BoolVar(&i.requireSecondFactor, "require-second-factor", false, "Make every user set up a second factor (the default once you add an authenticator app or passkeys)")
 	flags.BoolVar(&i.optionalSecondFactor, "optional-second-factor", false, "Leave setting up a second factor to each user")
 }
@@ -136,14 +136,7 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	// otherwise, as the PHP command answers without asking.
 	enrolled := hasSecond && (i.requireSecondFactor || !i.optionalSecondFactor)
 
-	features := defaultFeatures
-	if len(i.features) > 0 {
-		features = slices.DeleteFunc(slices.Clone(featureNames), func(feature string) bool { return !slices.Contains(i.features, feature) })
-	}
-	// Without it nobody can set up the sign-in methods picked.
-	if len(factors) > 0 && !slices.Contains(features, "manage-authenticators") {
-		features = append(slices.Clone(features), "manage-authenticators")
-	}
+	features := installedFeatures(c, featureNames, i.features, factors)
 
 	c.Line(installSnippet(factors, features, enrolled))
 	if enrolled {
@@ -158,6 +151,7 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 		"Add the package above to Packages in bootstrap/app.go, with your actions for the features above (CreateUsersWith, ResetPasswordsWith, UpdatePasswordsWith), and FindUsersWith your auth.Users if the application has its own",
 		when(has("email-verification"), "Give your user type an EmailVerifiedAt field (a *time.Time), and find users with an auth.Users that's an auth.EmailVerifier, as auth.ModelUsers is"),
 		when(has("email-changes"), "Give Keyring your ValidatesEmailChanges with ValidateEmailChangesWith(), which checks the new address"),
+		when(has("impersonation"), "Say who may impersonate whom with AllowImpersonationWhen: until then nobody may"),
 		when(!migrated, "Run your application's migrate command: Keyring brings its migrations"),
 		"Build Keyring's pages in your frontend, or keep the ones it renders (Config.Pages), see the \"Headless Frontends\" docs",
 		"Set SupportContact to a page or an address users can reach you at: the emails then say who to contact if something wasn't them",
@@ -179,6 +173,33 @@ func (i *installCommand[U]) Run(ctx context.Context, c *console.Console) error {
 	))
 
 	return nil
+}
+
+// installedFeatures are the features to turn on, in installFeatures'
+// order: those picked, or the defaults, with what they need added, saying
+// so, as the PHP command's features().
+func installedFeatures(c *console.Console, names, picked, factors []string) []string {
+	chosen := slices.Clone(defaultFeatures)
+	if len(picked) > 0 {
+		chosen = slices.Clone(picked)
+	}
+
+	// Users can't set up the sign-in methods picked without it.
+	if len(factors) > 0 && !slices.Contains(chosen, "manage-authenticators") {
+		chosen = append(chosen, "manage-authenticators")
+		c.Info("Turned on managing sign-in methods, so users can set up the ones you picked.")
+	}
+
+	// Registering answers the same whether or not an address has an
+	// account, so a new user signs in once they've proved theirs: Register
+	// refuses registration without it. Anyone can register someone else's
+	// address, too.
+	if slices.Contains(chosen, "registration") && !slices.Contains(chosen, "email-verification") {
+		chosen = append(chosen, "email-verification")
+		c.Info("Turned on email verification, so users prove their address before they sign in. Registration needs it unless you set Registration.RevealTaken.")
+	}
+
+	return slices.DeleteFunc(slices.Clone(names), func(feature string) bool { return !slices.Contains(chosen, feature) })
 }
 
 // when is text when on is, and "" otherwise, for bullets to leave out.

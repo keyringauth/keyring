@@ -2,7 +2,12 @@ package keyring_test
 
 import (
 	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
+
+	laravel "go.laravel.com"
 
 	"github.com/keyringphp/keyring/go/keyring"
 )
@@ -39,9 +44,131 @@ func TestInstallingSaysWhatToSet(t *testing.T) {
 		AssertOutputContains("cfg.Features.EmailChanges = true").
 		AssertOutputContains("ValidateEmailChangesWith()")
 
-	client.Command("keyring:install --factor=sms --feature=impersonation").AssertExitCode(1).
+	client.Command("keyring:install --feature=impersonation").AssertSuccessful().
+		AssertOutputContains("cfg.Features.Impersonation = true").
+		AssertOutputContains("Say who may impersonate whom with AllowImpersonationWhen: until then nobody may")
+
+	client.Command("keyring:install --factor=sms --feature=webhooks").AssertExitCode(1).
 		AssertErrorOutputContains("Unknown --factor: sms.").
-		AssertErrorOutputContains("Unknown --feature: impersonation.")
+		AssertErrorOutputContains("Unknown --feature: webhooks.").
+		AssertErrorOutputContains("security-log, impersonation.")
+}
+
+// As the PHP command's features(): what the features picked need is turned
+// on, and said.
+func TestInstallingTurnsOnWhatThePickedFeaturesNeed(t *testing.T) {
+	client := newApp(t, quick())
+
+	client.Command("keyring:install --feature=registration").AssertSuccessful().
+		AssertOutputContains("cfg.Features.Registration = true").
+		AssertOutputContains("cfg.Features.EmailVerification = true").
+		AssertErrorOutputContains("Turned on email verification, so users prove their address before they sign in. Registration needs it unless you set Registration.RevealTaken.").
+		AssertErrorOutputMissing("Turned on managing sign-in methods")
+
+	client.Command("keyring:install --factor=totp --feature=devices").AssertSuccessful().
+		AssertErrorOutputContains("Turned on managing sign-in methods, so users can set up the ones you picked.").
+		AssertErrorOutputMissing("Turned on email verification")
+
+	// Picked already, nothing is said.
+	client.Command("keyring:install --factor=totp --feature=registration --feature=email-verification --feature=manage-authenticators").AssertSuccessful().
+		AssertErrorOutputMissing("Turned on")
+}
+
+// What keyring:install prints is the settings of an application that
+// boots: each line is applied as written to a Config, and Register takes
+// it, given the actions the bullets ask for.
+func TestEverySettingInstallingPrintsBoots(t *testing.T) {
+	client := newApp(t, quick())
+
+	for _, line := range []string{
+		"keyring:install",
+		"keyring:install --factor=none",
+		"keyring:install --factor=totp",
+		"keyring:install --factor=passkeys --require-second-factor",
+		"keyring:install --factor=email-codes",
+		"keyring:install --factor=totp --factor=passkeys --factor=email-codes --optional-second-factor",
+		"keyring:install --feature=registration",
+		"keyring:install --factor=totp --feature=registration",
+		"keyring:install --factor=passkeys --feature=registration --feature=devices --optional-second-factor",
+		"keyring:install --feature=impersonation",
+		"keyring:install --feature=security-log",
+		"keyring:install --factor=totp --feature=registration --feature=reset-passwords --feature=email-verification --feature=update-passwords --feature=manage-authenticators --feature=devices --feature=email-changes --feature=security-log --feature=impersonation",
+	} {
+		t.Run(line, func(t *testing.T) {
+			printed := client.Command(line).AssertSuccessful().Stdout
+			configure := printedSettings(t, printed)
+			k := keyring.New[user](configure).
+				CreateUsersWith(registrar{}).
+				ResetPasswordsWith(passwordAction{}).
+				UpdatePasswordsWith(passwordAction{}).
+				ValidateEmailChangesWith(emailAction{})
+			if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil {
+				t.Errorf("the settings %s printed don't boot: %v\n%s", line, err, printed)
+			}
+		})
+	}
+}
+
+// printedSettings reads back the settings keyring:install printed, a line
+// at a time, failing the test on a line it can't apply.
+func printedSettings(t testing.TB, printed string) func(cfg *keyring.Config) {
+	t.Helper()
+
+	start := strings.Index(printed, "keyring.New[models.User](func(cfg *keyring.Config) {")
+	end := strings.Index(printed, "\n})")
+	if start < 0 || end < start {
+		t.Fatalf("keyring:install printed no settings:\n%s", printed)
+	}
+
+	var changes []func(cfg *keyring.Config)
+	for _, line := range strings.Split(printed[start:end], "\n")[1:] {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "//") {
+			continue
+		}
+		setting, value, found := strings.Cut(line, " = ")
+		if !found {
+			t.Fatalf("keyring:install printed %q, which isn't a setting", line)
+		}
+
+		switch {
+		case setting == "cfg.Factors.EmailCodes" && value == "keyring.EmailCodesAsExtraStep()":
+			changes = append(changes, func(cfg *keyring.Config) { cfg.Factors.EmailCodes = keyring.EmailCodesAsExtraStep() })
+		case setting == "cfg.EnrollmentURL":
+			url, err := strconv.Unquote(value)
+			if err != nil {
+				t.Fatalf("keyring:install printed %q: %v", line, err)
+			}
+			changes = append(changes, func(cfg *keyring.Config) { cfg.EnrollmentURL = url })
+		case strings.HasPrefix(setting, "cfg.") && (value == "true" || value == "false"):
+			path := strings.Split(strings.TrimPrefix(setting, "cfg."), ".")
+			on := value == "true"
+			changes = append(changes, func(cfg *keyring.Config) {
+				field := reflect.ValueOf(cfg).Elem()
+				for _, name := range path {
+					field = field.FieldByName(name)
+				}
+				field.SetBool(on)
+			})
+			field := reflect.ValueOf(&keyring.Config{}).Elem()
+			for _, name := range path {
+				if field = field.FieldByName(name); !field.IsValid() {
+					t.Fatalf("keyring:install printed %q, but Config has no %s", line, setting)
+				}
+			}
+			if field.Kind() != reflect.Bool {
+				t.Fatalf("keyring:install printed %q, but %s isn't a bool", line, setting)
+			}
+		default:
+			t.Fatalf("keyring:install printed %q, which the test can't apply", line)
+		}
+	}
+
+	return func(cfg *keyring.Config) {
+		for _, change := range changes {
+			change(cfg)
+		}
+	}
 }
 
 func TestInstallingRequiresASecondFactorOnceThereIsOne(t *testing.T) {
