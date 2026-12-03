@@ -38,6 +38,14 @@ func Web(route *routing.Router, _ *config.Config) {
 	route.Get("/enrolled", func(*web.Request) *web.Response {
 		return web.JSON(map[string]any{"page": "enrolled"})
 	}).Middleware(keyring.RequireEnrollment[models.User]{})
+	// The pages PasswordChangeURL and EnrollmentURL name, behind
+	// RequireEnrollment as a frontend's settings pages would be.
+	route.Get("/settings/password", func(*web.Request) *web.Response {
+		return web.JSON(map[string]any{"page": "settings.password"})
+	}).Middleware(keyring.RequireEnrollment[models.User]{})
+	route.Get("/settings/security", func(*web.Request) *web.Response {
+		return web.JSON(map[string]any{"page": "settings.security"})
+	}).Middleware(keyring.RequireEnrollment[models.User]{})
 	// Pages that also serve guests, listed in Sessions.ContinueAsGuest by
 	// their names, the docs pages by a pattern, as the PHP app names its.
 	route.Get("/welcome", welcome).Name("contract.welcome")
