@@ -290,3 +290,68 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --locked
         working-directory: rust
+
+  # The Go port in go/: formatted, vetted and tested on SQLite, then held to
+  # the files of the HTTP contract it passes so far, served by its own
+  # contract app.
+  go:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/*/go.sum
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
+      # gofmt -l lists the files it would change, and exits 0 either way.
+      - run: test -z "$(gofmt -l . | tee /dev/stderr)"
+        working-directory: go
+      - run: go vet ./...
+        working-directory: go/keyring
+      - run: go vet ./...
+        working-directory: go/contract-app
+      - run: go test ./...
+        working-directory: go/keyring
+      - run: go test ./...
+        working-directory: go/contract-app
+      - run: bun install --frozen-lockfile
+        working-directory: contract
+      # With no arguments it runs the contract files the Go port passes,
+      # listed in the script. It needs python3 and curl, which the runner has.
+      - run: contract/bin/run-go --randomize
+
+  # The Go port's tests again on PostgreSQL, as rust-databases runs the
+  # crate's. MySQL isn't checked for the Go port yet.
+  go-databases:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    services:
+      pgsql:
+        image: postgres:18
+        env:
+          POSTGRES_DB: keyring_go_test
+          POSTGRES_PASSWORD: password
+        ports: ['5432:5432']
+        options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
+    # The tests make schemas of their own in this database, which has to
+    # exist.
+    env:
+      KEYRING_TEST_DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/keyring_go_test?sslmode=disable
+    name: go (pgsql)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/keyring/go.mod
+          cache-dependency-path: go/keyring/go.sum
+      - run: go test ./...
+        working-directory: go/keyring
