@@ -1775,6 +1775,74 @@ pub(crate) async fn end_latest(
     .await
 }
 
+/// End a record for `reason`, unless "remember me" carried it on to a new
+/// one, as the PHP package's `Sessions::endOrReportReuse()` decides: then
+/// it's returned, for the caller to say the reuse ([`reused`]), and nothing
+/// ends here. One that moved and was revoked, or isn't the owner's, ends as
+/// it is.
+///
+/// Decided under the owner's lock and holding the user's row, so a resume
+/// on the PHP side, which takes the row alone, can't land between looking
+/// and ending: it lands first and is returned, or waits and finds the
+/// record ended. The record only ends while it hasn't moved, and is looked
+/// at again when it moved in between, so a resume that landed anyway, where
+/// there's no row to hold, is returned too rather than left open.
+///
+/// [`reused`]: crate::http::reused
+pub(crate) async fn end_unless_carried_on(
+    account: &Account,
+    id: &str,
+    reason: EndReason,
+    now: i64,
+) -> laravel::Result<Option<Record>> {
+    holding(account, || {
+        holding_user_row(account, async {
+            for _ in 0..2 {
+                let Some(record) = find(id).await? else {
+                    return Ok(None);
+                };
+
+                #[cfg(test)]
+                tests::pause().await;
+
+                if record.replaced_by.is_some() {
+                    if record.revoked_at.is_none() && record.belongs_to(account) {
+                        return Ok(Some(record));
+                    }
+
+                    end(id, reason, now).await?;
+
+                    return Ok(None);
+                }
+
+                if end_open(id, reason, now).await? > 0 {
+                    return Ok(None);
+                }
+            }
+
+            Ok(None)
+        })
+    })
+    .await
+}
+
+/// [`end`], but only while the record hasn't moved on: 0 when it had ended
+/// or moved. Through a registry other than the database, which can't tell
+/// the two apart in one step, it's [`end`].
+async fn end_open(id: &str, reason: EndReason, now: i64) -> laravel::Result<u64> {
+    let Registry::Database(database) = registry::current()? else {
+        return end(id, reason, now).await;
+    };
+
+    let ended = database.end_open(id, reason, now).await?;
+
+    if ended > 0 {
+        crate::announce::revoked(vec![crate::announce::Revoked::new(id, reason, now)]).await;
+    }
+
+    Ok(ended)
+}
+
 /// Point a record at the device it's on, as "remember me" moves a session
 /// to the browser it came back on.
 pub(crate) async fn move_to_device(id: &str, device: Option<&str>) -> laravel::Result<()> {
@@ -2411,6 +2479,61 @@ mod tests {
         )
         .update()
         .await
+    }
+
+    // "Remember me" carrying the session on, as the PHP package's
+    // `resume()` does, holding the user's row alone, lands after ending a
+    // record has found it and before it ends it: where it holds the row
+    // too, the resume waits and finds the record ended; where there's no
+    // row to hold, the record has moved, and is followed. Either way
+    // nothing carried on is left open.
+    #[laravel::test(app = shared)]
+    async fn ending_a_record_leaves_nothing_a_resume_landing_meanwhile_carried_on_open(
+        app: Application,
+    ) -> laravel::Result<()> {
+        let _shared = Shared::start(&app).await;
+        let now = crate::login::unix_now();
+        let owner = test_support::user_with_row().await?;
+        let id = started_for(&owner, now).await?;
+        let Registry::Database(database) = registry::current()? else {
+            unreachable!("the tests' registry is the database");
+        };
+        let pause = Pause::default();
+
+        let ending = PAUSE.scope(
+            pause.clone(),
+            end_unless_carried_on(&owner, &id, EndReason::ImpersonationEnded, now),
+        );
+        let resuming = async {
+            pause.reached.notified().await;
+            let new = new_id();
+
+            let (resumed, ()) = tokio::join!(
+                holding_user_row(&owner, database.resume(&id, &new, None, None, now)),
+                async {
+                    Hold::default().waiting(1).await;
+                    pause.resume.notify_one();
+                }
+            );
+
+            resumed
+        };
+
+        let (carried_on, resumed) = tokio::join!(ending, resuming);
+        let said = match &carried_on {
+            Ok(Some(record)) => end_latest(&owner, record, EndReason::Reused, now).await,
+            _ => Ok(None),
+        };
+        let left = active(&owner, now, Idle::flat(7_200)).await;
+        test_support::drop_users().await?;
+
+        // A resume that landed is said as a reuse; one that waited found
+        // nothing to carry on.
+        assert_eq!(resumed?, carried_on?.is_some());
+        said?;
+        assert!(left?.is_empty());
+
+        Ok(())
     }
 
     // The PHP package signs out everywhere under a row lock on the user
