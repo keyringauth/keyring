@@ -89,9 +89,9 @@ type Config struct {
 	// ChangesMiddleware is what Keyring's routes that change how someone
 	// signs in run, after the session's user is known: ending sessions
 	// (DELETE /user/sessions and /user/sessions/{session}) and signing
-	// devices out (DELETE /user/devices and /user/devices/{device}), and the
-	// authenticator, password and email changes as later steps of the port
-	// add them. It starts as RequireFreshVerification for the user type, a
+	// devices out (DELETE /user/devices and /user/devices/{device}),
+	// changing the password (PUT /user/password), and the authenticator and
+	// email changes as later steps of the port add them. It starts as RequireFreshVerification for the user type, a
 	// verification from the last 15 minutes, as the PHP package's
 	// changes_middleware starts as keyring.fresh:15m. Set it to nil to ask
 	// for nothing more than a signed-in user, or list others in its place,
@@ -106,6 +106,19 @@ type Config struct {
 	// browser is sent there with the enroll-first status. Empty answers the
 	// browser with a 403, and gives JSON a null redirect.
 	EnrollmentURL string
+	// PasswordChangeURL is where a user held until they choose a new
+	// password ([Keyring.RequirePasswordChange]) is sent from every other
+	// page until they have, as the PHP package's password_change_url: a
+	// path, such as /settings/password, or a full URL. It's the redirect
+	// of the 403 change-password answer to a JSON request, as it's set,
+	// and a browser is sent there with the change-password status. Empty
+	// answers the browser with a 403, and gives JSON a null redirect.
+	PasswordChangeURL string
+	// PasswordChangeExcept names more routes a held user can still reach,
+	// by name, with * as a wildcard, as the PHP package's
+	// password_change_except: besides PasswordChangeURL's page, changing
+	// the password, confirming, signing out and verifying their email.
+	PasswordChangeExcept []string
 	// LinkRoot is where the links in Keyring's emails start, such as
 	// https://example.com, as the PHP package's Keyring::linkRootUsing():
 	// each link is signed relative to the site, so the same link opens
@@ -238,7 +251,8 @@ type Limits struct {
 	// used its failures in a row up. Zero never does.
 	LockAfter int
 	// SessionChanges is how many times a minute one session may sign out
-	// everywhere else, kept across the records it moves to: the PHP
+	// everywhere else or change the password, kept across the records it
+	// moves to: the PHP
 	// package's keyring-session-changes limiter, six. A request on a
 	// session that has ended draws on one count of this many for all such
 	// sessions of the user's. Zero is no limit.
@@ -323,6 +337,14 @@ type Passwords struct {
 	// organisation, its products and teams. The application's name
 	// (APP_NAME) and each user's name and address count without listing.
 	Context []string
+	// ResetLinkFor is how long a password reset link works, as Laravel's
+	// auth.passwords.users.expire: an hour. Register refuses less than a
+	// second while Features.ResetPasswords is on.
+	ResetLinkFor time.Duration
+	// ResetThrottle is how soon after a reset link is sent to an address
+	// another can be, as Laravel's auth.passwords.users.throttle: a minute.
+	// One asked for sooner isn't sent, and the form answers the same.
+	ResetThrottle time.Duration
 }
 
 // Notifications are the settings of the security emails Keyring sends, as
@@ -340,9 +362,10 @@ type Notifications struct {
 	// (SecurityNotice is a mail.Mailable). Don't set a recipient: Keyring
 	// addresses it to the user.
 	Mail func(ctx context.Context, notice SecurityNotice) mail.Mailable
-	// AccountMail builds the emails registering and verifying an address
-	// send, the verification link and the note to an address that already
-	// has an account, the application's own way, given the email. Nil is
+	// AccountMail builds the emails registering, verifying an address and
+	// resetting a password send, the verification link, the note to an
+	// address that already has an account and the reset link, the
+	// application's own way, given the email. Nil is
 	// Keyring's own (AccountEmail is a mail.Mailable). Don't set a
 	// recipient: Keyring addresses it.
 	AccountMail func(ctx context.Context, email AccountEmail) mail.Mailable
@@ -366,8 +389,9 @@ type Sessions struct {
 	// refuses less than a second.
 	Absolute time.Duration
 	// Middleware is whether Keyring appends its [AuthenticateSession],
-	// which runs auth.Session for the user type itself, to the web group.
-	// Turn it off to place it yourself, in place of auth.Session, around
+	// which runs auth.Session for the user type itself, to the web group,
+	// and [RequirePasswordChange] after it. Turn it off to place them
+	// yourself, AuthenticateSession in place of auth.Session, around
 	// every route that signs anyone in: an auth.Session (or another guard)
 	// has to run inside it wherever it runs. With one before it, it answers
 	// every request with a 500. One on routes it doesn't run on, in a group
@@ -541,6 +565,18 @@ type Features struct {
 	// for an address they haven't verified. Off, as the Rust crate starts
 	// it, where the PHP package's config turns it on.
 	EmailVerification bool
+	// ResetPasswords is /forgot-password and /reset-password, through the
+	// application's [ResetsUserPasswords], given with
+	// [Keyring.ResetPasswordsWith]. The links are kept in Laravel's
+	// password_reset_tokens table, which a new Laravel application has,
+	// so one either side sends works on the other. Off, as the Rust crate
+	// starts it, where the PHP package's config turns it on.
+	ResetPasswords bool
+	// UpdatePasswords is PUT /user/password, through the application's
+	// [UpdatesUserPasswords], given with [Keyring.UpdatePasswordsWith].
+	// Off, as the Rust crate starts it, where the PHP package's config
+	// turns it on.
+	UpdatePasswords bool
 }
 
 // configFromEnv returns Keyring's settings as the PHP package's config
@@ -565,6 +601,8 @@ func configFromEnv(env *config.Env) Config {
 			MinWithMFA:    8,
 			MinWithoutMFA: 15,
 			Max:           128,
+			ResetLinkFor:  time.Hour,
+			ResetThrottle: time.Minute,
 		},
 		Factors: Factors{
 			TotpWindow:    1,
@@ -692,6 +730,14 @@ func (c Config) check() error {
 			if slices.Contains(c.Notifications.Off, "already_registered") {
 				refuse("registration answers the same whether or not an address has an account, and mails an address that has one that someone tried, but Notifications.Off has \"already_registered\": take it out, or turn Registration.RevealTaken on")
 			}
+		}
+	}
+	if c.Features.ResetPasswords {
+		if c.Passwords.ResetLinkFor < time.Second {
+			refuse("Passwords.ResetLinkFor is %s, which would send reset links that never work: set how long one works, such as an hour", c.Passwords.ResetLinkFor)
+		}
+		if c.Passwords.ResetThrottle < 0 {
+			refuse("Passwords.ResetThrottle is %s: set it to zero or longer", c.Passwords.ResetThrottle)
 		}
 	}
 	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {

@@ -61,9 +61,12 @@ func newApp(t testing.TB, k *keyring.Keyring[user], with ...laraveltest.Option) 
 	}, with...)
 
 	return laraveltest.New(t, laravel.Options{
-		Drivers:    []db.Driver{sqlite.Driver, postgres.Driver},
-		Packages:   []laravel.Package{k},
-		Migrations: []db.Migration{{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable}},
+		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Packages: []laravel.Package{k},
+		Migrations: []db.Migration{
+			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
+			{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
+		},
 	}, with...)
 }
 
@@ -85,6 +88,17 @@ func createUsersTable(ctx context.Context) error {
 		table.RememberToken()
 		table.Timestamp("created_at").Precision(0).Nullable()
 		table.Timestamp("updated_at").Precision(0).Nullable()
+	})
+}
+
+// createPasswordResetTokensTable creates a new Laravel application's
+// password reset tokens, which Keyring's password resets keep their links
+// in.
+func createPasswordResetTokensTable(ctx context.Context) error {
+	return schema.Create(ctx, "password_reset_tokens", func(table *schema.Blueprint) {
+		table.String("email").Primary()
+		table.String("token")
+		table.Timestamp("created_at").Precision(0).Nullable()
 	})
 }
 

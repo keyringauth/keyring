@@ -162,6 +162,8 @@ const (
 	reasonOtherUser           endReason = "other_user"
 	reasonContested           endReason = "contested"
 	reasonReused              endReason = "reused"
+	reasonPasswordChanged     endReason = "password_changed"
+	reasonPasswordReset       endReason = "password_reset"
 
 	// reasonReplaced is no reason a record ends for: ended gives it for a
 	// record "remember me" carried on from, which ends as reused.

@@ -42,6 +42,10 @@ type Keyring[U any] struct {
 	users     auth.Users[U]
 	// creator is the application's registration.
 	creator CreatesNewUsers[U]
+	// resetter and updater are the application's password reset and
+	// password change.
+	resetter ResetsUserPasswords[U]
+	updater  UpdatesUserPasswords[U]
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -67,9 +71,10 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // Register installs Keyring in an application: its settings, its tables,
 // the security log's listeners, its middleware (noting each request for the
 // security log, globally; in the web group, the session lock for routes
-// that list BlockSession, AuthenticateSession, and what keeps a request sent
-// before its session got a new ID from undoing it around StartSession,
-// Sessions.OverlappingRequests), and its routes in the web group.
+// that list BlockSession, AuthenticateSession and RequirePasswordChange,
+// and what keeps a request sent before its session got a new ID from
+// undoing it around StartSession, Sessions.OverlappingRequests), and its
+// routes in the web group.
 //
 // The security log's listeners are a package's, so they run before the
 // application's own in laravel.Options.Listeners, and an application
@@ -105,7 +110,14 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(k.securityLogListeners()...)
 	// After the security log's, so a notice that can't be sent never keeps
 	// an entry from being written.
-	app.Listeners(laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice))
+	app.Listeners(
+		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
+		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
+		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval),
+	)
+	// After the notice, as the PHP package's VerificationLink listener
+	// runs after its notifications: a reset proves the address.
+	app.Listeners(laravel.ListenAtDispatch(k.verifiedByReset))
 
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all, so whatever runs on any route, the web group's, the
@@ -117,7 +129,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// sent before its session got a new ID from undoing it.
 		placeSessionLock(&m.Web, cfg.Sessions.OverlappingRequests, cfg.Sessions.RememberCookie)
 		if cfg.Sessions.Middleware {
-			m.Web.Append(AuthenticateSession[U]{})
+			m.Web.Append(AuthenticateSession[U]{}, RequirePasswordChange[U]{})
 		}
 	})
 
@@ -144,6 +156,15 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			if k.config.Features.Registration {
 				route.Get("/register", k.showRegister).Name("register")
 				route.Post("/register", k.storeRegistration).Middleware(limitForms[U]{}).Name("register.store")
+			}
+
+			// Forgotten passwords: asking for a link, the page it opens,
+			// and the new password.
+			if k.config.Features.ResetPasswords {
+				route.Get("/forgot-password", k.showForgotPassword).Name("password.request")
+				route.Post("/forgot-password", k.sendResetLink).Middleware(limitForms[U]{}).Name("password.email")
+				route.Get("/reset-password/{token}", k.showResetPassword).Name("password.reset")
+				route.Post("/reset-password", k.resetPassword).Middleware(limitForms[U]{}).Name("password.update")
 			}
 
 			route.Get("/login", k.showLogin).Name("login")
@@ -229,12 +250,19 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 
 // checkAccounts refuses features that are on without what they need from
 // the application, as the PHP package refuses them when they're first
-// used: registration without its action, and email verification for a
-// user type that has no verification, or users that can't record one.
+// used: registration and the password flows without their actions, and
+// email verification for a user type that has no verification, or users
+// that can't record one.
 func (k *Keyring[U]) checkAccounts(cfg Config) error {
 	var problems []error
 	if cfg.Features.Registration && k.creator == nil {
 		problems = append(problems, errors.New("keyring: registration is on, so give Keyring the application's CreatesNewUsers with CreateUsersWith"))
+	}
+	if cfg.Features.ResetPasswords && k.resetter == nil {
+		problems = append(problems, errors.New("keyring: password resets are on, so give Keyring the application's ResetsUserPasswords with ResetPasswordsWith"))
+	}
+	if cfg.Features.UpdatePasswords && k.updater == nil {
+		problems = append(problems, errors.New("keyring: password changes are on, so give Keyring the application's UpdatesUserPasswords with UpdatePasswordsWith"))
 	}
 	if cfg.Features.EmailVerification {
 		if !verifiesEmails[U]() {

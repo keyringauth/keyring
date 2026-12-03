@@ -18,10 +18,9 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: AuthenticatorAdded and
-// AuthenticatorRemoved (with meta.name), RecoveryCodesGenerated, the email changes, PasswordChanged,
-// PasswordReset (meta.sign_in_locks_cleared), ProtectionBypassed
-// (RecordOrFail), RiskAssessed, the other refusals
+// them: AuthenticatorAdded (with meta.name), RecoveryCodesGenerated, the
+// email changes, ProtectionBypassed (RecordOrFail), RiskAssessed, the
+// other refusals
 // (EnrollmentRefused, AuthenticatorRemovalRefused,
 // VerificationRefused, each through RecordRefusal) and ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
@@ -45,7 +44,35 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedAccessRefusal),
 		laravel.ListenAtDispatch(k.loggedDeviceRevoke),
 		laravel.ListenAtDispatch(k.loggedLinkRefusal),
+		laravel.ListenAtDispatch(k.loggedPasswordChange),
+		laravel.ListenAtDispatch(k.loggedPasswordReset),
+		laravel.ListenAtDispatch(k.loggedAuthenticatorRemoval),
 	}
+}
+
+// loggedPasswordChange logs a new password the user chose as
+// password_changed.
+func (k *Keyring[U]) loggedPasswordChange(ctx context.Context, e PasswordChanged[U]) error {
+	k.Record(ctx, Entry[U]{Type: "password_changed", User: e.User})
+
+	return nil
+}
+
+// loggedPasswordReset logs a reset as password_reset, saying in
+// meta.sign_in_locks_cleared that the account's sign-in limits started
+// over with it.
+func (k *Keyring[U]) loggedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
+	k.Record(ctx, Entry[U]{Type: "password_reset", User: e.User, Meta: Meta{{"sign_in_locks_cleared", true}}})
+
+	return nil
+}
+
+// loggedAuthenticatorRemoval logs a sign-in method taken off the account
+// as authenticator_removed, under its factor, with its name in meta.name.
+func (k *Keyring[U]) loggedAuthenticatorRemoval(ctx context.Context, e AuthenticatorRemoved[U]) error {
+	k.Record(ctx, Entry[U]{Type: "authenticator_removed", User: e.User, Factor: e.Factor, Meta: Meta{{"name", e.Name}}})
+
+	return nil
 }
 
 // loggedConfirm logs a confirm as confirmed, with the factors it counted

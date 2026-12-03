@@ -302,10 +302,14 @@ func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassw
 
 	var stored []authenticator
 	if hasPassword {
-		// Undated, so established. A slot for the date the PHP package
-		// gives a first password set from a session (password_set_at),
-		// which step 8b of the port brings.
-		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", virtual: true})
+		// Dated only when it's a first one set from a session, which
+		// isn't established until it's had a while, as the PHP package's
+		// UserKeyring::datePassword() reads it.
+		setAt, err := passwordSetAt(ctx, owner)
+		if err != nil {
+			return nil, err
+		}
+		stored = append(stored, authenticator{ID: "password", Factor: "password", Name: "Password", CreatedAt: setAt, virtual: true})
 	}
 	for _, row := range rows {
 		if row.Type != owner.kind {
@@ -372,11 +376,10 @@ func (a authenticator) isFactor() bool {
 // isEstablished reports whether the account has had the authenticator long
 // enough to count on it, as the PHP package's UserKeyring::isEstablished():
 // a factor or recovery codes must be older than EstablishedAfter, unless
-// its time isn't known. The password is looked at the same way, but has no
-// time yet, so it's always established: the PHP package dates an account's
-// first password set from a session by keyring_sign_in_changes'
-// password_set_at (UserKeyring::datePassword()), which comes with changing
-// the password, in step 8b of the port.
+// its time isn't known. The password is looked at the same way, dated
+// only when it's an account's first password set from a session, by
+// keyring_sign_in_changes' password_set_at (datePassword), and undated,
+// so established, otherwise.
 func (a authenticator) isEstablished(ctx context.Context, after time.Duration) bool {
 	if !a.isFactor() && a.Factor != "recovery" && a.Factor != "password" {
 		return true
@@ -648,4 +651,15 @@ func intersection(a, b []string) []string {
 	}
 
 	return kept
+}
+
+// passwordSetAt is when the owner's first password was set from a session,
+// or nil when it wasn't, or a reset has proved it since (datePassword).
+func passwordSetAt(ctx context.Context, owner account) (*time.Time, error) {
+	at, err := signInChangesOf(owner).Value[*time.Time](ctx, "password_set_at")
+	if _, none := errors.AsType[*db.NotFoundError](err); none {
+		return nil, nil
+	}
+
+	return at, err
 }

@@ -207,8 +207,9 @@ type SessionsRevoked[U any] struct {
 // RateLimited is dispatched when a rate limit on Keyring's routes refused a
 // request, as the PHP package's event. Limiter names which:
 // keyring-session-changes on signing out everywhere else, from the
-// sessions or the devices list; keyring on Keyring's form buttons
-// (registering, asking for another verification link, and the buttons of
+// sessions or the devices list, and on changing the password; keyring on
+// Keyring's form buttons (registering, asking for a reset link or another
+// verification link, resetting the password, and the buttons of
 // the pages emailed links open); and keyring-pages on those pages (the
 // "this wasn't me" link's and the verification link's). The sign-in limits have their own event
 // (Lockout). User is whoever is signed in, or nil, Route the name of the
@@ -269,4 +270,47 @@ type Registered[U any] struct {
 // it, as Laravel's event, which Laravel Go's auth doesn't have.
 type Verified[U any] struct {
 	User *U
+}
+
+// PasswordChanged is dispatched once the signed-in user chose a new
+// password (PUT /user/password), as the PHP package's event, and only once
+// everything that follows it has worked: its reset links forgotten, the
+// hold on it lifted, devices distrusted, the sign-in limits cleared, the
+// other sessions signed out and this one moved on. The security log has it
+// as password_changed, and the user is told by email.
+type PasswordChanged[U any] struct {
+	User *U
+}
+
+// PasswordReset is dispatched once a user set a new password with a reset
+// link, as the PHP package's event: every session is signed out, the links
+// to identity providers are gone and the account's sign-in limits are
+// cleared. The security log has it as password_reset, and the user is
+// told by email, at the address the link went to, verified or not. Where
+// registration hides who has an account, it verifies the address, as the
+// link went there.
+type PasswordReset[U any] struct {
+	User *U
+}
+
+// PasswordChangeRequired is dispatched when a user is held until they
+// choose a new password ([Keyring.RequirePasswordChange]), as the PHP
+// package's event: a new hold, or a lifted one put back in force. Reason
+// is what the hold was placed for, or "".
+type PasswordChangeRequired[U any] struct {
+	User   *U
+	Reason string
+}
+
+// AuthenticatorRemoved is dispatched when one of the user's sign-in
+// methods was removed, as the PHP package's event: so far, a link to an
+// identity provider (Factor sso) that a password reset unlinks, as each
+// stands in for the password. ID is the removed row's, and Name the name
+// the user knew it by. The security log has it as authenticator_removed,
+// and the user is told by email.
+type AuthenticatorRemoved[U any] struct {
+	User   *U
+	ID     string
+	Factor string
+	Name   string
 }

@@ -171,6 +171,20 @@ func (k *Keyring[U]) verifyOnSignIn(r *web.Request, user *U) error {
 	return k.markVerified(r, user)
 }
 
+// verifiedByReset verifies the address of a user who finished a password
+// reset, where registration hides who has an account, as the PHP
+// package's VerificationLink::passwordReset(): the link went to the
+// address too, so finishing one proves it as the verification link does.
+// Without it, the owner of an address someone else registered could reset
+// its password and still not sign in.
+func (k *Keyring[U]) verifiedByReset(ctx context.Context, e PasswordReset[U]) error {
+	if !k.config.hidesRegisteredAddresses() || emailVerified(e.User) {
+		return nil
+	}
+
+	return k.markVerified(ctx, e.User)
+}
+
 // markVerified records that the user verified their address, through the
 // application's auth.EmailVerifier (Register checks there is one), and says
 // so with Verified, as Laravel's markEmailAsVerified() and its event.
@@ -428,33 +442,48 @@ func (k *Keyring[U]) verifiedAnswer(r *web.Request, justNow bool) *web.Response 
 	return web.Redirect(redirect)
 }
 
-// AccountEmail is an email registering or verifying an address sends,
-// which isn't a security notice: its Type, verify_email (Laravel's
-// VerifyEmail, the link to verify the address) or already_registered (the
-// PHP package's AlreadyRegistered, to an address someone tried to register
-// with that has an account), and whichever of the rest it has. It's a
-// mail.Mailable, Keyring's own email; give [Notifications.AccountMail] a
-// function to send the application's own.
+// AccountEmail is an email registering, verifying an address or resetting
+// a password sends, which isn't a security notice: its Type, verify_email
+// (Laravel's VerifyEmail, the link to verify the address),
+// already_registered (the PHP package's AlreadyRegistered, to an address
+// someone tried to register with that has an account) or reset_password
+// (Laravel's ResetPassword, the reset link), and whichever of the rest it
+// has. It's a mail.Mailable, Keyring's own email; give
+// [Notifications.AccountMail] a function to send the application's own.
 type AccountEmail struct {
 	Type string
 	// URL is where the email's button goes: the signed verification link,
-	// or the login page.
+	// the login page, or the reset page's link with its token.
 	URL string
+	// Token is the reset link's token, for reset_password, for an
+	// application that links to a page of its own with it, as Laravel's
+	// ResetPassword::createUrlUsing() does: the page posts it back to POST
+	// /reset-password with the address.
+	Token string
 	// ResetURL is where to reset a forgotten password, for
 	// already_registered, or "" when the application has no password
 	// resets.
 	ResetURL string
-	// Minutes is how long the verification link works.
+	// Minutes is how long the verification or reset link works.
 	Minutes int
 }
 
 // Build returns Keyring's own email, with the lines of the PHP package's
-// (Laravel's VerifyEmail, and Keyring's AlreadyRegistered): a plain-text
+// (Laravel's VerifyEmail and ResetPassword, and Keyring's
+// AlreadyRegistered): a plain-text
 // body, its lines a blank line apart, and an HTML one with everything
 // escaped, without Laravel's notification layout, as the security notices
 // have it.
 func (e AccountEmail) Build() mail.Message {
 	switch e.Type {
+	case "reset_password":
+		return accountMessage("Reset your password",
+			[]string{"You are receiving this email because we received a password reset request for your account."},
+			"Reset Password", e.URL,
+			[]string{
+				"This password reset link will expire in " + strconv.Itoa(e.Minutes) + " minutes.",
+				"If you did not request a password reset, no further action is required.",
+			})
 	case "already_registered":
 		after := []string{}
 		if e.ResetURL != "" {

@@ -19,7 +19,8 @@ const sessionChangesLimiter = "keyring-session-changes"
 
 // limitSessionChanges is the PHP package's keyring-session-changes limiter,
 // as its keyring.throttle runs it: on signing out everywhere else (DELETE
-// /user/sessions and /user/devices, which share the counts), listed after
+// /user/sessions and /user/devices) and changing the password (PUT
+// /user/password), which share the counts, listed after
 // Config.ChangesMiddleware, so a request is counted only once the
 // session is accepted and the fresh verification asked for is there.
 //

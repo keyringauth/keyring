@@ -500,6 +500,9 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 		return nil, false, err
 	}
 	resetAssurance(r, proved)
+	// Where a hold stopped whoever was signed in before is theirs, not
+	// this account's, as the PHP package's SignIn::complete() forgets it.
+	forgetDetours(r)
 
 	device, err := k.recordDevice(r, owner, deviceProof{secondFactor: level >= 2, trust: trust, anything: true})
 	if err != nil {

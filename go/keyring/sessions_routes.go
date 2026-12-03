@@ -89,8 +89,9 @@ func iso8601(unix int64) string {
 // is always there; signing devices out is there with Features.Devices.
 //
 // Signing out everywhere else, from the sessions list or the devices list,
-// counts against the PHP package's keyring-session-changes limits
-// (limitSessionChanges), and takes the session lock, as the PHP package's
+// and changing the password (with Features.UpdatePasswords) count against
+// the PHP package's keyring-session-changes limits
+// (limitSessionChanges), and take the session lock, as the PHP package's
 // block() does: it keeps this session while it signs the others out, and
 // gives it a new ID, so of two sent with one session ID, a double click or
 // a stolen copy's and the owner's, the second finds the session the first
@@ -115,6 +116,14 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 		// Any ID is looked for, and one that isn't the user's logged, as the
 		// PHP package's route takes any.
 		route.Delete("/user/devices/{device}", k.signOutDevice).Name("keyring.devices.destroy")
+	}
+
+	// Changing the password signs the others out and gives this session a
+	// new ID, so it shares the limiter and takes the session lock too.
+	if k.config.Features.UpdatePasswords {
+		route.Put("/user/password", k.changePassword).
+			Middleware(limitSessionChanges[U]{}, BlockSession{}).
+			Name("user-password.update")
 	}
 }
 
@@ -252,8 +261,12 @@ func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except stri
 // cycleRememberToken gives a user who has a remember token a new one, as
 // the PHP package's Sessions::cycleRememberToken(), so no "remember me"
 // cookie brings another browser back. One with none, or a user type with
-// no RememberToken field, is left as it is. A panic saving it is returned
-// as an error, so what comes after it is still done.
+// no RememberToken field, is left as it is, where the PHP package gives
+// one with none a token too (Laravel's getRememberToken() casts a null to
+// "", which isn't null): no cookie carries a token the user doesn't have,
+// and saving one would wait on the user's row with no limit, when the PHP
+// side holds it. A panic saving it is returned as an error, so what comes
+// after it is still done.
 func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error) {
 	if !reflect.ValueOf(user).Elem().FieldByName("RememberToken").IsValid() || textOf(user, "RememberToken") == "" {
 		return nil
@@ -271,6 +284,10 @@ func (k *Keyring[U]) cycleRememberToken(ctx context.Context, user *U) (err error
 // statusMessages are the messages for the statuses Keyring answers with,
 // as the PHP package's lang/en/status.php has them.
 var statusMessages = map[string]string{
+	"change-password":        "Choose a new password to carry on.",
+	"password-reset":         "Your password has been reset. Please sign in.",
+	"password-updated":       "Your password has been changed.",
+	"reset-link-sent":        "If that address has an account, we've emailed a link to reset the password.",
 	"device-reported":        "We've signed that device out. We recommend changing your password now.",
 	"email-verified":         "Your email address is verified.",
 	"registered":             "Your account has been created. You can sign in once it's ready.",

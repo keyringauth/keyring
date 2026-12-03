@@ -278,3 +278,29 @@ func SpendChallengeForTest(ctx context.Context, options string, expiresAt int64)
 
 	return spent != "", err
 }
+
+// OnChangingPasswordForTest runs f in a password change once the user's
+// sessions and row are held, before the stored user is looked at, until
+// the test ends.
+func OnChangingPasswordForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := changingPassword
+	changingPassword = f
+	cleanup(func() { changingPassword = previous })
+}
+
+// PasswordEstablishedForTest reports whether the password of the user with
+// the ID counts as established, as a policy reads it.
+func PasswordEstablishedForTest[U any](ctx context.Context, k *Keyring[U], id int64) bool {
+	owner := account{id: id, kind: k.config.AuthenticatableType, sessionKind: k.config.SessionUserType}
+	authenticators, err := loadAuthenticators(ctx, k.config, owner, true)
+	if err != nil {
+		panic(err)
+	}
+	for _, a := range authenticators {
+		if a.Factor == "password" {
+			return a.isEstablished(ctx, k.config.EstablishedAfter)
+		}
+	}
+
+	return false
+}

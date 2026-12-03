@@ -24,8 +24,9 @@ import (
 
 // The security emails: a notice to the user for each event worth telling
 // them about, as the PHP package's SendSecurityNotifications sends them.
-// So far that's a sign in from a new device; each later step of the port
-// adds its own. Registering and verifying an address send emails of their
+// So far that's a sign in from a new device, a new password (changed or
+// reset) and a sign-in method a reset took off; each later step of the
+// port adds its own. Registering and verifying an address send emails of their
 // own, which aren't notices (AccountEmail).
 
 // notificationTypes are every notification the PHP package sends, the
@@ -62,6 +63,9 @@ type SecurityNotice struct {
 	URL string
 	// Contact is [Config.SupportContact]: a page's URL or an address.
 	Contact string
+	// Name is the name of the sign-in method it's about, for
+	// authenticator_removed, or "".
+	Name string
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
 	// changed from a reset link, say.
@@ -74,18 +78,33 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "New sign-in to your account",
 		intro:    "Your account was just signed in to from a device we haven't seen before.",
 		action:   "This wasn't me",
-		ifNotYou: "If this wasn't you, change your password and check your sign-in methods straight away.",
+		ifNotYou: noticeIfNotYou,
+	},
+	"password_changed": {
+		subject:  "Your password was changed",
+		intro:    "The password for your account was just changed.",
+		ifNotYou: noticeIfNotYou,
+	},
+	"authenticator_removed": {
+		subject:  "A sign-in method was removed",
+		intro:    "\":name\" was removed from your account.",
+		ifNotYou: noticeIfNotYou,
 	},
 }
+
+// noticeIfNotYou is what a notice says to do if it wasn't the user, unless
+// its type says otherwise, as the PHP package's SecurityNotice::ifNotYou().
+const noticeIfNotYou = "If this wasn't you, change your password and check your sign-in methods straight away."
 
 // Subject is the email's subject.
 func (n SecurityNotice) Subject() string {
 	return noticeTexts[n.Type].subject
 }
 
-// Intro is what happened, the email's first line.
+// Intro is what happened, the email's first line, with the sign-in
+// method's Name in it for a notice about one.
 func (n SecurityNotice) Intro() string {
-	return noticeTexts[n.Type].intro
+	return strings.ReplaceAll(noticeTexts[n.Type].intro, ":name", n.Name)
 }
 
 // Action is the label of the button to URL, for a notice that has one, or
@@ -173,7 +192,7 @@ func contactHref(contact string) string {
 // package's SendSecurityNotifications::send(): unless the application
 // turned the type off, the user has no address, or they've been sent
 // Limits.Notices of this type in the last Limits.NoticesPer. notice has
-// what's particular to it (its URL); when it happened, the request's
+// what's particular to it (its URL, or a sign-in method's Name); when it happened, the request's
 // device and IP address and the support contact are filled in here.
 //
 // The email is queued, as the PHP package queues its notices once any open
@@ -390,6 +409,32 @@ func (k *Keyring[U]) noticedNewDevice(ctx context.Context, e NewDeviceSignedIn[U
 // link, as there's no device for it to sign out.
 func (k *Keyring[U]) noticedUnrecordedDevice(ctx context.Context, e UnrecordedDeviceSignedIn[U]) error {
 	k.notify(ctx, e.User, SecurityNotice{Type: "new_device"})
+
+	return nil
+}
+
+// noticedPasswordChange tells the user their password was changed, as the
+// PHP package's notice on PasswordChanged.
+func (k *Keyring[U]) noticedPasswordChange(ctx context.Context, e PasswordChanged[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed"})
+
+	return nil
+}
+
+// noticedPasswordReset tells the user their password was changed, after a
+// reset, as the PHP package's notice on PasswordReset: the link went to
+// the account's address, so whoever finished the reset reads that
+// mailbox, and it's told even if nobody verified it before.
+func (k *Keyring[U]) noticedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: true})
+
+	return nil
+}
+
+// noticedAuthenticatorRemoval tells the user a sign-in method was taken
+// off their account, naming it.
+func (k *Keyring[U]) noticedAuthenticatorRemoval(ctx context.Context, e AuthenticatorRemoved[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "authenticator_removed", Name: e.Name})
 
 	return nil
 }

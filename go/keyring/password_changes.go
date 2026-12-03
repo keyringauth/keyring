@@ -1,0 +1,538 @@
+package keyring
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/event"
+	"go.laravel.com/hash"
+	"go.laravel.com/str"
+	"go.laravel.com/validation"
+	"go.laravel.com/web"
+)
+
+// What always happens around a new password, whatever the application's
+// action does to validate and save it, as the PHP package's
+// PasswordChanges: whoever knew the old one shouldn't keep what they did
+// with it. Outstanding reset links stop working, a hold waiting for a new
+// password is lifted, devices stop being trusted, the account's sign-in
+// limits start over, and other sessions are signed out.
+
+// UpdatesUserPasswords is the application's password change, as the PHP
+// package's UpdatesUserPasswords, given to Keyring with
+// [Keyring.UpdatePasswordsWith] for [Features.UpdatePasswords].
+type UpdatesUserPasswords[U any] interface {
+	// Update validates and saves a new password the signed-in user chose:
+	// input is the request's input, its password fields in Unicode's NFC
+	// form. Check the password with [Keyring.PasswordRules] for user (its
+	// Check takes the map), and return the validation error for one it
+	// refuses. Keyring has checked their current password already, when
+	// they have one, holds the user's row while this runs (user is the row
+	// as it is now), and afterwards signs out their other sessions, unless
+	// they asked not to. It must save a new password or fail: returning
+	// with the password as it was is an error.
+	Update(ctx context.Context, user *U, input map[string]any) error
+}
+
+// ResetsUserPasswords is the application's password reset, as the PHP
+// package's ResetsUserPasswords, given to Keyring with
+// [Keyring.ResetPasswordsWith] for [Features.ResetPasswords].
+type ResetsUserPasswords[U any] interface {
+	// Reset validates and saves a new password from a reset link: input is
+	// the request's input, its password fields in Unicode's NFC form.
+	// Keyring has accepted the link's token already, and afterwards signs
+	// out every session and clears the account's sign-in limits. Check the
+	// password with [Keyring.PasswordRules] for user, as Update does.
+	Reset(ctx context.Context, user *U, input map[string]any) error
+}
+
+// UpdatePasswordsWith has Keyring change passwords with updater, the
+// application's password change, which [Features.UpdatePasswords] needs.
+func (k *Keyring[U]) UpdatePasswordsWith(updater UpdatesUserPasswords[U]) *Keyring[U] {
+	k.updater = updater
+
+	return k
+}
+
+// ResetPasswordsWith has Keyring reset passwords with resetter, the
+// application's password reset, which [Features.ResetPasswords] needs.
+func (k *Keyring[U]) ResetPasswordsWith(resetter ResetsUserPasswords[U]) *Keyring[U] {
+	k.resetter = resetter
+
+	return k
+}
+
+// The messages a password change or reset is refused with, as the PHP
+// package's lang/en/keyring.php and Laravel's validation.current_password
+// have them.
+const (
+	passwordUnchangedMessage = "That is your current password. Choose another."
+	passwordHeldMessage      = "You can't go back to that password. Choose another."
+	wrongCurrentMessage      = "The password is incorrect."
+)
+
+// errPasswordNotSaved is returned when the application's action returned
+// without saving a new password, which nothing after it would be true of,
+// as the PHP package's LogicException.
+var errPasswordNotSaved = errors.New("keyring: the password action returned without saving a new password. Return a validation error to refuse it")
+
+// changePassword answers PUT /user/password, as the PHP package's
+// PasswordController: the application's [UpdatesUserPasswords] saves the
+// new password, once Keyring has checked the current one itself, when the
+// user has one, so that doesn't rest on what the action checks: a fresh
+// verification can be a passkey, and a session left open on a shared
+// computer has one too. Users who only sign in with passkeys have no
+// password to type.
+//
+// A user held until they chose a new password carries on to where they
+// were going when the hold stopped them, as the redirect (a page visit is
+// sent there). A change they chose leaves them where they are, and drops
+// whatever an earlier hold saved.
+func (k *Keyring[U]) changePassword(r *web.Request) *web.Response {
+	user := auth.User[U](r)
+	normalizePasswords(r)
+	input, err := r.Bind[map[string]any]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	// Keyring's own fields; the rest of the request is the action's.
+	var errs validation.Errors
+	signOutOthers := true
+	if value, present := input["sign_out_others"]; present {
+		chosen, ok := booleanRule(value)
+		if !ok {
+			errs = append(errs, validation.FieldError{Field: "sign_out_others", Messages: []string{"The sign out others field must be true or false."}})
+		}
+		signOutOthers = chosen || !ok
+	}
+
+	var current *string
+	if hashed := passwordOf(user); hashed != "" {
+		switch typed := input["current_password"].(type) {
+		case nil:
+			errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
+		case string:
+			switch {
+			case typed == "":
+				errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field is required."}})
+			case !hash.Check(forVerifying(typed, hashed), hashed):
+				errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{wrongCurrentMessage}})
+			default:
+				current = &typed
+			}
+		default:
+			errs = append(errs, validation.FieldError{Field: "current_password", Messages: []string{"The current password field must be a string."}})
+		}
+	}
+	if errs != nil {
+		return web.Fail(&web.InputError{Fields: errs})
+	}
+
+	// Asked before the change, which lifts the hold.
+	held, err := k.RequiresPasswordChange(r, user)
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	var chosen *string
+	if typed, ok := input["password"].(string); ok {
+		chosen = &typed
+	}
+	if err := k.changeTo(r, user, input, current, chosen, signOutOthers); err != nil {
+		return web.Fail(err)
+	}
+
+	carryOn := k.pullDetour(r, user, passwordChangeDetour)
+	if !held {
+		carryOn = ""
+	}
+
+	return statusAnswerTo(r, "password-updated", carryOn)
+}
+
+// booleanRule reads a value as Laravel's boolean rule takes it: true,
+// false, 1, 0, "1" and "0". ok is false for anything else.
+func booleanRule(value any) (chosen, ok bool) {
+	switch value := value.(type) {
+	case bool:
+		return value, true
+	case float64:
+		return value == 1, value == 0 || value == 1
+	case json.Number:
+		return value.String() == "1", value.String() == "0" || value.String() == "1"
+	case int:
+		return value == 1, value == 0 || value == 1
+	case int64:
+		return value == 1, value == 0 || value == 1
+	case string:
+		return value == "1", value == "0" || value == "1"
+	}
+
+	return false, false
+}
+
+// statusAnswerTo is statusAnswer going on to redirect, when there's one,
+// as the PHP package's StatusResponse with a redirect: JSON names it, and
+// a browser is sent there rather than back.
+func statusAnswerTo(r *web.Request, status, redirect string) *web.Response {
+	if redirect == "" {
+		return statusAnswer(r, status)
+	}
+
+	if wantsJSON(r) {
+		return web.JSON(struct {
+			Status   string `json:"status"`
+			Message  string `json:"message"`
+			Redirect string `json:"redirect"`
+		}{status, statusMessages[status], redirect})
+	}
+
+	return web.Redirect(redirect).With("status", status)
+}
+
+// changeTo saves the new password the signed-in user chose, through the
+// application's action, as the PHP package's PasswordChanges::change().
+// current is the password they proved, when they have one; chosen the
+// one they sent, when it's text.
+//
+// The current password again, one bcrypt can't take, and one a hold was
+// placed over are refused before the action runs: a new hash of the same
+// password would sign out every session for nothing. The save goes ahead
+// under the lock on the user's sessions and their row, only while this
+// session's record is still active and over the password the user was
+// loaded with, the one current was checked against: a reset or another
+// change that finished since stored a different one, and this is refused.
+//
+// Once the password has changed, what follows it happens even when
+// something fails part way (changedOver), and PasswordChanged is only
+// dispatched when all of it worked. An action that saved and then failed
+// still has what follows the save done, before its failure is returned.
+func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, current, chosen *string, signOutOthers bool) error {
+	owner := accountOf(k.config, user)
+	checked := passwordOf(user)
+	held, err := heldPassword(r, owner)
+	if err != nil {
+		return err
+	}
+
+	if chosen != nil && unhashable(*chosen) != "" {
+		return k.everyRuleBroken(r, user, input)
+	}
+
+	unchanged := false
+	if checked != "" && chosen != nil {
+		if current != nil && normalizePassword(*chosen) == normalizePassword(*current) {
+			unchanged = true
+		} else {
+			unchanged = matches(*chosen, checked)
+		}
+	}
+	if unchanged {
+		return invalidOn("password", passwordUnchangedMessage)
+	}
+	if chosen != nil && matches(*chosen, held) {
+		return invalidOn("password", passwordHeldMessage)
+	}
+
+	idle := idleOf(k.config)
+	// Whether the action ran: only then can a password stored since be its
+	// write, rather than one a reset or another change saved meanwhile.
+	acted := false
+	written := holding(r, owner, func(ctx context.Context, ended *[]endedRecord) error {
+		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+			changingPassword(ctx)
+			stored, err := k.findUser(ctx, owner.id)
+			if err != nil {
+				return err
+			}
+			if stored == nil {
+				return auth.ErrUnauthenticated
+			}
+
+			// A session that has ended since this request began, as a
+			// reset signs every session out, changes nothing.
+			if id := recordOf(r); id != "" {
+				record, err := findSession(ctx, id)
+				if err != nil {
+					return err
+				}
+				now := unixNow(ctx)
+				if record == nil || record.RevokedAt != nil || record.ReplacedBy != nil || record.ExpiresAt <= now || record.idledOut(now, idle) || !record.belongsTo(owner) {
+					return auth.ErrUnauthenticated
+				}
+			}
+
+			if passwordOf(stored) != checked {
+				return invalidOn("current_password", wrongCurrentMessage)
+			}
+
+			// Protecting the password outside Keyring's flows comes with
+			// protected attributes (step 13 of the port).
+			acted = true
+			if err := k.updater.Update(ctx, stored, input); err != nil {
+				return err
+			}
+
+			// Under the same hold as the password, so the two go
+			// together: a first password set from a session isn't
+			// established until it's had a while.
+			if checked == "" {
+				now := storedNow(ctx)
+
+				return datePassword(ctx, owner, &now)
+			}
+
+			return nil
+		})
+	})
+
+	saved, notFound := k.findUser(r, owner.id)
+	if written != nil {
+		// An action that saved and then failed, as something run after its
+		// write can: whoever knew the old password doesn't keep what they
+		// did with it, and this session carries on under the new one.
+		if acted && notFound == nil && saved != nil && passwordOf(saved) != checked && (current == nil || !matches(*current, passwordOf(saved))) {
+			if also := k.changedOver(r, saved, checked, signOutOthers); also != nil {
+				laravel.Report(r, also)
+			}
+		}
+
+		return written
+	}
+	if notFound != nil {
+		return notFound
+	}
+	if saved == nil {
+		return auth.ErrUnauthenticated
+	}
+
+	after := passwordOf(saved)
+	if after == checked {
+		return errPasswordNotSaved
+	}
+
+	// Caught above, unless the action saved something other than the
+	// password it was sent: the password this session holds is gone either
+	// way, so it carries on under the new hash before it's refused.
+	if checked != "" && current != nil && matches(*current, after) {
+		if err := k.carryOnAs(r, saved); err != nil {
+			return err
+		}
+
+		return invalidOn("password", passwordUnchangedMessage)
+	}
+
+	if err := k.changedOver(r, saved, checked, signOutOthers); err != nil {
+		return err
+	}
+
+	return event.Dispatch(r, PasswordChanged[U]{User: saved})
+}
+
+// changingPassword runs in changeTo once the user's sessions and row are
+// held, before the stored user is looked at, for a test to change
+// something meanwhile.
+var changingPassword = func(context.Context) {}
+
+// changedOver is what follows a new password from a change, each step
+// tried whatever happened to the one before, returning the first failure
+// and reporting the rest, as the PHP package's change() does: the reset
+// links it could have asked for are forgotten, a hold is lifted (keeping
+// before, the hash it had), every device stops being trusted, the
+// account's sign-in limits start over, the other sessions end
+// (password_changed), and this one carries on under the new password, on
+// a new ID and record (carryOnAs).
+//
+// With signOutOthers the rest of signing out everywhere happens too, a new
+// remember token among it. Without it the other sessions still end:
+// auth.Session signs out every session that signed in under another
+// password, so their records end with them now, as the Rust crate ends
+// them, rather than staying listed until each comes back. Cancelling an
+// email change waiting for confirmation comes with step 13 of the port.
+func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOutOthers bool) error {
+	owner := accountOf(k.config, saved)
+	var failures firstFailure
+
+	failures.note(r, k.forgetResetLinks(r, saved))
+	failures.note(r, liftHold(r, owner, before))
+	failures.note(r, k.distrustDevices(r, owner, nil))
+	failures.note(r, k.ClearAccount(r, saved))
+
+	if signOutOthers {
+		_, err := k.signOutEverywhere(r, saved, recordOf(r), reasonPasswordChanged)
+		failures.note(r, err)
+	} else {
+		_, err := revokeOthers(r, owner, recordOf(r), reasonPasswordChanged, unixNow(r))
+		failures.note(r, err)
+	}
+
+	failures.note(r, k.carryOnAs(r, saved))
+
+	return failures.err
+}
+
+// carryOnAs keeps this session signed in under the user's new password:
+// auth.Session signs a fingerprint of the password's hash into the
+// session, and signs out one whose fingerprint is of another, so it signs
+// the user in again (auth.Login, which gives the session a new ID, the one
+// the browser sent remembered as replaced first). Then the session moves
+// to a new record (rotateSession), so a copy of its cookie doesn't stay
+// signed in on the record the sign-out kept.
+func (k *Keyring[U]) carryOnAs(r *web.Request, saved *U) error {
+	replaceSession(r)
+	if err := auth.Login(r, saved, false); err != nil {
+		return err
+	}
+
+	return k.rotateSession(r, saved)
+}
+
+// firstFailure keeps the first failure of several steps that each run
+// whatever the ones before did, and reports the rest, as the PHP
+// package's eachThenThrow().
+type firstFailure struct {
+	err error
+}
+
+func (f *firstFailure) note(ctx context.Context, err error) {
+	switch {
+	case err == nil:
+	case f.err == nil:
+		f.err = err
+	default:
+		laravel.Report(ctx, err)
+	}
+}
+
+// everyRuleBroken refuses a new password bcrypt can't take before the
+// action runs, with every rule of the user's PasswordRules it breaks, as
+// the PHP package's action would answer it, rather than bcrypt's message
+// alone. Laravel Go's bcrypt refuses to hash it, so the action couldn't
+// save it anyway.
+func (k *Keyring[U]) everyRuleBroken(ctx context.Context, user *U, input map[string]any) error {
+	rules, err := k.PasswordRules(ctx, user)
+	if err != nil {
+		return err
+	}
+	if _, err := rules.Check(ctx, input); err != nil {
+		return err
+	}
+
+	return invalidOn("password", unhashable(stringField(input, "password")))
+}
+
+// matches reports whether the password is the one the hash was made from,
+// in NFC, as the PHP package's PasswordChanges::matches(). An empty hash,
+// or one bcrypt won't check, matches nothing.
+func matches(password, hashed string) bool {
+	return hashed != "" && hash.Check(forVerifying(password, hashed), hashed)
+}
+
+// findUser loads the user by ID through Keyring's users, or nil when
+// they're gone.
+func (k *Keyring[U]) findUser(ctx context.Context, id int64) (*U, error) {
+	return k.users.Find(ctx, strconv.FormatInt(id, 10))
+}
+
+// datePassword notes when the owner's first password was set from a
+// session, which isn't established until it's had EstablishedAfter, or
+// forgets it (nil) once a reset proves whoever chose it has the address,
+// in keyring_sign_in_changes' password_set_at, as the PHP package's
+// PasswordChanges::datePassword(), whose updates touch updated_at too.
+func datePassword(ctx context.Context, owner account, at *time.Time) error {
+	now := storedNow(ctx)
+	if at == nil {
+		_, err := signInChangesOf(owner).Update(ctx, db.Values{"password_set_at": nil, "updated_at": now})
+
+		return err
+	}
+
+	exists, err := signInChangesOf(owner).Exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		_, err := signInChangesOf(owner).Update(ctx, db.Values{"password_set_at": *at, "updated_at": now})
+
+		return err
+	}
+
+	return db.Table("keyring_sign_in_changes").Insert(ctx, db.Values{
+		"id":                   newULID(),
+		"authenticatable_type": owner.kind,
+		"authenticatable_id":   owner.id,
+		"password_set_at":      *at,
+		"created_at":           now,
+		"updated_at":           now,
+	})
+}
+
+// signInChangesOf is a query for the owner's keyring_sign_in_changes row.
+func signInChangesOf(owner account) *db.Query {
+	return db.Table("keyring_sign_in_changes").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id)
+}
+
+// unlinkIdentityProviders removes the user's links to identity providers
+// (sso authenticators), one by one, as the PHP package's
+// PasswordChanges::unlinkIdentityProviders(): each stands in for the
+// password, so one an intruder linked would still let them in after a
+// reset. Each one's failures in a row go with it, as the PHP package's
+// model forgets them, and AuthenticatorRemoved announces it like any
+// other removal. Even while single sign-on isn't ported (step 12): a link
+// left behind would come back with it.
+func (k *Keyring[U]) unlinkIdentityProviders(ctx context.Context, user *U) error {
+	owner := accountOf(k.config, user)
+	type link struct {
+		ID   string `db:"id"`
+		Name string `db:"name"`
+	}
+
+	links, err := db.Table("keyring_authenticators").
+		Select("id", "name").
+		Where("authenticatable_type", "=", owner.kind).
+		Where("authenticatable_id", "=", owner.id).
+		Where("factor", "=", "sso").
+		OrderBy("id").
+		Get[link](ctx)
+	if err != nil {
+		return err
+	}
+
+	for _, found := range links {
+		removed, err := db.Table("keyring_authenticators").Where("id", "=", found.ID).Delete(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = db.Table("keyring_failure_counts").
+			Where("authenticatable_type", "=", owner.kind).
+			Where("authenticatable_id", "=", owner.id).
+			Where("authenticator", "=", found.ID).
+			Delete(ctx)
+		if err != nil {
+			return err
+		}
+		if removed > 0 {
+			if err := event.Dispatch(ctx, AuthenticatorRemoved[U]{User: user, ID: found.ID, Factor: "sso", Name: found.Name}); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}
+
+// newULID is a new lowercase ULID, as the PHP package's models' HasUlids
+// makes their IDs.
+func newULID() string {
+	return strings.ToLower(str.ULID())
+}

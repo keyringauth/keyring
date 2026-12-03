@@ -196,12 +196,21 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		// auth.Session emptied it without Keyring. The record ends, and the
 		// browser is told it was signed out.
 		if recorded != "" {
+			ended, err := k.endedBeforeGuard(r, recorded)
+			if err != nil {
+				return web.Fail(err)
+			}
 			if _, err := endSession(r, recorded, reasonLoggedOut, unixNow(r)); err != nil {
 				return web.Fail(err)
 			}
 			r.Session().Forget(sessionKey)
 			if err := k.forgetRemembered(r); err != nil {
 				return web.Fail(err)
+			}
+			if ended != nil {
+				if err := event.Dispatch(r, *ended); err != nil {
+					return web.Fail(err)
+				}
 			}
 
 			return k.signedOutAnswer(r, k.intendedURL(r))
@@ -306,6 +315,29 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 	}
 
 	return k.carryOn(r, next)
+}
+
+// endedBeforeGuard is the SessionEnded to say for a session auth.Session
+// let go of, when its record had ended already, or nil: a password change
+// or reset that signed the user out everywhere ended it, and changed the
+// password the guard's fingerprint is of, so the guard emptied the session
+// before Keyring could look. In the PHP package the guard keeps no
+// fingerprint, so its AuthenticateSession finds the record ended and says
+// so, as this does, with the reason it would give (revoked, expired or
+// idle), for the record's user while they're still there. A record that
+// moved on (a confirm, say) carried on elsewhere, and isn't said.
+func (k *Keyring[U]) endedBeforeGuard(r *web.Request, recorded string) (*SessionEnded[U], error) {
+	record, err := findSession(r, recorded)
+	if err != nil || record == nil || record.RevokedAt == nil || record.ReplacedBy != nil {
+		return nil, err
+	}
+
+	user, err := k.users.Find(r, record.UserID)
+	if err != nil || user == nil || !record.belongsTo(accountOf(k.config, user)) {
+		return nil, err
+	}
+
+	return &SessionEnded[U]{User: user, Reason: string(k.ended(*record, accountOf(k.config, user), unixNow(r)))}, nil
 }
 
 // carryOn runs the rest of a signed-in request, and ends the session's
