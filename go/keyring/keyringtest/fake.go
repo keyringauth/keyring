@@ -58,6 +58,7 @@ type Check struct {
 // on, until the test ends, as the PHP package's Keyring::fake(). Keep it for
 // its assertions, which report to the test New was given. Calling it again
 // starts a new fake in its place, with nothing decided and nothing noted.
+// Fakes stack: when a subtest's ends, the one before it decides again.
 func (k *Keyring[U]) Fake() *Fake {
 	f := &Fake{t: k.t, decisions: map[string]bool{}}
 	k.t.Cleanup(faked.Install(k.k, f))

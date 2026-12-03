@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -63,9 +64,14 @@ func TOTPWithSecret(secret string) Authenticators {
 }
 
 // Algorithm is the digest an authenticator app's codes use: SHA-1 (as it
-// starts), SHA-256 or SHA-512.
+// starts), SHA-256 or SHA-512. The rest of its meta stays as it was.
 func (a Authenticators) Algorithm(algorithm totp.Algorithm) Authenticators {
-	a.meta = map[string]any{"algorithm": string(algorithm)}
+	meta := maps.Clone(a.meta)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	meta["algorithm"] = string(algorithm)
+	a.meta = meta
 
 	return a
 }

@@ -345,6 +345,11 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 			if !passes {
 				return false, nil
 			}
+			// Marked as used, as the PHP package's VerifyFactor marks a
+			// faked pass's authenticator.
+			if err := markUsed(r, found.ID); err != nil {
+				return false, err
+			}
 			proved := found.wouldProve(unixNow(r))
 			checked = passkeyCheck{proof: &proved, userVerified: true}
 		} else {

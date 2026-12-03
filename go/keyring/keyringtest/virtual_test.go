@@ -181,3 +181,22 @@ func TestAKeyAddedDirectlySignsIn(t *testing.T) {
 		t.Errorf("found %+v", found)
 	}
 }
+
+func TestAKeyAddedDirectlyAnswersFromTheApplicationsFirstOrigin(t *testing.T) {
+	client := newApp(t, keyring.New[user](passkeysOn, func(cfg *keyring.Config) {
+		cfg.WebAuthn.Origins = []string{"http://LOCALHOST:5173", "http://localhost:8000"}
+	}))
+	kt := keyringtest.New[user](t, client)
+	key := keyringtest.NewVirtualAuthenticator()
+	key.AddTo(kt, createUser(t, client, email))
+
+	if b, status := signInWith(t, client, key); status != 200 || !signedIn(t, b) {
+		t.Errorf("signing in answered %d", status)
+	}
+
+	// Where it says it is, when it's told.
+	key.Origin = "https://elsewhere.test"
+	if _, status := signInWith(t, client, key); status != 422 {
+		t.Errorf("signing in from another origin answered %d", status)
+	}
+}

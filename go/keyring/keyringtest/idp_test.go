@@ -1,10 +1,13 @@
 package keyringtest_test
 
 import (
+	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.laravel.com/eventtest"
 	"go.laravel.com/httpclienttest"
@@ -230,7 +233,7 @@ func TestItRefusesAnAuthorizationRequestThatIsntItsOwn(t *testing.T) {
 func TestAFakedSSOSkipsTheProvider(t *testing.T) {
 	idp := keyringtest.NewFakeIdentityProvider("", "")
 	client, kt, events := signingOn(t, idp, "fake")
-	kt.Add(createUser(t, client, email), keyringtest.SSODefault())
+	link := kt.Add(createUser(t, client, email), keyringtest.SSODefault())
 	fake := kt.Fake().Pass("sso")
 
 	if b, _ := signedInThrough(t, client, idp, "fake"); !signedIn(t, b) {
@@ -239,5 +242,75 @@ func TestAFakedSSOSkipsTheProvider(t *testing.T) {
 	fake.AssertVerified("sso")
 	if acceptedFor(events, "248289761001") {
 		t.Error("a faked sso accepted the provider's identity")
+	}
+	// Marked as used, as a real sign in through the provider would have it.
+	if lastUsedAt(t, client, link.ID) == nil {
+		t.Error("the passed link isn't marked as used")
+	}
+}
+
+func TestAFailedSSOSignsNobodyIn(t *testing.T) {
+	idp := keyringtest.NewFakeIdentityProvider("", "")
+	client, kt, events := signingOn(t, idp, "fake")
+	link := kt.Add(createUser(t, client, email), keyringtest.SSODefault())
+	fake := kt.Fake().Fail("sso")
+
+	if b, _ := signedInThrough(t, client, idp, "fake"); signedIn(t, b) {
+		t.Fatal("the failed link signed in")
+	}
+	fake.AssertFailedTimes("sso", 1).AssertVerifiedTimes("sso", 0)
+	if acceptedFor(events, "248289761001") {
+		t.Error("a failed sso accepted the provider's identity")
+	}
+	if lastUsedAt(t, client, link.ID) != nil {
+		t.Error("the failed link is marked as used")
+	}
+}
+
+func TestAFakedSSOConfirms(t *testing.T) {
+	idp := keyringtest.NewFakeIdentityProvider("", "")
+	client, kt, events := signingOn(t, idp, "fake")
+	link := kt.Add(createUser(t, client, email), keyringtest.SSODefault().Established())
+	b := browser(client)
+	signIn(b, email, password).AssertOK()
+	client.Travel(time.Hour)
+	t.Cleanup(func() { client.TravelBack() })
+	fake := kt.Fake().Pass("sso")
+
+	b.DeleteJSON("/danger").AssertStatus(423)
+	challenge := b.GetJSON("/confirm/sso").AssertOK().JSON[map[string]any]()["props"].(map[string]any)["challenge"].(map[string]any)
+	start, err := url.Parse(challenge["url"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorize := b.GetJSON(start.Path + "?" + start.RawQuery).AssertOK().JSON[map[string]any]()["url"].(string)
+	b.GetJSON(idp.Approve(authorize)).AssertOK().AssertJSONPath("status", "authenticated")
+
+	b.DeleteJSON("/danger").AssertNoContent()
+	fake.AssertVerifiedTimes("sso", 1)
+	if acceptedFor(events, "248289761001") {
+		t.Error("a faked sso confirm accepted the provider's identity")
+	}
+	if lastUsedAt(t, client, link.ID) == nil {
+		t.Error("the passed link isn't marked as used")
+	}
+}
+
+func TestRegisteringResolvesNoHost(t *testing.T) {
+	var cfg keyring.Config
+	keyringtest.NewFakeIdentityProvider("", "").Register("fake")(&cfg)
+
+	for _, host := range []string{"idp.test", "accounts.google.com", "localhost"} {
+		if addresses := cfg.SSO.ResolveHosts(t.Context(), host); len(addresses) != 0 {
+			t.Errorf("%s resolves to %v", host, addresses)
+		}
+	}
+
+	// Hosts the settings resolve already stay theirs.
+	own := func(context.Context, string) []string { return []string{"10.0.0.1"} }
+	cfg.SSO.ResolveHosts = own
+	keyringtest.NewFakeIdentityProvider("", "").Register("other")(&cfg)
+	if addresses := cfg.SSO.ResolveHosts(t.Context(), "idp.test"); !slices.Equal(addresses, []string{"10.0.0.1"}) {
+		t.Errorf("the settings' own resolver was replaced: %v", addresses)
 	}
 }

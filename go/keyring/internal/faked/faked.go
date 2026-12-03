@@ -9,6 +9,7 @@ package faked
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"go.laravel.com/config"
@@ -26,40 +27,62 @@ type Checks interface {
 
 var (
 	mu sync.Mutex
-	// checks is the fake each Keyring was given, by the Keyring.
-	checks = map[any]Checks{}
-	// instant is the Keyrings whose refusals answer at once.
-	instant = map[any]bool{}
+	// checks is the fakes each Keyring was given, by the Keyring, the
+	// latest last: the latest decides.
+	checks = map[any][]*installed{}
+	// instant counts, by the Keyring, what has its refusals answer at once.
+	instant = map[any]int{}
 )
+
+// installed is one Install's fake, told apart from another of the same
+// value.
+type installed struct{ c Checks }
 
 // Install has owner, an application's Keyring, decide its factor checks
 // with c, in place of any fake it had, until the returned function is
-// called.
+// called. Installs stack: undone, the fake installed before it decides
+// again, whichever order they're undone in, as a subtest's fake gives way
+// to its parent's.
 func Install(owner any, c Checks) (uninstall func()) {
 	mu.Lock()
 	defer mu.Unlock()
-	checks[owner] = c
+	entry := &installed{c: c}
+	checks[owner] = append(checks[owner], entry)
+
+	var once sync.Once
 
 	return func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if checks[owner] == c {
-			delete(checks, owner)
-		}
+		once.Do(func() {
+			mu.Lock()
+			defer mu.Unlock()
+			stack := slices.DeleteFunc(checks[owner], func(e *installed) bool { return e == entry })
+			if len(stack) == 0 {
+				delete(checks, owner)
+			} else {
+				checks[owner] = stack
+			}
+		})
 	}
 }
 
 // InstallInstantTimebox has owner's refusals answer at once, until the
-// returned function is called.
+// returned function is called. Installs stack: owner's refusals wait again
+// only once every install is undone.
 func InstallInstantTimebox(owner any) (uninstall func()) {
 	mu.Lock()
 	defer mu.Unlock()
-	instant[owner] = true
+	instant[owner]++
+
+	var once sync.Once
 
 	return func() {
-		mu.Lock()
-		defer mu.Unlock()
-		delete(instant, owner)
+		once.Do(func() {
+			mu.Lock()
+			defer mu.Unlock()
+			if instant[owner]--; instant[owner] <= 0 {
+				delete(instant, owner)
+			}
+		})
 	}
 }
 
@@ -70,8 +93,12 @@ func active(ctx context.Context, owner any) Checks {
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	stack := checks[owner]
+	if len(stack) == 0 {
+		return nil
+	}
 
-	return checks[owner]
+	return stack[len(stack)-1].c
 }
 
 // Decision is what the test decided for the factor: whether it passes, and
@@ -100,7 +127,7 @@ func Instant(ctx context.Context, owner any) bool {
 	mu.Lock()
 	defer mu.Unlock()
 
-	return instant[owner]
+	return instant[owner] > 0
 }
 
 // Proof is set by Keyring as it's built: the verification, as the session
@@ -110,8 +137,9 @@ func Instant(ctx context.Context, owner any) bool {
 // authenticator is confirmed.
 var Proof func(ctx context.Context, owner any, id string, at int64) (map[string]any, error)
 
-// Production reports whether ctx's application runs in production, or
-// says nothing of where it runs, which counts as production.
+// Production reports whether ctx's application runs in production. ctx
+// has to carry the application, as [config.From] panics without one; an
+// application that has no config at all counts as production.
 func Production(ctx context.Context) bool {
 	cfg := config.From(ctx)
 

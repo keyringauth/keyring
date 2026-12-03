@@ -179,6 +179,34 @@ func TestAnAppsDigestIsTheOneItWasSetUpWith(t *testing.T) {
 	b.PostJSON("/login/challenge/totp", map[string]any{"code": kt.TOTPCode(app, 0)}).AssertOK()
 }
 
+func TestADigestKeepsTheRestOfTheMeta(t *testing.T) {
+	client, kt, taylor := acting(t)
+	metaOf := func(id string) map[string]any {
+		stored, err := db.Table("keyring_authenticators").Where("id", "=", id).Value[string](client.Context(), "meta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal([]byte(stored), &meta); err != nil {
+			t.Fatal(err)
+		}
+
+		return meta
+	}
+
+	key := kt.Add(taylor, keyringtest.Passkey(false).Algorithm(totp.SHA256))
+	if meta := metaOf(key.ID); meta["algorithm"] != string(totp.SHA256) || meta["user_verified"] != true || meta["backup_eligible"] != false {
+		t.Errorf("the meta is %v", meta)
+	}
+
+	// The one it was made from keeps its own.
+	sha1 := keyringtest.TOTPWithSecret(appSecret)
+	_ = sha1.Algorithm(totp.SHA512)
+	if found := kt.Authenticator(kt.Add(taylor, sha1).ID); found.Algorithm != totp.SHA1 {
+		t.Errorf("the app it was made from has %v", found.Algorithm)
+	}
+}
+
 func TestRecoveryCodesAcceptTheCodesMadeForThem(t *testing.T) {
 	client, kt, taylor := acting(t)
 	kt.Add(taylor, keyringtest.TOTP())
@@ -262,27 +290,5 @@ func TestErrorsOfReadsWhatARefusalFlashedOrAnswered(t *testing.T) {
 	}
 	if flashed.First("password") != "" || len(flashed["email"]) != 1 {
 		t.Errorf("the form flashed %v", flashed)
-	}
-}
-
-func TestAnInstantTimeboxAnswersARefusalAtOnce(t *testing.T) {
-	client := newApp(t, keyring.New[user](func(cfg *keyring.Config) { cfg.Timebox = 400 * time.Millisecond }))
-	createUser(t, client, email)
-	refuse := func() time.Duration {
-		started := time.Now()
-		signIn(browser(client), email, "wrong").AssertStatus(422)
-
-		return time.Since(started)
-	}
-
-	if took := refuse(); took < 400*time.Millisecond {
-		t.Errorf("a refusal took %v before the timebox was instant", took)
-	}
-	kt := keyringtest.New[user](t, client)
-	if took := refuse(); took >= 400*time.Millisecond {
-		t.Errorf("a refusal took %v with the timebox instant", took)
-	}
-	if timebox := kt.Keyring().Config().Timebox; timebox != 400*time.Millisecond {
-		t.Errorf("the timebox setting is %v, want it left at 400ms", timebox)
 	}
 }

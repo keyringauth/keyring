@@ -1,6 +1,8 @@
 package keyringtest
 
 import (
+	"cmp"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"go.laravel.com/config"
 	"go.laravel.com/date"
 	"go.laravel.com/db"
 	"go.laravel.com/str"
@@ -36,8 +39,10 @@ import (
 // It registers with a "none" attestation, the only kind Keyring for Go
 // reads, so it can't attest who made it.
 type VirtualAuthenticator struct {
-	// Origin is where it says it is: http://localhost, the APP_URL
-	// laraveltest gives an application, when it's empty.
+	// Origin is where it says it is. Empty, it's the application's first
+	// WebAuthn origin once [VirtualAuthenticator.AddTo] adds it there
+	// (APP_URL's, unless [keyring.Config].WebAuthn.Origins lists others),
+	// as the PHP package's, and http://localhost before then.
 	Origin string
 	// UserVerification is whether it says it verified the user.
 	UserVerification bool
@@ -58,6 +63,7 @@ type VirtualAuthenticator struct {
 	Transports []string
 
 	id         []byte
+	appOrigin  string
 	key        crypto.Signer
 	counter    uint32
 	userHandle []byte
@@ -210,6 +216,7 @@ func (v *VirtualAuthenticator) AddTo[U any](k *Keyring[U], user *U) Authenticato
 		k.t.Fatal(err)
 	}
 	v.userHandle = handle
+	v.appOrigin = appOrigin(ctx, k.k.Config().WebAuthn.Origins)
 	synced := v.Synced
 	record := keyring.PasskeyRecord{
 		CredentialID: v.id, PublicKey: v.PublicKey(), UserHandle: handle, Transports: slices.Clone(v.Transports),
@@ -243,13 +250,25 @@ func (v *VirtualAuthenticator) AddTo[U any](k *Keyring[U], user *U) Authenticato
 	return added
 }
 
+// appOrigin is the first origin the application takes passkey answers
+// from, as Keyring works it out: the first of WebAuthn.Origins, else
+// APP_URL's.
+func appOrigin(ctx context.Context, origins []string) string {
+	origin := config.From(ctx).App.URL
+	if len(origins) > 0 {
+		origin = origins[0]
+	}
+	if normalized, ok := webauthn.NormalizeOrigin(origin, true); ok {
+		return normalized
+	}
+
+	return origin
+}
+
 // clientData is the client data a browser would sign, for a ceremony of
 // this type.
 func (v *VirtualAuthenticator) clientData(t testing.TB, kind, challenge string) []byte {
-	origin := v.Origin
-	if origin == "" {
-		origin = "http://localhost"
-	}
+	origin := cmp.Or(v.Origin, v.appOrigin, "http://localhost")
 	data, err := json.Marshal(map[string]any{"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": false})
 	if err != nil {
 		t.Fatal(err)

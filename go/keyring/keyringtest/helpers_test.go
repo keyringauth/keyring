@@ -225,3 +225,18 @@ func fatally(f func()) {
 	}()
 	<-done
 }
+
+// lastUsedAt is when the authenticator with this ID was last used, or nil.
+func lastUsedAt(t testing.TB, client *laraveltest.Client, id string) *time.Time {
+	t.Helper()
+
+	type row struct {
+		LastUsedAt *time.Time `db:"last_used_at"`
+	}
+	rows, err := db.Table("keyring_authenticators").Select("last_used_at").Where("id", "=", id).Get[row](client.Context())
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("found %v, %v", rows, err)
+	}
+
+	return rows[0].LastUsedAt
+}

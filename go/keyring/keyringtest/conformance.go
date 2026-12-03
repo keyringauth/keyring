@@ -1,6 +1,7 @@
 package keyringtest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -70,7 +71,8 @@ const (
 	// sweep needs.
 	CanNoteWhichEndedSessionsWereAnnounced = "can_note_which_ended_sessions_were_announced"
 	// ChecksTheSessionOnEverySignedInRoute: every route that starts a
-	// session or runs auth.Session runs [keyring.AuthenticateSession].
+	// session or runs auth.Session runs [keyring.AuthenticateSession], and
+	// some route does.
 	ChecksTheSessionOnEverySignedInRoute = "checks_the_session_on_every_signed_in_route"
 )
 
@@ -172,6 +174,14 @@ type Conformance[U any] struct {
 	// (keyring.StepEnsureNotRiskLocked, say), as the PHP package's
 	// keyringAcknowledgedDangerousSteps().
 	AcknowledgedDangerousSteps []string
+	// Update saves changes to a user the way the application's own code
+	// does, for the check that protected attributes can't change outside
+	// Keyring's flows: [model.Update] when it's nil, which runs the user
+	// model's Updating hook. An application with
+	// [keyring.Config].GuardChangesManually, which calls
+	// [keyring.Keyring.GuardChanges] from its own code rather than a hook,
+	// gives the function that does.
+	Update func(ctx context.Context, user *U, values db.Values) error
 }
 
 // Run runs every check as a subtest, or only those named, failing one
@@ -301,7 +311,24 @@ func (r *conformanceRun[U]) username(user *U) string {
 		return r.c.Username(user)
 	}
 
-	return reflect.ValueOf(user).Elem().FieldByName("Email").String()
+	return emailOf(user)
+}
+
+// emailOf is the user's Email, a string or *string field, as Keyring reads
+// it.
+func emailOf[U any](user *U) string {
+	field := reflect.ValueOf(user).Elem().FieldByName("Email")
+	if field.Kind() == reflect.Pointer {
+		if field.IsNil() {
+			return ""
+		}
+		field = field.Elem()
+	}
+	if field.Kind() != reflect.String {
+		return ""
+	}
+
+	return field.String()
 }
 
 // path is the path of one of Keyring's routes, under its Prefix.
@@ -329,9 +356,13 @@ func (r *conformanceRun[U]) signedIn(b *laraveltest.Client) bool {
 
 func (r *conformanceRun[U]) signsIn() Outcome {
 	user := r.user()
-	res := r.browser().PostJSON(r.path("/login"), map[string]any{r.config().Username: r.username(user), "password": r.password()})
-	if res.Status != 200 && res.Status != 202 {
+	b := r.browser()
+	res := b.PostJSON(r.path("/login"), map[string]any{r.config().Username: r.username(user), "password": r.password()})
+	switch {
+	case res.Status != 200 && res.Status != 202:
 		return failed("A correct password should either sign in or lead to the challenge page, but POST %s answered %d: %s", r.path("/login"), res.Status, res.Body)
+	case res.Status == 200 && !r.signedIn(b):
+		return failed("A correct password should either sign in or lead to the challenge page, but POST %s answered 200 and the browser isn't signed in: GET %s didn't answer 200.", r.path("/login"), r.path("/user/sessions"))
 	}
 
 	return passed()
@@ -446,7 +477,7 @@ func (r *conformanceRun[U]) registersAlike() Outcome {
 		Errors   Errors
 		SignedIn bool
 	}
-	taken := reflect.ValueOf(r.user()).Elem().FieldByName("Email").String()
+	taken := emailOf(r.user())
 	free := "nobody-" + strings.ToLower(str.Random(12)) + "@example.com"
 	var answers []answer
 	for _, address := range []string{taken, free} {
@@ -477,6 +508,10 @@ func (r *conformanceRun[U]) protects() Outcome {
 		return skipped("Nothing is protected: Features.UpdatePasswords protects the password, and Features.EmailChanges the address.")
 	}
 
+	update := r.c.Update
+	if update == nil {
+		update = model.Update[U]
+	}
 	user := r.user()
 	var problems []string
 	for _, attribute := range protected {
@@ -484,10 +519,10 @@ func (r *conformanceRun[U]) protects() Outcome {
 		if attribute == "password" {
 			value = "something-new-and-long"
 		}
-		err := model.Update(client.Context(), user, db.Values{attribute: value})
+		err := update(client.Context(), user, db.Values{attribute: value})
 		switch _, refused := errors.AsType[*keyring.ProtectedAttributeError](err); {
 		case err == nil:
-			problems = append(problems, fmt.Sprintf("The [%s] attribute changed outside a Keyring flow: call Keyring.GuardChanges from the user model's Updating hook.", attribute))
+			problems = append(problems, fmt.Sprintf("The [%s] attribute changed outside a Keyring flow: call Keyring.GuardChanges from the user model's Updating hook. If the application calls it from its own code instead (GuardChangesManually), give Conformance.Update the function that saves users through it.", attribute))
 		case !refused:
 			problems = append(problems, fmt.Sprintf("Saving [%s] outside a Keyring flow failed, but not because it's protected: %v", attribute, err))
 		}
@@ -545,9 +580,14 @@ func (r *conformanceRun[U]) beginsEnrolling() Outcome {
 		return *skip
 	}
 
-	// Its first second factor takes the password, typed again.
+	// Its first second factor takes the password, typed again. Each factor
+	// begins for a user of its own: one user beginning them all would press
+	// more forms in a minute than Limits.Forms lets them.
 	var problems []string
-	for _, factor := range factors {
+	for i, factor := range factors {
+		if i > 0 {
+			user = r.user()
+		}
 		res := kt.ActingAs(user, Assurance(keyring.AAL1)).WithHeader("Accept", "application/json").
 			PostJSON(r.path("/user/authenticators/"+factor), map[string]any{"password": r.password()})
 		// Linking an identity provider begins by asking it where to send
@@ -677,15 +717,20 @@ func (r *conformanceRun[U]) routesChecked() Outcome {
 	}
 
 	var unchecked []string
+	checked := false
 	for _, route := range routes {
 		has := func(prefix string) bool {
 			return slices.ContainsFunc(route.Middleware, func(name string) bool { return strings.HasPrefix(name, prefix) })
 		}
-		if (has("go.laravel.com/middleware.StartSession") || has("go.laravel.com/auth.Session[")) &&
-			!has("github.com/keyringphp/keyring/go/keyring.AuthenticateSession[") &&
+		authenticates := has("github.com/keyringphp/keyring/go/keyring.AuthenticateSession[")
+		checked = checked || authenticates
+		if (has("go.laravel.com/middleware.StartSession") || has("go.laravel.com/auth.Session[")) && !authenticates &&
 			!slices.Contains(r.c.AcknowledgedUncheckedRoutes, route.URI) && !slices.Contains(unchecked, route.URI) {
 			unchecked = append(unchecked, route.URI)
 		}
+	}
+	if !checked {
+		return failed("No route runs Keyring's AuthenticateSession, so no session is checked, registered or ended anywhere: leave Sessions.Middleware on, so Keyring adds it to the web group, or add keyring.AuthenticateSession to every group that starts a session.")
 	}
 	if len(unchecked) > 0 {
 		return failed("These routes start a session without Keyring's session middleware, so a session that was revoked or timed out keeps working on them: %s. Keep them in the web group, where Keyring adds AuthenticateSession, or list them in AcknowledgedUncheckedRoutes.", strings.Join(unchecked, ", "))

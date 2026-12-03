@@ -68,8 +68,9 @@ type Keyring[U any] struct {
 // [keyring.Config.Timebox] to hide how long the check took, as the PHP
 // package's InteractsWithKeyring swaps in its InstantTimebox for every
 // test. Timebox itself stays as it is, so a check of it, such as
-// [Conformance]'s, still reads it. It fails the test where the application
-// runs in production, or has no Keyring for U.
+// [Conformance]'s, still reads it. A subtest's New leaves its parent's in
+// place when it ends. It fails the test where the application runs in
+// production, or has no Keyring for U.
 func New[U any](t testing.TB, client *laraveltest.Client) *Keyring[U] {
 	t.Helper()
 

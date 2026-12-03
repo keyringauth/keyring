@@ -383,6 +383,11 @@ func (k *Keyring[U]) attemptSSO(r *web.Request, identity *Identity, asked ticked
 		case decided && !passes:
 			return false, nil
 		case decided:
+			// Marked as used, as the PHP package's VerifyFactor marks a
+			// faked pass's authenticator.
+			if err := markUsed(r, found.ID); err != nil {
+				return false, err
+			}
 			proved = found.wouldProve(unixNow(r))
 		default:
 			proved = k.ssoProvedBy(r, *found, identity)

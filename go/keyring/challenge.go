@@ -457,6 +457,11 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		var proof *verification
 		var err error
 		if decided {
+			// Marked as used, as the PHP package's VerifyFactor marks a
+			// faked pass's authenticator.
+			if passes && !shown.virtual {
+				err = markUsed(r, shown.ID)
+			}
 			if passes {
 				proved := shown.wouldProve(unixNow(r))
 				proof = &proved

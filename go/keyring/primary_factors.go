@@ -341,7 +341,7 @@ func (k *Keyring[U]) signInWithNoIdentity(r *web.Request) (*web.Response, error)
 	const factor = "sso"
 
 	forgetPendingLogin(r)
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	defer box.wait()
 
 	if err := event.Dispatch(r, Attempting{Factor: factor, Purpose: purposeLogin}); err != nil {
@@ -392,15 +392,16 @@ func (k *Keyring[U]) signInWithFactor(r *web.Request, factor *PrimaryFactor[U]) 
 
 	// Before the limits, as the PHP package's VerifyFactor validates
 	// before it looks at a quiet refusal: a missing field is answered the
-	// same whether or not the account is refused.
-	if validates, ok := factor.Identifies.(ValidatesSignIns); ok {
+	// same whether or not the account is refused. A test that decides the
+	// factor skips it, as the PHP package's fake skips the rules.
+	if validates, ok := factor.Identifies.(ValidatesSignIns); ok && !k.decided(r, factor.Key) {
 		if err := validates.Validate(r, input); err != nil {
 			return nil, err
 		}
 	}
 	asked := ticked{remember: boolean(input["remember"]), trust: boolean(input["trust"])}
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	result, err := k.attemptPrimary(r, factor, input, asked)
 	if err != nil {
 		box.wait()
@@ -488,9 +489,16 @@ func (k *Keyring[U]) attemptPrimary(r *web.Request, factor *PrimaryFactor[U], in
 		if err != nil {
 			return false, err
 		}
-		right, err := factor.Identifies.Verify(r, user, answer, input)
-		if err != nil || !right {
-			return false, err
+		// A test may decide the proof itself (keyringtest.Fake).
+		right, decided := k.decision(r, key)
+		if !decided {
+			if right, err = factor.Identifies.Verify(r, user, answer, input); err != nil {
+				return false, err
+			}
+		}
+		k.noteCheck(r, key, right)
+		if !right {
+			return false, nil
 		}
 		if !found.virtual {
 			if err := markUsed(r, found.ID); err != nil {

@@ -13,7 +13,7 @@ import (
 
 // Where Keyring asks whether a test decided a factor check
 // (keyringtest.Fake), as the PHP package's FakeVerifyFactor, and whether
-// its refusals answer at once (keyringtest.InstantTimebox), as the PHP
+// its refusals answer at once (keyringtest.New), as the PHP
 // package's InstantTimebox. Only keyringtest can install either, and in
 // production neither is ever asked: every check is real there.
 
@@ -21,6 +21,13 @@ import (
 // whether it was decided at all. Undecided, it's checked for real.
 func (k *Keyring[U]) decision(ctx context.Context, factor string) (passes, decided bool) {
 	return faked.Decision(ctx, k, factor)
+}
+
+// decided reports whether a test decided the factor, passed or failed.
+func (k *Keyring[U]) decided(ctx context.Context, factor string) bool {
+	_, decided := k.decision(ctx, factor)
+
+	return decided
 }
 
 // passesFaked reports whether a test passes the factor without its proof,

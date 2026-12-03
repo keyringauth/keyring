@@ -76,7 +76,7 @@ func TestItPassesAPasswordForWhoeverTheNameIdentifies(t *testing.T) {
 func TestItPassesASecondFactorWithoutItsProof(t *testing.T) {
 	client := newApp(t, keyring.New[user]())
 	kt := keyringtest.New[user](t, client)
-	kt.Add(createUser(t, client, email), keyringtest.TOTP())
+	app := kt.Add(createUser(t, client, email), keyringtest.TOTP())
 
 	b := browser(client)
 	signIn(b, email, password).AssertStatus(202).AssertJSONPath("page", "challenge")
@@ -85,6 +85,10 @@ func TestItPassesASecondFactorWithoutItsProof(t *testing.T) {
 	b.PostJSON("/login/challenge/totp", map[string]any{}).AssertOK()
 	if !signedIn(t, b) {
 		t.Error("the passed code didn't sign in")
+	}
+	// Marked as used, as a real code would have it.
+	if lastUsedAt(t, client, app.ID) == nil {
+		t.Error("the passed authenticator app isn't marked as used")
 	}
 }
 
@@ -163,7 +167,7 @@ func TestItPassesAPasskeyThatNamesOneOfTheUsersKeys(t *testing.T) {
 	client := newApp(t, keyring.New[user](passkeysOn))
 	kt := keyringtest.New[user](t, client)
 	key := keyringtest.NewVirtualAuthenticator()
-	key.AddTo(kt, createUser(t, client, email))
+	added := key.AddTo(kt, createUser(t, client, email))
 	key.CorruptSignature = true
 
 	b := browser(client)
@@ -176,6 +180,9 @@ func TestItPassesAPasskeyThatNamesOneOfTheUsersKeys(t *testing.T) {
 		t.Error("the passed passkey didn't sign in")
 	}
 	fake.AssertVerified("passkey")
+	if lastUsedAt(t, client, added.ID) == nil {
+		t.Error("the passed passkey isn't marked as used")
+	}
 
 	// A key nobody has identifies nobody, passed or not.
 	other := browser(client)

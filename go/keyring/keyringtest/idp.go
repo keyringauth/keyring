@@ -237,9 +237,11 @@ func (p *FakeIdentityProvider) Provider(name string) keyring.SSOProvider {
 // SSO.Providers as name, as the PHP package's register(), with change
 // making any change to its entry, and turns single sign-on on. Its
 // endpoints are on hosts that don't resolve, or are real providers' it
-// stands in for, so unless the settings resolve hosts already, every host
-// resolves to a public address while it does, as the PHP package's
-// HostResolver::fake():
+// stands in for, so unless the settings resolve hosts already, no host
+// resolves to anything while it does, as the PHP package's register()
+// calls HostResolver::fake() with no hosts: Keyring never asks DNS, and a
+// host with a dot in its name that has no address counts as outside the
+// server's network, there as here:
 //
 //	keyring.New[models.User](idp.Register("fake"))
 func (p *FakeIdentityProvider) Register(name string, change ...func(provider *keyring.SSOProvider)) func(cfg *keyring.Config) {
@@ -251,7 +253,7 @@ func (p *FakeIdentityProvider) Register(name string, change ...func(provider *ke
 		cfg.Factors.SingleSignOn = true
 		cfg.SSO.Providers = append(slices.DeleteFunc(slices.Clone(cfg.SSO.Providers), func(kept keyring.SSOProvider) bool { return kept.Name == name }), provider)
 		if cfg.SSO.ResolveHosts == nil {
-			cfg.SSO.ResolveHosts = func(context.Context, string) []string { return []string{"93.184.216.34"} }
+			cfg.SSO.ResolveHosts = func(context.Context, string) []string { return nil }
 		}
 	}
 }

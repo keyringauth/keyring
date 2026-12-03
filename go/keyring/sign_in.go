@@ -77,7 +77,7 @@ func (k *Keyring[U]) AttemptSSO(r *web.Request, identity *Identity, remember boo
 	forgetPendingLogin(r)
 	asked := ticked{remember: remember}
 
-	box := startTimebox(k.config.Timebox)
+	box := k.startTimebox(r)
 	result, err := k.attemptSSO(r, identity, asked)
 	if err != nil {
 		box.wait()
