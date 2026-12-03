@@ -145,7 +145,7 @@ The page receives these props:
 | `code` | The code the button posts, while `sameBrowser` is true. Otherwise `null`. |
 | `sameBrowser` | Whether this browser holds the sign in the link was sent for. |
 | `url` | Where the button posts `code`, while `sameBrowser` is true. Otherwise `null`. |
-| `expiresAt` | When the link stops working, as an ISO 8601 date, or `null` once it can't sign in. |
+| `expiresAt` | When the link stops working, as an ISO 8601 date, or `null` once it can't sign in. It's `null` in a browser that has started signing in again since, too: the link's code can't finish the newer attempt. |
 
 What the page shows follows from them:
 

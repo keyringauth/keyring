@@ -1044,12 +1044,25 @@ describe('a sign-in link', function () {
         elsewhere(function () use ($link, $code) {
             $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect(route('keyring.login.challenge'));
 
-            $this->getJson($link)->assertJsonPath('props.sameBrowser', false);
+            $this->getJson($link)->assertJsonPath('props.sameBrowser', false)->assertJsonPath('props.expiresAt', null);
 
             $this->post('/login/challenge/email-code/link', ['code' => $code])
                 ->assertSessionHasErrors(['code' => __('keyring::keyring.invalid')]);
             $this->assertGuest();
         });
+    });
+
+    // Its code only finishes the attempt it was sent for, so asking for it to
+    // be typed into the new one would only use up a guess.
+    it('has ended for a browser that started signing in again', function () {
+        [$link] = sentLink($this->user);
+
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect(route('keyring.login.challenge'));
+
+        $this->getJson($link)->assertExactJson([
+            'page' => 'sign-in-link',
+            'props' => ['code' => null, 'sameBrowser' => false, 'url' => null, 'expiresAt' => null],
+        ]);
     });
 
     it('works once', function () {

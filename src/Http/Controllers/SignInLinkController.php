@@ -42,13 +42,19 @@ class SignInLinkController
             LinkRefused::dispatch('sign_in_link', 'token');
         }
 
-        $sameBrowser = $link !== null && $link['code'] !== null && app(AttemptStore::class)->current(Purpose::Login)?->id === $link['attempt'];
+        $attempt = app(AttemptStore::class)->current(Purpose::Login)?->id;
+
+        // A browser that has started signing in again holds a newer attempt,
+        // which the link's code can't finish, so for it the link has ended
+        // rather than asking for a code that would only use up a guess.
+        $works = $link !== null && $link['code'] !== null && in_array($attempt, [null, $link['attempt']], true);
+        $sameBrowser = $works && $attempt === $link['attempt'];
 
         return $this->keyring->render('sign-in-link', [
             'code' => $sameBrowser ? $link['code'] : null,
             'sameBrowser' => $sameBrowser,
             'url' => $sameBrowser ? route('keyring.login.link.store', absolute: false) : null,
-            'expiresAt' => isset($link['expiresAt']) ? date(DATE_ATOM, $link['expiresAt']) : null,
+            'expiresAt' => $works ? date(DATE_ATOM, $link['expiresAt']) : null,
         ]);
     }
 }
