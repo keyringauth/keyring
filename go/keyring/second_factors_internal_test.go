@@ -106,9 +106,14 @@ func TestTheLastStepReadsAsPHPStoredIt(t *testing.T) {
 		`{"last_timestep":"42"}`:   42,
 		`{"last_timestep":42.0}`:   42,
 		`{"last_timestep":"nope"}`: 1<<63 - 1,
-		`{"last_timestep":[1]}`:    1<<63 - 1,
-		`{"last_timestep":null}`:   0,
-		`not json`:                 0,
+		// Past what an int64 holds, either way, fails closed too.
+		`{"last_timestep":1e300}`:    1<<63 - 1,
+		`{"last_timestep":-1e300}`:   1<<63 - 1,
+		`{"last_timestep":"-1e300"}`: 1<<63 - 1,
+		`{"last_timestep":"-Inf"}`:   1<<63 - 1,
+		`{"last_timestep":[1]}`:      1<<63 - 1,
+		`{"last_timestep":null}`:     0,
+		`not json`:                   0,
 	} {
 		if got := lastStepOf(meta(raw)); got != want {
 			t.Errorf("%s is step %d, want %d", raw, got, want)

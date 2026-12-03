@@ -188,7 +188,9 @@ func lastStepOf(meta *string) int64 {
 	if step, err := strconv.ParseInt(text, 10, 64); err == nil {
 		return step
 	}
-	if step, err := strconv.ParseFloat(text, 64); err == nil && step < 1<<63 {
+	// A float past what an int64 holds, either way, converts to whatever
+	// the platform makes of it, so it's taken as unreadable too.
+	if step, err := strconv.ParseFloat(text, 64); err == nil && step >= -(1<<63) && step < 1<<63 {
 		return int64(step)
 	}
 
@@ -491,8 +493,15 @@ func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) 
 			return false, err
 		}
 
+		// Locked as it's read, as the PHP package's lockForUpdate() read:
+		// the write above holds the row, but on MySQL a plain read inside a
+		// transaction at REPEATABLE READ could still be served from the
+		// snapshot taken before another request spent the code, so both
+		// would spend it. A locking read sees the latest row. SQLite has no
+		// FOR UPDATE, and needs none behind its write lock.
 		rows, err := db.Table("keyring_authenticators").Select("secret", "meta").
 			Where("id", "=", id).WhereNotNull("confirmed_at").
+			LockForUpdate().
 			Get[spendableRow](ctx)
 		if err != nil || len(rows) == 0 {
 			return false, err
@@ -524,7 +533,8 @@ func consumeAuthenticator(ctx context.Context, id string, spend func(spendable) 
 
 // withMeta is an authenticator's meta with key set to value, as the PHP
 // package's withMeta() and Eloquent's array cast write it: the keys it had
-// in the order they were, the new one last, as json_encode() writes them.
+// in the order they were, a key it already had keeping its place with the
+// new value, and a new key last, as json_encode() writes a PHP array.
 // Meta that isn't a JSON object starts afresh, as PHP's null does.
 func withMeta(meta *string, key string, value any) (string, error) {
 	var fields Meta
