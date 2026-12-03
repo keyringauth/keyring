@@ -10,19 +10,28 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/lottery"
+	"go.laravel.com/mail"
 
 	"github.com/keyringphp/keyring/go/keyring"
 	"github.com/keyringphp/keyring/go/keyring/useragent"
 
+	"app/capture"
 	"app/clock"
 	"app/database/migrations"
 	"app/models"
 	"app/routes"
+	"app/services"
 )
 
 // Options returns the contract app's configuration.
 func Options() laravel.Options {
 	moveClock := &clock.MoveClock{}
+	// Next to the database, as contract/README.md says, or in memory for
+	// a test's app, which has no database file.
+	mailer := &capture.Mailer{}
+	if database := os.Getenv("KEYRING_CONTRACT_DATABASE"); database != "" {
+		mailer.Path = database + ".mail"
+	}
 
 	return laravel.Options{
 		Env:      Env(),
@@ -43,12 +52,13 @@ func Options() laravel.Options {
 			Bare: routes.Hooks,
 		},
 		Migrations: migrations.All,
+		Mailers:    map[string]mail.Transport{"capture": mailer},
 		// The clock is the application's, which only the application
 		// reaches, so the middleware gets it here.
 		Services: func(_ *config.Env, app *laravel.App) any {
 			moveClock.Use(app)
 
-			return moveClock
+			return &services.Services{Clock: moveClock, Mail: mailer}
 		},
 	}
 }
@@ -98,6 +108,10 @@ func Env() *config.Env {
 		"SESSION_DRIVER":   "database",
 		"SESSION_LIFETIME": "120",
 		"CACHE_STORE":      "database",
+		// No mail leaves the app: the capture mailer keeps it for the mail
+		// hook. Queued work, such as the security emails, runs at once.
+		"MAIL_MAILER":      "capture",
+		"QUEUE_CONNECTION": "sync",
 	}
 	if database := vars["KEYRING_CONTRACT_DATABASE"]; database != "" {
 		set["DATABASE_URL"] = "sqlite:" + database

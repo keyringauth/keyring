@@ -33,13 +33,6 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
-    "6, the new device email|the \"this wasn't me\" link the new device email carries a signed link to the device"
-    "6, the new device email|the \"this wasn't me\" link the link opens a page that changes nothing"
-    "6, the new device email|the \"this wasn't me\" link its button signs the device out, and sends whoever pressed it to log in"
-    "6, the new device email|the \"this wasn't me\" link pressing it again changes nothing more"
-    "6, the new device email|the \"this wasn't me\" link a link tampered with is refused"
-    "6, the new device email|the \"this wasn't me\" link the signature in the URL rather than the body is refused"
-    "6, the new device email|the \"this wasn't me\" link the link runs out after seven days"
     "7|the security log a passkey whose counter didn't go up is a suspected clone"
     "13|the app's own sign-out while impersonating ends the impersonation, and the impersonator's own session with it"
 )

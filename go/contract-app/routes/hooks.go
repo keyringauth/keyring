@@ -18,5 +18,6 @@ func Hooks(route *routing.Router, _ *config.Config) {
 		route.Post("/recovery-codes", hooks.AddRecoveryCodes)
 		route.Post("/security-log", hooks.SecurityLog)
 		route.Post("/session-records", hooks.SessionRecords)
+		route.Post("/mail", hooks.Mail)
 	})
 }
