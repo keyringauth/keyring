@@ -106,7 +106,7 @@ Users go to `enrollment_url`, which the installer sets in `config/keyring.php`:
 
 Every request under the middleware sends a user without enough factors there, with the `enroll-first` status. JSON requests get a `403` with that status and the URL, or a plain `403` without an `enrollment_url`. Recovery codes and email codes don't count. For an attested key that stays on its device, use `keyring.enrolled:aal3`. For a device-bound key, attested or not, use `keyring.enrolled:aal2,device-bound`.
 
-The enrollment page and the routes that get users there and back are always let through: Keyring's adding and confirming routes, `logout`, email verification and changing the password. Keep anything else the enrollment page calls outside the middleware, or name it in [`enrollment_except`](configuration.md#account-changes-and-enrollment).
+The enrollment page and the routes that get users there and back are always let through: Keyring's adding and confirming routes, `logout`, email verification and changing the password. So is your [`password_change_url`](protected-changes.md#requiring-a-password-change) while the user has to choose a new password, since the hold sends every other page, the enrollment page included, there. Keep anything else the enrollment page calls outside the middleware, or name it in [`enrollment_except`](configuration.md#account-changes-and-enrollment).
 
 ### Carrying On Afterwards
 
