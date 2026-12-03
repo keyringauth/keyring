@@ -539,7 +539,7 @@ Passing an option as `undefined` puts it back to its default. An option the pack
 
 `routes` still holds paths, so `routes.login` is `/login`, and `json()` adds `baseUrl` when it sends one. `configureRoutes()` still sets the `prefix`, and the base URL goes in front of it. A path you write yourself, such as `/api/user`, goes to `baseUrl` exactly as written.
 
-If the frontend reaches Laravel through a proxy on its own origin, such as `app.example.com/backend`, the requests are same-origin and need no `baseUrl`. Put the proxy's path in the prefix instead, with `configureRoutes({ prefix: 'backend/auth' })` when Keyring's prefix is `auth`.
+If the frontend reaches Laravel through a proxy on its own origin, such as `app.example.com/backend`, the requests are same-origin and need no CORS. Set `baseUrl` to the proxy's path, `https://app.example.com/backend`, rather than adding it to the prefix: a path the package is handed as it is, such as the `url` prop of the pages emailed links open, gets the `baseUrl` but not the prefix. See [One Origin](headless.md#one-origin).
 
 ### Cookies and CSRF
 
