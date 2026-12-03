@@ -179,8 +179,15 @@ func factorLimits(settings Limits, devices bool, factor, typed, ip string, owner
 		if counts.share > 0 {
 			share = counts.share
 		}
+		// The known browser's bucket is told apart before the name, not
+		// after it: a suffix would let a name typed with "|known" on the
+		// end share the known browser's bucket.
+		bucket := "|consecutive|"
+		if known {
+			bucket = "|consecutive-known|"
+		}
 		limits = append(limits, limit{
-			key:   factor + "|consecutive|typed:" + typed + suffix,
+			key:   factor + bucket + "typed:" + typed,
 			max:   share,
 			decay: settings.RememberNamesFor,
 			kind:  named,

@@ -52,4 +52,14 @@ func TestAPasswordSignInCountsAgainstTheAddressTheNameAndTheAccount(t *testing.T
 	if known[0].key != `password|ip|203.0.113.7|account|user:App\Models\User:7` || known[1].key != "password|account|typed:taylor@example.test|known" {
 		t.Errorf("a known browser's limits are %q and %q", known[0].key, known[1].key)
 	}
+
+	// Its failures under the name are told apart before the name, so a name
+	// typed with "|known" on the end can't share them.
+	if known[2].key != "password|consecutive-known|typed:taylor@example.test" {
+		t.Errorf("a known browser's failures under the name count under %q", known[2].key)
+	}
+	typed := factorLimits(settings, true, "password", "taylor@example.test|known", "203.0.113.7", nil, false, "")
+	if typed[2].key != "password|consecutive|typed:taylor@example.test|known" {
+		t.Errorf("a name ending in |known counts its failures under %q", typed[2].key)
+	}
 }

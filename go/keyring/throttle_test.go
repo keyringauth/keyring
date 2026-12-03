@@ -308,6 +308,29 @@ func TestAStrangerGuessingCantLockTheOwnersBrowserOut(t *testing.T) {
 	signIn(stranger, "taylor@example.test", password).AssertStatus(429)
 }
 
+func TestANameEndingInKnownDoesntShareTheKnownBrowsersFailures(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerIP = 0
+		cfg.Limits.PerAccount = 100
+		cfg.Limits.Consecutive = 5
+		cfg.Limits.ConsecutiveElsewhere = 0
+		cfg.Features.Devices = true
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+	owner := knownBrowser(t, client)
+	stranger := browser(client, "Browser 2")
+
+	// A name nobody has, typed to look like the known browser's bucket.
+	for range 5 {
+		signIn(stranger, "taylor@example.test|known", wrong).AssertStatus(422)
+	}
+
+	// The owner's first typo from their own browser counts under the
+	// known browser's own bucket, which the stranger hasn't touched.
+	signIn(owner, "taylor@example.test", wrong).AssertStatus(422)
+}
+
 func TestWithDevicesOffTheWholeCapIsShared(t *testing.T) {
 	client := newApp(t, quick(knownBrowsers, func(cfg *keyring.Config) {
 		cfg.Features.Devices = false

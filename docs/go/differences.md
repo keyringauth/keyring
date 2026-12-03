@@ -88,7 +88,7 @@ And these have no counterpart, because there are no Eloquent models:
 - **A right code is spent before the `unavailable` refusal**, in the PHP package's order. The Rust crate refuses first.
 - **A failed challenge answer doesn't save the attempt**, where the PHP package's `VerifyFactor` saves it. The passkey options it held are spent on the server either way. An answer that leaves a code out of guesses is saved, so the page starts again.
 - **The account's limits are cleared by the owner's right code** with devices off, as the PHP package's `FailureCounts::succeeded()` clears them. The same holds in all three ports.
-- **A typed name ending in `|known`** shares the known browser's limit keys, in all three ports. Anyone can make the owner's first typo from their own device a `429` this way. The right password still signs in. The fix needs all three ports' cache keys changed together.
+- **A typed name ending in `|known`** shares the known browser's minute under that name, in all three ports: `Limits.PerAccount` wrong passwords under `victim@example.com|known` refuse the owner's next attempt from their own device for the lock that follows. Its failures in a row under the name count apart, under `{factor}|consecutive-known|typed:{name}` where any other browser's count under `{factor}|consecutive|typed:{name}`, so a name typed that way can't use those up.
 - **Times are UTC.** `created_at` on log entries and alerts, and `password_reset_tokens.created_at`, are written and compared in UTC. A PHP application on another `app.timezone` sharing the database would see alert times and reset link ages differently.
 
 ### Remember Me
