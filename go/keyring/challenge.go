@@ -148,8 +148,8 @@ func (k *Keyring[U]) showOption(r *web.Request, shown *attempt, options []authen
 // canTrustDevice reports whether "don't ask again on this device" could be
 // earned by answering the authenticator shown, as the PHP package's
 // canTrustDevice(): at sign in, with devices on and Devices.TrustFor set,
-// where the answer would prove two factors. Trusting the device comes with
-// step 6 of the port, which reads the trust field the answer can send.
+// where the answer would prove two factors. The answer asks for it with its
+// trust field.
 func (k *Keyring[U]) canTrustDevice(r *web.Request, shown attempt, chosen authenticator) bool {
 	return shown.Purpose == purposeLogin &&
 		k.config.Features.Devices &&
@@ -178,14 +178,15 @@ func (k *Keyring[U]) verifyChallenge(r *web.Request) *web.Response {
 	}
 
 	// "Remember me" was ticked with the password, and is on the attempt;
-	// "don't ask again on this device" (the trust field) can be ticked at
-	// any step. Both come with step 6 of the port.
+	// "don't ask again on this device" (the trust field) can be ticked
+	// with any right answer, and is kept on it (answerAttempt). Remember
+	// me comes with step 6 of the port.
 	complete, res := k.checkAnswer(r, user, pending, factor, verify, k.challengeURL(r))
 	if !complete {
 		return res
 	}
 
-	alerts, err := k.completeSignIn(r, user, pending.Verifications)
+	alerts, err := k.completeSignIn(r, user, pending.Verifications, pending.Device.Trust)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -374,6 +375,15 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 		confirming.record(*proof)
 		if err := event.Dispatch(r, FactorVerified[U]{User: user, Factor: factor}); err != nil {
 			return false, err
+		}
+
+		// "Don't ask again on this device", ticked with a right answer at
+		// any step, is kept for when the sign in completes, as the PHP
+		// package's ResolveDevice notes it after the factor is verified: a
+		// wrong answer's is never kept. A confirm never trusts a device,
+		// as the PHP package's SignIn::confirm() doesn't.
+		if confirming.Purpose == purposeLogin && boolean(input["trust"]) {
+			confirming.Device.Trust = true
 		}
 
 		// One Keyring can't check would be skipped, letting less through,

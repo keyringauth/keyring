@@ -78,18 +78,23 @@ type attempt struct {
 }
 
 // attemptDevice is the browser's device as the steps after the first
-// factor found it.
+// factor found it. Which device it is (ID, Resolved) is for the policy and
+// the risk signals, which come with steps 10 and 11 of the port.
 type attemptDevice struct {
 	ID       *string `json:"id"`
 	Resolved bool    `json:"resolved"`
-	Trust    bool    `json:"trust"`
+	// Trust is whether the user asked, with a right answer at any step, not
+	// to be asked again on this device, as the PHP package's ResolveDevice
+	// notes it. Whether the sign in earned it is asked as it completes.
+	Trust bool `json:"trust"`
 }
 
 // startAttempt is a pending login by user, with what it has proved so far,
-// to meet required.
-func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verification, required requirement, remember bool) attempt {
+// to meet required, and what was ticked with the password.
+func startAttempt[U any](r *web.Request, cfg Config, user *U, proved []verification, required requirement, asked ticked) attempt {
 	started := newAttempt(r, cfg, purposeLogin, user, proved, required)
-	started.Remember = remember
+	started.Remember = asked.remember
+	started.Device.Trust = asked.trust
 	// A sign in started with its password, which it didn't carry from
 	// anywhere.
 	started.Carried = 0

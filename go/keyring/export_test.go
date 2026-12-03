@@ -22,7 +22,7 @@ func KeyedHashForTest(key []byte, purpose, value string) string {
 // SignInForTest signs user in on r with the password proved, as a sign in
 // Keyring completes does, for a route of a test's own.
 func SignInForTest[U any](r *web.Request, user *U) error {
-	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)})
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r)}, false)
 
 	return err
 }
@@ -32,7 +32,7 @@ func SignInForTest[U any](r *web.Request, user *U) error {
 // challenge does, for a route of a test's own.
 func SignInProvingForTest[U any](r *web.Request, user *U, totp string) error {
 	app := verification{Factor: "totp", Authenticator: &totp, Categories: []string{possession}, At: unixNow(r)}
-	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app})
+	_, err := From[U](r).completeSignIn(r, user, []verification{passwordProof(r), app}, false)
 
 	return err
 }
@@ -233,4 +233,13 @@ func RevokeDeviceForTest[U any](ctx context.Context, user *U, owner int64, id st
 	}
 
 	return k.revokeDevice(ctx, user, of, *device, reported)
+}
+
+// OnSignInRecordedForTest runs f each time a sign in has been recorded,
+// before it's looked at again for a change made meanwhile, until the test
+// ends.
+func OnSignInRecordedForTest(cleanup func(func()), f func(ctx context.Context)) {
+	previous := signInRecorded
+	signInRecorded = f
+	cleanup(func() { signInRecorded = previous })
 }

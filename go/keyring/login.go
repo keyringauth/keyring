@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -48,13 +49,13 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	// half done in this browser first.
 	forgetPendingLogin(r)
 
-	username, password, remember, invalid := k.credentials(r)
+	username, password, asked, invalid := k.credentials(r)
 	if invalid != nil {
 		return web.Fail(invalid)
 	}
 
 	box := startTimebox(k.config.Timebox)
-	result, err := k.attemptPassword(r, username, password, remember)
+	result, err := k.attemptPassword(r, username, password, asked)
 	if err != nil {
 		// A failure takes as long as a refusal, so how long it took says
 		// nothing about how far it got.
@@ -79,7 +80,9 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 		return k.challenged(r)
 	}
 
-	alerts, err := k.completeSignIn(r, result.user, result.proved)
+	// Trust asked for with a password that was enough is never earned:
+	// it proved one factor.
+	alerts, err := k.completeSignIn(r, result.user, result.proved, asked.trust)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -87,14 +90,21 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	return k.authenticated(r, alerts)
 }
 
-// credentials returns the username and password the form sent, and whether
-// "remember me" was ticked, or a 422 that names each field that's missing.
+// ticked is what the user ticked with the password: "remember me", and
+// "don't ask again on this device".
+type ticked struct {
+	remember bool
+	trust    bool
+}
+
+// credentials returns the username and password the form sent, and what
+// was ticked with them, or a 422 that names each field that's missing.
 // They're checked before the rate limits, as the Rust crate checks them: a
 // missing field says nothing about any account.
-func (k *Keyring[U]) credentials(r *web.Request) (string, string, bool, error) {
+func (k *Keyring[U]) credentials(r *web.Request) (string, string, ticked, error) {
 	input, err := r.Bind[map[string]any]()
 	if err != nil {
-		return "", "", false, err
+		return "", "", ticked{}, err
 	}
 
 	field := func(name string) string {
@@ -118,10 +128,10 @@ func (k *Keyring[U]) credentials(r *web.Request) (string, string, bool, error) {
 		errs = append(errs, validation.FieldError{Field: "password", Messages: []string{"The password field is required."}})
 	}
 	if errs != nil {
-		return "", "", false, &web.InputError{Fields: errs}
+		return "", "", ticked{}, &web.InputError{Fields: errs}
 	}
 
-	return username, password, boolean(input["remember"]), nil
+	return username, password, ticked{remember: boolean(input["remember"]), trust: boolean(input["trust"])}, nil
 }
 
 // boolean reads a field as Laravel's Request::boolean() does: true, 1,
@@ -162,7 +172,7 @@ type signInRefusal struct {
 // Nothing here changes the session. The account's limits are its user's,
 // so the user is found by the name typed before the password is checked,
 // as the PHP package does.
-func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, remember bool) (signInResult[U], error) {
+func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, asked ticked) (signInResult[U], error) {
 	const factor = "password"
 
 	if err := event.Dispatch(r, Attempting{Factor: factor, Purpose: "login"}); err != nil {
@@ -244,7 +254,7 @@ func (k *Keyring[U]) attemptPassword(r *web.Request, typed, password string, rem
 		if required.isMetBy(proved) {
 			result.user, result.proved = identified, proved
 		} else {
-			pending := startAttempt(r, k.config, identified, proved, required, remember)
+			pending := startAttempt(r, k.config, identified, proved, required, asked)
 			result.pending = &pending
 		}
 
@@ -370,7 +380,8 @@ func (e *lockedOutError) Unwrap() error {
 // completeSignIn signs the user in: the one place a browser becomes signed
 // in, as the PHP package's SignIn::complete(). auth.Login moves the browser
 // to a new session ID, what was proved is kept in the session, the
-// browser's device is recorded, then the session is recorded in the
+// browser's device is recorded (and trusted, when the user asked to trust
+// it and the sign in earned it), then the session is recorded in the
 // registry at the level what was proved reaches, and a record the browser
 // was on before ends. It returns the sign in's "was this you?" alerts, which
 // it also flashes as keyring.alerts.
@@ -379,12 +390,12 @@ func (e *lockedOutError) Unwrap() error {
 // it was made) is ended and the browser signed out before the error is
 // returned. Once it's recorded the browser is signed in: a listener that
 // fails after that returns its error with the sign in done.
-func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification) ([]Alert, error) {
+func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verification, trust bool) ([]Alert, error) {
 	owner := accountOf(k.config, user)
 	previous := recordOf(r)
 	level := assuranceOf(proved)
 
-	device, ended, err := k.recordSignIn(r, user, owner, proved, level, previous)
+	device, ended, err := k.recordSignIn(r, user, owner, proved, level, trust && earnedTrust(proved), previous)
 	if err != nil {
 		// Whatever failed may fail again as the record is ended, and the
 		// browser is signed out all the same.
@@ -398,7 +409,12 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	// one was still being checked, and is only registered now, so it's
 	// looked at again: changed meanwhile, it ends here.
 	if ended {
-		if err := k.signOut(r, reasonLoggedOut); err != nil {
+		// The change stopped trusting every device before this one was
+		// recorded, so whatever trust it was just given goes too. Signed
+		// out whatever happens to that, as the PHP package's
+		// SignIn::complete().
+		distrusted := k.distrustDevices(r, owner, nil)
+		if err := errors.Join(distrusted, k.signOut(r, reasonLoggedOut)); err != nil {
 			return nil, err
 		}
 
@@ -431,10 +447,21 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	return alerts, nil
 }
 
-// recordSignIn signs the guard in and records the sign in: the device, the
-// session's record, and the end of the one the browser was on. It reports
-// whether the user changed meanwhile, which ends the sign in.
-func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, previous string) (*signedInDevice, bool, error) {
+// earnedTrust reports whether a sign in may mark the device trusted, once
+// the user asked for it, as the PHP package's SignIn::earnedTrust(): it
+// proved two categories, so a second factor enrolled later is never
+// skipped on a device that never proved one. The PHP package also asks
+// for a verified address where email verification is on, which comes with
+// step 8 of the port.
+func earnedTrust(proved []verification) bool {
+	return aal2().isMetBy(proved)
+}
+
+// recordSignIn signs the guard in and records the sign in: the device
+// (trusted when trust says so), the session's record, and the end of the
+// one the browser was on. It reports whether the user changed meanwhile,
+// which ends the sign in.
+func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, trust bool, previous string) (*signedInDevice, bool, error) {
 	// auth.Login gives the session a new ID, so one an attacker planted
 	// stops working. "Remember me" comes with step 6 of the port. The ID
 	// the browser sent is remembered as replaced first, so a request sent
@@ -445,7 +472,7 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 	}
 	resetAssurance(r, proved)
 
-	device, err := k.recordDevice(r, owner, deviceProof{secondFactor: level >= 2, anything: true})
+	device, err := k.recordDevice(r, owner, deviceProof{secondFactor: level >= 2, trust: trust, anything: true})
 	if err != nil {
 		return nil, false, err
 	}
@@ -479,6 +506,7 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 		}
 	}
 
+	signInRecorded(r)
 	changed, err := k.changedMeanwhile(r, user)
 	if err != nil {
 		return nil, false, err
@@ -491,6 +519,10 @@ func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved
 
 	return device, !kept, err
 }
+
+// signInRecorded runs in recordSignIn once the sign in is recorded, before
+// it's looked at again for a change made meanwhile. Only the tests set it.
+var signInRecorded = func(context.Context) {}
 
 // changedMeanwhile reports whether the user is gone, or their password or
 // address is no longer the one this request loaded and checked. It's read
