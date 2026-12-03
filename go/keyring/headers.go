@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"net/http"
 	"strings"
 
 	"go.laravel.com/web"
@@ -14,6 +15,16 @@ var emailedLinks = []string{
 	"keyring.email.confirm",
 	"keyring.email.revert",
 	"keyring.devices.report",
+}
+
+// emailedLinksForms are the routes those pages' forms post to, in the same
+// order.
+var emailedLinksForms = []string{
+	"password.update",
+	"verification.verify.store",
+	"keyring.email.confirm.store",
+	"keyring.email.revert.store",
+	"keyring.devices.report.store",
 }
 
 // SecurityHeaders is the middleware every Keyring route runs, as the PHP
@@ -34,11 +45,21 @@ var emailedLinks = []string{
 // no handle on it, while a window the page opens itself, for a social login
 // say, still talks back to it. An answer with an opener policy of its own
 // keeps it.
+//
+// An Inertia app sent on from an emailed link's page, its form done, loads
+// the next page in full, as the PHP package has it: the app is still
+// running in the page the link opened, and swapping the next page in would
+// leave it sending no Referer from every page after, signed in or not.
 type SecurityHeaders struct{}
 
 // Handle runs next and sets Keyring's headers on its response.
 func (SecurityHeaders) Handle(r *web.Request, next web.Next) *web.Response {
 	res := next(r)
+
+	// Anything flashed for the next page is in the session already.
+	if leavesEmailedLink(r, res) {
+		loadInFull(res)
+	}
 
 	res.Header.Set("Cache-Control", "no-store, private")
 	res.Header.Set("X-Content-Type-Options", "nosniff")
@@ -77,4 +98,44 @@ func saysWhoMayFrame(res *web.Response) bool {
 	}
 
 	return false
+}
+
+// leavesEmailedLink reports whether an Inertia app is being sent on from an
+// emailed link's page, its form done. A form that failed goes back to the
+// page it's on.
+func leavesEmailedLink(r *web.Request, res *web.Response) bool {
+	return res.Status >= 300 && res.Status < 400 &&
+		r.Header.Get("X-Inertia") != "" &&
+		r.RouteIs(emailedLinksForms...) &&
+		res.Header.Get("Location") != previousURL(r)
+}
+
+// previousURL is the page the browser came from, as Laravel's
+// url()->previous(): the Referer, or the one the session kept, or the
+// site's root.
+func previousURL(r *web.Request) string {
+	if referer := r.Header.Get("Referer"); referer != "" {
+		return referer
+	}
+	if r.HasSession() {
+		if previous := r.Session().PreviousURL(); previous != "" {
+			return previous
+		}
+	}
+
+	return r.Root() + "/"
+}
+
+// loadInFull turns a redirect into what Inertia answers with a full page
+// visit to its URL, rather than swapping the next page into the app
+// already running: a 409 with X-Inertia-Location, as the PHP package's
+// ChoosesFormat::loadInFull(). The response is changed where it is, so the
+// cookies on it stay.
+func loadInFull(res *web.Response) {
+	location := res.Header.Get("Location")
+	res.Status = http.StatusConflict
+	res.Header.Del("Location")
+	res.Header.Del("Content-Type")
+	res.Header.Set("X-Inertia-Location", location)
+	res.Body = nil
 }

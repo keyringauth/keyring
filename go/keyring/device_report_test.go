@@ -137,6 +137,31 @@ func TestTheButtonsFieldsAreTrimmedAsLaravelTrimsThem(t *testing.T) {
 		AssertJSONPath("status", "device-reported")
 }
 
+func TestAnInertiaAppLeavingTheLinksPageLoadsTheNextPageInFull(t *testing.T) {
+	client, _, _, link := reported(t)
+	path, expires, signature := parts(t, link)
+
+	// Swapped into the app running in the link's page, the next page would
+	// keep its no-referrer policy.
+	phone := browser(client, "Phone")
+	inertia := phone.WithHeader("Accept", "text/html").WithHeader("X-Inertia", "true").WithoutRedirects()
+	res := inertia.Post(path, url.Values{"expires": {expires}, "signature": {signature}}).
+		AssertStatus(409).
+		AssertHeader("X-Inertia-Location", "http://example.com/login").
+		AssertHeader("Referrer-Policy", "same-origin")
+	if location := res.Header.Get("Location"); location != "" {
+		t.Errorf("the 409 still redirects to %q", location)
+	}
+
+	// The status is flashed for the page it loads.
+	phone.GetJSON("/login").AssertJSONPath("props.status", "We've signed that device out. We recommend changing your password now.")
+
+	// Sent back to the page it came from, it stays a redirect.
+	inertia.From("http://example.com/login").
+		Post(path, url.Values{"expires": {expires}, "signature": {signature}}).
+		AssertRedirect("http://example.com/login")
+}
+
 func TestPressingItAgainChangesNothingMore(t *testing.T) {
 	client, id, _, link := reported(t)
 	path, expires, signature := parts(t, link)
