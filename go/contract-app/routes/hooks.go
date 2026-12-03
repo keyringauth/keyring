@@ -16,5 +16,6 @@ func Hooks(route *routing.Router, _ *config.Config) {
 		route.Post("/users", hooks.CreateUser)
 		route.Post("/totp", hooks.AddTotp)
 		route.Post("/security-log", hooks.SecurityLog)
+		route.Post("/session-records", hooks.SessionRecords)
 	})
 }

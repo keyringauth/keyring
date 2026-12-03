@@ -39,6 +39,7 @@ func Options() laravel.Options {
 			m.Global.Prepend(moveClock)
 		},
 		Routes: laravel.Routes{
+			Web:  routes.Web,
 			Bare: routes.Hooks,
 		},
 		Migrations: migrations.All,
