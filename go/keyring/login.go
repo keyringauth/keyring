@@ -675,14 +675,49 @@ func (k *Keyring[U]) authenticated(r *web.Request, alerts []Alert) *web.Response
 }
 
 // intendedOr is the page the browser was going to before it was sent to
-// sign in, which Laravel's auth keeps in the session, if it's on this site,
-// or else the path given, as an absolute URL.
+// sign in, which Laravel's auth keeps in the session, if it's on this site
+// (ownPage), or else the path given, as an absolute URL.
 func (k *Keyring[U]) intendedOr(r *web.Request, fallback string) string {
-	if intended, ok := r.Session().Pull[string]("url.intended"); ok && onSite(r, intended) {
-		return intended
+	if intended, ok := r.Session().Pull[string]("url.intended"); ok {
+		if page, own := ownPage(r, intended); own {
+			return page
+		}
 	}
 
 	return siteURL(r, fallback)
+}
+
+// ownPage is an intended URL as a full URL on this site, as the PHP
+// package's Url::ownPage(): never one with a control character, which
+// browsers drop or a Location header can't carry. A path counts, such as
+// an application's own url.intended of /billing, and is made a full URL
+// on this site, as Laravel's redirect()->intended() makes it, but not
+// //host or /\host, which browsers take for another host. So does one
+// without the leading slash, when nothing before its first slash could be
+// a scheme. Anything else has to be on the site already (onSite).
+func ownPage(r *web.Request, url string) (string, bool) {
+	if strings.ContainsFunc(url, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+		return "", false
+	}
+
+	if rest, ok := strings.CutPrefix(url, "/"); ok && !strings.HasPrefix(rest, "/") && !strings.HasPrefix(rest, "\\") || bareRelative(url) {
+		return siteURL(r, "/"+strings.TrimLeft(url, "/")), true
+	}
+
+	return url, onSite(r, url)
+}
+
+// bareRelative reports whether url is a path without its leading slash, as
+// an application's own url.intended of billing would be: a first segment
+// with no slash, backslash, colon, question mark or hash in it, then one
+// of /, ? or # or the end.
+func bareRelative(url string) bool {
+	end := strings.IndexAny(url, "/\\:?#")
+	if url == "" || end == 0 {
+		return false
+	}
+
+	return end < 0 || strings.ContainsRune("/?#", rune(url[end]))
 }
 
 // challenged answers a sign in that waits for a second factor, as the PHP

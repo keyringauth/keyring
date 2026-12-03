@@ -210,3 +210,31 @@ func TestARequestWithNoHostTakesNoOtherSitesIntendedURL(t *testing.T) {
 		}
 	}
 }
+
+func TestAnIntendedPathOfTheApplicationsOwnIsMadeAFullURL(t *testing.T) {
+	client := newApp(t, quick(), webRoutes(intending))
+	createUser(t, client, "taylor@example.test")
+
+	for intended, want := range map[string]string{
+		"/billing":               site("/billing"),
+		"/billing?tab=invoices":  site("/billing?tab=invoices"),
+		"billing":                site("/billing"),
+		"billing/invoices?x=1":   site("/billing/invoices?x=1"),
+		"/":                      site(""),
+		site("/billing"):         site("/billing"),
+		"//evil.example":         site("/dashboard"),
+		"//evil.example/billing": site("/dashboard"),
+		"/\\evil.example":        site("/dashboard"),
+		"\\\\evil.example":       site("/dashboard"),
+		"\\/evil.example":        site("/dashboard"),
+		"https://evil.example":   site("/dashboard"),
+		"javascript:alert(1)":    site("/dashboard"),
+		"evil.example:80/x":      site("/dashboard"),
+		"/billing\nSet-Cookie:x": site("/dashboard"),
+		"/\tevil.example":        site("/dashboard"),
+	} {
+		if redirect := cameBackTo(t, client, intended); redirect != want {
+			t.Errorf("url.intended %q sent the browser to %q, want %q", intended, redirect, want)
+		}
+	}
+}
