@@ -6,6 +6,7 @@ Its documentation is its own set of pages, one for each of the PHP ones: start a
 
 ## Where to Look
 
+- **Starting from a working app:** the [starter kit](../go/starter-kit/README.md) and the [Quick Start](go/quick-start.md).
 - **Installing it:** [Installation](go/installation.md#installing-keyring) and [Preparing Your User Model](go/installation.md#preparing-your-user-model).
 - **The two user types:** [The Two User Types](go/installation.md#the-two-user-types).
 - **Settings:** [Configuration](go/configuration.md).
@@ -18,5 +19,7 @@ Its documentation is its own set of pages, one for each of the PHP ones: start a
 - **Risk signals:** [Risk](go/risk.md).
 - **Events:** [Events](go/events.md).
 - **Routes, pages and responses:** [Routes](go/sign-in-flow.md#routes), [Pages](go/sign-in-flow.md#pages) and [Responses](go/sign-in-flow.md#responses).
+- **Impersonation:** [Impersonation](go/impersonation.md).
+- **Tests:** [Testing](go/testing.md), with the `keyringtest` package's helpers, fakes and conformance checks.
 - **Running on more than one server:** [A Shared Lock Store](go/security.md#a-shared-lock-store) and [Trusted Proxies](go/security.md#trusted-proxies).
 - **What isn't there yet:** [Differences From PHP](go/differences.md#not-available-yet).

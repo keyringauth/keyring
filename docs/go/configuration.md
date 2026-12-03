@@ -318,7 +318,7 @@ Zero is no limit for each count but `PerAccount` and `Codes`. The limiters are t
 
 ## Messages and Translations
 
-Laravel for Go has no translator or locale, so there are no translation files. Every message is the PHP package's English one. Email wording lives in your own functions on `Notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
+Laravel for Go has no translator or locale, so there are no translation files. Every message is the PHP package's English one, and `keyring.StatusMessage(slug)` gives a status's. Email wording lives in your own functions on `Notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
 
 ## The Keyring Facade
 
@@ -362,7 +362,8 @@ These answer questions about your setup:
 | `Keyring::normalizeUsername()` | Not available. |
 | `Keyring::requirementFor()` | `RequirementFor()`. |
 | `Keyring::policy()` | `Policy()`. |
-| `Keyring::statusMessage()`, `render()`, `result()` | Not available. |
+| `Keyring::statusMessage()`, `result()` | `keyring.StatusMessage()` and `keyring.FlashedResult()`. See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts). |
+| `Keyring::render()` | Not available. |
 | `Keyring::protectedAttributes()` | `ProtectedAttributes()`. |
 | `Keyring::describeDevice()` | `Devices.Describe`, and `useragent.Describe()` for Keyring's own reading. |
 | `Keyring::linkRoot()` | Not available. |

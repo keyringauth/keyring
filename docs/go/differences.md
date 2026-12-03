@@ -33,7 +33,7 @@
 
 ## Introduction
 
-Keyring for Go covers most of the PHP package and passes most of the [contract suite](../../contract/README.md): `contract/bin/run-go` lists the files it passes. This page lists everything that isn't the same: what isn't there yet, what works differently because Go or Laravel Go works differently, where the Go port is stricter on purpose, and the Laravel Go API that would let it match the PHP package exactly. Each Go page links here from the sections it affects.
+Keyring for Go covers most of the PHP package and passes the whole [contract suite](../../contract/README.md): `contract/bin/run-go` runs every file in it. This page lists everything that isn't the same: what isn't there yet, what works differently because Go or Laravel Go works differently, where the Go port is stricter on purpose, and the Laravel Go API that would let it match the PHP package exactly. Each Go page links here from the sections it affects.
 
 The Go port follows the PHP package wherever the two can agree, and the [Rust crate](../rust/differences.md) where PHP doesn't apply. Where it parts from the Rust crate in a way you'd notice coming from Rust, this page says so.
 
@@ -51,12 +51,16 @@ These have nothing in the way, and aren't done yet:
 
 - **Security keys and attestation.** Only `none` attestation is checked. There's no `packed` or `fido-u2f`, no attestation roots, no AAGUID lists, no `requireAttestation()` or `allowOnly()`, and no second key factor (`WebAuthn::securityKeys()->as(...)`). So no key is ever attested, and nothing reaches AAL3.
 - **Four security emails.** `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` aren't sent yet. Their log entries and events are there, and `Notifications.Off` takes their names.
-- **The activity page** (`activity()`), `security_log.keep_for`, and `recordIpsUsing()`.
+- **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
-- **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes), and `FakeIdentityProvider`. A driver of your own does the whole flow itself.
-- **Importing `laravel/passkeys` rows**, and the PHP package's `fixIncorrectEdDSAKey` for registrations.
+- **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
+- **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
+- **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
+- **Reading and ending sessions from your own code**: `Sessions::signOutEverywhere()`, `stillSignedIn()` and the rest of `Sessions` and `SessionRegistry`. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`. See [Services for Your Own Code](#services-for-your-own-code).
+- **`StepUp` and `SessionAssurance`**, which decide a step-up in a controller and read what the session proved. Put `RequireAssurance` or `RequireFreshVerification` on the route instead. See [Step-Up](step-up.md).
 - **The email for a sign in on an unrecorded device** your own `auth.Login` made, and marking a session recalled on routes `AuthenticateSession` doesn't cover.
+- **Tidying up after a deleted user**, as the `HasKeyring` trait's `deleted` listener does: signing them out with `account_deleted`, ending their reset links, and deleting their sign-in methods, devices and log entries. See [Protected Attributes and Users](#protected-attributes-and-users).
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
 - **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
 
@@ -189,7 +193,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **An alert is shown to one sign in only**, marked seen only if still unseen, where the PHP package can show it to two at once.
 - **Pages that also serve guests** are listed by route name in `Sessions.ContinueAsGuest`, as in the PHP package. An empty name stops `Register`.
 - **A risk step-up's new record is noted as used now**, so a session stepped up near its idle limit carries on. The PHP package and the Rust crate copy the old record's last activity.
-- **`EndUnsavedSignIns`**, the Rust crate's own middleware, isn't ported.
+- **A sign in whose session can't be saved** has its record ended, as the Rust crate's `EndUnsavedSignIns` ends it, by middleware Keyring places in the web group itself. Only a request whose session wasn't saved ends one, where the crate ends the record on any `5xx`.
 
 ### Impersonation
 
@@ -308,6 +312,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **Laravel Go's models have an `Updating` hook**, not Eloquent's `updating` event. Call `Keyring.GuardChanges(ctx, user, values)` from it, or before a write that doesn't go through the model, with the columns it writes. It compares them with the stored row, as `isDirty()` does, and forgets the old address's reset link when the address changes, as the trait's `updated` listener does. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` is set. See [Protected Attributes](protected-changes.md#protected-attributes).
 - **Creating a user isn't a change.** Check its address with `Keyring.AddressReserved`.
+- **Deleting a user** isn't seen by Keyring. Their sessions carry on until `AuthenticateSession` finds the user gone and signs the browser out, as `logged_out`, and their rows stay in Keyring's tables. Delete them yourself where you delete users.
 - **`Keyring.WithoutProtection`** takes a context and a function, and logs `protection_bypassed` before the function runs: a bypass that can't be logged doesn't happen.
 
 ### Console Commands

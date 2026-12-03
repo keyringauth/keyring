@@ -143,7 +143,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 Laravel Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
-Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#sessions-and-the-registry).
+Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
 
 ### Is It Still Signed In?
 
@@ -241,7 +241,7 @@ err := k.Unlock(r, user) // lifts a risk lock, and clears the limits as a passwo
 err = k.ClearAccount(r, user) // the sign-in limits alone
 ```
 
-Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#sessions-and-the-registry).
+Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#not-available-yet).
 
 ## Pruning
 

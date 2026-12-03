@@ -28,7 +28,7 @@ The package is early. It shares no code with the PHP package, but it shares a da
 - [Protected Changes](protected-changes.md): changing the email address and the password.
 - [Impersonation](impersonation.md): signing in as another user, with a time limit and an audit trail.
 - [Risk](risk.md): risk signals and what to do about them.
-- [Security Log & Emails](security-log-and-emails.md): the activity log, "was this you?" alerts and security emails.
+- [Security Log & Emails](security-log-and-emails.md): the security log, "was this you?" alerts and security emails.
 - [Events](events.md): every event Keyring dispatches.
 
 ## Security

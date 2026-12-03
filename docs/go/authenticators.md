@@ -164,7 +164,7 @@ Every route needs a signed-in user and runs `ChangesMiddleware`, a fresh verific
 
 ## Responses
 
-The status responses are the PHP package's: `enrollment-started` with `factor` and `enrollment`, `authenticator-added` with `authenticator`, `recoveryCodes` when made and `continue` when set, `authenticator-updated` with `authenticator`, and `authenticator-removed`. A browser that doesn't ask for JSON goes back with the status flashed, and the rest flashed encrypted under `keyring.result` in the session, as the PHP package's `StatusResponse::RESULT`.
+The status responses are the PHP package's: `enrollment-started` with `factor` and `enrollment`, `authenticator-added` with `authenticator`, `recoveryCodes` when made and `continue` when set, `authenticator-updated` with `authenticator`, and `authenticator-removed`. A browser that doesn't ask for JSON goes back with the status flashed, and the rest flashed encrypted under `keyring.result` in the session, as the PHP package's `StatusResponse::RESULT`, which `keyring.FlashedResult(r)` reads.
 
 ## Events
 

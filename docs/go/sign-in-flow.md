@@ -329,14 +329,14 @@ They can't be replaced: there's no `respondWith()`. A refused sign in or step-up
 
 ### Status Responses
 
-Every action that isn't a sign in or confirmation answers with a status response, with the PHP package's slugs, messages and data. A JSON request gets `{status, message, ...data}`. Other requests are redirected back, with the slug flashed as `status`, and the data flashed as JSON under `keyring.result`, encrypted with `crypt.EncryptString` whatever the session driver. Read it on the next request:
+Every action that isn't a sign in or confirmation answers with a status response, with the PHP package's slugs, messages and data. A JSON request gets `{status, message, ...data}`. Other requests are redirected back, with the slug flashed as `status`, and the data flashed as JSON under `keyring.result`, encrypted with `crypt.EncryptString` whatever the session driver. `keyring.FlashedResult(r)` reads it on the next request, and `keyring.StatusMessage(slug)` gives a slug's message:
 
 ```go
-if payload, ok := r.Session().Pull[string]("keyring.result"); ok {
-    result, err := crypt.DecryptString(r, payload)
-    // result is JSON, such as {"recoveryCodes": [...]}.
-}
+result := keyring.FlashedResult(r) // such as {"recoveryCodes": [...]}, or nil
+message, ok := keyring.StatusMessage("authenticator-added")
 ```
+
+See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts) for sharing both with every page.
 
 ## Pages
 
