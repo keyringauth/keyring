@@ -27,6 +27,10 @@ import (
 //     them, and announces again those whose announcement was lost.
 //   - keyring:sign-out signs one user out everywhere, or everyone with
 //     --all.
+//   - keyring:import copies Fortify's two-factor columns and
+//     laravel/passkeys' passkeys into Keyring's authenticators.
+//   - keyring:install checks the sign-in methods and features asked for,
+//     and prints the settings that turn them on, with what's left to do.
 //
 // Register schedules keyring:prune every day at Config.PruneAt, and
 // keyring:sweep every Sessions.SweepEvery once that's set, so they run
@@ -40,6 +44,8 @@ func (k *Keyring[U]) commands() []laravel.Command {
 		&pruneCommand[U]{k: k},
 		&sweepCommand[U]{k: k},
 		&signOutCommand[U]{k: k},
+		&importCommand[U]{k: k},
+		&installCommand[U]{k: k},
 	}
 }
 

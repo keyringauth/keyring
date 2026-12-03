@@ -19,6 +19,12 @@ func OnSweepingRecordForTest(cleanup func(func()), f func(ctx context.Context) e
 	cleanup(func() { sweepingRecord = previous })
 }
 
+// UnserializeStringForTest is unserializeString, for the tests to read
+// strings PHP serialized.
+func UnserializeStringForTest(serialized string) (string, bool) {
+	return unserializeString(serialized)
+}
+
 // KeyedHashForTest is keyedHash, for the tests to check handles against.
 func KeyedHashForTest(key []byte, purpose, value string) string {
 	hashed, err := keyedHash(key, purpose, value)

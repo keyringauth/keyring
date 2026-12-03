@@ -108,7 +108,7 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // undoing it around StartSession, Sessions.OverlappingRequests, and ahead of
 // those what ends a sign in's record when its session can't be saved), its
 // routes in the web group, and its console commands (keyring:prune,
-// keyring:sweep, keyring:sign-out), with keyring:prune scheduled every day
+// keyring:sweep, keyring:sign-out, keyring:import, keyring:install), with keyring:prune scheduled every day
 // at Config.PruneAt and keyring:sweep every Sessions.SweepEvery.
 //
 // The security log's listeners are a package's, so they run before the
