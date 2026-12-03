@@ -17,8 +17,7 @@ import (
 //
 // The PHP package's other events get a listener here as the step of the
 // port that dispatches them lands, mapped as RecordSecurityEvents maps
-// them: the email changes, ProtectionBypassed (RecordOrFail) and
-// ImpersonationEnded.
+// them: ImpersonationEnded.
 func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 	return []laravel.Listener{
 		laravel.ListenAtDispatch(k.loggedSignIn),
@@ -49,7 +48,50 @@ func (k *Keyring[U]) securityLogListeners() []laravel.Listener {
 		laravel.ListenAtDispatch(k.loggedRemovalRefusal),
 		laravel.ListenAtDispatch(k.loggedVerificationRefusal),
 		laravel.ListenAtDispatch(k.loggedRisk),
+		laravel.ListenAtDispatch(k.loggedEmailChangeRequest),
+		laravel.ListenAtDispatch(k.loggedEmailChange),
+		laravel.ListenAtDispatch(k.loggedEmailChangeRevert),
+		laravel.ListenAtDispatch(k.loggedProtectionBypass),
 	}
+}
+
+// loggedEmailChangeRequest logs a change of address asked for, as
+// email_change_requested.
+func (k *Keyring[U]) loggedEmailChangeRequest(ctx context.Context, e EmailChangeRequested[U]) error {
+	k.Record(ctx, Entry[U]{Type: "email_change_requested", User: e.User})
+
+	return nil
+}
+
+// loggedEmailChange logs a change of address that applied, as
+// email_changed.
+func (k *Keyring[U]) loggedEmailChange(ctx context.Context, e EmailChanged[U]) error {
+	k.Record(ctx, Entry[U]{Type: "email_changed", User: e.User})
+
+	return nil
+}
+
+// loggedEmailChangeRevert logs a change of address undone from the old
+// address, as email_change_reverted, a warning.
+func (k *Keyring[U]) loggedEmailChangeRevert(ctx context.Context, e EmailChangeReverted[U]) error {
+	k.Record(ctx, Entry[U]{Type: "email_change_reverted", User: e.User})
+
+	return nil
+}
+
+// loggedProtectionBypass logs protected attributes let through outside
+// Keyring's flows, as protection_bypassed, about whoever made the change,
+// with the reason given. It's the one entry whose failure fails its
+// dispatch, as the PHP package's recordOrFail(): a bypass that can't be
+// logged doesn't happen.
+func (k *Keyring[U]) loggedProtectionBypass(ctx context.Context, e ProtectionBypassed[U]) error {
+	var reason any
+	if e.Reason != "" {
+		reason = e.Reason
+	}
+	_, err := k.RecordOrFail(ctx, Entry[U]{Type: "protection_bypassed", User: e.Actor, Meta: Meta{{"reason", reason}}})
+
+	return err
 }
 
 // loggedRisk logs what the risk signals found, and what was done about

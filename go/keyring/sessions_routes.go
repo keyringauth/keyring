@@ -126,6 +126,12 @@ func (k *Keyring[U]) changeRoutes(route *routing.Router) {
 			Name("user-password.update")
 	}
 
+	// Asking for a new address, which mails both addresses, so it draws on
+	// the forms' limit as well as the notices'.
+	if k.config.Features.EmailChanges {
+		route.Post("/user/email", k.requestEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.store")
+	}
+
 	// Adding, renaming and removing sign-in methods.
 	k.authenticatorRoutes(route)
 }
@@ -224,8 +230,9 @@ func (k *Keyring[U]) signOutOthers(r *web.Request, user *U) (int, error) {
 // one returned, with the others' reported. It returns how many sessions
 // ended.
 //
-// The PHP package also cancels an email change waiting for confirmation,
-// which comes with email changes (step 13 of the port).
+// An email change waiting for confirmation is cancelled too, as the PHP
+// package's signOutEverywhere() cancels it: whoever asked for it may be
+// who's being signed out.
 func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except string, reason endReason) (int, error) {
 	owner := accountOf(k.config, user)
 
@@ -245,11 +252,12 @@ func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except stri
 	count, revoked := revokeOthers(ctx, owner, except, reason, unixNow(ctx))
 	cycled := k.cycleRememberToken(ctx, user)
 	distrusted := k.distrustDevices(ctx, owner, kept)
+	cancelled := cancelEmailChanges(ctx, k.config, owner)
 
 	if revoked != nil {
 		// Only the first is returned, so the others are reported, as
 		// signOutOthers reports a failure to move.
-		for _, err := range []error{cycled, distrusted} {
+		for _, err := range []error{cycled, distrusted, cancelled} {
 			if err != nil {
 				laravel.Report(ctx, err)
 			}
@@ -258,7 +266,7 @@ func (k *Keyring[U]) signOutEverywhere(ctx context.Context, user *U, except stri
 		return count, revoked
 	}
 
-	return count, errors.Join(cycled, distrusted)
+	return count, errors.Join(cycled, distrusted, cancelled)
 }
 
 // cycleRememberToken gives a user who has a remember token a new one, as
@@ -298,6 +306,12 @@ var statusMessages = map[string]string{
 	"sign-in-to-verify":      "Sign in to finish verifying your email address.",
 	"verification-link-sent": "We've emailed you a new verification link.",
 	"device-revoked":         "That device has been signed out.",
+	"email-change-cancelled": "The email change was cancelled.",
+	"email-change-confirmed": "Thanks! The change applies once the other address confirms too.",
+	"email-change-invalid":   "That link has expired or was already used.",
+	"email-change-requested": "Check your inbox to confirm the new address.",
+	"email-change-reverted":  "Your old email address is back and every session was signed out. Please reset your password.",
+	"email-changed":          "Your email address has been changed.",
 	"enroll-first":           enrollFirstMessage,
 	"session-revoked":        "That session has been signed out.",
 	"sessions-revoked":       "You've been signed out everywhere else.",

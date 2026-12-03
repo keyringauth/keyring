@@ -43,6 +43,7 @@ func Options() laravel.Options {
 		CreateUsersWith(actions.CreateNewUser{}).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
+		ValidateEmailChangesWith(actions.ValidateEmailChange{}).
 		AddCodeFactor(factors.Text()).
 		// A policy only users with certain names notice, who may sign in at
 		// all, and a step of the app's own, as the PHP app has them.
@@ -112,6 +113,7 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.ResetPasswords = true
 	cfg.Features.UpdatePasswords = true
 	cfg.Features.ManageAuthenticators = true
+	cfg.Features.EmailChanges = true
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"

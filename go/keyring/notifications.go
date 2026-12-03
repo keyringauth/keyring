@@ -106,6 +106,16 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		intro:    "We noticed something unusual and asked for extra verification: :reasons",
 		ifNotYou: noticeIfNotYou,
 	},
+	"email_changed": {
+		subject:  "Your email address was changed",
+		intro:    "The email address on your account was just changed. You now sign in and recover your account with the new address. To undo it, use the link in the email we sent to the old address when the change was requested.",
+		ifNotYou: noticeIfNotYou,
+	},
+	"email_change_reverted": {
+		subject:  "Your email address change was undone",
+		intro:    "A change to the email address on your account was just undone, and you were signed out everywhere.",
+		ifNotYou: noticeIfNotYou,
+	},
 	"recovery_codes_generated": {
 		subject:  "New recovery codes were made for your account",
 		intro:    "A new set of recovery codes was made for your account. Any codes you saved before no longer work.",
@@ -247,11 +257,39 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 		return
 	}
 
+	k.sendNotice(ctx, to, noticeKey(notice.Type, accountOf(k.config, user)), notice, true)
+}
+
+// notifyAddress sends a security notice to a bare address rather than a
+// user, as the PHP package's Notification::route('mail', ...): the old
+// address once a change moved the account off it, say. Counted under the
+// address, as the PHP package's recipient() keys an AnonymousNotifiable.
+// Without describeRequest it leaves out the request's device and IP
+// address, for an address that may be whoever took the account. A panic
+// is reported, as notify's.
+func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice SecurityNotice, describeRequest bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the %s notice: %v", errNoticePanicked, notice.Type, recovered))
+		}
+	}()
+
+	if address == "" || slices.Contains(k.config.Notifications.Off, notice.Type) {
+		return
+	}
+
+	sum := sha1.Sum([]byte(notice.Type + "|mail:" + strings.ToLower(address)))
+	k.sendNotice(ctx, mail.Address{Email: address}, "keyring-notice:"+hex.EncodeToString(sum[:]), notice, describeRequest)
+}
+
+// sendNotice counts and queues a notice to an address, filling in when it
+// happened, the request's device and IP address (with describeRequest)
+// and the support contact.
+func (k *Keyring[U]) sendNotice(ctx context.Context, to mail.Address, key string, notice SecurityNotice, describeRequest bool) {
 	// A few of each type, however often the event comes. The security log
 	// still has every one. A count that can't be kept sends the notice all
 	// the same: missing one is worse than one too many.
 	if limit := k.config.Limits.Notices; limit > 0 {
-		key := noticeKey(notice.Type, accountOf(k.config, user))
 		refused, err := tooManyAttempts(ctx, key, int64(limit))
 		if err != nil {
 			laravel.Report(ctx, err)
@@ -267,9 +305,11 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 	at := date.Now(ctx).UTC().Truncate(time.Second)
 	notice.At = at
 	notice.When = at.Format("Mon, Jan 2, 2006 3:04 PM")
-	notice.Device = cleanLine(k.describeDevice(ctx, userAgentOf(ctx)))
-	if ip := visitorOf(ctx).ip; ip != nil {
-		notice.IP = *ip
+	if describeRequest {
+		notice.Device = cleanLine(k.describeDevice(ctx, userAgentOf(ctx)))
+		if ip := visitorOf(ctx).ip; ip != nil {
+			notice.IP = *ip
+		}
 	}
 	notice.Contact = k.config.SupportContact
 
@@ -478,6 +518,31 @@ func (k *Keyring[U]) noticedAuthenticatorAddition(ctx context.Context, e Authent
 func (k *Keyring[U]) noticedRisk(ctx context.Context, e RiskAssessed[U]) error {
 	if e.Action.Notify {
 		k.notify(ctx, e.User, SecurityNotice{Type: "suspicious_activity", Reasons: strings.Join(e.Risk.Reasons(), " ")})
+	}
+
+	return nil
+}
+
+// noticedEmailChange tells the user their address changed, at the new
+// address, and the old one its own copy, as the PHP package's
+// SendSecurityNotifications::emailChanged().
+func (k *Keyring[U]) noticedEmailChange(ctx context.Context, e EmailChanged[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "email_changed"})
+	k.notifyAddress(ctx, e.Change.Previous, SecurityNotice{Type: "email_changed"}, true)
+
+	return nil
+}
+
+// noticedEmailChangeRevert tells the user a change of their address was
+// undone, and the new address too when the change had applied, as the PHP
+// package's SendSecurityNotifications::emailChangeReverted(): only a
+// change that applied ever gave that address the account. That address
+// may be whoever took the account, so its copy leaves out the owner's
+// device and IP address.
+func (k *Keyring[U]) noticedEmailChangeRevert(ctx context.Context, e EmailChangeReverted[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "email_change_reverted"})
+	if e.Change.AppliedAt != nil {
+		k.notifyAddress(ctx, e.Change.Email, SecurityNotice{Type: "email_change_reverted"}, false)
 	}
 
 	return nil

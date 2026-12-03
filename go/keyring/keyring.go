@@ -49,6 +49,8 @@ type Keyring[U any] struct {
 	// password change.
 	resetter ResetsUserPasswords[U]
 	updater  UpdatesUserPasswords[U]
+	// emailValidator is the application's check of a new address.
+	emailValidator ValidatesEmailChanges[U]
 	// relying is the site passkeys are checked for, worked out from the
 	// settings and APP_URL as Register runs.
 	relying webauthn.RelyingParty
@@ -145,6 +147,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
+		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),
 	)
 	// After the notice, as the PHP package's VerificationLink listener
 	// runs after its notifications: a reset proves the address.
@@ -253,6 +256,18 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 			route.Get("/email/verify/{id}/{hash}", k.showVerificationPage).Middleware(limitPages[U]{}, validSignature[U]{}).Name("verification.verify")
 		}
 
+		// The links an email change mails, for whoever opens them, signed
+		// in or not. The pages draw on the limit for such pages and change
+		// nothing; their buttons post the link's token back, drawing on the
+		// forms' limit, a confirm under the session lock as it may move
+		// this session on.
+		if k.config.Features.EmailChanges {
+			route.Get("/email-changes/{change}/confirm/{token}", k.showEmailChangePage).Middleware(limitPages[U]{}).Name("keyring.email.confirm")
+			route.Post("/email-changes/{change}/confirm", k.confirmEmailChange).Middleware(limitForms[U]{}, BlockSession{}).Name("keyring.email.confirm.store")
+			route.Get("/email-changes/{change}/revert/{token}", k.showEmailChangePage).Middleware(limitPages[U]{}).Name("keyring.email.revert")
+			route.Post("/email-changes/{change}/revert", k.revertEmailChange).Middleware(limitForms[U]{}).Name("keyring.email.revert.store")
+		}
+
 		route.Middleware(auth.Authenticate{}).Group(func(route *routing.Router) {
 			// Asking to verify the address, the link's button, which posts
 			// its signature in the body, and another link. Refusing them
@@ -261,6 +276,13 @@ func (k *Keyring[U]) Routes(route *routing.Router) {
 				route.Get("/email/verify", k.showVerificationNotice).Name("verification.notice")
 				route.Post("/email/verify/{id}/{hash}", k.verifyEmail).Middleware(limitForms[U]{}, validPostedSignature[U]{}).Name("verification.verify.store")
 				route.Post("/email/verification-notification", k.sendVerification).Middleware(limitForms[U]{}).Name("verification.send")
+			}
+
+			// The change of address waiting for confirmation, and
+			// cancelling it.
+			if k.config.Features.EmailChanges {
+				route.Get("/user/email", k.showEmailChange).Name("keyring.email.show")
+				route.Delete("/user/email", k.cancelEmailChange).Name("keyring.email.destroy")
 			}
 
 			route.Get("/user/sessions", k.listSessions).Name("keyring.sessions.index")
@@ -311,6 +333,9 @@ func (k *Keyring[U]) checkAccounts(cfg Config) error {
 	}
 	if cfg.Features.UpdatePasswords && k.updater == nil {
 		problems = append(problems, errors.New("keyring: password changes are on, so give Keyring the application's UpdatesUserPasswords with UpdatePasswordsWith"))
+	}
+	if cfg.Features.EmailChanges && k.emailValidator == nil {
+		problems = append(problems, errors.New("keyring: email changes are on, so give Keyring the application's ValidatesEmailChanges with ValidateEmailChangesWith"))
 	}
 	if cfg.Features.ManageAuthenticators && cfg.Features.Registration && !cfg.Features.EmailVerification && k.enrollmentGate == nil {
 		problems = append(problems, errors.New("keyring: users can register and add sign-in methods, but nothing proves their address is theirs first, and a sign-in method someone added to an address they don't own would outlast the owner's password reset: turn Features.EmailVerification on, or say who may add one with AllowEnrollmentWhen"))

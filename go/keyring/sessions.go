@@ -164,6 +164,8 @@ const (
 	reasonReused              endReason = "reused"
 	reasonPasswordChanged     endReason = "password_changed"
 	reasonPasswordReset       endReason = "password_reset"
+	reasonEmailChanged        endReason = "email_changed"
+	reasonEmailChangeUndone   endReason = "email_change_undone"
 	// reasonNotAllowed is an account the application no longer lets sign
 	// in (AllowSignInWhen), or whose address isn't verified where that
 	// keeps it out.

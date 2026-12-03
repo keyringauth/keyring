@@ -93,8 +93,8 @@ type Config struct {
 	// (DELETE /user/sessions and /user/sessions/{session}) and signing
 	// devices out (DELETE /user/devices and /user/devices/{device}),
 	// changing the password (PUT /user/password), managing sign-in methods
-	// (/user/authenticators), and the email changes as a later step of the
-	// port adds them. It starts as RequireFreshVerification for the user type, a
+	// (/user/authenticators), and asking for a new address (POST
+	// /user/email). It starts as RequireFreshVerification for the user type, a
 	// verification from the last 15 minutes, as the PHP package's
 	// changes_middleware starts as keyring.fresh:15m. Set it to nil to ask
 	// for nothing more than a signed-in user, or list others in its place,
@@ -175,11 +175,40 @@ type Config struct {
 	SecurityLog         SecurityLog
 	// SSO is single sign-on's identity providers, for
 	// Factors.SingleSignOn.
-	SSO      SSO
-	Features Features
+	SSO SSO
+	// EmailChanges are how long an email change's links work, for
+	// Features.EmailChanges.
+	EmailChanges EmailChanges
+	// Protected are the user's attributes, besides the password and the
+	// address, that only Keyring's flows may change, as the PHP package's
+	// keyring.protected: see [Keyring.GuardChanges]. The password is
+	// protected with Features.UpdatePasswords and the address (Email) with
+	// Features.EmailChanges. Empty, as in the PHP package's config.
+	Protected []string
+	Features  Features
 	// codeFactors are the settings of the application's own code factors
 	// (Keyring.AddCodeFactor), as Register found them.
 	codeFactors []codeSettings
+}
+
+// EmailChanges are the settings of changing the address, as the PHP
+// package's keyring.email_changes. Set them one at a time: assigning the
+// whole struct leaves SignOutOthers off.
+type EmailChanges struct {
+	// ConfirmableFor is how long a change can be confirmed from its emailed
+	// links: a day.
+	ConfirmableFor time.Duration
+	// RevertableFor is how long the old address can undo a change once it
+	// applied, during which nobody else can take that address: 7 days.
+	RevertableFor time.Duration
+	// EstablishedAfter is how long the account must have had a second
+	// factor before a session that proved it skips the current address's
+	// confirmation, and how new a sign-in method is when undoing a change
+	// removes it: 7 days.
+	EstablishedAfter time.Duration
+	// SignOutOthers is whether a change that applies signs out the
+	// account's other sessions, as the PHP package's sign_out_others: on.
+	SignOutOthers bool
 }
 
 // Factors are the settings of Keyring's own second factors, as the PHP
@@ -698,6 +727,13 @@ type Features struct {
 	// Off, as the Rust crate starts it, where the PHP package's config
 	// turns it on.
 	UpdatePasswords bool
+	// EmailChanges is changing the address under /user/email, confirmed by
+	// both addresses and undone from the old one, through the application's
+	// [ValidatesEmailChanges], given with [Keyring.ValidateEmailChangesWith],
+	// as the PHP package's Features::emailChanges(). Keyring saves the new
+	// address itself (or the action does, as a [SavesEmails]). Off, as the
+	// Rust crate starts it, where the PHP package's config turns it on.
+	EmailChanges bool
 	// ManageAuthenticators is adding, renaming, choosing the default of and
 	// removing sign-in methods under /user/authenticators: authenticator
 	// apps, passkeys (with Factors.Passkeys) and recovery codes, as the PHP
@@ -805,6 +841,12 @@ func configFromEnv(env *config.Env) Config {
 			RequestFor: 10 * time.Minute,
 			CacheFor:   time.Hour,
 		},
+		EmailChanges: EmailChanges{
+			ConfirmableFor:   24 * time.Hour,
+			RevertableFor:    7 * 24 * time.Hour,
+			EstablishedAfter: 7 * 24 * time.Hour,
+			SignOutOthers:    true,
+		},
 	}
 }
 
@@ -880,6 +922,22 @@ func (c Config) check() error {
 		}
 		if c.Passwords.ResetThrottle < 0 {
 			refuse("Passwords.ResetThrottle is %s: set it to zero or longer", c.Passwords.ResetThrottle)
+		}
+	}
+	if c.Features.EmailChanges {
+		if strings.TrimSpace(c.Email) == "" {
+			refuse("Email is %q, but email changes change the address in it: set the field and column the address is in, such as \"email\"", c.Email)
+		}
+		if c.EmailChanges.ConfirmableFor < time.Second {
+			refuse("EmailChanges.ConfirmableFor is %s, which would send links that never confirm a change: set how long one works, such as a day", c.EmailChanges.ConfirmableFor)
+		}
+		if c.EmailChanges.RevertableFor < 0 || c.EmailChanges.EstablishedAfter < 0 {
+			refuse("EmailChanges.RevertableFor is %s and EmailChanges.EstablishedAfter %s: set them to zero or longer", c.EmailChanges.RevertableFor, c.EmailChanges.EstablishedAfter)
+		}
+		for _, needed := range []string{"confirm_email_change", "email_change_notice", "email_address_in_use"} {
+			if slices.Contains(c.Notifications.Off, needed) {
+				refuse("email changes are on, and mail the addresses they're confirmed from, but Notifications.Off has %q: take it out, or turn Features.EmailChanges off", needed)
+			}
 		}
 	}
 	if c.Features.EmailVerification && c.VerificationLinkFor < time.Second {

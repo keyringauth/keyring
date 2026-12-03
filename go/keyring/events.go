@@ -1,5 +1,7 @@
 package keyring
 
+import "time"
+
 // Keyring's events, as the PHP package dispatches them, through Laravel's
 // event package: listen with laravel.Listen. Laravel Go's auth dispatches
 // none of its own (no Login, Logout, Failed or Lockout), so these are the
@@ -437,4 +439,67 @@ type ProviderIdentityAccepted[U any] struct {
 	AuthenticatorID string
 	Identity        Identity
 	Purpose         string
+}
+
+// EmailChange is an email change as its events carry it, the PHP package's
+// PendingChange: both addresses, and when each step happened. Times are
+// nil until they do.
+type EmailChange struct {
+	ID string
+	// Email is the address asked for, and Previous the one it replaces.
+	Email    string
+	Previous string
+	// ConfirmedAt is when the new address confirmed, and
+	// CurrentConfirmedAt when the old one did, for a change that asked it
+	// to (NeedsCurrentConfirmation).
+	ConfirmedAt              *time.Time
+	CurrentConfirmedAt       *time.Time
+	NeedsCurrentConfirmation bool
+	AppliedAt                *time.Time
+	RevertedAt               *time.Time
+	CancelledAt              *time.Time
+	ExpiresAt                time.Time
+	// RevertableUntil is until when the old address can undo it.
+	RevertableUntil *time.Time
+	CreatedAt       *time.Time
+}
+
+// EmailChangeRequested is dispatched when the user asked to change their
+// address (POST /user/email), as the PHP package's event, once the change
+// is saved: whether or not the new address has an account, so it's no
+// sign of either. The security log has it as email_change_requested.
+type EmailChangeRequested[U any] struct {
+	User   *U
+	Change EmailChange
+}
+
+// EmailChanged is dispatched once a change applied, both addresses that
+// had to having confirmed, as the PHP package's event, after the other
+// sessions are signed out. The security log has it as email_changed, and
+// both addresses are told by email.
+type EmailChanged[U any] struct {
+	User   *U
+	Change EmailChange
+}
+
+// EmailChangeReverted is dispatched once the old address undid a change,
+// as the PHP package's event: the address put back, later changes closed,
+// sign-in methods too new to be the owner's removed, and every session
+// signed out. The security log has it as email_change_reverted, a
+// warning, and the user is told by email (and the new address too, when
+// the change had applied).
+type EmailChangeReverted[U any] struct {
+	User   *U
+	Change EmailChange
+}
+
+// ProtectionBypassed is dispatched as [Keyring.WithoutProtection] lets a
+// change to protected attributes through, as the PHP package's event,
+// before the change runs: Actor is whoever is signed in on the request
+// making it, nil outside one, and Reason what the caller gave. The
+// security log has it as protection_bypassed, and a bypass it can't write
+// doesn't happen.
+type ProtectionBypassed[U any] struct {
+	Actor  *U
+	Reason string
 }

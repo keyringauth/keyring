@@ -327,3 +327,9 @@ func RiskLockKeyForTest(kind string, id int64) string {
 // ErrLocatorPanickedForTest is errLocatorPanicked, for the tests to find
 // it reported.
 var ErrLocatorPanickedForTest = errLocatorPanicked
+
+// ChangingProtectedForTest is ctx in a Keyring flow that may change the
+// protected attributes listed, or all of them with none listed.
+func ChangingProtectedForTest(ctx context.Context, only ...string) context.Context {
+	return changingProtected(ctx, only...)
+}

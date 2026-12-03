@@ -34,6 +34,7 @@ import (
 	"go.laravel.com/web"
 
 	"github.com/keyringphp/keyring/go/keyring"
+	"github.com/keyringphp/keyring/go/keyring/migrations"
 )
 
 // Registering, through an action like the PHP package's CreateNewUser stub.
@@ -720,6 +721,12 @@ func TestARegisteredListenerDoesntHoldUpTheNextRequestOnTheConnection(t *testing
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = app.Close() })
+	// Keyring's tables, where registration looks for reserved addresses.
+	for _, migration := range migrations.All {
+		if err := migration.Run(app.Context(context.Background())); err != nil {
+			t.Fatal(err)
+		}
+	}
 	server := httptest.NewServer(app)
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })

@@ -338,18 +338,26 @@ var errNoUserCreated = errors.New("keyring: the application's CreatesNewUsers ga
 var errCreatePanicked = errors.New("keyring: the application's CreatesNewUsers panicked creating the user")
 
 // addressTaken reports whether nobody new can have the address: the
-// action says so, or an account has it. An address held for its previous
-// owner while their email change can be undone comes with step 13 of the
-// port.
+// action says so, or an account has it, or it's held for its previous
+// owner while their email change can be undone, as the PHP package's
+// Registration::taken().
 func (k *Keyring[U]) addressTaken(ctx context.Context, email string) (bool, error) {
 	if email == "" {
 		return false, nil
 	}
+
+	var taken bool
+	var err error
 	if own, ok := k.creator.(TakenAddresses); ok {
-		return own.Taken(ctx, email)
+		taken, err = own.Taken(ctx, email)
+	} else {
+		taken, err = model.Query[U]().Where(k.config.Email, "=", email).Exists(ctx)
+	}
+	if err != nil || taken {
+		return taken, err
 	}
 
-	return model.Query[U]().Where(k.config.Email, "=", email).Exists(ctx)
+	return addressReserved(ctx, k.config, email, nil)
 }
 
 // holderRecovering is holderOf, with a panic in the users' FindForLogin
@@ -409,7 +417,7 @@ func (k *Keyring[U]) holderOf(ctx context.Context, email string) (*U, error) {
 // typed address.
 func (k *Keyring[U]) tellTaken(ctx context.Context, email string, holder *U) error {
 	if holder == nil {
-		return nil
+		return k.tellReserved(ctx, email)
 	}
 	stored := normalizeUsername(emailOf(holder))
 	if stored != email {
@@ -425,12 +433,39 @@ func (k *Keyring[U]) tellTaken(ctx context.Context, email string, holder *U) err
 		return k.sendVerificationLink(ctx, holder)
 	}
 
+	return k.sendAccountMail(ctx, mail.Address{Email: emailOf(holder)}, k.alreadyRegistered(ctx))
+}
+
+// tellReserved mails an address nobody has, held for the account that had
+// it while its email change can be undone, that someone tried to register
+// with it, as the PHP package mails a taken address with no account
+// waiting for its link: at the address the reservation keeps, and only
+// when that's the address typed once both are normalised, as tellTaken
+// mails an account's.
+func (k *Keyring[U]) tellReserved(ctx context.Context, email string) error {
+	held, err := reservedFor(ctx, k.config, email)
+	if err != nil || held == "" {
+		return err
+	}
+
+	wait, err := k.notifying(ctx, "registration", "mail:"+normalizeUsername(held))
+	if err != nil || wait != nil {
+		return err
+	}
+
+	return k.sendAccountMail(ctx, mail.Address{Email: held}, k.alreadyRegistered(ctx))
+}
+
+// alreadyRegistered is the email to an address that has an account,
+// someone having tried to register with it: the login page's link, and
+// the forgotten password page's where there's one.
+func (k *Keyring[U]) alreadyRegistered(ctx context.Context) AccountEmail {
 	notice := AccountEmail{Type: "already_registered", URL: k.linkTo(ctx, "login", "/login")}
 	if urls.Has(ctx, "password.request") {
 		notice.ResetURL = k.linkTo(ctx, "password.request", "/forgot-password")
 	}
 
-	return k.sendAccountMail(ctx, mail.Address{Email: emailOf(holder)}, notice)
+	return notice
 }
 
 // linkTo is the route's path after the link root, by its name wherever

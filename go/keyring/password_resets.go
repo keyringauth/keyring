@@ -196,8 +196,8 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // The token is checked, the action run and the link used up under the
 // lock on the user's sessions and their row (holdingUserRow), as a change
 // is, so of two resets sent with one link only one goes through, and an
-// email change of the PHP side's, or of the application's own that locks
-// the row, waits for it. A password bcrypt can't take is refused once the
+// email change (Keyring's own, the PHP side's, or the application's own
+// that locks the row) waits for it. A password bcrypt can't take is refused once the
 // token is accepted, with every rule it breaks. Then every session is
 // signed out, the links to identity providers are removed (they stand in
 // for the password), and the account's sign-in limits are cleared. A
@@ -277,10 +277,10 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				return err
 			}
 
-			// Protecting the password outside Keyring's flows comes with
-			// protected attributes (step 13 of the port).
+			// The action may change the password, a protected attribute,
+			// and nothing else that is (Keyring.GuardChanges).
 			acting, cancel := underOwnerLock(ctx, taken)
-			wrote := k.resetter.Reset(acting, stored, input)
+			wrote := k.resetter.Reset(changingProtected(acting, passwordAttribute), stored, input)
 			cancel()
 
 			// The link is used up once the password is saved, whatever
@@ -381,8 +381,9 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 // as the PHP package's signOutAfterReset(): the links to identity
 // providers, then every session (password_reset), then the links once
 // more, for one added while the first look ran by a session that's now
-// signed out. Each is tried even when one before it fails, and the first
-// failure is returned.
+// signed out. Signing out everywhere cancels an email change waiting for
+// confirmation too, as the PHP package's reset does. Each is tried even
+// when one before it fails, and the first failure is returned.
 func (k *Keyring[U]) signOutAfterReset(ctx context.Context, saved *U) error {
 	var failures firstFailure
 	failures.note(ctx, k.unlinkIdentityProviders(ctx, saved))

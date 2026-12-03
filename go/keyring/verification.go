@@ -556,6 +556,20 @@ type AccountEmail struct {
 	ResetURL string
 	// Minutes is how long the verification or reset link works.
 	Minutes int
+	// Email is the new address, most of its name hidden (t•••@example.com),
+	// for email_change_notice.
+	Email string
+	// RevertURL is the link that undoes an email change, for
+	// email_change_notice, whose URL is the link to confirm the change
+	// from the current address too, or "" when it needn't.
+	RevertURL string
+	// ExpiresAt is when the link to confirm an email change runs out, for
+	// confirm_email_change, and ExpiresIn how long that is from when it
+	// was sent, as Carbon's diffForHumans() says it ("23 hours from now").
+	ExpiresAt time.Time
+	ExpiresIn string
+	// Contact is [Config.SupportContact], for email_change_notice.
+	Contact string
 }
 
 // Build returns Keyring's own email, with the lines of the PHP package's
@@ -584,6 +598,37 @@ func (e AccountEmail) Build() mail.Message {
 		return accountMessage("You already have an account",
 			[]string{"Someone tried to create an account with this email address. It already has one, so nothing was created or changed."},
 			"Sign in", e.URL, after)
+	case "confirm_email_change":
+		return accountMessage("Confirm your new email address",
+			[]string{"Please confirm this is the new email address for your account."},
+			"Confirm email address", e.URL,
+			[]string{"This link expires " + e.ExpiresIn + ".", "If you didn't ask for this, you can ignore this email."})
+	case "email_address_in_use":
+		return accountMessage("Someone tried to use your email address",
+			[]string{
+				"Someone tried to change another account's email address to this one. This address already has an account, so nothing was changed.",
+				"If this was you, sign in to your existing account instead. Otherwise, you can ignore this email.",
+			}, "", "", nil)
+	case "email_change_notice":
+		before := []string{"Someone asked to change the email address on your account to " + e.Email + "."}
+		action := ""
+		if e.URL != "" {
+			before = append(before, "To finish the change, confirm it from this address too.")
+			action = "Confirm the change"
+		}
+		message := accountMessage("Your email address is being changed", before, action, e.URL,
+			[]string{"Wasn't you? This link cancels the change and signs you out everywhere:", e.RevertURL})
+		if e.Contact != "" {
+			const line = "If this wasn't you and you need help, contact us:"
+			message.Text += "\n\n" + line + " " + e.Contact
+			if href := contactHref(e.Contact); href != "" {
+				message.HTML += "\n<p>" + html.EscapeString(line) + ` <a href="` + html.EscapeString(href) + `">` + html.EscapeString(e.Contact) + "</a></p>"
+			} else {
+				message.HTML += "\n" + paragraph(line+" "+e.Contact)
+			}
+		}
+
+		return message
 	default:
 		return accountMessage("Verify your email address",
 			[]string{"Please click the button below to verify your email address."},
@@ -592,8 +637,8 @@ func (e AccountEmail) Build() mail.Message {
 	}
 }
 
-// accountMessage is an email of lines before a button, the button, and
-// lines after.
+// accountMessage is an email of lines before a button, the button (none
+// for an empty action), and lines after.
 func accountMessage(subject string, before []string, action, link string, after []string) mail.Message {
 	text := append([]string{}, before...)
 	htmlLines := make([]string, 0, len(before)+len(after)+1)
@@ -601,8 +646,10 @@ func accountMessage(subject string, before []string, action, link string, after 
 		htmlLines = append(htmlLines, paragraph(line))
 	}
 
-	text = append(text, action+": "+link)
-	htmlLines = append(htmlLines, `<p><a href="`+html.EscapeString(link)+`">`+html.EscapeString(action)+`</a></p>`)
+	if action != "" {
+		text = append(text, action+": "+link)
+		htmlLines = append(htmlLines, `<p><a href="`+html.EscapeString(link)+`">`+html.EscapeString(action)+`</a></p>`)
+	}
 
 	for _, line := range after {
 		text = append(text, line)

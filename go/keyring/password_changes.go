@@ -299,11 +299,11 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			}
 			transactional = table != ""
 
-			// Protecting the password outside Keyring's flows comes with
-			// protected attributes (step 13 of the port).
+			// The action may change the password, a protected attribute,
+			// and nothing else that is (Keyring.GuardChanges).
 			acted = true
 			acting, cancel := underOwnerLock(ctx, taken)
-			failed := k.updater.Update(acting, stored, input)
+			failed := k.updater.Update(changingProtected(acting, passwordAttribute), stored, input)
 			cancel()
 			wrote = failed == nil
 
@@ -410,12 +410,14 @@ var changingPassword = func(context.Context) {}
 // remember token among it. Without it the other sessions still end:
 // auth.Session signs out every session that signed in under another
 // password, so their records end with them now, as the Rust crate ends
-// them, rather than staying listed until each comes back. Cancelling an
-// email change waiting for confirmation comes with step 13 of the port.
+// them, rather than staying listed until each comes back. An email change
+// waiting for confirmation is cancelled first, as whoever knew the old
+// password may have asked for it.
 func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOutOthers bool) error {
 	owner := accountOf(k.config, saved)
 	var failures firstFailure
 
+	failures.note(r, cancelEmailChanges(r, k.config, owner))
 	failures.note(r, k.forgetResetLinks(r, saved))
 	failures.note(r, liftHold(r, owner, before))
 	failures.note(r, k.distrustDevices(r, owner, nil))
