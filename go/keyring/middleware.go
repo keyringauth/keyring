@@ -434,6 +434,9 @@ func (k *Keyring[U]) register(r *web.Request, user *U) error {
 // cached left in the browser. Only this browser is signed out
 // (signOutThisBrowser), as the PHP package's AuthenticateSession does: the
 // user's remember token stays, so their other remembered browsers do too.
+// A signed-in copy of a session Keyring gave a new ID while it was on its
+// way is signed out the same way; its answer isn't kept
+// (lookUpReplacedSession), so the browser stays on the new ID.
 func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response {
 	return k.signedOutSaying(r, reason, nil)
 }
@@ -444,11 +447,7 @@ func (k *Keyring[U]) signedOutBy(r *web.Request, reason endReason) *web.Response
 func (k *Keyring[U]) signedOutSaying(r *web.Request, reason endReason, say func() error) *web.Response {
 	intended := k.intendedURL(r)
 	user := auth.User[U](r)
-	signOut := k.signOutThisBrowser
-	if isCopyOfReplaced(r) {
-		signOut = k.signOutCopy
-	}
-	if err := signOut(r, reason); err != nil {
+	if err := k.signOutThisBrowser(r, reason); err != nil {
 		return web.Fail(err)
 	}
 	if say != nil {
@@ -463,26 +462,6 @@ func (k *Keyring[U]) signedOutSaying(r *web.Request, reason endReason, say func(
 	}
 
 	return k.signedOutAnswer(r, intended)
-}
-
-// signOutCopy signs out a signed-in copy of a session that Keyring gave a
-// new ID while the copy was on its way, as a cookie session sent twice at
-// once is: it ends the record and empties the session, as signOut does, but
-// without auth.Logout, as the PHP package signs out this browser alone
-// (logoutCurrentDevice), which Laravel Go lacks. The copy's answer isn't
-// kept (lookUpReplacedSession), so the browser stays on the new ID, and the
-// user's remember token, which auth.Logout would replace, signing out their
-// other remembered browsers, is left as it is.
-func (k *Keyring[U]) signOutCopy(r *web.Request, reason endReason) error {
-	replaceSession(r)
-
-	var ended error
-	if id := recordOf(r); id != "" {
-		_, ended = endSession(r, id, reason, unixNow(r))
-	}
-	r.Session().Invalidate()
-
-	return ended
 }
 
 // signedOutAnswer is the answer to a browser that was just signed out,

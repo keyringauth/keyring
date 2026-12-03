@@ -77,7 +77,8 @@ import (
 //     writes. A Response.WithoutCookieSet(name), or Cookies a middleware may
 //     shorten, would make that plain.
 //   - Laravel Go has no logoutCurrentDevice, so a copy of a cookie session
-//     that is signed out on its way (its record ended under it) is emptied
+//     that is signed out on its way (its record ended under it) is signed
+//     out as any session that ended is (signOutThisBrowser): emptied
 //     without auth.Logout, which would give the user a new remember token
 //     and sign out their other remembered browsers. Its answer isn't kept,
 //     so nothing of the guard's is written.
@@ -398,33 +399,6 @@ func shouldSave(r *web.Request, o *overlap) bool {
 	// the session from under a signed-in copy, which then signed itself
 	// out, say, which would sign the browser out.
 	return !(found.Keyring && signedIn && sentBefore(r, o, *found))
-}
-
-// isCopyOfReplaced reports whether the request's session is a signed-in
-// copy Keyring replaced while it was on its way, so its answer isn't kept
-// whatever it does: one that signs out leaves the browser on the new ID.
-// The ID may have been replaced after this request's session started, so
-// one that wasn't then is looked up again: Keyring remembers an ID before
-// it moves or ends the session's record (replaceSession), so a copy that
-// finds its record gone finds the ID remembered.
-func isCopyOfReplaced(r *web.Request) bool {
-	o := overlapOf(r)
-	if o == nil {
-		return false
-	}
-
-	o.mu.Lock()
-	found, signedIn, sent := o.found, o.signedIn, o.sent
-	_, ours := o.replaced[sent]
-	o.mu.Unlock()
-	if !signedIn {
-		return false
-	}
-	if found == nil && sent != "" && !ours {
-		found = findReplaced(r, o, sent)
-	}
-
-	return found != nil && found.Keyring && sentBefore(r, o, *found)
 }
 
 // sentBefore reports whether the request was sent before its session ID
