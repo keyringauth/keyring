@@ -372,14 +372,14 @@ it('changes nothing on a GET, on any of its routes', function () {
         'ChallengeController@show', 'ChallengeController@show',
         'DeviceController@index', 'DeviceController@page', 'SessionController@index',
         'EmailChangeController@show', 'EmailChangeController@page', 'EmailChangeController@page',
-        'EmailVerificationController@notice', 'EmailVerificationController@page',
+        'EmailVerificationController@notice', 'EmailVerificationController@page', 'SignInLinkController',
         'SingleSignOnController@redirect', 'SingleSignOnController@reauthenticate', 'SingleSignOnController@callback',
     ]);
 });
 
 it('has no token left in the URL of any route that acts on an emailed link', function (string $name) {
     expect(Route::getRoutes()->getByName($name)->parameterNames())->not->toContain('token');
-})->with(['keyring.email.confirm.store', 'keyring.email.revert.store', 'keyring.devices.report.store', 'password.update']);
+})->with(['keyring.email.confirm.store', 'keyring.email.revert.store', 'keyring.devices.report.store', 'password.update', 'keyring.login.link.store']);
 
 it('has no signature in the URL of a route that acts on a signed link', function (string $name) {
     expect(Route::getRoutes()->getByName($name)->gatherMiddleware())->not->toContain('keyring.signed:relative')->not->toContain('signed');

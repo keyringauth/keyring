@@ -16,7 +16,9 @@ use Keyring\Http\Controllers\PasswordController;
 use Keyring\Http\Controllers\PasswordResetController;
 use Keyring\Http\Controllers\RegisteredUserController;
 use Keyring\Http\Controllers\SessionController;
+use Keyring\Http\Controllers\SignInLinkController;
 use Keyring\Http\Controllers\SingleSignOnController;
+use Keyring\Http\Middleware\RequireSignInLinks;
 use Keyring\Http\Middleware\ValidatePostedSignature;
 
 $guard = config('keyring.guard');
@@ -70,6 +72,15 @@ Route::middleware('guest:'.$guard)->group(function () use ($challenge, $sso) {
     Route::post('/login', [AuthenticatedSessionController::class, 'store'])->block()->name('login.store');
 
     Route::prefix('/login/challenge')->name('keyring.login.')->group($challenge);
+
+    // The button on the page a sign-in link opens (EmailCode::withLink()):
+    // the code, verified as typing it would be. Its own route, so it's sent
+    // with the headers of the page an emailed link opens.
+    Route::post('/login/challenge/email-code/link', [ChallengeController::class, 'verify'])
+        ->defaults('factor', 'email-code')
+        ->middleware(RequireSignInLinks::class)
+        ->block()
+        ->name('keyring.login.link.store');
 
     // Sign in with another primary factor, like a passkey: /login/passkey
     Route::get('/login/{factor}/options', [AuthenticatedSessionController::class, 'options'])
@@ -215,3 +226,10 @@ if (Features::enabled(Features::devices())) {
     Route::get('/devices/{device}/report', [DeviceController::class, 'page'])->middleware(['keyring.signed:relative', 'throttle:keyring-pages'])->name('keyring.devices.report');
     Route::post('/devices/{device}/report', [DeviceController::class, 'report'])->middleware(['keyring.throttle', ValidatePostedSignature::class])->name('keyring.devices.report.store');
 }
+
+// The link in an email code's email, when the factor sends one (an emailed
+// link like those above, its button posting the code to
+// keyring.login.link.store). For anyone who opens it, signed in or not: the
+// page shows the code to type, unless this browser holds the sign in it was
+// sent for.
+Route::get('/login/challenge/email-code/link', SignInLinkController::class)->middleware([RequireSignInLinks::class, 'throttle:keyring-pages'])->name('keyring.login.link');
