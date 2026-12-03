@@ -75,9 +75,7 @@ func Options() laravel.Options {
 
 A package's middleware goes in ahead of the application's, so yours lands after `AuthenticateSession`. It lets guests through, so it's safe in the web group. It also works on a route or group of your own, inside the web group: without the session it fails closed with a `500`, as `RequireAssurance` does, where the PHP package's lets the request through.
 
-The PHP package's `keyring:install` adds this when you name an authenticator app, passkeys or security keys, unless you pass `--optional-second-factor`.
-
-<!-- TODO(go): fill in once console commands lands -->
+`keyring:install` prints this, with `EnrollmentURL` set to `/settings/security`, when you name an authenticator app or passkeys (`--factor=totp` or `--factor=passkeys`), unless you pass `--optional-second-factor`. Security keys aren't in Keyring for Go.
 
 A JSON request gets the `403` `{ "status": "enroll-first", "message", "redirect" }`, with `EnrollmentURL` as it's set, and a page visit is sent there with the `enroll-first` status, or gets a `403` without one. Recovery codes and email codes don't count. `RequireEnrollment[U]{PhishingResistant: true}` asks for a passkey, and `RequireEnrollment[U]{DeviceBound: true}` for one that can't sync, as `keyring.enrolled:aal2,phishing-resistant` and `keyring.enrolled:aal2,device-bound`.
 

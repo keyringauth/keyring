@@ -18,7 +18,7 @@
 
 Fortify is a PHP package, so there's no Fortify for Go to upgrade from. This page is for a Laravel for Go application that takes over users from a PHP application that used Fortify, sharing its database.
 
-Your users keep their passwords, as long as they're bcrypt hashes: Laravel for Go checks no other kind. The PHP package's two caveats still apply (passwords over 72 bytes on a bcrypt hash, and passwords typed in a form other than NFC). Their authenticator apps, recovery codes and passkeys come over once they're in Keyring's tables.
+Your users keep their passwords, as long as they're bcrypt hashes: Laravel for Go checks no other kind. The PHP package's two caveats still apply (passwords over 72 bytes on a bcrypt hash, and passwords typed in a form other than NFC). Their authenticator apps, recovery codes and passkeys come over too: Keyring for Go's `keyring:import fortify` reads Fortify's two-factor columns, and `laravel/passkeys`' passkeys, into Keyring's tables, as the PHP package's does.
 
 ## Steps
 
@@ -30,7 +30,14 @@ Your users keep their passwords, as long as they're bcrypt hashes: Laravel for G
    go run . migrate
    ```
 
-3. Import your two-factor data and passkeys. See [Importing Two-Factor Data](#importing-two-factor-data).
+3. Import your two-factor data and passkeys. Run a dry run first:
+
+   ```bash
+   go run . keyring:import fortify --dry-run
+   go run . keyring:import fortify
+   ```
+
+   The command exits non-zero if any factor couldn't be imported. Fix those before you go on. See [Importing Two-Factor Data](#importing-two-factor-data).
 
 4. Move your settings into `keyring.Config` and the `*Keyring`, using the tables below, and turn on the features you used.
 
@@ -44,11 +51,16 @@ Laravel's starter kits are PHP. For a new Laravel for Go application, start from
 
 ## Importing Two-Factor Data
 
-The PHP package's `keyring:import fortify` copies each user's `two_factor_secret` into a `totp` authenticator, their `two_factor_recovery_codes` into a `recovery` authenticator, and each `laravel/passkeys` row into a `passkey` authenticator. The [PHP docs](../upgrading-from-fortify.md#importing-two-factor-data) describe each rule.
+`keyring:import fortify` copies what the PHP package's does, with `--dry-run`, `--unconfirmed` and `--fortify-confirm`: each user's `two_factor_secret` into a `totp` authenticator, their `two_factor_recovery_codes` into a `recovery` authenticator as keyed hashes of the codes as Fortify showed them, and each `laravel/passkeys` row into a `passkey` authenticator. It only fills in users with no sign-in methods in Keyring yet, leaves a stand-in that keeps the user challenged when a secret can't be read, and never touches Fortify's columns or the `passkeys` table. It reads from the database's writer, not a read replica. The [PHP docs](../upgrading-from-fortify.md#importing-two-factor-data) describe each rule.
 
-<!-- TODO(go): fill in once console commands lands -->
+The Go command differs in a few ways:
 
-Until then, run the PHP package's command from the PHP application. Keyring for Go reads the rows it writes, since the two share the tables and `APP_KEY`.
+- **The table.** It reads Fortify's columns from the table `SessionUserType` names, or the one `--table` names, and warns that it files every row under `AuthenticatableType` when that's another table. It reads `passkeys.user_id` against the same table. A table without `two_factor_recovery_codes` or `two_factor_confirmed_at` reads them as null.
+- **Keys.** It decrypts with the application key, where the PHP package asks Fortify for its encrypter. If the PHP application used `Fortify::encryptUsing()`, import from the PHP side instead.
+- **Confirmation.** It can't read `config/fortify.php`, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret, or `--unconfirmed` to import them anyway. Without either, such a user counts as failed.
+- **Recovery codes.** They must decrypt to a JSON list of strings. Anything else counts as failed, with a stand-in left in their place.
+- **Passkeys.** One that can't sign in here, an RS256 key while `WebAuthn.Algorithms` leaves it out say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `WebAuthn.Algorithms` and `WebAuthn.MinimumRSABits` where they name `config/keyring.php`. It counts as refused when Keyring for Go couldn't read its key or wouldn't take it.
+- **Factors.** With rows in `passkeys`, it refuses to run until `Factors.Passkeys` is on, as the PHP package asks you to register passkeys first. Passkeys are on unless you turned them off.
 
 ## How Fortify Concepts Map
 

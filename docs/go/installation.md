@@ -73,9 +73,13 @@ func Options() laravel.Options {
 
 `keyring.From[models.User](ctx)` gives the installed `*Keyring[models.User]` back anywhere you have a request or its context, for the methods on later pages.
 
-There's no installer to run, and no question to answer.
+There's no installer to run first, and no question to answer. `keyring:install` exists, but it only prints the `keyring.New` for the factors and features you name, since your config is Go code:
 
-<!-- TODO(go): fill in once console commands lands -->
+```bash
+go run . keyring:install --factor=totp --factor=passkeys --feature=registration --feature=manage-authenticators
+```
+
+`--factor` takes `totp`, `passkeys`, `email-codes` or `none`, with no `security-keys`, and `--feature` the PHP command's features. Naming a factor turns on `manage-authenticators`, and `registration` turns on `email-verification`, saying so. Since Keyring for Go has passkeys and the security log on unless they're turned off, it prints `cfg.Factors.Passkeys = false` and `cfg.Features.SecurityLog = false` when you don't name them. With an authenticator app or passkeys, it also prints `EnrollmentURL` and the `RequireEnrollment` middleware that requires a second factor of everyone, unless you pass `--optional-second-factor`. It writes nothing, asks nothing, and has no `--force`.
 
 Run your application's `migrate` command to create Keyring's tables:
 
@@ -171,7 +175,7 @@ The PHP package writes a user's type in two places, and Keyring for Go has a set
 | `AuthenticatableType` | `keyring_authenticators.authenticatable_type`, `keyring_failure_counts.authenticatable_type`, `keyring_devices.authenticatable_type` | The user model's morph class, such as `App\Models\User`, or its morph map alias | `App\Models\User` |
 | `SessionUserType` (`KEYRING_SESSION_USER_TYPE`) | `keyring_sessions.user_type` | The connection and table the user's ID is unique in, as `connection:table`, such as `pgsql:users` | `DB_CONNECTION:users`, or the PHP name of `DATABASE_URL`'s driver (`pgsql`, `mysql`, `mariadb` or `sqlite`) |
 
-When the two share a database, set both to what the PHP side writes. A sign in for a user with authenticators stored under any other `AuthenticatableType` is refused with an error naming the setting, rather than signed in on the password alone. So an application supports one user type. A mismatch in `keyring_devices` or `keyring_failure_counts` isn't caught: it loses devices and counts, but lets no one past a factor.
+When the two share a database, set both to what the PHP side writes. `keyring:install` prints the `SessionUserType` in use. A sign in for a user with authenticators stored under any other `AuthenticatableType` is refused with an error naming the setting, rather than signed in on the password alone. So an application supports one user type. A mismatch in `keyring_devices` or `keyring_failure_counts` isn't caught: it loses devices and counts, but lets no one past a factor.
 
 Keyring loads a user's authenticators by `authenticatable_id` alone, to find those under another type. Both of PHP's indexes on `keyring_authenticators` lead with `authenticatable_type`, so on SQLite and MySQL each right password scans the table. The schema stays PHP's, so that's a known cost.
 
@@ -199,10 +203,10 @@ Keyring also adds middleware: a global one first of all, which notes each reques
 - Use the PHP side's `APP_KEY` when the two share a database. Laravel for Go reads what PHP's encrypter writes, and Keyring encrypts pending logins and authenticators' secrets with it, and keys recovery codes, sent codes and session handles with it.
 - Build your [pages](quick-start.md#your-pages). If you require a second factor, build the page at `EnrollmentURL` too.
 - Run a queue worker (`go run . queue:work`), or use the `sync` queue connection. [Security emails](security-log-and-emails.md#security-emails) are queued, and Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so an application without a worker sends none. Sign-in codes, verification links and reset links are sent straight away.
-- Run your application's scheduler every minute (`schedule:run`).
+- Run your application's scheduler every minute (`go run . schedule:run`, or the built binary's `schedule:run`, from cron), or keep `schedule:work` running. Keyring schedules `keyring:prune` daily at `PruneAt`, which deletes old devices, finished email changes, old security log entries, ended sessions, old sign-in changes, and password holds lifted a year ago. See [Pruning](devices-and-sessions.md#pruning).
 - Sessions end after two hours without activity unless the browser ticked "remember me". To change that, set `Sessions.Idle`. See [Timeouts](devices-and-sessions.md#timeouts).
 - Keep signed-in routes in the `web` group, where `AuthenticateSession` runs. Otherwise, a revoked or timed-out session keeps working on them. See [The Session Middleware](devices-and-sessions.md#the-session-middleware).
+- To hear about every session that ends, set `Sessions.SweepEvery`. Keyring then schedules `keyring:sweep`. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
+- `keyring:sign-out` signs one user out everywhere, and `--all` signs everyone out. See [For Administrators](devices-and-sessions.md#for-administrators).
 - Laravel for Go's own `sessions` table keeps `last_activity` as a timestamp, where PHP's is an integer. An application sharing a database with PHP and using database sessions needs a `SESSION_TABLE` of its own on each side. Only Keyring's tables are shared.
 - Behind a load balancer or proxy, list it in `laravel.Middleware.Proxies`. See [Trusted Proxies](security.md#trusted-proxies).
-
-<!-- TODO(go): fill in once console commands lands -->

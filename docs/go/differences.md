@@ -39,10 +39,6 @@ The Go port follows the PHP package wherever the two can agree, and the [Rust cr
 
 ## Not Available Yet
 
-These are being added now:
-
-- **Console commands.** `keyring:prune`, `keyring:sweep`, `keyring:sign-out`, `keyring:install` and `keyring:import`. Until they land, nothing prunes old rows or sweeps ended sessions, and lifted password holds and `keyring_sign_in_changes` rows are kept.
-
 These need something Laravel Go doesn't have (see [What Laravel Go Would Need](#what-laravel-go-would-need)):
 
 - **Laravel's own auth events.** `Login`, `Logout`, `Failed` and `Lockout` aren't dispatched. Keyring dispatches its own `Registered`, `Verified`, `PasswordReset` and `PasswordChanged` in place of Laravel's.
@@ -316,7 +312,12 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Console Commands
 
-<!-- TODO(go): fill in once console commands lands -->
+- They run as your application's commands (`go run . keyring:prune`), and exit with the PHP commands' codes: 0 when they worked, 1 when they didn't, and 2 for arguments that don't go together. `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import` read from the database's writer, not a read replica, as the PHP package's `useWritePdo()` has them.
+- `keyring:prune` names each table rather than each model (`Pruned 3 [keyring_devices] records.`). A zero `SecurityLog.KeepFor`, `Devices.KeepRevokedFor`, `Devices.KeepUnseenFor` or `EmailChanges.KeepEndedFor` is its default, since Go can't tell zero from unset, so a struct set whole doesn't delete the whole table. `Register` refuses a negative one. `PruneAt` set to `""` leaves scheduling it to you, as the PHP package's `null` `prune_at`.
+- `keyring:sign-out` names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel Go's `memory` or `discard` store.
+- `keyring:import` reads Fortify's columns from the table `SessionUserType` names, or the one `--table` names, warning that it files every row under `AuthenticatableType` when that's another table. It decrypts them with the application key, where the PHP package asks Fortify for its encrypter. It can't read Fortify's config, so a secret that was never confirmed needs `--fortify-confirm` (or `--unconfirmed`). A passkey it imports that can't sign in here is listed with the PHP package's warnings, naming `WebAuthn.Algorithms` and `WebAuthn.MinimumRSABits` where they say `config/keyring.php`. In place of "Register … first", it asks for `Factors.Passkeys` on. See [Importing Two-Factor Data](upgrading-from-fortify.md#importing-two-factor-data).
+- `keyring:install` writes nothing, as the migrations come with the package and the config, the package and the actions are your Go code. It prints the `keyring.New` for what was picked and what's left to do, asks nothing, and has no `--force`. Since Keyring for Go has passkeys and the security log on unless they're turned off, it prints `cfg.Factors.Passkeys = false` and `cfg.Features.SecurityLog = false` when they aren't picked. There's no `security-keys` factor. With an authenticator app or passkeys picked, it requires a second factor unless `--optional-second-factor`: it prints `EnrollmentURL` set to `/settings/security`, and a `Middleware` function that appends `RequireEnrollment` to the `web` group.
+- There's no `canSweep()` or `MissingMigration`, as Keyring for Go has the database registry alone and the migrations come with the package. `Sessions.SweepEvery` is a `time.Duration`, and zero is off, as the PHP package's `null`, since Go can't tell zero from unset. Over 12 hours is 12 hours, which `keyring:sweep` says as it runs and logs once a day. A zero `Sessions.SweepLimit` is 1000.
 
 ### Services for Your Own Code
 
@@ -326,7 +327,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **`Keyring.SignInMethods`** lists a user's sign-in methods as a settings page shows them.
 - **`Keyring.Record`**, `RecordOrFail`, `RecordRefusal`, `CountEntries`, `AccountsFrom` and `PullAlerts` reach the security log.
 - **`Keyring.Assess`**, `Enforce`, `NewAssessment`, `AssessmentOf`, `IsRiskLocked` and `SignalsAt` reach risk, for a step of your own.
-- There's no service to sign a user out everywhere from your code. Answer `false` from `AllowSignInWhen` instead, and Keyring signs every session out on its next request.
+- There's no service to sign a user out everywhere from your code. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`, and Keyring signs every session out on its next request.
 
 ### Test Helpers
 

@@ -94,9 +94,7 @@ events, err := db.Select[keyring.SecurityEvent](ctx,
 
 ### Pruning
 
-<!-- TODO(go): fill in once console commands lands -->
-
-The PHP package's `keyring:prune` deletes entries older than `security_log.keep_for`, 180 days by default, and is [scheduled daily](devices-and-sessions.md#pruning).
+`keyring:prune` deletes entries older than `SecurityLog.KeepFor`, 180 days by default. Zero is 180 days too, so a `SecurityLog` set whole doesn't delete the log. Keyring [schedules it daily](devices-and-sessions.md#pruning).
 
 ### What's Stored
 

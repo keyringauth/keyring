@@ -137,9 +137,7 @@ Pass Keyring's login routes to the client, as the [PHP docs](../passkeys.md#sign
 
 ### Adding a Passkey and Step-Up
 
-Use `@keyringjs/keyring`'s [`enroll`](frontend.md#managing-authenticators) and [`useChallenge`](frontend.md#the-challenge-page). Passkeys made with `laravel/passkeys` keep working once you [import them](upgrading-from-fortify.md#importing-two-factor-data).
-
-<!-- TODO(go): fill in once console commands lands -->
+Use `@keyringjs/keyring`'s [`enroll`](frontend.md#managing-authenticators) and [`useChallenge`](frontend.md#the-challenge-page). Passkeys made with `laravel/passkeys` keep working once you [import them](upgrading-from-fortify.md#importing-two-factor-data) with `keyring:import fortify`.
 
 ## Customising a Profile
 

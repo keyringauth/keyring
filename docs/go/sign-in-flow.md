@@ -60,9 +60,13 @@ k.AllowSignInWhen(func(ctx context.Context, user *models.User) bool {
 Keyring asks it wherever a session starts or carries on: a password, a passkey alone, a pending login, "remember me", impersonation and each signed-in request. The first request it refuses signs the account out everywhere (`not_allowed`, `SessionsRevoked`), with its "remember me" cookies and trusted devices, and the account gets the same answer as one that doesn't exist. It runs on every signed-in request, so answer from the user you're given rather than with a query. `k.AllowsSignIn(r, user)` asks it from your own code, with a nil `r` outside a request.
 
 > [!WARNING]
-> Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag, as OWASP ASVS 5.0.0 (7.4.2) asks.
+> Keyring only learns an account is kept out when one of its sessions makes a request. Sign the account out when you set the flag, as OWASP ASVS 5.0.0 (7.4.2) asks:
 
-<!-- TODO(go): fill in once console commands lands -->
+```bash
+go run . keyring:sign-out 42
+```
+
+There's no public way yet to sign a user out everywhere from your own code. See [For Administrators](devices-and-sessions.md#for-administrators).
 
 A passkey alone loads its user with `Find`, not `FindForLogin`, as the PHP package does, so a user your `FindForLogin` hides still gets in with a passkey. `AllowSignInWhen` is where to keep them out of every factor.
 

@@ -134,7 +134,7 @@ If routes need AAL2, or your app tells users they have two-factor authentication
 
 ### Recovery Codes
 
-A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets are 20 letters and digits, and their case matters.
+A set is eight single-use codes, shown once, in the PHP package's form, stored as keyed hashes (HMAC-SHA256 with a key derived from `APP_KEY`). Typing is case-insensitive, and spaces and dashes are ignored. Fortify's sets, imported with [`keyring:import`](upgrading-from-fortify.md#importing-two-factor-data), are 20 letters and digits, and their case matters.
 
 A user has at most one set, and generating a new one replaces it. Users get a set with their first extra factor. Codes are a fallback, so they're never the default (see [Recovery Codes](authenticators.md#recovery-codes)). Once every code is used, the set stops counting as a factor. `Factors.RecoveryCodes` changes the size of a set, and fewer than one stops `Register`. `k.GenerateRecoveryCodes(ctx)` makes a set in your own code: the `Codes` to show once, and the `Secret` to store, already encrypted.
 

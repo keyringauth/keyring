@@ -21,9 +21,7 @@ Keyring for Go stands where the PHP package does against [OWASP ASVS 5.0.0](http
 
 ## What a Default Install Gives You
 
-<!-- TODO(go): fill in once console commands lands -->
-
-There's no installer to accept defaults from yet. An application that adds `keyring.New[models.User]()` with nothing else gets:
+There's no installer to accept defaults from. `keyring:install` with nothing named prints the PHP installer's features and the password alone, but writes nothing, and adds no risk signals. An application that adds `keyring.New[models.User]()` with nothing else gets:
 
 - the password, authenticator apps, recovery codes and passkeys as sign-in methods, where the PHP installer's default is the password alone,
 - every feature off but the security log, where the PHP installer turns on registration, resets, email verification and password changes, since each runs code of yours,
@@ -67,7 +65,7 @@ Call `Keyring.GuardChanges` from your user model's `Updating` hook, since Larave
 
 ## Level 2
 
-As the [PHP page](../owasp-asvs.md#level-2) says. The second factor is required of everyone with `RequireEnrollment` in the web group, and `Config.EnrollmentURL` set to your page for adding one:
+As the [PHP page](../owasp-asvs.md#level-2) says. The second factor is required of everyone with `RequireEnrollment` in the web group, which `keyring:install --factor=...` prints, and `Config.EnrollmentURL` set to your page for adding one:
 
 ```go
 laravel.Options{

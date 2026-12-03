@@ -151,7 +151,7 @@ Not available yet. The PHP package's `Sessions::stillSignedIn()` has no Go count
 
 ### Hearing About Ended Sessions
 
-As in the PHP package's `AnnouncingSessionRegistry`: every record that ends dispatches `RegisteredSessionEnded`, with its `Handle` and `Handles`, `UserID`, `UserType`, `Guard`, `DeviceID`, `EndedAt` and `Reason`. A record that moved to a new one isn't announced: its session carried on there. There's no `EveryoneSignedOut` event yet.
+As in the PHP package's `AnnouncingSessionRegistry`: every record that ends dispatches `RegisteredSessionEnded`, with its `Handle` and `Handles`, `UserID`, `UserType`, `Guard`, `DeviceID`, `EndedAt` and `Reason`. A record that moved to a new one isn't announced: its session carried on there. A sign out of everyone (`keyring:sign-out --all`) dispatches one `EveryoneSignedOut` in place of a `RegisteredSessionEnded` for each session. See [Events](events.md).
 
 A listener that fails is reported and stops nothing. The record counts a failed try and waits five minutes, then twice as long each time, for the sweep to try again, which gives up after a day.
 
@@ -159,9 +159,13 @@ A session that ends is announced straight away, or, when it ended while the user
 
 ### Sweeping Ended Sessions
 
-The PHP package's `keyring:sweep` ends the sessions that timed out with no request to end them (`expired` or `idle`), and announces again those whose announcement was lost.
+`keyring:sweep` ends the sessions that timed out with no request to end them (`expired` or `idle`), and announces again those whose announcement was lost, `Sessions.SweepLimit` (1000, at most 10,000) of each a run. Keyring schedules it every `Sessions.SweepEvery` once that's set:
 
-<!-- TODO(go): fill in once console commands lands -->
+```go
+cfg.Sessions.SweepEvery = 5 * time.Minute
+```
+
+Under a minute is a minute, over 12 hours is 12 hours, and zero is off. The sweep warns of an interval over 12 hours each time it runs, and logs it once a day. It runs on one server, with an overlap lock of twice the interval, at least ten minutes and at most six hours. With it set, every session that ends is announced at least once. A session that ended in the last five minutes is left for the next run, in case it's still being announced, and one still unannounced a day after it ended is given up on. Zero `Sessions.SweepLimit` is 1000.
 
 ## Remember Me
 
@@ -218,9 +222,15 @@ A `GET` page visit there whose session ended is redirected to the URL it asked f
 
 ## For Administrators
 
-The PHP package's `keyring:sign-out` signs one user, or everyone, out from the command line.
+```bash
+go run . keyring:sign-out 42
+go run . keyring:sign-out taylor@example.com
+go run . keyring:sign-out --all
+```
 
-<!-- TODO(go): fill in once console commands lands -->
+The command is the PHP package's, with its names, options and exit codes: one user by ID or username (`--id` for an ID alone, and a name that could be two people signs out neither), as signing out everywhere else does (`signed_out_everywhere`), with `SessionsRevoked`; or `--all`, asking first unless `--force`, with one `EveryoneSignedOut`. It names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel Go's `memory` or `discard` store, whose locks don't keep the web server's requests out. Keyring still looks for the user's sessions again until none is left open. It reads the sessions from the database's writer, not a read replica.
+
+As with any sign-out that isn't the browser's own, it takes effect on a session's next request, where `AuthenticateSession` runs.
 
 From your own code, such as a support tool, `Unlock` lets a locked-out user try again, and `ClearAccount` clears the account's sign-in limits alone:
 
@@ -231,13 +241,15 @@ err := k.Unlock(r, user) // lifts a risk lock, and clears the limits as a passwo
 err = k.ClearAccount(r, user) // the sign-in limits alone
 ```
 
-Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code. See [Differences From PHP](differences.md#sessions-and-the-registry).
+Neither checks who asked: check that first. There's no public way yet to sign a user out everywhere from your own code, only `keyring:sign-out`. See [Differences From PHP](differences.md#sessions-and-the-registry).
 
 ## Pruning
 
-The PHP package's `keyring:prune` deletes what Keyring no longer needs: devices signed out or unseen for long enough, email changes that ended, old security log entries, sign-in changes that freeze nothing any more, ended session records nothing is left to announce for, and password holds lifted over a year ago.
+`keyring:prune` deletes what Keyring no longer needs, as the PHP package's does: devices signed out longer ago than `Devices.KeepRevokedFor` (30 days) or unseen for `Devices.KeepUnseenFor` (365 days), email changes that ended longer ago than `EmailChanges.KeepEndedFor` (30 days), security log entries older than `SecurityLog.KeepFor` (180 days), sign-in changes that freeze nothing any more (neither the sign-in method change nor the first password inside `EstablishedAfter`), ended session records nothing is left to announce for, and password holds lifted over a year ago. It names each table rather than each model (`Pruned 3 [keyring_devices] records.`).
 
-<!-- TODO(go): fill in once console commands lands -->
+A zero keep-for setting is its default, so setting `cfg.Devices` or another struct whole doesn't delete the whole table. `Register` refuses a negative one.
+
+Keyring schedules it every day at `PruneAt`, `03:00` UTC, through Laravel for Go's scheduler, so run your application's `schedule:run` every minute. Set `PruneAt` to `""` to schedule it yourself.
 
 ## Keyring's Cookies
 

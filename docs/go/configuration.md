@@ -204,10 +204,11 @@ See [Single Sign-On](sso.md).
 | `Devices.Limit` | 50 | Devices per account. A new one takes the place of the one seen longest ago, and that device's sessions are signed out. Zero is no limit. |
 | `Devices.TrustFor` | 30 days | How long "don't ask again on this device" trusts a device. Zero never offers it. |
 | `Devices.ReportLinkFor` | 7 days | How long a "this wasn't me" link works. |
+| `Devices.KeepRevokedFor`, `KeepUnseenFor` | 30 days, 365 days | How long `keyring:prune` keeps a signed-out device, and one nobody has signed in from. Zero is the default, so a `Devices` set whole doesn't delete every device. A negative one stops `Register`. |
 | `Devices.Locator` | `nil` | Works out where a request comes from: a `LocatesIPs`, such as `keyring.CloudflareLocator()` or a `HeaderLocator` of your own. |
 | `Devices.Describe` | Keyring's own | Names a browser from its user agent your own way, a `func(userAgent string) string`. |
 
-There's no `keep_revoked_for` or `keep_unseen_for` until pruning is ported. See [Devices & Sessions](devices-and-sessions.md#devices).
+See [Devices & Sessions](devices-and-sessions.md#devices).
 
 ## Sessions
 
@@ -223,10 +224,11 @@ There's no `keep_revoked_for` or `keep_unseen_for` until pruning is ported. See 
 | `Sessions.Middleware` | `true` | Whether Keyring adds `AuthenticateSession` and `RequirePasswordChange` to the `web` group. |
 | `Sessions.OverlappingRequests` | `true` | Keeps a request sent before a sign in, step-up or sign-out from undoing it, as the PHP package's `sessions.overlapping_requests`. It covers the `web` group's `StartSession`. |
 | `Sessions.ContinueAsGuest` | Empty | Route names of your own pages that also serve guests, as `web.Request.RouteIs` takes them (`docs.*`, say). |
+| `Sessions.SweepEvery` | Zero | How often `keyring:sweep` runs. Zero leaves it off, as the PHP package's `null`. Under a minute is a minute, and over 12 hours is 12 hours. A negative one stops `Register`. |
+| `Sessions.SweepLimit` | 1000 | How many sessions one sweep ends, and how many it announces again, at most 10,000 of each. Zero is 1000. A negative one stops `Register`. |
+| `PruneAt` | `03:00` | When `keyring:prune` runs each day, in UTC. Empty leaves scheduling it to you. Anything but a 24-hour time stops `Register`. |
 
-Keyring keeps the session registry in `keyring_sessions` on the application's database. There's no driver, connection, table or store setting, and no `sessions.block`: list `BlockSession` on a route of your own to take the session lock. There's no sweeping yet. See [Devices & Sessions](devices-and-sessions.md).
-
-<!-- TODO(go): fill in once console commands lands -->
+Keyring keeps the session registry in `keyring_sessions` on the application's database. There's no driver, connection, table or store setting, and no `sessions.block`: list `BlockSession` on a route of your own to take the session lock. See [Devices & Sessions](devices-and-sessions.md).
 
 ## Impersonation
 
@@ -249,6 +251,7 @@ Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a 
 | `EmailChanges.RevertableFor` | 7 days | How long the old address can undo a change, and stays reserved. |
 | `EmailChanges.EstablishedAfter` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |
 | `EmailChanges.SignOutOthers` | `true` | Whether applying a change signs out every other session. |
+| `EmailChanges.KeepEndedFor` | 30 days | How long `keyring:prune` keeps a change that ended. Zero is 30 days, so an `EmailChanges` set whole doesn't delete every change. A negative one stops `Register`. |
 
 `WithoutProtection()` on the `*Keyring` runs a change of trusted admin tooling past `GuardChanges`. See [Protected Changes](protected-changes.md).
 
@@ -286,12 +289,13 @@ The signals and the response are code: `RiskSignals()` adds signals, as `Keyring
 | `SecurityLog.ContextKey` | `trace_id` | Where your application keeps a request's ID in its log context (`log.With`). Without one, Keyring makes a UUID per request. Empty writes no request IDs. |
 | `SecurityLog.Refusals`, `RefusalsPer` | 20, one hour | How many entries of one refused kind are written per account or address. Zero `Refusals` is no limit. |
 | `SecurityLog.Alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
+| `SecurityLog.KeepFor` | 180 days | How long `keyring:prune` keeps an entry. Zero is 180 days, so a `SecurityLog` set whole doesn't delete the log. A negative one stops `Register`. |
 | `Notifications.Off` | Empty | The security emails not to send, by type, such as `new_device`. A type Keyring doesn't send stops `Register`. |
 | `Notifications.Mail`, `Notifications.AccountMail` | `nil` | Your own security emails, and your own registration, verification and reset emails. See [Security Emails](security-log-and-emails.md#security-emails). |
 | `SupportContact` | Empty | Where to get help, which every security email ends with. |
 | `LinkRoot` | `APP_URL` | Where the links in Keyring's emails start, as `Keyring::linkRootUsing()`: a `func(ctx context.Context) string`. |
 
-There's no `security_log.channel`, `security_log.unlisted`, `security_log.keep_for` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
+There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` yet. See [Security Log & Emails](security-log-and-emails.md).
 
 ## Pending Logins, Timebox and Rate Limits
 
