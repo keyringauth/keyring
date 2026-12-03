@@ -681,3 +681,31 @@ func TestEndingASessionFollowsARecordThatWasResumedWhileItLooked(t *testing.T) {
 		t.Errorf("the records in use are %v, want the first browser's alone", open)
 	}
 }
+
+func TestMovingARecordLeavesAnotherUsersAlone(t *testing.T) {
+	client := newApp(t, quick())
+	taylor := createUser(t, client, "taylor@example.test")
+	createUser(t, client, "stranger@example.test")
+	signedInBrowser(t, client, "Browser 1")
+	theirs := browser(client, "Browser 2")
+	signIn(theirs, "stranger@example.test", password).AssertOK()
+	record := recordOn(t, client, "Browser 2")
+
+	// A session of Taylor's asks to move the stranger's record, as one
+	// whose guard was handed a record ID from elsewhere would.
+	moved, err := keyring.MoveRecordForTest(client.Context(), &user{ID: taylor}, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if moved != "" {
+		t.Errorf("the stranger's record moved to %s for Taylor", moved)
+	}
+
+	// Neither moved nor ended: the stranger carries on.
+	if open := carriedOn(t, client); len(open) != 2 {
+		t.Errorf("the records in use are %v, want both browsers'", open)
+	}
+	if !signedIn(t, theirs) {
+		t.Error("the stranger was signed out")
+	}
+}

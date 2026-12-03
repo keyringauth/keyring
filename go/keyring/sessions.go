@@ -810,6 +810,8 @@ func elevateSession(ctx context.Context, id string, level int) error {
 // contested, and so does the one this request was on, and neither carries
 // on (the PHP package's contested()). It returns the new record's ID, or
 // the record the contest ended, if it ended one.
+//
+// Only a record of the owner's moves or ends, whatever ID it's handed.
 func moveRecord(ctx context.Context, owner account, id string, now int64) (string, *sessionRecord, error) {
 	var moved string
 	var contested *sessionRecord
@@ -821,8 +823,8 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 			var err error
 			swapped, err = db.TransactionValue(ctx, func(ctx context.Context) (bool, error) {
 				result, err := db.Exec(ctx, `update keyring_sessions set replaced_by = ?, replaced_at = ?, revoked_at = ?
-					where id = ? and revoked_at is null and replaced_by is null`,
-					next, now, now, id)
+					where id = ? and user_id = ? and user_type = ? and revoked_at is null and replaced_by is null`,
+					next, now, now, id, owner.sessionUserID(), owner.sessionKind)
 				if err != nil {
 					return false, err
 				}
@@ -854,8 +856,9 @@ func moveRecord(ctx context.Context, owner account, id string, now int64) (strin
 			return nil
 		}
 
+		// Someone else's record is none of this request's to end.
 		latest, err := latestRecord(ctx, id)
-		if err != nil || latest == nil {
+		if err != nil || latest == nil || !latest.belongsTo(owner) {
 			return err
 		}
 		done, err := endContested(ctx, latest.ID, now, ended)

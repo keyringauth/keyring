@@ -95,3 +95,12 @@ func WaitForUserRowForTest(cleanup func(func()), wait time.Duration) {
 	waitForUserRow = wait
 	cleanup(func() { waitForUserRow = previous })
 }
+
+// MoveRecordForTest moves record id to a new one for user, as a confirm on
+// user's session does, and returns the new record's ID, or "" when it
+// didn't move.
+func MoveRecordForTest[U any](ctx context.Context, user *U, id string) (string, error) {
+	moved, _, err := moveRecord(ctx, accountOf(From[U](ctx).config, user), id, unixNow(ctx))
+
+	return moved, err
+}
