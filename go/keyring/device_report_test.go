@@ -399,3 +399,33 @@ func TestWithDevicesOffTheLinkHasNoRoutes(t *testing.T) {
 	browser(client, "Phone").GetJSON(phpLink).AssertNotFound()
 	press(browser(client, "Phone"), path, expires, signature).AssertNotFound()
 }
+
+func TestPressingItAgainEndsTheSessionsAPressThatFailedLeftOpen(t *testing.T) {
+	keyring.WaitForOwnerForTest(t.Cleanup, 100*time.Millisecond)
+	client, id, b, link := reported(t)
+	path, expires, signature := parts(t, link)
+	device := deviceOn(t, client, "Browser 1")
+
+	// Another change to Taylor's sessions holds their lock, so the device
+	// is marked signed out but its sessions can't be ended.
+	release, err := keyring.HoldOwnerForTest(client.Context(), &user{ID: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	press(browser(client, "Phone"), path, expires, signature).AssertStatus(500)
+	release()
+	if revokedAt(t, client, device) == nil || len(carriedOn(t, client)) != 1 {
+		t.Fatal("the failed press didn't leave the device marked with its session open")
+	}
+
+	press(browser(client, "Phone"), path, expires, signature).AssertOK().AssertJSONPath("status", "device-reported")
+	if open := carriedOn(t, client); len(open) != 0 {
+		t.Errorf("the records %v are still open", open)
+	}
+	if signedIn(t, b) {
+		t.Error("the reported device's browser is still signed in")
+	}
+	if reason := endReasonOf(t, client, recordOn(t, client, "Browser 1")); reason != "device_reported" {
+		t.Errorf("its session ended for %q, want device_reported", reason)
+	}
+}

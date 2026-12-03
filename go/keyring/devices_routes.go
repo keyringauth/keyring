@@ -431,8 +431,9 @@ func (k *Keyring[U]) showDeviceReport(r *web.Request) *web.Response {
 // (revokeDevice: its sessions end, it stops being trusted, its owner's
 // remember token changes, and DeviceRevoked says so, Reported), then
 // sends whoever pressed it on to log in with the device-reported status.
-// Pressing it again, once the device is signed out, changes nothing more
-// and answers the same. This browser isn't signed out here: the link is
+// Pressing it again, once the device is signed out, ends any of its
+// sessions still open (a press that failed part way) and changes nothing
+// more, and answers the same. This browser isn't signed out here: the link is
 // about the device, not this browser, though a session of this browser's
 // on that device ends with the rest of its sessions.
 func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
@@ -444,8 +445,16 @@ func (k *Keyring[U]) reportDevice(r *web.Request) *web.Response {
 		return web.Abort(http.StatusNotFound)
 	}
 
-	if device.RevokedAt == nil {
-		owner := account{id: device.AuthenticatableID, kind: device.AuthenticatableType, sessionKind: k.config.SessionUserType}
+	owner := account{id: device.AuthenticatableID, kind: device.AuthenticatableType, sessionKind: k.config.SessionUserType}
+	if device.RevokedAt != nil {
+		// Signed out already, its sessions end again: the device is marked
+		// before they end, so a press whose ending failed part way is
+		// retried by pressing again. Those that ended stay as they are, and
+		// nothing more is said.
+		if err := endOnDevices(r, owner, []string{device.ID}, reasonDeviceReported, unixNow(r)); err != nil {
+			return web.Fail(err)
+		}
+	} else {
 		// Its owner, when they're still there to load and of Keyring's
 		// user type. Without them the device's sessions still end, and
 		// there's no remember token to change or anyone to tell.
