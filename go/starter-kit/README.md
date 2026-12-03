@@ -38,14 +38,14 @@ Email goes to the log: to the terminal `go run .` is in, and to `storage/logs` (
 
 Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/go/sign-in-flow.md#registration) explain why.
 
-Once you're in, the app asks you to add a second factor, a passkey or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
+Once you're in, the app asks you to add a second factor, a passkey or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page, unless you tick "Don't ask again on this device" there: `Policy` in `bootstrap/app.go` lets that browser sign in with the password alone for 30 days (Keyring's `Devices.TrustFor`), and the sessions page marks it trusted. Trust does nothing without a policy that reads it, as [Trusted Devices](../../docs/go/devices-and-sessions.md#trusted-devices) says. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
 ## How It's Structured
 
 ```text
 main.go              Runs it
 bootstrap/
-    app.go           The application: Keyring's package, features and settings, and the middleware
+    app.go           The application: Keyring's package, features, settings and sign-in policy, and the middleware
     inertia.go       The props every page gets (Laravel's HandleInertiaRequests)
 routes/web.go        The home page, the dashboard and the settings pages
 handlers/            Their handlers: pages/ for the home page and dashboard, settings/ for the rest

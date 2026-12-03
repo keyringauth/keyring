@@ -7,6 +7,8 @@
 package bootstrap
 
 import (
+	"context"
+
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
 	"go.laravel.com/db"
@@ -76,7 +78,22 @@ func NewKeyring(configure ...func(cfg *keyring.Config)) *keyring.Keyring[models.
 		CreateUsersWith(actions.CreateNewUser{}).
 		ResetPasswordsWith(actions.ResetUserPassword{}).
 		UpdatePasswordsWith(actions.UpdateUserPassword{}).
-		ValidateEmailChangesWith(actions.ValidateEmailChange{})
+		ValidateEmailChangesWith(actions.ValidateEmailChange{}).
+		Require(Policy)
+}
+
+// Policy is what signing in asks of a user: Keyring's own default, a
+// second factor from whoever has one, except on a browser they trusted
+// with the challenge page's "don't ask again on this device", where the
+// password or a passkey is enough until the trust runs out. Trust does
+// nothing without a policy that reads it. A fresh verification never asks
+// less for it.
+func Policy(ctx context.Context, _ *models.User, attempt keyring.Attempt) keyring.Requirement {
+	if device := attempt.Device(); device != nil && device.IsTrusted(ctx) {
+		return keyring.AAL1.Requirement()
+	}
+
+	return keyring.AAL2.Requirement().IfEnrolled()
 }
 
 // Keyring configures Keyring: the features this app has, its factors, and
