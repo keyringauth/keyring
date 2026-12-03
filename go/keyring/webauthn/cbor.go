@@ -1,0 +1,351 @@
+package webauthn
+
+import (
+	"encoding/binary"
+	"errors"
+	"math"
+)
+
+// The little of CBOR (RFC 8949) WebAuthn needs: COSE keys, attestation
+// objects and the extensions in authenticator data. A value decodes to an
+// int64 (or a uint64 past it), a negative int64 (or a bigNegative past it),
+// []byte, string, []any, cborMap, bool, nil, a float64, or a tagged
+// value's content.
+
+// errCBOR is CBOR that isn't well formed, or nests too deep.
+var errCBOR = errors.New("webauthn: CBOR that isn't well formed")
+
+// cborMap is a CBOR map, its pairs in the order they came.
+type cborMap []cborPair
+
+type cborPair struct {
+	key   any
+	value any
+}
+
+// bigNegative is a negative integer past what an int64 holds: -1 - n.
+type bigNegative uint64
+
+// cborUndefined is CBOR's undefined, which isn't null.
+type cborUndefined struct{}
+
+// maxDepth is how deep arrays, maps and tags may nest. A COSE key or an
+// attestation object needs a handful.
+const maxDepth = 16
+
+// decodeCBOR decodes one value from the start of data, and returns it and
+// what's left after it.
+func decodeCBOR(data []byte) (any, []byte, error) {
+	d := cborDecoder{data: data}
+	value, err := d.value(0)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return value, d.data[d.at:], nil
+}
+
+// decodeAllCBOR decodes data as exactly one value, with nothing after it.
+func decodeAllCBOR(data []byte) (any, error) {
+	value, rest, err := decodeCBOR(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) != 0 {
+		return nil, errors.New("webauthn: CBOR with more after its value")
+	}
+
+	return value, nil
+}
+
+type cborDecoder struct {
+	data []byte
+	at   int
+}
+
+func (d *cborDecoder) take(n uint64) ([]byte, error) {
+	if n > uint64(len(d.data)-d.at) {
+		return nil, errCBOR
+	}
+	taken := d.data[d.at : d.at+int(n)]
+	d.at += int(n)
+
+	return taken, nil
+}
+
+// head reads an item's initial byte, its additional information and its
+// argument. The information 31 is an indefinite length (or a break).
+func (d *cborDecoder) head() (major, info byte, argument uint64, err error) {
+	first, err := d.take(1)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	major, info = first[0]>>5, first[0]&0x1f
+
+	switch {
+	case info < 24:
+		return major, info, uint64(info), nil
+	case info == 31:
+		return major, info, 0, nil
+	case info > 27:
+		return 0, 0, 0, errCBOR
+	}
+
+	raw, err := d.take(1 << (info - 24))
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	switch len(raw) {
+	case 1:
+		argument = uint64(raw[0])
+	case 2:
+		argument = uint64(binary.BigEndian.Uint16(raw))
+	case 4:
+		argument = uint64(binary.BigEndian.Uint32(raw))
+	default:
+		argument = binary.BigEndian.Uint64(raw)
+	}
+
+	return major, info, argument, nil
+}
+
+// isBreak reports whether the next byte ends an indefinite-length item, and
+// takes it if so.
+func (d *cborDecoder) isBreak() (bool, error) {
+	if d.at >= len(d.data) {
+		return false, errCBOR
+	}
+	if d.data[d.at] == 0xff {
+		d.at++
+
+		return true, nil
+	}
+
+	return false, nil
+}
+
+func (d *cborDecoder) value(depth int) (any, error) {
+	if depth > maxDepth {
+		return nil, errCBOR
+	}
+
+	major, info, argument, err := d.head()
+	if err != nil {
+		return nil, err
+	}
+	indefinite := info == 31
+	if indefinite && (major < 2 || major == 6) {
+		return nil, errCBOR
+	}
+
+	switch major {
+	case 0:
+		if argument > math.MaxInt64 {
+			return argument, nil
+		}
+
+		return int64(argument), nil
+	case 1:
+		if argument > math.MaxInt64 {
+			return bigNegative(argument), nil
+		}
+
+		return -1 - int64(argument), nil
+	case 2, 3:
+		var bytes []byte
+		if indefinite {
+			// Chunks of the same major type, each of a definite length.
+			for {
+				done, err := d.isBreak()
+				if err != nil {
+					return nil, err
+				}
+				if done {
+					break
+				}
+				chunkMajor, chunkInfo, length, err := d.head()
+				if err != nil {
+					return nil, err
+				}
+				if chunkMajor != major || chunkInfo == 31 {
+					return nil, errCBOR
+				}
+				chunk, err := d.take(length)
+				if err != nil {
+					return nil, err
+				}
+				bytes = append(bytes, chunk...)
+			}
+		} else {
+			taken, err := d.take(argument)
+			if err != nil {
+				return nil, err
+			}
+			bytes = append([]byte{}, taken...)
+		}
+		if major == 3 {
+			return string(bytes), nil
+		}
+		if bytes == nil {
+			bytes = []byte{}
+		}
+
+		return bytes, nil
+	case 4:
+		items := []any{}
+		for i := uint64(0); indefinite || i < argument; i++ {
+			if indefinite {
+				done, err := d.isBreak()
+				if err != nil {
+					return nil, err
+				}
+				if done {
+					break
+				}
+			} else if i >= uint64(len(d.data)-d.at) {
+				// Each item takes a byte at least.
+				return nil, errCBOR
+			}
+			item, err := d.value(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+
+		return items, nil
+	case 5:
+		pairs := cborMap{}
+		for i := uint64(0); indefinite || i < argument; i++ {
+			if indefinite {
+				done, err := d.isBreak()
+				if err != nil {
+					return nil, err
+				}
+				if done {
+					break
+				}
+			} else if i >= uint64(len(d.data)-d.at) {
+				return nil, errCBOR
+			}
+			key, err := d.value(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			value, err := d.value(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			pairs = append(pairs, cborPair{key, value})
+		}
+
+		return pairs, nil
+	case 6:
+		// The tag says how to read its content, which is kept as it is.
+		return d.value(depth + 1)
+	}
+
+	// Major type 7: simple values and floats.
+	switch {
+	case indefinite:
+		return nil, errCBOR
+	case argument == 20:
+		return false, nil
+	case argument == 21:
+		return true, nil
+	case argument == 22:
+		return nil, nil
+	case argument == 23:
+		return cborUndefined{}, nil
+	}
+
+	switch info {
+	case 25:
+		return halfFloat(uint16(argument)), nil
+	case 26:
+		return float64(math.Float32frombits(uint32(argument))), nil
+	case 27:
+		return math.Float64frombits(argument), nil
+	}
+
+	// Another simple value, which nothing here gives a meaning to.
+	return argument, nil
+}
+
+// halfFloat is an IEEE 754 half-precision float as a float64.
+func halfFloat(bits uint16) float64 {
+	sign := 1.0
+	if bits&0x8000 != 0 {
+		sign = -1
+	}
+	exponent, fraction := int(bits>>10&0x1f), float64(bits&0x3ff)
+
+	switch exponent {
+	case 0:
+		return sign * math.Ldexp(fraction, -24)
+	case 31:
+		if fraction == 0 {
+			return sign * math.Inf(1)
+		}
+
+		return math.NaN()
+	}
+
+	return sign * math.Ldexp(fraction+1024, exponent-25)
+}
+
+// get is the value under an integer key, or under the same number written
+// as text, as cose-lib reads a label.
+func (m cborMap) get(label int64) (any, bool) {
+	for _, pair := range m {
+		if key, ok := asInt(pair.key); ok && key == label {
+			return pair.value, true
+		}
+	}
+
+	return nil, false
+}
+
+// text is the value under a text key.
+func (m cborMap) text(key string) (any, bool) {
+	for _, pair := range m {
+		if name, ok := pair.key.(string); ok && name == key {
+			return pair.value, true
+		}
+	}
+
+	return nil, false
+}
+
+// asInt reads an integer, or an integer written as text, as cose-lib
+// accepts one for a key's type, curve and algorithm.
+func asInt(value any) (int64, bool) {
+	switch value := value.(type) {
+	case int64:
+		return value, true
+	case string:
+		var n int64
+		negative := false
+		digits := value
+		if len(digits) > 0 && (digits[0] == '-' || digits[0] == '+') {
+			negative = digits[0] == '-'
+			digits = digits[1:]
+		}
+		if digits == "" || len(digits) > 1 && digits[0] == '0' {
+			return 0, false
+		}
+		for _, c := range digits {
+			if c < '0' || c > '9' || n > (math.MaxInt64-int64(c-'0'))/10 {
+				return 0, false
+			}
+			n = n*10 + int64(c-'0')
+		}
+		if negative {
+			n = -n
+		}
+
+		return n, true
+	}
+
+	return 0, false
+}

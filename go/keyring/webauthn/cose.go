@@ -1,0 +1,208 @@
+package webauthn
+
+import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
+	"crypto/sha256"
+	"errors"
+	"math/big"
+	"slices"
+)
+
+// The signature algorithms a key may sign with, by their COSE numbers
+// (RFC 9053), as the PHP package names them in keyring.webauthn.algorithms.
+const (
+	ES256 int64 = -7
+	EdDSA int64 = -8
+	RS256 int64 = -257
+)
+
+// AlgorithmNamed is the COSE number of an algorithm the PHP package names
+// in keyring.webauthn.algorithms (ES256, EdDSA or RS256), and false for any
+// other name.
+func AlgorithmNamed(name string) (int64, bool) {
+	switch name {
+	case "ES256":
+		return ES256, true
+	case "EdDSA":
+		return EdDSA, true
+	case "RS256":
+		return RS256, true
+	}
+
+	return 0, false
+}
+
+// AlgorithmName is what keyring.webauthn.algorithms calls a COSE
+// algorithm, or "COSE algorithm N" for one it doesn't know, as the PHP
+// package's Ceremonies::algorithmOf() names it.
+func AlgorithmName(algorithm int64) string {
+	switch algorithm {
+	case ES256:
+		return "ES256"
+	case EdDSA:
+		return "EdDSA"
+	case RS256:
+		return "RS256"
+	}
+
+	return "COSE algorithm " + big.NewInt(algorithm).String()
+}
+
+// ShortestRSAKey is the shortest RSA key RS256 ever takes, in bits, as the
+// PHP package's Ceremonies::SHORTEST_RSA_KEY: what RFC 8812 asks of RS256.
+const ShortestRSAKey = 2048
+
+// errKey is a public key that can't be read, or isn't one the algorithm
+// it names can check.
+var errKey = errors.New("webauthn: a public key that can't be read")
+
+// PublicKey is a credential's public key, read from the COSE key it was
+// registered with: the algorithm it names, and the key itself.
+type PublicKey struct {
+	Algorithm int64
+	key       crypto.PublicKey
+	// u2f is whether it was stored as a FIDO U2F key, a raw P-256 point,
+	// whose assertions hash the origin in place of the relying party ID.
+	u2f bool
+}
+
+// ES256Key is a P-256 public key as COSE, from its coordinates, as an
+// authenticator registers one: its type (EC2), its algorithm (ES256), its
+// curve (P-256), then x and y.
+func ES256Key(x, y []byte) []byte {
+	key := []byte{0xa5, 0x01, 0x02, 0x03, 0x26, 0x20, 0x01, 0x21, 0x58, 0x20}
+	key = append(key, x...)
+	key = append(key, 0x22, 0x58, 0x20)
+
+	return append(key, y...)
+}
+
+// ParsePublicKey reads a credential's public key as webauthn-lib reads one
+// for an assertion: a COSE key with nothing after it, or a FIDO U2F key (a
+// raw uncompressed P-256 point, 65 bytes starting 0x04), which is taken as
+// an ES256 key. The key has to name its algorithm, and be a key that
+// algorithm checks: an EC2 key on P-256 for ES256, an OKP key on Ed25519
+// for EdDSA, an RSA key for RS256. A key with any other algorithm is read,
+// but can't check anything.
+func ParsePublicKey(cose []byte) (PublicKey, error) {
+	if len(cose) == 65 && cose[0] == 0x04 {
+		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), cose)
+		if err != nil {
+			return PublicKey{}, errKey
+		}
+
+		return PublicKey{Algorithm: ES256, key: key, u2f: true}, nil
+	}
+
+	decoded, err := decodeAllCBOR(cose)
+	if err != nil {
+		return PublicKey{}, errKey
+	}
+	fields, ok := decoded.(cborMap)
+	if !ok {
+		return PublicKey{}, errKey
+	}
+
+	kty, hasType := fields.get(1)
+	alg, hasAlgorithm := fields.get(3)
+	if !hasType || !hasAlgorithm {
+		return PublicKey{}, errKey
+	}
+	algorithm, ok := asInt(alg)
+	if !ok {
+		return PublicKey{}, errKey
+	}
+
+	bytesAt := func(label int64) []byte {
+		value, _ := fields.get(label)
+		b, _ := value.([]byte)
+
+		return b
+	}
+	is := func(value any, number int64, name string) bool {
+		if text, ok := value.(string); ok && text == name {
+			return true
+		}
+		n, ok := asInt(value)
+
+		return ok && n == number
+	}
+	crv, _ := fields.get(-1)
+
+	switch algorithm {
+	case ES256:
+		x, y := bytesAt(-2), bytesAt(-3)
+		if !is(kty, 2, "EC2") || !is(crv, 1, "P-256") || len(x) != 32 || len(y) != 32 {
+			return PublicKey{}, errKey
+		}
+		key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), slices.Concat([]byte{0x04}, x, y))
+		if err != nil {
+			return PublicKey{}, errKey
+		}
+
+		return PublicKey{Algorithm: algorithm, key: key}, nil
+	case EdDSA:
+		x := bytesAt(-2)
+		if !is(kty, 1, "OKP") || !is(crv, 6, "Ed25519") || len(x) != ed25519.PublicKeySize {
+			return PublicKey{}, errKey
+		}
+
+		return PublicKey{Algorithm: algorithm, key: ed25519.PublicKey(slices.Clone(x))}, nil
+	case RS256:
+		n, e := bytesAt(-1), bytesAt(-2)
+		modulus := new(big.Int).SetBytes(n)
+		if !is(kty, 3, "RSA") || modulus.Sign() == 0 || len(e) == 0 || len(e) > 4 {
+			return PublicKey{}, errKey
+		}
+		exponent := int(new(big.Int).SetBytes(e).Int64())
+
+		return PublicKey{Algorithm: algorithm, key: &rsa.PublicKey{N: modulus, E: exponent}}, nil
+	}
+
+	// A key type the PHP package reads, with an algorithm nothing here
+	// checks: it's known by its number, and verifies nothing.
+	if !is(kty, 1, "OKP") && !is(kty, 2, "EC2") && !is(kty, 3, "RSA") && !is(kty, 4, "oct") {
+		return PublicKey{}, errKey
+	}
+
+	return PublicKey{Algorithm: algorithm}, nil
+}
+
+// RSABits is how long an RSA key's modulus is, in bits, or 0 for a key
+// that isn't RSA.
+func (k PublicKey) RSABits() int {
+	if key, ok := k.key.(*rsa.PublicKey); ok {
+		return key.N.BitLen()
+	}
+
+	return 0
+}
+
+// verify checks a signature over data with the key, as its algorithm does:
+// ES256 takes the signature DER encoded, as WebAuthn sends it, or as r and
+// s side by side, as webauthn-lib's CoseSignatureFixer does.
+func (k PublicKey) verify(data, signature []byte) bool {
+	switch key := k.key.(type) {
+	case *ecdsa.PublicKey:
+		digest := sha256.Sum256(data)
+		if len(signature) == 64 {
+			r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
+
+			return ecdsa.Verify(key, digest[:], r, s)
+		}
+
+		return ecdsa.VerifyASN1(key, digest[:], signature)
+	case ed25519.PublicKey:
+		return ed25519.Verify(key, data, signature)
+	case *rsa.PublicKey:
+		digest := sha256.Sum256(data)
+
+		return rsa.VerifyPKCS1v15(key, crypto.SHA256, digest[:], signature) == nil
+	}
+
+	return false
+}
