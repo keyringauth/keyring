@@ -241,7 +241,7 @@ import { getRequestHeader, getRequestIP, proxyRequest } from 'h3'
 
 export default defineEventHandler((event) => {
   const config = useRuntimeConfig()
-  const site = new URL(config.public.siteUrl) // https://example.com
+  const site = new URL(config.public.appUrl) // https://example.com
   const path = event.path.replace(/^\/backend/, '')
 
   return proxyRequest(event, config.laravelUrl + path, {
