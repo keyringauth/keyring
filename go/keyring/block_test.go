@@ -15,7 +15,7 @@ import (
 )
 
 func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *testing.T) {
-	doubleClick(t, newApp(t, quick()))
+	doubleClick(t, newApp(t, quick()), 419)
 }
 
 // On PostgreSQL, RefreshDatabase's one transaction has the second click's
@@ -23,11 +23,12 @@ func TestSigningOutEverywhereElseTwiceAtOnceKeepsTheSessionTheFirstMovedTo(t *te
 // with each request on a connection of its own.
 func TestSigningOutEverywhereElseTwiceAtOnceOnPostgreSQL(t *testing.T) {
 	client, _ := sharedApp(t, quick())
-	doubleClick(t, client)
+	doubleClick(t, client, 419)
 }
 
-// doubleClick signs out everywhere else twice at once from one browser.
-func doubleClick(t *testing.T, client *laraveltest.Client) {
+// doubleClick signs out everywhere else twice at once from one browser,
+// whose second answer has the status want.
+func doubleClick(t *testing.T, client *laraveltest.Client, want int) {
 	t.Helper()
 
 	createUser(t, client, "taylor@example.test")
@@ -46,20 +47,29 @@ func doubleClick(t *testing.T, client *laraveltest.Client) {
 		time.Sleep(300 * time.Millisecond)
 	})
 
-	first := b.DeleteJSON("/user/sessions").AssertOK()
+	b.DeleteJSON("/user/sessions").AssertOK()
 	again := <-second
 
 	// The second waited for the first to finish, then found the session it
-	// came with gone, moved to a new ID: it changes nothing. Without the
-	// lock it ends the record the first moved the session to, signing the
-	// browser out, as it still holds the old record's ID.
-	again.AssertUnauthorized()
-	moved := copyOf(t, client, first.Cookie(sessionCookie(client)), "Browser 1")
-	if !signedIn(t, moved) {
-		t.Error("the session the first click moved to was signed out")
+	// came with moved to a new ID: it changes nothing, and its answer, which
+	// arrives last, leaves the browser on the session the first moved to.
+	// On a session store its session is gone, and the token its request
+	// held with it (a 419, as in PHP); the cookie driver's copy is signed
+	// out, as its record has moved on. Without the lock it ends the record
+	// the first moved the session to, as it still holds the old record's
+	// ID; without Keyring's StartSession watch its answer sets the old
+	// session's cookie again, signing the browser out and leaving that
+	// record open with no one on it.
+	again.AssertStatus(want)
+	assertKeptNoCookies(t, client, again)
+	if !signedIn(t, b) {
+		t.Error("the browser was signed out")
 	}
 	if signedIn(t, other) {
 		t.Error("the other browser is still signed in")
+	}
+	if open := openRecords(t, client); len(open) != 1 {
+		t.Errorf("the double click left %d sessions open, want the browser's alone", len(open))
 	}
 	if contested := loggedOf(t, client, "session_contested"); len(contested) != 0 {
 		t.Errorf("the double click was logged as a contest: %+v", contested)

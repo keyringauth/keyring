@@ -234,7 +234,7 @@ func (k *Keyring[U]) verifyConfirm(r *web.Request) *web.Response {
 	case !done.complete:
 		// A factor was just proved, so whoever planted or copied the old
 		// session ID mustn't share the progress.
-		r.Session().Regenerate()
+		regenerateSession(r)
 		if err := saveAttempt(r, *confirming); err != nil {
 			return web.Fail(err)
 		}
@@ -530,6 +530,10 @@ func (k *Keyring[U]) confirmed(r *web.Request, user *U, done attempt) error {
 func (k *Keyring[U]) rotateSession(r *web.Request, user *U) error {
 	owner := accountOf(k.config, user)
 	now := unixNow(r)
+
+	// Before the record moves, which signs out a copy sent alongside, and
+	// before the session gets its new ID.
+	replaceSession(r)
 
 	var moved string
 	var contested *sessionRecord

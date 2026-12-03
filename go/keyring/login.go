@@ -71,7 +71,7 @@ func (k *Keyring[U]) login(r *web.Request) *web.Response {
 	case result.pending != nil:
 		// A proof was just made, so whoever planted or copied the old
 		// session ID mustn't share the progress.
-		r.Session().Regenerate()
+		regenerateSession(r)
 		if err := savePendingLogin(r, *result.pending); err != nil {
 			return web.Fail(err)
 		}
@@ -430,7 +430,10 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 // whether the user changed meanwhile, which ends the sign in.
 func (k *Keyring[U]) recordSignIn(r *web.Request, user *U, owner account, proved []verification, level int, previous string) (*signedInDevice, bool, error) {
 	// auth.Login gives the session a new ID, so one an attacker planted
-	// stops working. "Remember me" comes with step 6 of the port.
+	// stops working. "Remember me" comes with step 6 of the port. The ID
+	// the browser sent is remembered as replaced first, so a request sent
+	// alongside can't find it gone without finding it remembered.
+	replaceSession(r)
 	if err := auth.Login(r, user, false); err != nil {
 		return nil, false, err
 	}
@@ -531,6 +534,10 @@ func keepsItsAuthenticators(r *web.Request, owner account, proved []verification
 // logoutCurrentDevice()), so the user's other remembered browsers are
 // signed out with it.
 func (k *Keyring[U]) signOut(r *web.Request, reason endReason) error {
+	// Before the record ends, which would sign out a copy of a cookie
+	// session sent alongside, and before the session is emptied.
+	replaceSession(r)
+
 	var ended error
 	if id := recordOf(r); id != "" {
 		_, ended = endSession(r, id, reason, unixNow(r))

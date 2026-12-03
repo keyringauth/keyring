@@ -46,6 +46,11 @@ var waitForSession = 10 * time.Second
 // second doesn't see what the first wrote: the record each moves to is what
 // stops a copy carrying on.
 //
+// The lock alone doesn't keep a double click from signing the browser out:
+// the second request comes with the ID the first replaced, and its answer
+// arrives last. [Sessions.OverlappingRequests] keeps it from saving the old
+// session or sending its cookie.
+//
 // A request that can't take the lock within 10 seconds fails with a server
 // error, as the PHP package's does unless the application renders
 // Laravel's LockTimeoutException itself: Laravel Go answers its own lock
@@ -153,13 +158,20 @@ func sessionIDOf(r *web.Request) string {
 
 // placeSessionLock puts sessionLock in the web group just ahead of
 // StartSession, or after EncryptCookies when the group has no StartSession
-// yet, or first.
-func placeSessionLock(stack *web.Stack) {
-	at := slices.IndexFunc(*stack, func(m web.Middleware) bool {
-		_, starts := m.(middleware.StartSession)
+// yet, or first. With overlapping, StartSession is watched for requests that
+// overlap a new session ID too (watchSessionStart), with the lock between
+// noteSessionStart and StartSession, so a request is noted as it arrives,
+// before it waits for the lock.
+func placeSessionLock(stack *web.Stack, overlapping bool) {
+	if overlapping {
+		if at := watchSessionStart(stack); at >= 0 {
+			*stack = slices.Insert(*stack, at, web.Middleware(sessionLock{}))
 
-		return starts
-	})
+			return
+		}
+	}
+
+	at := slices.IndexFunc(*stack, startsSession)
 	if at < 0 {
 		at = slices.IndexFunc(*stack, func(m web.Middleware) bool {
 			_, encrypts := m.(middleware.EncryptCookies)

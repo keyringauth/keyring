@@ -58,9 +58,10 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 
 // Register installs Keyring in an application: its settings, its tables,
 // the security log's listeners, its middleware (noting each request for the
-// security log, globally, and in the web group the session lock for routes
-// that list BlockSession and AuthenticateSession), and its routes in the
-// web group.
+// security log, globally; in the web group, the session lock for routes
+// that list BlockSession, AuthenticateSession, and what keeps a request sent
+// before its session got a new ID from undoing it around StartSession,
+// Sessions.OverlappingRequests), and its routes in the web group.
 //
 // The security log's listeners are a package's, so they run before the
 // application's own in laravel.Options.Listeners, and an application
@@ -94,8 +95,9 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// request's address, browser and ID.
 		m.Global.Prepend(noteRequest{})
 		// The session lock for routes that list BlockSession, taken before
-		// the session is read.
-		placeSessionLock(&m.Web)
+		// the session is read, and around StartSession what keeps a request
+		// sent before its session got a new ID from undoing it.
+		placeSessionLock(&m.Web, cfg.Sessions.OverlappingRequests)
 		if cfg.Sessions.Middleware {
 			m.Web.Append(AuthenticateSession[U]{})
 		}

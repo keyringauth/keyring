@@ -177,6 +177,18 @@ type Sessions struct {
 	// beside its own, it can't tell: that one's remember cookie signs in a
 	// session Keyring then records afresh.
 	Middleware bool
+	// OverlappingRequests keeps a request sent before a sign in, step-up or
+	// sign-out gave the session a new ID from undoing it, as the PHP
+	// package's sessions.overlapping_requests: such a request doesn't save
+	// the old session again or send its cookies, so the browser keeps the
+	// new one, and one sent with the old ID after a few seconds more starts
+	// on a fresh, empty session. It covers the web group's StartSession,
+	// where Laravel Go starts the session, but not one the application adds
+	// to another group or lists on a route: Laravel Go runs a package's
+	// middleware changes before the application's. On, as in the PHP
+	// package; off leaves Laravel Go's StartSession as it is, and Keyring
+	// remembers nothing.
+	OverlappingRequests bool
 	// Levels are how long each assurance level keeps counting, as the PHP
 	// package's sessions.levels. Past them the user stays signed in, and
 	// routes that ask for the level (RequireAssurance) ask them to prove it
@@ -328,6 +340,8 @@ func configFromEnv(env *config.Env) Config {
 			RememberIdle: 14 * 24 * time.Hour,
 			Absolute:     30 * 24 * time.Hour,
 			Middleware:   true,
+			// As the PHP package's sessions.overlapping_requests.
+			OverlappingRequests: true,
 			Levels: Levels{
 				AAL2: LevelLimits{Idle: time.Hour, Absolute: 24 * time.Hour},
 				AAL3: LevelLimits{Idle: 15 * time.Minute, Absolute: 12 * time.Hour},
