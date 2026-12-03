@@ -496,6 +496,47 @@ async fn a_passkey_answer_to_options_answered_before_is_refused(
 }
 
 #[laravel::test(app = app)]
+async fn a_passkey_with_an_empty_credential_id_is_refused(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    totp(id, MORPH_CLASS).await?;
+    added_days_ago(id, 8).await?;
+    let mut browser = signed_in_with_totp(&app).await;
+
+    let options = browser
+        .post("/user/authenticators/passkey", json!({}))
+        .await
+        .json()["enrollment"]["options"]
+        .clone();
+    // A `none` attestation whose authenticator data names a credential ID
+    // of no bytes. The answer's own `id` isn't what's stored, so it can
+    // name one.
+    let mut key = VirtualPasskey::new();
+    key.credential_id = Vec::new();
+    let mut credential = key.attest(&options);
+    credential["id"] = json!("AQID");
+    credential["rawId"] = json!("AQID");
+
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": credential }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
+
+    let added = db::query!("SELECT id FROM keyring_authenticators WHERE factor = 'passkey'")
+        .scalar::<String>()
+        .await?;
+    assert!(added.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn new_recovery_codes_replace_the_old_set(app: Application) -> laravel::Result<()> {
     let id = user(EMAIL).await?;
     totp(id, MORPH_CLASS).await?;

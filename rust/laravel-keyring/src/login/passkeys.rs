@@ -217,7 +217,7 @@ impl Answer {
     /// The answer a browser posted as `credential`: the JSON
     /// `PublicKeyCredential.toJSON()` gives, or that JSON as a string. As
     /// webauthn-lib's denormalizer takes it: a `public-key` whose `id` is
-    /// its `rawId`, base64url without padding, and client data that's JSON,
+    /// its `rawId`, which isn't empty, base64url without padding, and client data that's JSON,
     /// no larger than [`MOST_ANSWER_BYTES`]. `None` for anything else.
     pub(crate) fn parse(input: &Value) -> Option<Self> {
         let credential: PublicKeyCredential = match input {
@@ -226,6 +226,7 @@ impl Answer {
         };
 
         if credential.type_ != "public-key"
+            || credential.raw_id.is_empty()
             || credential.id != URL_SAFE_NO_PAD.encode(&credential.raw_id)
         {
             return None;
@@ -988,6 +989,14 @@ mod tests {
         assert!(Answer::parse(&answer(|c| c["id"] = json!("AQIE"))).is_none());
         assert!(Answer::parse(&answer(|c| c["id"] = json!("AQID="))).is_none());
         assert!(Answer::parse(&answer(|c| c["rawId"] = json!("AQIE"))).is_none());
+        // An empty ID names no key.
+        assert!(
+            Answer::parse(&answer(|c| {
+                c["id"] = json!("");
+                c["rawId"] = json!("");
+            }))
+            .is_none()
+        );
     }
 
     #[test]
