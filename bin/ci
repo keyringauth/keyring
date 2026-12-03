@@ -198,7 +198,13 @@ go() {
         return 1
     fi
 
-    (cd go/keyring && step command go vet ./... && step command go test ./...) &&
+    # go mod tidy -diff fails when tidy would change go.mod or go.sum.
+    (cd go/keyring && step command go mod tidy -diff) &&
+    (cd go/contract-app && step command go mod tidy -diff) &&
+    (cd go/starter-kit && step command go mod tidy -diff) &&
+    # The race detector finds everything the plain run does, and the data
+    # races besides.
+    (cd go/keyring && step command go vet ./... && step command go test -race ./...) &&
     (cd go/contract-app && step command go vet ./... && step command go test ./...) &&
     (cd go/starter-kit && step command go vet ./... && step command go test ./...) &&
     (cd contract && step bun install --frozen-lockfile) &&

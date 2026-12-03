@@ -300,9 +300,9 @@ jobs:
       - run: cargo test --locked
         working-directory: rust
 
-  # The Go port in go/: formatted, vetted and tested on SQLite, then held to
-  # the files of the HTTP contract it passes so far, served by its own
-  # contract app.
+  # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
+  # module under the race detector), then held to the files of the HTTP
+  # contract it passes so far, served by its own contract app.
   go:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -322,11 +322,21 @@ jobs:
       # gofmt -l lists the files it would change, and exits 0 either way.
       - run: test -z "$(gofmt -l . | tee /dev/stderr)"
         working-directory: go
+      # -diff prints what tidy would change, and fails if it would change
+      # anything, so a go.mod or go.sum left untidy fails here.
+      - run: go mod tidy -diff
+        working-directory: go/keyring
+      - run: go mod tidy -diff
+        working-directory: go/contract-app
+      - run: go mod tidy -diff
+        working-directory: go/starter-kit
       - run: go vet ./...
         working-directory: go/keyring
       - run: go vet ./...
         working-directory: go/contract-app
-      - run: go test ./...
+      # With the race detector, which finds everything the plain run does
+      # and the data races besides, so the plain run isn't repeated.
+      - run: go test -race ./...
         working-directory: go/keyring
       - run: go test ./...
         working-directory: go/contract-app
