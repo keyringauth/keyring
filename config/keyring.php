@@ -640,9 +640,12 @@ return [
     | in the database, so every name's own failures are counted in the cache
     | as well, for "remember_names_for", and a sign in doesn't clear them.
     | "codes" is how many codes an account can be sent for one factor every
-    | "codes_per", and "notices" how many security notices of one kind, or
-    | email change requests, an account or an address can be sent every
-    | "notices_per". Registration mails an address that often too.
+    | "codes_per" in each of three buckets: sign ins from browsers that never
+    | signed in to it, sign ins from browsers that did, and step-ups and
+    | enrollments. So it's sent three times that at most. "notices" is how
+    | many security notices of one kind, or email change requests, an account
+    | or an address can be sent every "notices_per". Registration mails an
+    | address that often too.
     |
     */
 

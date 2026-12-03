@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Keyring\Devices;
 
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
+use JsonException;
 use Keyring\Enums\SessionEndReason;
 use Keyring\Events\DeviceRevoked;
 use Keyring\Features;
@@ -20,6 +23,7 @@ use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\Sessions;
 use Keyring\Support\Cookies;
 use Keyring\Support\Duration;
+use Keyring\Support\Throttle;
 use Throwable;
 
 /**
@@ -73,6 +77,10 @@ class DeviceManager
     public function signIn(Request $request, Authenticatable&Model $user, bool $provedSecondFactor = false, bool $trust = false, bool $proved = true): ?Device
     {
         if (! Features::enabled(Features::devices())) {
+            if ($proved) {
+                $this->rememberBrowser($request, $user);
+            }
+
             return null;
         }
 
@@ -261,6 +269,54 @@ class DeviceManager
     public function cookie(): string
     {
         return Cookies::name(config('keyring.devices.cookie'), 'known_device');
+    }
+
+    /**
+     * The cookie that, with devices off, says the browser finished a sign
+     * in to an account: known_browser, with the prefix the app's setup
+     * allows. With devices on, the device cookie says it instead.
+     */
+    public function browserCookie(): string
+    {
+        return Cookies::name(null, 'known_browser');
+    }
+
+    /**
+     * Whether the browser holds the proof, given it as a sign in to the user
+     * finished (rememberBrowser()), that it signed in to them after their
+     * browsers were last forgotten ($since, 0 for never: see
+     * Throttle::forgetBrowsers()). It's encrypted with the app's key and
+     * names the account, so it can't be made or moved to another, and only
+     * a sign in that got past every step the account asks for is given one.
+     * For the rate limits, while devices are off: with them on, a known
+     * device is the proof.
+     */
+    public function signedInBefore(Request $request, Authenticatable&Model $user, int $since): bool
+    {
+        $value = $request->cookie($cookie = $this->browserCookie()) ?? Cookies::earlier($request, $cookie);
+
+        try {
+            $proof = is_string($value) ? json_decode(Crypt::decryptString($value), true, flags: JSON_THROW_ON_ERROR) : null;
+        } catch (DecryptException|JsonException) {
+            return false;
+        }
+
+        return is_array($proof)
+            && ($proof['account'] ?? null) === Throttle::account($user)
+            && is_int($at = $proof['at'] ?? null)
+            && ($since === 0 || $at > $since);
+    }
+
+    /**
+     * Give the browser proof that it finished a sign in to the user, now,
+     * where there's no device to say so: see signedInBefore(). It lasts as
+     * long as a device cookie does.
+     */
+    protected function rememberBrowser(Request $request, Authenticatable&Model $user): void
+    {
+        $proof = Crypt::encryptString(json_encode(['account' => Throttle::account($user), 'at' => now()->getTimestamp()], JSON_THROW_ON_ERROR));
+
+        Cookies::queue($request, $this->browserCookie(), $proof, minutes: intdiv(Duration::seconds(config('keyring.devices.cookie_lifetime')), 60));
     }
 
     /**

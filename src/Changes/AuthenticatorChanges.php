@@ -31,10 +31,12 @@ use Keyring\Login\Attempt;
 use Keyring\Models\Authenticator;
 use Keyring\Models\SignInChange;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\AddressStep;
 use Keyring\Support\Duration;
 use Keyring\Support\FactorCheck;
 use Keyring\Support\PasswordRules;
 use Keyring\Support\RowLock;
+use Keyring\Support\Throttle;
 use Keyring\UserKeyring;
 
 /**
@@ -72,7 +74,8 @@ class AuthenticatorChanges
      * change (see FreezeSkips), never a user's say-so.
      *
      * A factor added to an account that has no established second factor
-     * needs the password, typed for this enrollment: see needsPassword().
+     * needs the password, typed for this enrollment, and so does a step to
+     * an address of its own: see needsPassword().
      * $passwordConfirmed says it was, as the enrollment routes check with
      * confirmPassword() when it begins. Your own code passes it once it has
      * made sure who it's adding for some other way. A factor saved without
@@ -110,7 +113,7 @@ class AuthenticatorChanges
             // Checked again here, where no other change can come between: a
             // factor that was established when the enrollment began may have
             // gone since.
-            if (! $passwordConfirmed && $this->isFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $keyring)) {
                 throw $this->passwordRequired();
             }
 
@@ -122,11 +125,17 @@ class AuthenticatorChanges
             $replaced->each->delete();
 
             // New recovery codes are upkeep, not a change of sign-in method.
+            // Any other new one may be asked for at sign in, so browsers
+            // that signed in without it stop counting as known for the rate
+            // limits, and get no codes of their own, until they sign in
+            // again. Devices stay trusted unless something was replaced.
             if (! $isRecovery && $replaced->isNotEmpty()) {
                 $this->sessions->distrustDevices($user);
+            } elseif (! $isRecovery) {
+                app(Throttle::class)->forgetBrowsers($user);
             }
 
-            if (! $passwordConfirmed && $this->isFactor($factor, $authenticator)) {
+            if (! $passwordConfirmed && $this->addsLikeAFactor($factor, $authenticator)) {
                 $authenticator->withMeta(self::ADDED_WITHOUT_PASSWORD, true);
             }
 
@@ -197,7 +206,9 @@ class AuthenticatorChanges
      * in without the password at all. A password reset wouldn't undo it.
      *
      * So it's needed when the factor is one (not recovery codes or an
-     * emailed code) and the account has no established second factor:
+     * emailed code), or a step to an address of its own, like a code by
+     * text message to a number given now (AddressStep::bringsItsOwnAddress()),
+     * and the account has no established second factor:
      * only a password, or factors that are as new as one a session could
      * have added first. A recent verification doesn't count, since whoever
      * copied the session has that too.
@@ -216,7 +227,7 @@ class AuthenticatorChanges
     {
         $authenticator = new ($this->keyring->authenticatorModel())(['factor' => $factor->key()]);
 
-        return $this->isFactor($factor, $authenticator) && $this->needsPasswordFor($user, $this->keyring->for($user));
+        return $this->addsLikeAFactor($factor, $authenticator) && $this->needsPasswordFor($user, $this->keyring->for($user));
     }
 
     /**
@@ -257,6 +268,16 @@ class AuthenticatorChanges
         $established = $keyring->established();
 
         return $established->of(Password::KEY)->isNotEmpty() && ! $established->hasSecondFactor();
+    }
+
+    /**
+     * Whether adding the authenticator is guarded as adding a factor is:
+     * it's a factor, or a step to an address of its own, which whoever adds
+     * it chooses (AddressStep::bringsItsOwnAddress()).
+     */
+    protected function addsLikeAFactor(Enrollable $factor, Authenticator $authenticator): bool
+    {
+        return $this->isFactor($factor, $authenticator) || AddressStep::bringsItsOwnAddress($factor, $authenticator);
     }
 
     /**
@@ -325,13 +346,19 @@ class AuthenticatorChanges
 
     /**
      * Whether the account counts on it: a factor, or recovery codes with
-     * some left, that it has had for "authenticator_changes.established_after".
-     * Not an emailed code, which isn't a factor.
+     * some left, that it has had for "authenticator_changes.established_after",
+     * or a step to an address of its own it has had that long
+     * (AddressStep::bringsItsOwnAddress()), which the owner's sign ins go
+     * through as they would a factor. Not an emailed code, which isn't a
+     * factor and goes to the account's own address.
      */
     protected function countedOn(UserKeyring $keyring, Authenticator $authenticator): bool
     {
+        $factor = $authenticator->factor();
+
         return $keyring->isEstablished($authenticator)
-            && array_any($authenticator->factor()->categories($authenticator), fn (Category $category) => $category->authenticates());
+            && (array_any($factor->categories($authenticator), fn (Category $category) => $category->authenticates())
+                || AddressStep::bringsItsOwnAddress($factor, $authenticator));
     }
 
     /**

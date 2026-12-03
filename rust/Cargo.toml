@@ -1,0 +1,59 @@
+[workspace]
+resolver = "3"
+members = ["laravel-keyring", "contract-app", "starter-kit"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/keyringphp/keyring"
+
+[workspace.dependencies]
+# Pinned exactly, as laravel-rust pins its own crates: 0.x makes no promise
+# between patch releases.
+laravel-rust = { version = "=0.1.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["time", "macros", "rt"] }
+getrandom = "0.3"
+hex = "0.4"
+# The keyed hashes and rate limiter keys the PHP package makes, with the
+# versions laravel-rust already builds.
+hmac = "0.13"
+hkdf = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+# Constant-time comparisons, the crate laravel-rust uses for its own.
+subtle = "2"
+# WebAuthn assertions: the checks and signatures, with the stored record and
+# the ceremony JSON converted at the edges to what the PHP package keeps.
+webauthn-rs-core = "=0.6.2"
+# Attestation roots for keys that have to show who made them, the CA list
+# webauthn-rs-core checks a chain against, and the AAGUIDs that name models.
+webauthn-attestation-ca = "=0.6.2"
+# Reading an attestation chain's signature algorithms and key sizes, as the
+# PHP package's hardened path validation refuses SHA-1 and short RSA keys:
+# the version webauthn-rs-core already builds.
+x509-parser = "=0.18.1"
+uuid = "1"
+# Names are cut to 64 columns as Laravel's `Str::limit()` counts them.
+unicode-width = "0.2"
+# The QR code an authenticator app scans when it's set up, as an SVG.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+serde_cbor_2 = "0.13"
+base64 = "0.22"
+url = "2"
+# The signatures on identity providers' ID tokens, checked as the PHP
+# package's `SignedToken` checks them: RS256 and PS256, ES256, and EdDSA.
+# The versions webauthn-rs-core already builds for RSA and P-256.
+rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
+# The security log's lines in the application's log, when the table is off
+# or won't take an entry, through the logging laravel-rust sets up.
+tracing = "0.1"
+# Passwords in Unicode's NFC form, as the PHP package's PasswordRules puts them.
+unicode-normalization = "0.1"
+# PasswordRules reads letters and digits as the PHP package's patterns do
+# (\p{L}, \p{N}), with the version laravel-rust already builds.
+regex = "1"

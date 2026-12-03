@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\GenericUser;
 use Illuminate\Cache\Events\CacheMissed;
+use Illuminate\Cache\RateLimiter;
 use Illuminate\Database\Eloquent\Attributes\Table;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
@@ -55,6 +56,7 @@ use Keyring\Sessions\DatabaseSessionRegistry;
 use Keyring\Sessions\RegisteredSession;
 use Keyring\Sessions\SessionAssurance;
 use Keyring\Sessions\Sessions;
+use Keyring\Support\Throttle;
 use Keyring\Tests\Fixtures\AdminUser;
 use Keyring\Tests\Fixtures\SingleSignOn;
 use Keyring\Tests\Fixtures\User;
@@ -2143,9 +2145,18 @@ it('ends device trust on a change made while devices are off', function (Closure
 #[Table(name: 'keyring_devices_never_made')]
 class DeviceWithoutATable extends Device {}
 
-it('lets a change through on an app that never made the devices table', function () {
+it('lets a change through on an app that never made the devices table, and still forgets its browsers', function () {
+    // The limiter's cache in the database, on the connection the devices
+    // table would be on: the mark that forgets the browsers mustn't go
+    // back with the update that fails.
+    config(['cache.limiter' => 'database']);
+    app()->forgetInstance(RateLimiter::class);
+    app()->forgetInstance(Throttle::class);
     withFeatures(array_values(array_diff(Features::all(), [Features::devices()])));
     Keyring::useDeviceModel(DeviceWithoutATable::class);
+
+    $proof = login()->assertRedirect('/dashboard')->getCookie('known_browser')->getValue();
+    $this->travel(1)->second();
 
     DB::transaction(function () {
         app(Sessions::class)->signOutEverywhere($this->user);
@@ -2154,7 +2165,17 @@ it('lets a change through on an app that never made the devices table', function
         $this->user->forceFill(['name' => 'Still here'])->save();
     });
 
-    expect($this->user->fresh()->name)->toBe('Still here');
+    $account = 'user:'.$this->user->getMorphClass().':'.$this->user->getKey();
+
+    expect($this->user->fresh()->name)->toBe('Still here')
+        ->and(Cache::store('database')->get('keyring:known-since:'.sha1($account)))->not->toBeNull();
+
+    // The browser's proof of its sign in is from before, so its code counts
+    // with everyone else's.
+    app(Throttle::class)->sending('email-code', $this->user, Request::create('/login/challenge/email-code/send', 'POST', cookies: ['known_browser' => $proof]));
+
+    expect(app(RateLimiter::class)->attempts('keyring-send:'.sha1('email-code|'.$account)))->toBe(1)
+        ->and(app(RateLimiter::class)->attempts('keyring-send:'.sha1('email-code|'.$account.'|known')))->toBe(0);
 });
 
 // A user the app keeps outside Eloquent (the database provider's

@@ -1,0 +1,3 @@
+[test]
+# Checks KEYRING_CONTRACT_URL and gives every test time for real requests.
+preload = ["./src/setup.ts"]

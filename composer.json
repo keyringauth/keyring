@@ -54,7 +54,8 @@
     "autoload-dev": {
         "psr-4": {
             "Keyring\\Tests\\": "tests/",
-            "App\\": "stubs/app/"
+            "App\\": "stubs/app/",
+            "Workbench\\App\\": "workbench/app/"
         },
         "files": [
             "tests/Helpers.php",
@@ -74,6 +75,7 @@
     "scripts": {
         "test": "pest --parallel",
         "lint": "pint",
+        "contract": "contract/bin/run-php",
         "refactor": "rector",
         "analyse": [
             "phpstan analyse",

@@ -154,7 +154,7 @@ class ChallengeController
 
         $authenticator = $this->authenticatorFor($request, $attempt, $factor->key()) ?? abort(404);
 
-        $this->throttle->sending($factor->key(), $attempt->user());
+        $this->throttle->sending($factor->key(), $attempt->user(), $request, signedIn: $purpose === Purpose::Confirm);
 
         $factor->send($attempt, $authenticator);
 

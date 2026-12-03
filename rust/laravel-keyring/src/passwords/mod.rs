@@ -1,0 +1,673 @@
+//! What always happens around a new password, whatever the application's
+//! action does to validate and save it, as the PHP package's
+//! `PasswordChanges`: whoever knew the old one shouldn't keep what they did
+//! with it. Outstanding reset links stop working, an email change waiting
+//! for confirmation is cancelled, a hold waiting for a new password is
+//! lifted, devices stop being trusted, the account's sign-in limits start
+//! over, and other sessions are signed out.
+//!
+//! And the holds themselves, [`require_password_change`] and the rest, as
+//! the PHP package's `Keyring::requirePasswordChange()`.
+
+pub(crate) mod holds;
+pub(crate) mod rules;
+pub(crate) mod tokens;
+
+use laravel::auth::{Authenticatable, UserProvider};
+use laravel::hash::PasswordHash;
+use laravel::http::Request;
+use laravel::notification::ReceivesMail;
+use laravel::session::Session;
+use laravel::validation::InvalidInput;
+
+use crate::account::Account;
+use crate::actions::{self, Input};
+use crate::config::KeyringConfig;
+use crate::devices;
+use crate::events;
+use crate::login::{SignInRecord, unix_now};
+use crate::sessions::{self, EndReason};
+use crate::user::IntegerId;
+
+const UNCHANGED: &str = "That is your current password. Choose another.";
+const HELD: &str = "You can't go back to that password. Choose another.";
+const WRONG_CURRENT: &str = "The password is incorrect.";
+
+/// Hold the user until they choose a new password, as the PHP package's
+/// `Keyring::requirePasswordChange()`, for evidence that someone else knows
+/// it. Returns whether they're held: a user without a password isn't, as a
+/// hold would only lock them out. Their sessions find out within a minute,
+/// and are then kept to changing it (see the README).
+/// [`PasswordChangeRequired`](events::PasswordChangeRequired) is dispatched
+/// when the hold is new.
+pub async fn require_password_change<U>(user: &U, reason: Option<&str>) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let account = Account::of(user, &config())?;
+
+    holds::place(user, &account, reason, None).await
+}
+
+/// Whether the user is held until they choose a new password, as the PHP
+/// package's `Keyring::requiresPasswordChange()`.
+pub async fn requires_password_change<U>(user: &U) -> laravel::Result<bool>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    holds::holds(user, &Account::of(user, &config())?).await
+}
+
+/// Why the user is held, if a reason was given, as the PHP package's
+/// `PasswordHolds::reason()`.
+pub async fn password_change_reason<U>(user: &U) -> laravel::Result<Option<String>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    holds::reason(&Account::of(user, &config())?).await
+}
+
+/// Let the user go without a new password, as the PHP package's
+/// `Keyring::cancelPasswordChange()`: the evidence was wrong.
+pub async fn cancel_password_change<U>(user: &U) -> laravel::Result<()>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    holds::cancel(&Account::of(user, &config())?).await
+}
+
+fn config() -> KeyringConfig {
+    laravel::config().section::<KeyringConfig>().clone()
+}
+
+/// The address the user's reset links were sent to, as Laravel's
+/// `getEmailForPasswordReset()`: the one they verify, when the user type
+/// does, and otherwise the one their email goes to.
+pub(crate) async fn address_of<U>(user: &U) -> laravel::Result<Option<String>>
+where
+    U: Authenticatable + ReceivesMail,
+{
+    let actions = actions::of::<U>().await?;
+
+    // As the account stores it, as Laravel's broker keys a link by it.
+    Ok(match actions.emails() {
+        Some(emails) => Some(emails.address(user)),
+        None => user
+            .mail_address()
+            .map(|address| address.email().to_owned()),
+    })
+}
+
+fn hash_of<U: Authenticatable>(user: &U) -> String {
+    user.auth_password()
+        .map(PasswordHash::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Whether the password is the one the hash was made from. A missing hash,
+/// or one the hasher won't check, matches nothing.
+async fn matches(password: Option<&str>, hash: Option<&str>) -> bool {
+    match (password, hash) {
+        (Some(password), Some(hash)) if !hash.is_empty() => {
+            laravel::hash::check(rules::for_verifying(password, Some(hash)), hash).await
+        }
+        _ => false,
+    }
+}
+
+fn invalid(field: &str, message: &str) -> laravel::Error {
+    InvalidInput::new().with(field, message).into()
+}
+
+/// A new password bcrypt can't take, refused before the action runs, with
+/// every rule of [`PasswordRules`](rules::PasswordRules) it breaks, as the
+/// PHP package's action would answer it, rather than bcrypt's message
+/// alone: the PHP package has no such check ahead of the action, and the
+/// action's rules refuse it there with the rest.
+async fn unhashable<U>(user: &U, input: &Input) -> laravel::Result<laravel::Error>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    let mut errors = InvalidInput::new();
+    rules::PasswordRules::for_user(user)
+        .await?
+        .validate(input, &mut errors)
+        .await;
+
+    Ok(errors.into())
+}
+
+fn unauthenticated() -> laravel::Error {
+    laravel::abort(401)
+}
+
+/// The action returned without a new password, which nothing after it
+/// would be true of: the PHP package's `LogicException`.
+fn not_saved() -> laravel::Error {
+    laravel::Error::msg(
+        "The password action returned without saving a new password. Fail with InvalidInput to refuse it.",
+    )
+}
+
+/// Keep the first failure of several steps that each run whatever the one
+/// before did, as the PHP package's `eachThenThrow()`.
+#[derive(Default)]
+struct Failures(Option<laravel::Error>);
+
+impl Failures {
+    fn note(&mut self, result: laravel::Result<impl Sized>) {
+        if let Err(error) = result {
+            match self.0 {
+                None => self.0 = Some(error),
+                Some(_) => laravel::report(error),
+            }
+        }
+    }
+
+    fn into_result(self) -> laravel::Result<()> {
+        self.0.map_or(Ok(()), Err)
+    }
+}
+
+/// What a password change was asked with.
+pub(crate) struct Change<'a> {
+    /// The current password the user proved, when they have one: the
+    /// caller has checked it against the user's hash.
+    pub current: Option<&'a str>,
+    /// The password they chose, so one a hold was placed over is refused.
+    pub new: Option<&'a str>,
+    /// Whether every other session is signed out.
+    pub sign_out_others: bool,
+}
+
+/// The signed-in user chose a new password, which the application's
+/// [`UpdatesUserPasswords`](crate::UpdatesUserPasswords) saves, as the PHP
+/// package's `PasswordChanges::change()`.
+///
+/// The current password again, one bcrypt can't take, and one a hold was
+/// placed over are refused before the action runs. The save goes ahead
+/// under the lock on the user's sessions, only while this session's record
+/// is still active and over the password the user was loaded with, the one
+/// `current` was checked against: a reset or another change that finished
+/// since stored a different one, and this is refused.
+///
+/// Once the password has changed, its reset links are forgotten, an email
+/// change waiting for confirmation is cancelled, a hold is lifted, the user's devices stop being trusted, the account's sign-in
+/// limits start over, every other session ends (`password_changed`), and
+/// this one is signed in again under the new password and moves to a new ID
+/// and record. The other sessions end whatever `sign_out_others` says:
+/// laravel-rust's guard signs out every session made before the password
+/// changed, so their records end with them, and only the rest of signing
+/// out everywhere (a new remember token) waits for `sign_out_others`. Each
+/// is tried even when one before it fails, and the first failure is
+/// returned once the session has moved on, as it is when the action fails
+/// after its write landed. [`PasswordChanged`](events::PasswordChanged) is
+/// only dispatched when they all worked.
+pub(crate) async fn change<P>(
+    auth: &laravel::auth::Auth<P::User>,
+    users: &P,
+    user: &P::User,
+    session: &Session,
+    request: &Request,
+    input: Input,
+    change: Change<'_>,
+) -> laravel::Result<()>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let account = Account::of(user, &config)?;
+    let actions = actions::of::<P::User>().await?;
+    let checked = hash_of(user);
+    let held = holds::held_password(&account).await?;
+
+    if change.new.and_then(rules::unhashable).is_some() {
+        return Err(unhashable(user, &input).await?);
+    }
+
+    // The current password again, refused before the action saves it: a new
+    // hash of it would sign out every session for nothing.
+    let unchanged = !checked.is_empty()
+        && match (change.new, change.current) {
+            (Some(new), Some(current)) if rules::normalize(new) == rules::normalize(current) => {
+                true
+            }
+            (Some(_), _) => matches(change.new, Some(&checked)).await,
+            _ => false,
+        };
+
+    if unchanged {
+        return Err(invalid("password", UNCHANGED));
+    }
+
+    if matches(change.new, held.as_deref()).await {
+        return Err(invalid("password", HELD));
+    }
+
+    let idle = sessions::Idle::of(&config);
+
+    let written = sessions::holding(&account, || async {
+        let Some(stored) = users.find(&user.auth_id()).await? else {
+            return Err(unauthenticated());
+        };
+
+        // A session that has ended since this request began, as a reset
+        // signs every session out, changes nothing.
+        if let Some(id) = session.get::<String>(sessions::KEY) {
+            let now = unix_now();
+            let active = sessions::find(&id).await?.is_some_and(|record| {
+                record.revoked_at.is_none()
+                    && record.replaced_by.is_none()
+                    && record.expires_at > now
+                    && !record.idled_out(now, idle)
+                    && record.belongs_to(&account)
+            });
+
+            if !active {
+                return Err(unauthenticated());
+            }
+        }
+
+        if hash_of(&stored) != checked {
+            return Err(invalid("current_password", WRONG_CURRENT));
+        }
+
+        // A flow that may change the password and nothing else.
+        crate::protection::changing(Some(&["password"]), actions.update(&stored, input)).await?;
+
+        // Under the same lock as the password, so the two go together: a
+        // first password set from a session isn't established until it's
+        // had a while, as the PHP package's `datePassword()` notes.
+        if checked.is_empty() {
+            crate::changes::date_password(&account, true).await?;
+        }
+
+        Ok(())
+    })
+    .await;
+
+    let stored = users.find(&user.auth_id()).await;
+
+    if let Err(error) = written {
+        // An action that saved and then failed, as something run after its
+        // write can: whoever knew the old password doesn't keep what they
+        // did with it, and this session carries on under the new one.
+        if let Ok(Some(stored)) = &stored
+            && hash_of(stored) != checked
+            && !matches(change.current, Some(&hash_of(stored))).await
+        {
+            let mut failures = Failures::default();
+            let after = After {
+                account: &account,
+                before: &checked,
+                session,
+                request,
+                sign_out_others: change.sign_out_others,
+            };
+            changed_over(auth, users, stored, &after, &mut failures).await;
+
+            if let Err(also) = failures.into_result() {
+                laravel::report(also);
+            }
+        }
+
+        return Err(error);
+    }
+
+    let saved = stored?.ok_or_else(unauthenticated)?;
+    let after_hash = hash_of(&saved);
+
+    if after_hash == checked {
+        return Err(not_saved());
+    }
+
+    let mut failures = Failures::default();
+
+    // Caught above, unless the action saved something other than the
+    // password it was sent: the password the session holds is gone either
+    // way, so it carries on under the new hash before it's refused.
+    if !checked.is_empty() && matches(change.current, Some(&after_hash)).await {
+        failures.note(auth.login(&saved).await);
+        failures.note(sessions::rotate(&account, session, unix_now()).await);
+        failures.into_result()?;
+
+        return Err(invalid("password", UNCHANGED));
+    }
+
+    let after = After {
+        account: &account,
+        before: &checked,
+        session,
+        request,
+        sign_out_others: change.sign_out_others,
+    };
+    changed_over(auth, users, &saved, &after, &mut failures).await;
+
+    failures.into_result()?;
+
+    events::dispatch(events::PasswordChanged { user: saved }).await
+}
+
+/// What a change's follow-ups need.
+struct After<'a> {
+    account: &'a Account,
+    /// The hash the password had until it changed.
+    before: &'a str,
+    session: &'a Session,
+    request: &'a Request,
+    sign_out_others: bool,
+}
+
+/// What follows a new password from a change, each step tried whatever
+/// happened to the one before, the failures kept in `failures`.
+async fn changed_over<P>(
+    auth: &laravel::auth::Auth<P::User>,
+    users: &P,
+    saved: &P::User,
+    after: &After<'_>,
+    failures: &mut Failures,
+) where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let (account, session, request) = (after.account, after.session, after.request);
+
+    // Whoever knew the old password doesn't keep what they started with
+    // it: the reset links it could have asked for, the devices it trusted,
+    // and the sessions it signed in.
+    forget_links(saved, failures).await;
+    failures.note(crate::email_changes::cancel_holding(account, &config()).await);
+    failures.note(holds::lift(account, Some(after.before)).await);
+    failures.note(devices::distrust(account, None).await);
+    failures.note(crate::login::clear_account(saved).await);
+
+    let now = unix_now();
+    let current = session.get::<String>(sessions::KEY);
+
+    if after.sign_out_others {
+        failures.note(
+            crate::http::sign_out_everywhere(
+                users,
+                saved,
+                account,
+                current.as_deref(),
+                EndReason::PasswordChanged,
+                now,
+            )
+            .await,
+        );
+    } else {
+        // laravel-rust's guard signs them out anyway, so their records end
+        // now, and each is said to have, rather than on its next request.
+        match sessions::revoke_others(account, current.as_deref(), EndReason::PasswordChanged, now)
+            .await
+        {
+            Ok(ended) => {
+                for _ in 0..ended {
+                    failures.note(
+                        events::dispatch(events::SessionEnded {
+                            user: saved.clone(),
+                            reason: EndReason::PasswordChanged.as_str().to_owned(),
+                        })
+                        .await,
+                    );
+                }
+            }
+            Err(error) => failures.note(Err::<(), _>(error)),
+        }
+    }
+
+    // laravel-rust's guard keeps a fingerprint of the password hash in the
+    // session, and signs out every session whose fingerprint is of another:
+    // this one carries on under the new one.
+    failures.note(auth.login(saved).await);
+
+    // The session moves on from the record the sign-out kept, so a copy of
+    // its cookie doesn't stay signed in there.
+    match sessions::rotate(account, session, now).await {
+        Ok(contested) => match request.encrypter() {
+            Ok(encrypter) => {
+                failures.note(crate::http::contested(saved, contested, encrypter).await);
+            }
+            Err(error) => failures.note(Err::<(), _>(error)),
+        },
+        Err(error) => failures.note(Err::<(), _>(error)),
+    }
+
+    if let (Some(record), Some(new)) = (
+        request.extension::<SignInRecord>(),
+        session.get::<String>(sessions::KEY),
+    ) {
+        record.note(&new);
+    }
+}
+
+/// Forget the reset links sent to the user's address.
+async fn forget_links<U>(user: &U, failures: &mut Failures)
+where
+    U: Authenticatable + ReceivesMail,
+{
+    match address_of(user).await {
+        Ok(Some(address)) => failures.note(tokens::forget(&address).await),
+        Ok(None) => {}
+        Err(error) => failures.note(Err::<(), _>(error)),
+    }
+}
+
+/// Whether a reset was made, or its link refused.
+pub(crate) enum Reset<U> {
+    Done(U),
+    /// The token isn't the address's, or has run out.
+    Refused,
+}
+
+/// The user proved they own the address with a reset link, and the
+/// application's [`ResetsUserPasswords`](crate::ResetsUserPasswords) set
+/// the new password, as the PHP package's `PasswordChanges::reset()`.
+///
+/// The token is checked, the action run and the token used up under the
+/// lock on the user's sessions, so of two resets sent with one link only
+/// one goes through. A password bcrypt can't take is refused once the
+/// token is accepted. Then every session is signed out, the accounts at
+/// identity providers linked to it are unlinked (`sso` authenticators,
+/// which stand in for the password), and the account's sign-in limits are
+/// cleared, so a lock can't keep the owner out for good. A second factor
+/// stays: a reset only proves the address.
+///
+/// `new` is the password they sent. When it's the one the account already
+/// had, or the one a hold was placed over, the reset goes through like any
+/// other, so the form doesn't tell a link's holder that a guess was right,
+/// but the hold stays, or is put back in force.
+pub(crate) async fn reset<P>(
+    users: &P,
+    user: &P::User,
+    token: &str,
+    input: Input,
+    new: &str,
+) -> laravel::Result<Reset<P::User>>
+where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let account = Account::of(user, &config)?;
+    let actions = actions::of::<P::User>().await?;
+    let Some(address) = address_of(user).await? else {
+        return Ok(Reset::Refused);
+    };
+
+    let written = sessions::holding(&account, || async {
+        if !tokens::exists(&address, token, &config).await? {
+            return Ok(None);
+        }
+
+        if rules::unhashable(new).is_some() {
+            return Err(unhashable(user, &input).await?);
+        }
+
+        let Some(stored) = users.find(&user.auth_id()).await? else {
+            return Ok(None);
+        };
+        let before = hash_of(&stored);
+        let held = holds::held_password(&account).await?;
+
+        let wrote =
+            crate::protection::changing(Some(&["password"]), actions.reset(&stored, input)).await;
+        let after = users.find(&user.auth_id()).await.ok().flatten();
+
+        // The link is used up once the password is saved, whatever followed.
+        if after.as_ref().is_some_and(|after| hash_of(after) != before) {
+            tokens::forget(&address).await?;
+        }
+
+        laravel::Result::Ok(Some((wrote, before, held, after)))
+    })
+    .await?;
+
+    let Some((wrote, before, held, after)) = written else {
+        return Ok(Reset::Refused);
+    };
+    let saved_over = after.filter(|after| hash_of(after) != before);
+
+    let saved = match (wrote, saved_over) {
+        (Ok(()), Some(saved)) => saved,
+        (Ok(()), None) => return Err(not_saved()),
+        (Err(error), saved) => {
+            // Once a write has landed, whoever knew the old password is
+            // signed out whatever failed after it.
+            if let Some(saved) = saved {
+                let mut failures = Failures::default();
+                sign_out_after_reset(users, &saved, &account, &mut failures).await;
+
+                if let Err(also) = failures.into_result() {
+                    laravel::report(also);
+                }
+            }
+
+            return Err(error);
+        }
+    };
+
+    let held_over = matches(Some(new), held.as_deref()).await;
+    let same = held_over || matches(Some(new), Some(&before)).await;
+    let changed = before.is_empty() || !same;
+
+    // Whoever chose it proved the address: it's the owner's, and
+    // established, whoever set the one before it. Only noted: an account
+    // left with the date stays not established, the safer of the two.
+    if let Err(error) = crate::changes::date_password(&account, false).await {
+        laravel::report(error);
+    }
+
+    let mut failures = Failures::default();
+
+    if changed {
+        failures.note(holds::lift(&account, Some(&before)).await);
+    } else if held_over {
+        failures.note(holds::restore(&saved, &account).await);
+    }
+
+    sign_out_after_reset(users, &saved, &account, &mut failures).await;
+    failures.note(crate::risk::lift(&account).await);
+    failures.note(crate::login::clear_account(&saved).await);
+
+    failures.into_result()?;
+
+    events::dispatch(events::PasswordReset {
+        user: saved.clone(),
+    })
+    .await?;
+
+    Ok(Reset::Done(saved))
+}
+
+/// What a reset takes away once the password is saved, as the PHP
+/// package's `signOutAfterReset()`: the accounts at identity providers
+/// linked to it, then every session (which cancels an email change waiting
+/// for confirmation), then the links once more, for one added while the
+/// first look ran.
+async fn sign_out_after_reset<P>(
+    users: &P,
+    saved: &P::User,
+    account: &Account,
+    failures: &mut Failures,
+) where
+    P: UserProvider,
+    P::User: ReceivesMail,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    failures.note(unlink_identity_providers(saved, account).await);
+    failures.note(
+        crate::http::sign_out_everywhere(
+            users,
+            saved,
+            account,
+            None,
+            EndReason::PasswordReset,
+            unix_now(),
+        )
+        .await,
+    );
+    failures.note(unlink_identity_providers(saved, account).await);
+}
+
+/// Remove the user's links to identity providers (`sso` authenticators),
+/// one by one, so each is announced like any other removal
+/// ([`AuthenticatorRemoved`](events::AuthenticatorRemoved)): each stands
+/// in for the password, so one an intruder linked would let them in after
+/// the reset.
+async fn unlink_identity_providers<U>(user: &U, account: &Account) -> laravel::Result<()>
+where
+    U: Authenticatable,
+{
+    let (kind, id) = (&account.kind, account.id);
+
+    let rows = laravel::db::query!(
+        "SELECT id, name FROM keyring_authenticators
+        WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND factor = 'sso'"
+    )
+    .select()
+    .await?;
+
+    for row in rows {
+        let row_id: String = row.try_get("id")?;
+        let name: String = row.try_get("name").unwrap_or_default();
+
+        let removed = laravel::db::query!("DELETE FROM keyring_authenticators WHERE id = {row_id}")
+            .delete()
+            .await?;
+
+        // Its failures in a row go with it, as the PHP package's model's
+        // `deleted` hook forgets them.
+        laravel::db::query!(
+            "DELETE FROM keyring_failure_counts
+            WHERE authenticatable_type = {kind} AND authenticatable_id = {id} AND authenticator = {row_id}"
+        )
+        .delete()
+        .await?;
+
+        if removed > 0 {
+            events::dispatch(events::AuthenticatorRemoved {
+                user: user.clone(),
+                authenticator: events::Authenticator {
+                    id: Some(row_id),
+                    factor: "sso".to_owned(),
+                    name,
+                },
+            })
+            .await?;
+        }
+    }
+
+    Ok(())
+}

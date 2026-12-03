@@ -391,29 +391,68 @@ class Throttle
     }
 
     /**
-     * Count a code about to be sent, and refuse it when the account has been
+     * Count a code about to be sent, and refuse it when its bucket has been
      * sent its limit for the factor (three every ten minutes, unless the
      * limits.codes options say otherwise). Counted per account, not per sign
-     * in, so starting again doesn't buy more, and sign ins, step-ups and
-     * enrollments share the count.
+     * in, so starting again doesn't buy more.
+     *
+     * An account has three buckets for each factor, so it's sent at most
+     * three times the limit in each period, however many browsers ask:
+     *
+     * - Sign ins from browsers that can't show they ever signed in to the
+     *   account share one.
+     * - Sign ins from browsers that can share another (|known): a device of
+     *   the account's, known since its browsers were last forgotten
+     *   (knownBrowser()), or with devices off, the proof a finished sign in
+     *   gave the browser (DeviceManager::signedInBefore()). Someone who
+     *   knows the password but can't read the inbox has neither, so their
+     *   sign ins can use up the first bucket and never this one, and the
+     *   owner can still be sent a code to finish signing in. It's one
+     *   bucket for them all rather than one each: whoever can sign in can
+     *   make as many devices as they like.
+     * - Signed-in requests ($signedIn: step-ups and enrollments) share the
+     *   third, whichever browser they come from. They have signed in
+     *   already, and an enrollment's codes go wherever it says.
+     *
+     * Counted first, then refused past the limit, so two requests at once
+     * can't both find room for the last code.
      *
      * Give it the user: an account is its model and its ID, and two user
-     * models can have the same IDs. A bare ID counts under the ID alone.
+     * models can have the same IDs. A bare ID counts under the ID alone,
+     * and without the request a sign in counts in the first bucket.
      *
      * The key is hashed so it stays short whatever the factor is called and
      * however long the account's ID is: see key().
      *
      * @throws ValidationException
      */
-    public function sending(string $factor, (Authenticatable&Model)|int|string $user): void
+    public function sending(string $factor, (Authenticatable&Model)|int|string $user, ?Request $request = null, bool $signedIn = false): void
     {
-        $key = 'keyring-send:'.sha1($factor.'|'.($user instanceof Model ? $this->accountOf($user) : $user));
+        $account = $user instanceof Model ? $this->accountOf($user) : (string) $user;
 
-        if ($this->limiter->tooManyAttempts($key, config('keyring.limits.codes'))) {
+        $bucket = match (true) {
+            $signedIn => '|signed-in',
+            $user instanceof Model && $request !== null && $this->signedInBefore($request, $user, (int) $this->mark('known-since', $account)) => '|known',
+            default => '',
+        };
+
+        $key = 'keyring-send:'.sha1($factor.'|'.$account.$bucket);
+
+        if ($this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per'))) > (int) config('keyring.limits.codes')) {
             throw static::exception('code', $this->limiter->availableIn($key));
         }
+    }
 
-        $this->limiter->hit($key, Duration::seconds(config('keyring.limits.codes_per')));
+    /**
+     * Whether the browser can show it finished a sign in to the user since
+     * their browsers were last forgotten: a known device, or with devices
+     * off, the proof a sign in gave it.
+     */
+    protected function signedInBefore(Request $request, Authenticatable&Model $user, int $since): bool
+    {
+        return Features::enabled(Features::devices())
+            ? $this->knownBrowser($request, $user, $since)
+            : $this->devices->signedInBefore($request, $user, $since);
     }
 
     /**
@@ -473,6 +512,15 @@ class Throttle
      * kinds of account with the same ID don't share a count.
      */
     protected function accountOf(Authenticatable&Model $user): string
+    {
+        return static::account($user);
+    }
+
+    /**
+     * How a user is named in rate limits, and in the proof of a sign in a
+     * browser is given with devices off (DeviceManager::signedInBefore()).
+     */
+    public static function account(Authenticatable&Model $user): string
     {
         return 'user:'.$user->getMorphClass().':'.$user->getAuthIdentifier();
     }
