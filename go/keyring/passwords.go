@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -20,6 +21,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/db"
 	"go.laravel.com/hash"
 	"go.laravel.com/httpclient"
 	"go.laravel.com/validation"
@@ -162,6 +164,11 @@ func (k *Keyring[U]) PasswordRules(ctx context.Context, user *U) (PasswordRules,
 		if name, ok := optionalText(user, "Name"); ok {
 			rules.personal = append(rules.personal, name)
 		}
+		// What they sign in with, as the PHP package reads the username
+		// attribute: a handle of their own, where it isn't the address.
+		if username, ok := columnText(user, k.config.Username); ok {
+			rules.personal = append(rules.personal, username)
+		}
 		rules.personal = append(rules.personal, emailOf(user))
 	}
 
@@ -217,6 +224,31 @@ func optionalText[U any](user *U, name string) (string, bool) {
 	}
 
 	return textOf(user, name), true
+}
+
+// columnText is the user's string or *string field for a column, as
+// Laravel Go's models map columns to fields, if the type has one.
+func columnText[U any](user *U, column string) (string, bool) {
+	for _, field := range db.Fields(reflect.TypeFor[U]()) {
+		if field.Column != column {
+			continue
+		}
+		value := reflect.ValueOf(user).Elem().FieldByIndex(field.Index)
+		switch {
+		case value.Kind() == reflect.String:
+			return value.String(), true
+		case value.Kind() == reflect.Pointer && value.Type().Elem().Kind() == reflect.String:
+			if value.IsNil() {
+				return "", true
+			}
+
+			return value.Elem().String(), true
+		}
+
+		return "", false
+	}
+
+	return "", false
 }
 
 // Context adds words a password mustn't be made of while there's no user
@@ -301,12 +333,20 @@ func (p PasswordRules) failures(ctx context.Context, value any, present bool, co
 	}
 
 	var failures []string
-	matches := confirmed && reflect.DeepEqual(confirmation, value)
 	password, isText := value.(string)
 	if !isText {
+		// Laravel's string, confirmed and Password rule, which measures
+		// what isn't text as its size rules do with string beside them: a
+		// list by its items, anything else as PHP writes it.
 		failures = append(failures, "The :attribute field must be a string.")
-		if !matches {
+		if !confirmed || !reflect.DeepEqual(confirmation, value) {
 			failures = append(failures, "The :attribute field confirmation does not match.")
+		}
+		switch size := phpSize(value); {
+		case size < p.min:
+			failures = append(failures, "The :attribute field must be at least "+strconv.Itoa(p.min)+" characters.")
+		case p.max > 0 && size > p.max:
+			failures = append(failures, "The :attribute field must not be greater than "+strconv.Itoa(p.max)+" characters.")
 		}
 
 		return failures
@@ -341,6 +381,41 @@ func (p PasswordRules) failures(ctx context.Context, value any, present bool, co
 	}
 
 	return failures
+}
+
+// phpSize is the size Laravel's min and max give a value that isn't a
+// string, with string among its rules: a list's or an object's items, and
+// the characters of anything else as PHP casts it to a string (true is
+// "1", false "", a number its digits). A JSON number is read as PHP
+// decodes it: a whole one in range as an integer, and anything else as a
+// float, measured in the shortest form that reads back the same, which is
+// PHP's but for a float of 15 digits or more.
+func phpSize(value any) int {
+	switch value := value.(type) {
+	case []any:
+		return len(value)
+	case map[string]any:
+		return len(value)
+	case bool:
+		if value {
+			return 1
+		}
+
+		return 0
+	case float64:
+		if value == math.Trunc(value) && math.Abs(value) < 1<<63 {
+			return len(strconv.FormatInt(int64(value), 10))
+		}
+		written, _ := phpFloat(value)
+
+		return len(written)
+	case int:
+		return len(strconv.Itoa(value))
+	case int64:
+		return len(strconv.FormatInt(value, 10))
+	}
+
+	return utf8.RuneCountInString(fmt.Sprint(value))
 }
 
 // phpTrimmed are the characters PHP's trim() takes off.

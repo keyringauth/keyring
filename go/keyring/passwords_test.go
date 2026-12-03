@@ -4,13 +4,18 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
+	"go.laravel.com/db"
+	"go.laravel.com/db/postgres"
+	"go.laravel.com/db/sqlite"
 	"go.laravel.com/httpclienttest"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/routing"
@@ -188,6 +193,54 @@ func TestAUsersRulesCountTheirWordsAndTheirSecondFactor(t *testing.T) {
 	}
 	if _, err := rules.Check(client.Context(), map[string]any{"password": "qz7vbn3k9x", "password_confirmation": "qz7vbn3k9x"}); err != nil {
 		t.Errorf("a ten character password is refused: %v", err)
+	}
+}
+
+// member is a user who signs in with a handle of their own, kept in the
+// users table's name column, and has no Name of the kind Keyring reads.
+type member struct {
+	ID              int64
+	Handle          string `db:"name"`
+	Email           string
+	EmailVerifiedAt *time.Time
+	Password        *string
+	RememberToken   *string
+	CreatedAt       *time.Time
+	UpdatedAt       *time.Time
+}
+
+func (member) TableName() string {
+	return "users"
+}
+
+func TestAUsersRulesCountTheUsernameTheySignInWith(t *testing.T) {
+	database := os.Getenv("KEYRING_TEST_DATABASE_URL")
+	if database == "" {
+		database = "sqlite::memory:"
+	}
+	client := laraveltest.New(t, laravel.Options{
+		Drivers:  []db.Driver{sqlite.Driver, postgres.Driver},
+		Packages: []laravel.Package{keyring.New[member](func(cfg *keyring.Config) { cfg.Username = "name" })},
+		Migrations: []db.Migration{
+			{Name: "0001_01_01_000000_create_users_table", Run: createUsersTable},
+			{Name: "0001_01_01_000003_create_password_reset_tokens_table", Run: createPasswordResetTokensTable},
+		},
+	}, laraveltest.Env(map[string]string{"DATABASE_URL": database, "BCRYPT_ROUNDS": "4"}), laraveltest.RefreshDatabase)
+	id, err := db.Table("users").InsertGetID(client.Context(), db.Values{"name": "zephyrquill", "email": "morgan@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := auth.ModelUsers[member]{}.Find(client.Context(), strconv.FormatInt(id, 10))
+	if err != nil || found == nil {
+		t.Fatal(found, err)
+	}
+
+	rules, err := keyring.From[member](client.Context()).PasswordRules(client.Context(), found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rules.Check(client.Context(), map[string]any{"password": "zephyrquill zephyrquill 77", "password_confirmation": "zephyrquill zephyrquill 77"}); err == nil {
+		t.Error("a password made of the username the user signs in with passes")
 	}
 }
 

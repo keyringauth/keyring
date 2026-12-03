@@ -319,8 +319,9 @@ type Passwords struct {
 	// MinWithoutMFA is how many it needs without one, and at registration:
 	// 15. Register refuses fewer than 8.
 	MinWithoutMFA int
-	// Max is how many characters it may have at most: 128. Under bcrypt,
-	// its 72 bytes come first.
+	// Max is how many characters it may have at most: 128, or zero for no
+	// limit. Register refuses one under MinWithMFA or MinWithoutMFA. Under
+	// bcrypt, its 72 bytes come first.
 	Max int
 	// Uncompromised is whether a new password is looked for in Have I Been
 	// Pwned's breaches (only the first five characters of its SHA-1 are
@@ -718,6 +719,9 @@ func (c Config) check() error {
 	}
 	if c.Passwords.Max < 0 {
 		refuse("Passwords.Max is %d: set it to zero for no limit, or a count above it", c.Passwords.Max)
+	}
+	if longest := max(c.Passwords.MinWithMFA, c.Passwords.MinWithoutMFA); c.Passwords.Max > 0 && c.Passwords.Max < longest {
+		refuse("Passwords.Max is %d, under the %d characters a new password needs at least, which would refuse every one: set it to %d or more, or zero for no limit", c.Passwords.Max, longest, longest)
 	}
 	if c.Features.Registration {
 		if strings.TrimSpace(c.Email) == "" {

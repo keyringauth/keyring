@@ -66,6 +66,10 @@ func TestSettingsThatCantWorkStopTheApplicationStarting(t *testing.T) {
 			cfg.Devices.ReportLinkFor = 0
 		}},
 		{"Notifications.Off", "Notifications.Off", func(cfg *keyring.Config) { cfg.Notifications.Off = []string{"new_devices"} }},
+		{"Passwords.Max under the minimum", "Passwords.Max", func(cfg *keyring.Config) { cfg.Passwords.Max = 14 }},
+		{"Passwords.Max under the minimum with a second factor", "Passwords.Max", func(cfg *keyring.Config) {
+			cfg.Passwords.MinWithoutMFA, cfg.Passwords.MinWithMFA, cfg.Passwords.Max = 8, 12, 10
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			_, err := laravel.New(laravel.Options{Packages: []laravel.Package{keyring.New[user](c.change)}})

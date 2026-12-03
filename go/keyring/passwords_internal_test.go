@@ -113,18 +113,32 @@ func TestTheCommonPasswordsAreThePHPPackagesOwn(t *testing.T) {
 	}
 }
 
-func TestAPasswordThatIsntTextIsntReadForTheUsersWords(t *testing.T) {
+func TestAPasswordThatIsntTextIsRefusedAsLaravelsRulesRefuseIt(t *testing.T) {
+	// The messages Laravel's required|string|confirmed and Password::min(15)
+	// ->max(128) give, run in PHP: what isn't text is measured as the size
+	// rules measure it beside string, and isn't read for the user's words.
 	rules := rulesFor("Keyring", nil, []string{"taylor"}, false)
 	background := context.Background()
+	str, unconfirmed := "The :attribute field must be a string.", "The :attribute field confirmation does not match."
+	short, long := "The :attribute field must be at least 15 characters.", "The :attribute field must not be greater than 128 characters."
 
-	if got := failuresOf(rules, []any{"taylor", "taylor"}); !slices.Equal(got, []string{"The :attribute field must be a string."}) {
-		t.Errorf("a list is refused with %q", got)
-	}
-	if got := rules.failures(background, float64(12_345_678), true, nil, true); !slices.Equal(got, []string{
-		"The :attribute field must be a string.",
-		"The :attribute field confirmation does not match.",
-	}) {
-		t.Errorf("a number is refused with %q", got)
+	for name, test := range map[string]struct {
+		value, confirmation any
+		want                []string
+	}{
+		"a list":                      {[]any{"taylor", "taylor"}, []any{"taylor", "taylor"}, []string{str, short}},
+		"a list unconfirmed":          {[]any{"taylor", "taylor"}, nil, []string{str, unconfirmed, short}},
+		"a long list":                 {make([]any, 129), make([]any, 129), []string{str, long}},
+		"an object":                   {map[string]any{"a": "taylor"}, map[string]any{"a": "taylor"}, []string{str, short}},
+		"a number":                    {float64(12_345_678), float64(12_345_678), []string{str, short}},
+		"a number unconfirmed":        {float64(12_345_678), nil, []string{str, unconfirmed, short}},
+		"a number of eighteen digits": {float64(123_456_789_012_345_678), float64(123_456_789_012_345_678), []string{str}},
+		"a number with a fraction":    {1.5, 1.5, []string{str, short}},
+		"true":                        {true, true, []string{str, short}},
+	} {
+		if got := rules.failures(background, test.value, true, test.confirmation, test.confirmation != nil); !slices.Equal(got, test.want) {
+			t.Errorf("%s is refused with %q, want %q", name, got, test.want)
+		}
 	}
 }
 
