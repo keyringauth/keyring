@@ -14,7 +14,7 @@ The timezone hasn't changed: it was, and still is, PHP's timezone in the request
 
 Your own templates and notification classes are left alone. `$notice->when` still holds the English text, in the same timezone, so a template that shows it shows what it did. To show the translated line there too, use `$notice->whenFor($notifiable)`. To keep the English line in Keyring's own emails whatever the locale, write them with [`SecurityNotice::toMailUsing()`](docs/security-log-and-emails.md#your-own-templates) and show `$notice->when`.
 
-If you published Keyring's translations, you don't need to add `notice_time`: a line your copy leaves out comes from Keyring's.
+If you published Keyring's translations, you don't need to add `notice_time`: a language whose copy leaves it out gets your fallback language's line, or Keyring's `llll` when that has none either.
 
 ## From 0.5.0 to 0.5.1
 
