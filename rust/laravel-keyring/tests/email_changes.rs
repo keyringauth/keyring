@@ -1283,7 +1283,7 @@ async fn an_undo_pressed_in_a_browser_it_signs_out_tells_the_next_page(
 
     // As Inertia submits the link page's form.
     let request = app
-        .post(&format!("/email-changes/{change}/revert"))
+        .post(format!("/email-changes/{change}/revert"))
         .header("x-inertia", "true")
         .header("accept", "text/html, application/xhtml+xml")
         .json(json!({ "token": "revert-1" }));
@@ -1366,7 +1366,7 @@ async fn an_undo_pressed_while_signed_in_as_someone_else_takes_its_status_home(
         .assert_ok();
 
     let request = app
-        .post(&format!("/email-changes/{change}/revert"))
+        .post(format!("/email-changes/{change}/revert"))
         .header("x-inertia", "true")
         .header("accept", "text/html, application/xhtml+xml")
         .json(json!({ "token": "revert-1" }));
