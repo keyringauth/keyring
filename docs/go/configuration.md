@@ -145,8 +145,10 @@ return laravel.Options{
 | Setting | Default | Notes |
 |---|---|---|
 | `Pages` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`, and JSON requests still get the page's name and props. |
+| `Page(name, component)` | `auth/{name}` | Render a page as another Inertia component, such as `cfg.Page("login", "Auth/Login")`. JSON requests still get the page's own name. |
+| `RenderPage(name, render)` | | Answer a page with your own `*web.Response`, given the request and the page's props. It answers JSON requests too, and with `Pages` off. |
 
-Keyring renders its [pages](sign-in-flow.md#pages) as the Inertia components `auth/{page}`. There are no views, and no way to rename a page or answer one your own way, as `Keyring::page()` does. Turn `Pages` off when every page lives in a frontend Laravel for Go doesn't serve. See [Headless Frontends](headless.md).
+Keyring renders its [pages](sign-in-flow.md#pages) as the Inertia components `auth/{page}`, unless `Page()` names another. There are no views. `Page()` and `RenderPage()` are the PHP package's `Keyring::page()` with a component and with a closure. `Register` refuses a name that isn't one of Keyring's pages, an empty component and a nil function, so a typo stops the application starting. Turn `Pages` off when every page lives in a frontend Laravel for Go doesn't serve. See [Headless Frontends](headless.md).
 
 ## WebAuthn
 
@@ -333,7 +335,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::require($requirement)` | `Require()`, a function returning a `Requirement`. See [Policies](policies.md). |
 | `Keyring::pipeline($callback)` | `Pipeline()`. See [The Verification Pipeline](sign-in-flow.md#the-verification-pipeline). |
 | `Keyring::respondWith(...)` | Not available. See [Responses](sign-in-flow.md#responses). |
-| `Keyring::page($name, $component)` | Not available: pages are always `auth/{page}`. |
+| `Keyring::page($name, $component)` | `Page(name, component)` in the config, or `RenderPage(name, render)` for a closure. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | `RiskSignals()` and `RespondToRisk()`. See [Risk](risk.md). |
 | `Keyring::notifications([...])` | `Notifications` in the config: `Off`, `Mail` and `AccountMail`. |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | `CreateUsersWith()`, `ResetPasswordsWith()`, `UpdatePasswordsWith()` and `ValidateEmailChangesWith()`. |

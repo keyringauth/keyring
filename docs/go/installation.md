@@ -189,7 +189,7 @@ If you offer passkeys, install the browser package, `@keyringjs/keyring`. It als
 npm install @keyringjs/keyring
 ```
 
-Keyring's pages are the Inertia components `auth/login` and the rest. See [Frontend](frontend.md).
+Keyring's pages are the Inertia components `auth/login` and the rest, or the names you give them with `Config.Page`. See [Frontend](frontend.md).
 
 ## Routes Keyring Registers
 
