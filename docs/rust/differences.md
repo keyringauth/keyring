@@ -54,6 +54,7 @@ These have nothing in the way, and aren't done yet:
 - Dangerously replacing or removing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`. They're fixed places in the crate's code rather than steps.
 - A second passkey factor that signs in alone (`WebAuthn::passkeys()->as(...)`). `webauthn.keys` factors only ever come second.
 - Reserved lookalikes in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
+- A fake locator (the PHP package's `Keyring\Testing\FakeLocator`). A test or a local application that needs locations puts a `LocatesIps` of its own in `devices.locator`.
 
 And these have no counterpart, because there are no Eloquent models:
 

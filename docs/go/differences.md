@@ -63,6 +63,7 @@ These have nothing in the way, and aren't done yet:
 - **Tidying up after a deleted user**, as the `HasKeyring` trait's `deleted` listener does: signing them out with `account_deleted`, ending their reset links, and deleting their sign-in methods, devices and log entries. See [Protected Attributes and Users](#protected-attributes-and-users).
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
 - **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel for Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
+- **A fake locator** (the PHP package's `Keyring\Testing\FakeLocator`). A test or a local application that needs locations gives `Devices.Locator` a `LocatesIPs` of its own.
 
 And these have no counterpart, because there are no Eloquent models:
 
