@@ -7,6 +7,7 @@ use Carbon\Exceptions\InvalidTimeZoneException;
 use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Lang;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Keyring\Events\PasswordChanged as PasswordChangedEvent;
@@ -79,6 +80,19 @@ it('keeps Keyring\'s format for a language with no line of its own, whatever the
 
     expect(__('keyring::keyring.notice_time'))->toBe('keyring::keyring.notice_time')
         ->and($this->notice->whenFor($this->user))->toBe('do. 3 dec. 2026 19:41');
+});
+
+it('leaves the app\'s handler for missing translations out of looking for the format', function () {
+    // As an app might outside production, to catch every missing line.
+    Lang::handleMissingKeysUsing(fn (string $key) => throw new RuntimeException("Missing translation: {$key}"));
+    app('translator')->setFallback('nl');
+    app()->setLocale('nl');
+
+    try {
+        expect($this->notice->whenFor($this->user))->toBe('do. 3 dec. 2026 19:41');
+    } finally {
+        Lang::handleMissingKeysUsing(null);
+    }
 });
 
 it('shows it in the language the user prefers, as Laravel sends it', function () {

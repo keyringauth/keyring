@@ -13,6 +13,7 @@ use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Facades\Lang;
 use Keyring\Support\MailText;
 
 /**
@@ -117,11 +118,13 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         }, $at);
 
         // With a fallback locale other than English, a language Keyring has
-        // no line for gives back the key, which isoFormat() would read as a
-        // format: Keyring's own stands in.
-        $format = __($key = 'keyring::keyring.notice_time');
+        // no line for has none to give, and the translator would hand back
+        // the key for isoFormat() to read as a format: Keyring's own stands
+        // in. has() asks without running the app's handler for missing keys,
+        // which may throw or answer with something that isn't a format.
+        $key = 'keyring::keyring.notice_time';
 
-        return $at->isoFormat($format === $key ? 'llll' : $format);
+        return $at->isoFormat(Lang::has($key) ? __($key) : 'llll');
     }
 
     abstract public function subject(): string;
