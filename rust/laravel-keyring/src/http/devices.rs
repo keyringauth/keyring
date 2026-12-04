@@ -150,9 +150,8 @@ where
 /// anyone signing in: its sessions end, it stops being trusted, and its
 /// owner's remember token changes. Then on to log in, with the
 /// `device-reported` status. A browser on the device it signs out is
-/// signed out here, as signing out this browser's device is, so the status
-/// goes on the session it's left with rather than one the next request
-/// finds ended.
+/// signed out here, as signing out this browser's device is (see
+/// `sign_out_if_ended`).
 pub(super) async fn report<P>(
     auth: Auth<P::User>,
     users: Inject<P>,
@@ -201,13 +200,6 @@ where
         return Err(laravel::abort(404));
     };
 
-    let here = match (&signed_in, session.get::<String>(sessions::KEY)) {
-        (Some(_), Some(id)) => sessions::find(&id)
-            .await?
-            .is_some_and(|record| record.device_id.as_deref() == Some(device.id.as_str())),
-        _ => false,
-    };
-
     if device.revoked_at.is_none() {
         let owner = devices::owner(&*users, &config, &device).await?;
         let account = Account {
@@ -219,9 +211,7 @@ where
         devices::revoke(&*users, owner.as_ref(), &account, &device, true).await?;
     }
 
-    if here {
-        login::sign_out(&auth, &session, EndReason::DeviceReported).await?;
-    }
+    super::sign_out_if_ended(&auth, &session, EndReason::DeviceReported).await?;
 
     status(
         &request,

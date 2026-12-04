@@ -257,10 +257,12 @@ where
 
 /// `POST /email-changes/{change}/revert` `{ "token" }`: "this wasn't me".
 /// On to reset the password, when the application has that, or the login
-/// page.
+/// page. A browser signed in as the owner is signed out here, as every
+/// session of theirs is (see `sign_out_if_ended`).
 pub(super) async fn revert<P>(
     auth: Auth<P::User>,
     users: Inject<P>,
+    session: Session,
     request: Request,
 ) -> laravel::Result<Response>
 where
@@ -285,6 +287,13 @@ where
     if !email_changes::revert(&*users, change, &token(&request)).await? {
         return super::status(&request, "email-change-invalid", Some(login()));
     }
+
+    super::sign_out_if_ended(
+        &auth,
+        &session,
+        crate::sessions::EndReason::EmailChangeUndone,
+    )
+    .await?;
 
     let redirect = if config.features.reset_passwords {
         crate::urls::url("/forgot-password")

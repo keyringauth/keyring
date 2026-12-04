@@ -586,6 +586,42 @@ pub(crate) fn home(config: &KeyringConfig) -> Redirect {
     Redirect::to(laravel::url::to(&config.home))
 }
 
+/// A signed-in browser sent on from a guest page to `home`, the status
+/// flashed for the page kept for `home` to show, such as `device-reported`
+/// pressed in a browser that's still signed in.
+fn home_keeping_status(config: &KeyringConfig, session: &Session) -> Response {
+    if session.has("status") {
+        session.keep(["status"]);
+    }
+
+    home(config).into_response()
+}
+
+/// Sign the browser out here when what the request did ended the session
+/// it's on, such as a "this wasn't me" link pressed on the device it signs
+/// out: the status that follows then goes on the session the browser is
+/// left with, rather than the next request finding the session ended and
+/// answering `signed-out` on a new one.
+async fn sign_out_if_ended<U: Authenticatable>(
+    auth: &Auth<U>,
+    session: &Session,
+    reason: EndReason,
+) -> laravel::Result<()> {
+    let Some(id) = session.get::<String>(crate::sessions::KEY) else {
+        return Ok(());
+    };
+
+    let ended = crate::sessions::find(&id)
+        .await?
+        .is_none_or(|record| record.revoked_at.is_some());
+
+    if ended && auth.check().await? {
+        login::sign_out(auth, session, reason).await?;
+    }
+
+    Ok(())
+}
+
 /// `GET /login`.
 async fn create<U: Authenticatable>(
     auth: Auth<U>,
@@ -594,14 +630,8 @@ async fn create<U: Authenticatable>(
 ) -> laravel::Result<Response> {
     let config = config();
 
-    // A status flashed for the login page, such as `device-reported` from
-    // a browser still signed in, goes on to `home` with it.
     if auth.check().await? {
-        if session.has("status") {
-            session.keep(["status"]);
-        }
-
-        return Ok(home(&config).into_response());
+        return Ok(home_keeping_status(&config, &session));
     }
 
     // The identity providers to offer buttons for, once single sign-on is

@@ -1273,6 +1273,41 @@ async fn cancelling_a_users_changes_stops_their_links(app: Application) -> larav
 }
 
 #[laravel::test(app = changes)]
+async fn an_undo_pressed_in_a_browser_it_signs_out_tells_the_next_page(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let change = change_to(id, NEW, Some(60)).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(NEW, PASSWORD).await.assert_ok();
+
+    // As Inertia submits the link page's form.
+    let request = app
+        .post(&format!("/email-changes/{change}/revert"))
+        .header("x-inertia", "true")
+        .header("accept", "text/html, application/xhtml+xml")
+        .json(json!({ "token": "revert-1" }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to("/forgot-password"));
+
+    // Not the `signed-out` the next request would find its ended session.
+    browser
+        .get("/forgot-password")
+        .await
+        .assert_ok()
+        .assert_json_path(
+            "props.status",
+            "Your old email address is back and every session was signed out. Please reset your password.",
+        );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
 async fn a_link_for_a_change_that_doesnt_exist_loads_its_page_in_full_for_inertia(
     app: Application,
 ) -> laravel::Result<()> {
@@ -1313,6 +1348,37 @@ async fn a_link_for_a_change_that_doesnt_exist_loads_its_page_in_full_for_inerti
         )
         .json(json!({ "token": "confirm-1" }));
     browser.send_for_page(request).await.assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = changes)]
+async fn an_undo_pressed_while_signed_in_as_someone_else_takes_its_status_home(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(NEW).await?;
+    let change = change_to(id, NEW, Some(60)).await?;
+    user("someone@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .sign_in("someone@example.test", PASSWORD)
+        .await
+        .assert_ok();
+
+    let request = app
+        .post(&format!("/email-changes/{change}/revert"))
+        .header("x-inertia", "true")
+        .header("accept", "text/html, application/xhtml+xml")
+        .json(json!({ "token": "revert-1" }));
+    browser.send_for_page(request).await.assert_status(409);
+
+    // The reset page sends it home, the status kept for home to show.
+    browser
+        .get("/forgot-password")
+        .await
+        .assert_redirect_to(laravel::url::to("/dashboard"))
+        .assert_session_has("status", "email-change-reverted");
+    assert!(browser.signed_in().await);
 
     Ok(())
 }
