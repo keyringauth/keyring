@@ -152,7 +152,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - The describer is a closure in `devices.describe_using()`, where a panic stands in for the PHP package's exception.
 - The locator is an `Arc` in `devices.locator`, not a class the container builds, and two lookups that start at once within one request may both call it.
 - The PHP package's `Location::of()` isn't public: a signal reads the location with `Assessment::location()`.
-- A "this wasn't me" link pressed in a browser on the device it signs out signs that browser out there and then, as signing out this browser's device does, so the login page shows `device-reported`. In the PHP package the next request finds the session ended and shows `signed-out`.
+- A "this wasn't me" link pressed in a browser on the device it signs out signs that browser out there and then, as signing out this browser's device does, so the login page shows `device-reported`. In the PHP package the next request finds the session ended and shows `signed-out`. A browser that's impersonating is left to the session middleware, which sends the impersonator back.
 - The device a sign in comes from is kept in the pending login by its ID, and loaded again each time the policy is asked, the owner's alone and only while it isn't signed out, so trust taken away meanwhile counts at once.
 
 ### Sessions and the Registry
@@ -268,6 +268,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 - Your `ChangesEmails` action reads and saves the address, where the PHP package reads and force-fills the model's `email` attribute. `update()` is told whether the address is newly verified.
 - Each step runs under the cache lock on the user, with a confirmation's and an undo's writes in one database transaction that starts by locking the change's row. The action's own write joins that transaction only through the default connection from the same task: one written elsewhere can land while the claim beside it rolls back, so a confirmation that finds the account already has the new address finishes the change (applied, the old address reserved and its undo working), where the PHP package would cancel it.
+- An undo pressed in a browser signed in as the owner signs that browser out there and then, so the page it goes on to shows `email-change-reverted`. In the PHP package the next request finds the session ended and shows `signed-out`. A browser impersonating the owner is left to the session middleware, which sends the impersonator back.
 - An undo announces what it removed (`AuthenticatorRemoved`) once its transaction has committed and everyone is signed out, so a listener that fails can't take the undo back, as it would in PHP. Its error answers the request once the rest is done.
 - An undo loads the account with the provider's `find()`, so one the provider doesn't load, such as a deactivated account, gets no address back and the link is refused, where the PHP package finds it without global scopes.
 - The default `ChangesEmails::taken()` asks `find_for_login()`, which looks users up by what they sign in with: an application whose users sign in with a username answers it itself.
