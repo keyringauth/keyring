@@ -367,7 +367,9 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: rust
-      - run: cargo test --locked
+      # The doc tests don't touch the database and the rust job runs them,
+      # so they're left out here: each compiles on its own, about a minute.
+      - run: cargo test --locked --lib --bins --tests
         working-directory: rust
 
   # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
