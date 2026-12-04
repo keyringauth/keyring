@@ -594,7 +594,13 @@ async fn create<U: Authenticatable>(
 ) -> laravel::Result<Response> {
     let config = config();
 
+    // A status flashed for the login page, such as `device-reported` from
+    // a browser still signed in, goes on to `home` with it.
     if auth.check().await? {
+        if session.has("status") {
+            session.keep(["status"]);
+        }
+
         return Ok(home(&config).into_response());
     }
 

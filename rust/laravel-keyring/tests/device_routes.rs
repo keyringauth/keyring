@@ -779,6 +779,73 @@ async fn a_describer_that_panics_or_runs_long_never_fails_the_sign_in(
     Ok(())
 }
 
+/// The report link's button pressed in a browser, as Inertia submits the
+/// page's form: the link's page is where it was pressed.
+async fn press_report(app: &Application, browser: &mut Browser<'_>, link: &str) -> Value {
+    let props = browser.get(link).await.json()["props"].clone();
+    let request = app
+        .post(props["url"].as_str().unwrap())
+        .header("x-inertia", "true")
+        .header("referer", &laravel::url::to(link))
+        // As Inertia's client asks.
+        .header("accept", "text/html, application/xhtml+xml")
+        .json(json!({ "expires": props["expires"], "signature": props["signature"] }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to("/login"));
+
+    props
+}
+
+#[laravel::test(app = app)]
+async fn reporting_this_browsers_own_device_signs_it_out_and_tells_the_login_page(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let link = report_link().await?;
+
+    press_report(&app, &mut browser, &link).await;
+
+    // Not the `signed-out` the next request would find its ended session.
+    browser.get("/login").await.assert_ok().assert_json_path(
+        "props.status",
+        "We've signed that device out. We recommend changing your password now.",
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn reporting_from_a_browser_still_signed_in_takes_the_status_home(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    let link = report_link().await?;
+    let mut phone = Browser::new(&app, "Phone");
+    phone.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    press_report(&app, &mut phone, &link).await;
+
+    // The login page sends it home, the status kept for home to show.
+    phone
+        .get("/login")
+        .await
+        .assert_redirect_to(&laravel::url::to("/dashboard"))
+        .assert_session_has("status", "device-reported");
+    assert!(phone.signed_in().await);
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn an_inertia_visit_refused_loads_the_page_in_full(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
