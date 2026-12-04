@@ -53,6 +53,7 @@ These have nothing in the way, and aren't done yet:
 - A pipeline step that locks the attempt out (`$context->lockout()`). A step can fail a verification, but not lock it out.
 - Dangerously replacing or removing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`. They're fixed places in the crate's code rather than steps.
 - A second passkey factor that signs in alone (`WebAuthn::passkeys()->as(...)`). `webauthn.keys` factors only ever come second.
+- Greeting the reader by name (`greetUsing()` and `greeting()`). Keyring's emails here have no greeting at all, since they're its own plain-text and HTML emails rather than Laravel's mail template. See [Emails](#emails).
 - Reserved lookalikes in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
 
 And these have no counterpart, because there are no Eloquent models:

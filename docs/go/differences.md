@@ -52,6 +52,7 @@ These have nothing in the way, and aren't done yet:
 - **Security keys and attestation.** Only `none` attestation is checked. There's no `packed` or `fido-u2f`, no attestation roots, no AAGUID lists, no `requireAttestation()` or `allowOnly()`, and no second key factor (`WebAuthn::securityKeys()->as(...)`). So no key is ever attested, and nothing reaches AAL3.
 - **Four security emails.** `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` aren't sent yet. Their log entries and events are there, and `Notifications.Off` takes their names.
 - **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
+- **Greeting the reader by name** (`greetUsing()` and `greeting()`). Keyring's emails here have no greeting at all, since they don't have Laravel's notification layout. See [Emails](#emails).
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
