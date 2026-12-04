@@ -15,6 +15,8 @@ laravel-rust = "=0.1.6"
 laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
+Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
+
 Then follow [Installation](../../docs/rust/installation.md). The [documentation](../../docs/rust/README.md) has a page for each page of the PHP docs, and [Differences From PHP](../../docs/rust/differences.md) lists what the crate does differently.
 
 ## What's Ported

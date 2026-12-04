@@ -37,6 +37,8 @@ laravel-rust = "=0.1.6"
 laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
+Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
+
 Then add the provider, with your user provider and the actions for the features you turn on:
 
 ```rust
