@@ -37,7 +37,7 @@ laravel-rust = "=0.1.6"
 laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
-Leave out `"inertia"` if your pages aren't Inertia components.
+Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`. Leave out `"inertia"` if your pages aren't Inertia components.
 
 Then add `KeyringServiceProvider` for your user provider, register that provider as a service, and register the session guard for it:
 
