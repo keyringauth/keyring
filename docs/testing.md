@@ -10,6 +10,7 @@
 - [Virtual Authenticators](#virtual-authenticators)
     - [Keys That Attest](#keys-that-attest)
 - [Identity Providers](#identity-providers)
+- [Locations](#locations)
 - [The Conformance Suite](#the-conformance-suite)
 
 ## Introduction
@@ -279,6 +280,26 @@ $this->get($google->signIn(['sub' => '42'])->approve($url))->assertRedirect('/da
 Keyring only registers the `/auth` routes when `sso.providers` lists a provider as the app boots. So keep the provider in `config/keyring.php` too, since `register()` only changes the config afterwards.
 
 The fake's ID tokens carry `auth_time`, except the fake Google's (only when the request asks) and the fake Microsoft's (only after `withAuthTimeClaim()`). See [Testing](sso.md#testing) in Single Sign-On for `signedInAt()` and freshness.
+
+## Locations
+
+`Keyring\Testing\FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own. Give it one location for every request, or several to take in turn, one per request:
+
+```php
+use Keyring\Contracts\LocatesIps;
+use Keyring\Testing\FakeLocator;
+
+$this->app->instance(LocatesIps::class, new FakeLocator(
+    ['city' => 'Leeds', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55],
+    ['country' => 'BR', 'latitude' => -23.55, 'longitude' => -46.63],
+));
+
+$this->post('/login', $credentials);   // Leeds
+$this->post('/logout');
+$this->post('/login', $credentials);   // Brazil
+```
+
+Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. Keyring locates each request once, so the second location comes with the second request. `randomly()` picks one at random instead. `FakeLocator::fromString('city=Leeds,country=GB;country=BR')` reads the same from text, as for [local development](devices-and-sessions.md#locations-in-local-development).
 
 ## The Conformance Suite
 

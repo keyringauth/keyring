@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Keyring\Contracts\LocatesIps;
 use Keyring\Devices\HeaderLocator;
 use Keyring\Devices\Location;
+use Keyring\Testing\FakeLocator;
 
 it('reads the headers it is told to, skipping unknowns', function () {
     $request = Request::create('/', server: ['HTTP_X_COUNTRY' => 'GB', 'HTTP_X_LAT' => '51.5', 'HTTP_CF_IPCOUNTRY' => 'XX']);
@@ -33,3 +34,37 @@ it('locates each request once, however many times it is asked', function () {
     expect(Location::of($request))->toBe(['country' => 'GB'])
         ->and($locator->calls)->toBe(1);
 });
+
+it('places every request where a fake locator says, in turn or at random', function () {
+    $leeds = ['city' => 'Leeds', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55];
+    $request = Request::create('/');
+
+    $one = new FakeLocator($leeds);
+    $several = new FakeLocator($leeds, ['country' => 'BR']);
+    $random = new FakeLocator($leeds, ['country' => 'BR'])->randomly();
+
+    expect([$one->locate($request), $one->locate($request)])->toBe([$leeds, $leeds])
+        ->and([$several->locate($request), $several->locate($request), $several->locate($request)])->toBe([$leeds, ['country' => 'BR'], $leeds])
+        ->and(collect(range(1, 64))->map(fn () => $random->locate($request)['country'])->unique()->sort()->values()->all())->toBe(['BR', 'GB']);
+});
+
+it('reads a fake locator\'s locations from text', function () {
+    expect(FakeLocator::fromString(' city = Leeds , country=GB, latitude=53.8,longitude=-1.55 ;; country=BR; ')->locate(Request::create('/')))
+        ->toBe(['city' => 'Leeds', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55]);
+
+    $locator = FakeLocator::fromString('country=GB;region=Bahia,country=BR');
+    $locator->locate(Request::create('/'));
+
+    expect($locator->locate(Request::create('/')))->toBe(['region' => 'Bahia', 'country' => 'BR']);
+});
+
+it('says what is wrong with a fake locator\'s locations', function (Closure $make, string $message) {
+    expect($make)->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'none' => [fn () => new FakeLocator, 'needs at least one location'],
+    'nothing in the text' => [fn () => FakeLocator::fromString(' ; '), 'needs at least one location'],
+    'no country' => [fn () => new FakeLocator(['city' => 'Leeds']), 'needs a country'],
+    'an empty country' => [fn () => FakeLocator::fromString('city=Leeds,country'), 'needs a country'],
+    'an unknown field' => [fn () => FakeLocator::fromString('country=GB,town=Leeds'), 'can\'t have town. It takes: city, region, country, latitude, longitude.'],
+    'a coordinate that isn\'t a number' => [fn () => FakeLocator::fromString('country=GB,latitude=north'), 'latitude must be a number, not [north]'],
+]);

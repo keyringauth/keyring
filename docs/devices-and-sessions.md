@@ -164,6 +164,27 @@ $this->app->bind(HeaderLocator::class, fn () => new HeaderLocator([
 > [!WARNING]
 > Only use `HeaderLocator` when requests can't reach your app without passing through that proxy. Anyone can send those headers.
 
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your app knows where requests come from in production but not on your own machine. `Keyring\Testing\FakeLocator` places every request wherever you say. Bind it in your `AppServiceProvider`'s `register` method, and only in the local environment:
+
+```php
+use Keyring\Contracts\LocatesIps;
+use Keyring\Testing\FakeLocator;
+
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;country=BR"
+if ($this->app->environment('local') && filled($locations = env('KEYRING_FAKE_LOCATIONS'))) {
+    $this->app->bind(LocatesIps::class, fn () => FakeLocator::fromString($locations)->randomly());
+}
+```
+
+`fromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. With one location, every request is there. With several, `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. Without it, the locator takes them in turn, which only moves on within one instance, as in a test. `env()` returns `null` once the config is cached, so a cached config leaves the fake out.
+
+> [!WARNING]
+> Never bind `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing.
+
+For tests, see [Locations](testing.md#locations) in Testing.
+
 ### Device Names
 
 Keyring's user agent parsing only knows common browsers and platforms. To use a real parser, pass a closure that takes the user agent string and returns a name, or `null`. Call it from a service provider's `boot()` method:

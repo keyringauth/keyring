@@ -1,0 +1,106 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Keyring\Testing;
+
+use Illuminate\Http\Request;
+use InvalidArgumentException;
+use Keyring\Contracts\LocatesIps;
+
+/**
+ * Places every request where you say, for tests and local development,
+ * where no real locator knows anything. Given several places, it takes
+ * them in turn, one per request, or at random after randomly().
+ *
+ *     $this->app->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'country' => 'GB']));
+ *     $this->app->instance(LocatesIps::class, new FakeLocator(['country' => 'GB'], ['country' => 'BR']));
+ *     FakeLocator::fromString('city=Leeds,country=GB;country=BR')->randomly();
+ *
+ * Never bind it in production: anyone would be wherever it says, and the
+ * location risk signals would mean nothing.
+ */
+class FakeLocator implements LocatesIps
+{
+    protected const array FIELDS = ['city', 'region', 'country', 'latitude', 'longitude'];
+
+    /** @var non-empty-list<array<string, string|float>> */
+    protected array $locations;
+
+    protected int $next = 0;
+
+    protected bool $random = false;
+
+    /**
+     * @param  array<string, string|float>  ...$locations  each with a country, and any of city, region, latitude and longitude
+     */
+    public function __construct(array ...$locations)
+    {
+        if ($locations === []) {
+            throw new InvalidArgumentException('A FakeLocator needs at least one location, such as [\'country\' => \'GB\'].');
+        }
+
+        $this->locations = array_map(function (array $location) {
+            if ($unknown = array_diff(array_keys($location), self::FIELDS)) {
+                throw new InvalidArgumentException('A FakeLocator location can\'t have '.implode(', ', $unknown).'. It takes: '.implode(', ', self::FIELDS).'.');
+            }
+
+            if (! is_string($location['country'] ?? null) || $location['country'] === '') {
+                throw new InvalidArgumentException('Each FakeLocator location needs a country, such as [\'country\' => \'GB\'].');
+            }
+
+            foreach (['latitude', 'longitude'] as $coordinate) {
+                if (isset($location[$coordinate])) {
+                    $location[$coordinate] = is_numeric($location[$coordinate])
+                        ? (float) $location[$coordinate]
+                        : throw new InvalidArgumentException("A FakeLocator {$coordinate} must be a number, not [{$location[$coordinate]}].");
+                }
+            }
+
+            return $location;
+        }, array_values($locations));
+    }
+
+    /**
+     * Locations from text, for an env value: "field=value" pairs split by
+     * commas, and locations by semicolons. "city=Leeds,country=GB;country=BR"
+     * is Leeds, and somewhere in Brazil.
+     */
+    public static function fromString(string $locations): self
+    {
+        return new self(...array_map(function (string $location) {
+            $fields = [];
+
+            foreach (array_filter(array_map(trim(...), explode(',', $location))) as $pair) {
+                [$field, $value] = array_map(trim(...), explode('=', $pair, 2)) + [1 => ''];
+                $fields[$field] = $value;
+            }
+
+            return $fields;
+        }, array_values(array_filter(array_map(trim(...), explode(';', $locations))))));
+    }
+
+    /**
+     * Pick one of the locations at random for each request, rather than in
+     * turn. A local app starts afresh for each request, so this is the way
+     * to move between places there.
+     */
+    public function randomly(): static
+    {
+        $this->random = true;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, string|float>
+     */
+    public function locate(Request $request): array
+    {
+        if ($this->random) {
+            return $this->locations[array_rand($this->locations)];
+        }
+
+        return $this->locations[$this->next++ % count($this->locations)];
+    }
+}
