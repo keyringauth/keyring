@@ -892,3 +892,140 @@ async fn an_inertia_visit_refused_loads_the_page_in_full(app: Application) -> la
 
     Ok(())
 }
+
+/// A request as Inertia's client sends one.
+fn as_inertia(request: laravel::testing::TestRequest) -> laravel::testing::TestRequest {
+    request
+        .header("x-inertia", "true")
+        .header("accept", "text/html, application/xhtml+xml")
+}
+
+#[laravel::test(app = app)]
+async fn a_refused_form_without_a_referer_loads_the_page_the_session_last_showed(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    let link = report_link().await?;
+    let (path, _) = link.split_once('?').unwrap();
+    let mut stranger = Browser::new(&app, "Phone");
+    let tampered = json!({ "expires": "1", "signature": "nope" });
+
+    // The page, loaded in full: no view renders it here, but it's noted.
+    stranger.send_for_page(app.get(&link)).await;
+    stranger
+        .send_for_page(as_inertia(app.post(path)).json(tampered.clone()))
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+
+    // Another page shown since, in another tab say: the 403 as it is.
+    stranger.send_for_page(app.get("/login")).await;
+    stranger
+        .send_for_page(as_inertia(app.post(path)).json(tampered))
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_refused_form_from_another_page_or_site_keeps_its_error(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    let link = report_link().await?;
+    let (path, _) = link.split_once('?').unwrap();
+    let mut stranger = Browser::new(&app, "Phone");
+    let tampered = json!({ "expires": "1", "signature": "nope" });
+
+    for referer in [
+        format!("https://elsewhere.test{link}"),
+        laravel::url::to("/settings"),
+        laravel::url::to(&link.replace("/devices/", "/devices/01j")),
+    ] {
+        let request = as_inertia(app.post(path))
+            .header("referer", referer)
+            .json(tampered.clone());
+        stranger.send_for_page(request).await.assert_forbidden();
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_inertia_form_elsewhere_keeps_its_404(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    let request = as_inertia(app.delete("/user/devices/01jzzzzzzzzzzzzzzzzzzzzzzz"))
+        .header("referer", laravel::url::to("/settings/devices"));
+    browser.send_for_page(request).await.assert_not_found();
+
+    Ok(())
+}
+
+/// The report page answered as an Inertia page of the application's own
+/// that's a `403`, as an `error_page()` gives one.
+fn own_error_page() -> Application {
+    let app = support::configure(|keyring| {
+        keyring
+            .pages
+            .render_using("device-report", |_request, _props| {
+                Ok(
+                    laravel::http::Response::new(laravel::http::StatusCode::FORBIDDEN)
+                        .with_header("x-inertia", "true"),
+                )
+            });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = own_error_page)]
+async fn an_inertia_page_that_is_a_403_is_left_as_it_is(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    let link = report_link().await?;
+
+    Browser::new(&app, "Phone")
+        .send_for_page(as_inertia(app.get(&link)))
+        .await
+        .assert_forbidden()
+        .assert_header("x-inertia", "true");
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_refused_visit_that_asks_for_json_keeps_its_error(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    Browser::new(&app, "Browser 1")
+        .sign_in(EMAIL, PASSWORD)
+        .await
+        .assert_ok();
+    let link = report_link().await?;
+    let tampered = link.replace("expires=", "expires=1");
+
+    // `send` asks for JSON.
+    Browser::new(&app, "Phone")
+        .send(app.get(&tampered).header("x-inertia", "true"))
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
