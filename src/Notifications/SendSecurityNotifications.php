@@ -241,7 +241,8 @@ class SendSecurityNotifications
      * a notice that's on. With no
      * locator, or one that failed (and was reported), it's unknown.
      *
-     * Only the town, region and country the email names: coordinates, and
+     * Only the town, region and country the email names, and only those
+     * that aren't blank: coordinates, and
      * whatever else a locator returns, would otherwise sit in the queue
      * and in failed jobs. Each is capped like the rest, since a header
      * locator's comes from the request.
@@ -250,9 +251,11 @@ class SendSecurityNotifications
      */
     protected function locationOf(Request $request): ?array
     {
-        $location = array_map(
-            $this->clean(...),
-            array_filter(Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']), is_string(...)),
+        // A blank part is an unknown one, and a location with none known is
+        // no location, so a template can check each for null.
+        $location = array_filter(
+            array_map($this->clean(...), array_filter(Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']), is_string(...))),
+            fn (string $value) => $value !== '',
         );
 
         return $location === [] ? null : $location;

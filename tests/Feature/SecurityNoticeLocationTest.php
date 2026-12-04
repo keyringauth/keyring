@@ -63,6 +63,26 @@ it('puts only the town, region and country on the queue, whatever else the locat
         ->and(serialize($notice))->not->toContain('latitude')->not->toContain('53.8')->not->toContain('LS1 4DY')->toContain('Leeds');
 });
 
+it('leaves out blank parts of a location, and a location with nothing else', function (array $located, ?array $kept) {
+    app()->instance(LocatesIps::class, new class($located) implements LocatesIps
+    {
+        public function __construct(protected array $location) {}
+
+        public function locate(Request $request): array
+        {
+            return $this->location;
+        }
+    });
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBe($kept)
+        ->and(unserialize(serialize($notice))->location)->toBe($kept);
+})->with([
+    'an empty city' => [['city' => '', 'region' => "\t ", 'country' => 'GB'], ['country' => 'GB']],
+    'only blank parts' => [['city' => '', 'country' => ' '], null],
+]);
+
 it('says only the country when that is all the locator knows', function () {
     app()->instance(LocatesIps::class, new FakeLocator(['country' => 'GB']));
 
