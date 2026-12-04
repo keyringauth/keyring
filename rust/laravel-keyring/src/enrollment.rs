@@ -252,7 +252,7 @@ where
 {
     let address = user.mail_address();
     // The name the user signs in with, as the PHP package takes the username
-    // attribute. laravel-rust's user only says its address and its ID, so
+    // attribute. Laravel for Rust's user only says its address and its ID, so
     // a user with no address is named by their ID, never left blank.
     let email = match &address {
         Some(address) => address.email().to_owned(),

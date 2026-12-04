@@ -46,7 +46,7 @@ func (endUnsavedSignIns) Handle(r *web.Request, next web.Next) (res *web.Respons
 	note := &signInNote{}
 	r = r.WithContext(context.WithValue(r.Context(), signInNoteKey{}, note))
 
-	// A panic is a 5xx too, once something above it answers it. Laravel Go
+	// A panic is a 5xx too, once something above it answers it. Laravel for Go
 	// answers a handler's or a middleware's panic with a 500 in the layer
 	// it happens in (Handler.Respond), so StartSession saves the session as
 	// for any 5xx and the status below decides: this is only for a panic
@@ -67,7 +67,7 @@ func (endUnsavedSignIns) Handle(r *web.Request, next web.Next) (res *web.Respons
 }
 
 // savesSession reports whether res carries the session's cookie, which
-// StartSession attaches once it has saved the session. Laravel Go saves
+// StartSession attaches once it has saved the session. Laravel for Go saves
 // the session whatever the handler answered, so a 5xx from a change that
 // moved the session and then failed (signing out the others part way,
 // say) still leaves the browser on its new record, where the Rust crate's

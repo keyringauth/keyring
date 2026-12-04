@@ -14,7 +14,7 @@
 
 ## Introduction
 
-Every event is in `laravel_keyring::events`, dispatched through laravel-rust's event system where the PHP package dispatches them, so you listen for them as for any event. Those about a user are generic over your user type, so a listener names it:
+Every event is in `laravel_keyring::events`, dispatched through Laravel for Rust's event system where the PHP package dispatches them, so you listen for them as for any event. Those about a user are generic over your user type, so a listener names it:
 
 ```rust
 use laravel::event::Event;
@@ -38,7 +38,7 @@ Events carry plain values where the PHP package's carry models, and never the re
 
 ## Queued Listeners
 
-laravel-rust has no queued listeners: a listener runs in the request, after the transaction it was dispatched in commits, unless you register it with `listen_at_dispatch`, which runs it at once. To do slow work, dispatch a job of your own from the listener.
+Laravel for Rust has no queued listeners: a listener runs in the request, after the transaction it was dispatched in commits, unless you register it with `listen_at_dispatch`, which runs it at once. To do slow work, dispatch a job of your own from the listener.
 
 No event carries a password, code or token, but for the registry ID in the `session` of `SessionResumed`, `RememberMeReused` and `SessionContested`, and the state, nonce and code verifier in `ProviderIdentityAccepted`'s `identity.request`. Don't log or keep those: `Identity::without_secrets()` gives the identity without them.
 
@@ -140,7 +140,7 @@ async fn count_lockouts(event: Event<Lockout>) -> laravel::Result<()> {
 
 ## Laravel's Auth Events
 
-Not available: laravel-rust has no `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` or `PasswordReset` events, so Keyring dispatches its own alone. Listen for `Authenticated`, `LoggedOut`, `FactorFailed`, `Lockout` and `PasswordReset` from `laravel_keyring::events` instead. There's no event for a registration, or for a verified address.
+Not available: Laravel for Rust has no `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` or `PasswordReset` events, so Keyring dispatches its own alone. Listen for `Authenticated`, `LoggedOut`, `FactorFailed`, `Lockout` and `PasswordReset` from `laravel_keyring::events` instead. There's no event for a registration, or for a verified address.
 
 ## How It Works
 

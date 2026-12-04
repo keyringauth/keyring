@@ -25,7 +25,7 @@
 
 ## Introduction
 
-This guide is for a frontend that Laravel for Rust doesn't serve, such as a Nuxt app on `app.example.com` calling the application on `api.example.com`. The crate's routes and JSON are the PHP package's, so the frontend side of the [PHP guide](../headless.md) holds unchanged. This page covers the server side, in laravel-rust's terms.
+This guide is for a frontend that Laravel for Rust doesn't serve, such as a Nuxt app on `app.example.com` calling the application on `api.example.com`. The crate's routes and JSON are the PHP package's, so the frontend side of the [PHP guide](../headless.md) holds unchanged. This page covers the server side, in Laravel for Rust's terms.
 
 ## Choosing a Layout
 
@@ -49,15 +49,15 @@ A page given with `render_using()` still answers.
 
 ### Session Cookies
 
-Set the session cookie's domain to the site, so every subdomain gets it, with laravel-rust's session settings: `SESSION_DOMAIN=.example.com`, `SESSION_SECURE_COOKIE=true`, and `SESSION_SAME_SITE` left at `lax`. Keyring's own cookies follow the session cookie's domain, and are `__Secure-` prefixed when it's shared with subdomains.
+Set the session cookie's domain to the site, so every subdomain gets it, with Laravel for Rust's session settings: `SESSION_DOMAIN=.example.com`, `SESSION_SECURE_COOKIE=true`, and `SESSION_SAME_SITE` left at `lax`. Keyring's own cookies follow the session cookie's domain, and are `__Secure-` prefixed when it's shared with subdomains.
 
 ### Sanctum
 
-Not needed: there's no Sanctum in laravel-rust. Keyring's routes are in the `web` group and use the session cookie, and so should any route of your own the frontend calls while signed in, so `AuthenticateSession` checks it.
+Not needed: there's no Sanctum in Laravel for Rust. Keyring's routes are in the `web` group and use the session cookie, and so should any route of your own the frontend calls while signed in, so `AuthenticateSession` checks it.
 
 ### CORS
 
-The frontend's requests are cross-origin, so the application has to allow them with credentials, with laravel-rust's `cors` config:
+The frontend's requests are cross-origin, so the application has to allow them with credentials, with Laravel for Rust's `cors` config:
 
 ```rust
 use laravel::config::cors::Allowed;
@@ -73,7 +73,7 @@ List every path the frontend calls, Keyring's included. The PHP guide's [advice]
 
 ### CSRF
 
-Keyring's routes keep laravel-rust's CSRF protection. Its middleware sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at any `GET` route in the `web` group, such as one of your own that answers `204`.
+Keyring's routes keep Laravel for Rust's CSRF protection. Its middleware sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at any `GET` route in the `web` group, such as one of your own that answers `204`.
 
 ### Passkeys
 
@@ -146,7 +146,7 @@ See the [PHP guide](../headless.md#rendering-on-the-server).
 As in the [PHP guide](../headless.md#what-doesnt-work):
 
 - **Different sites.** The frontend and the application must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with laravel-rust's session guard.
+- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Rust's session guard.
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to in the frontend.
 - **Guest pages for a signed-in browser.** Keyring redirects a signed-in browser at its guest pages to `home`, a JSON request too, rather than answering it. Check whether the user is signed in first.
 - **Clearing the browser's data on sign out.** `Clear-Site-Data` only clears what the browser keeps for the application's origin. Clear what the frontend kept itself.

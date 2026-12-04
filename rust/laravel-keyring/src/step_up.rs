@@ -250,7 +250,7 @@ where
 
 /// What the session proved, counted for `user` alone, as the PHP package
 /// reads it through its session guard: the session's record has to belong
-/// to them. A route whose user came from elsewhere, such as laravel-rust's
+/// to them. A route whose user came from elsewhere, such as Laravel for Rust's
 /// `Authenticate::via()` with a request guard, can be on a browser session
 /// someone else signed in to, and what they proved isn't the user's. Such a
 /// session counts as having proved nothing, so the user is asked to

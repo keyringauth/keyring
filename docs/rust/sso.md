@@ -190,7 +190,7 @@ A completed password reset unlinks every identity provider on the account, with 
 
 ### Failures and the Security Log
 
-Failures are logged and dispatched as in the PHP package (`factor_failed`, `second_factor_failed`, `enrollment_refused`), apart from Laravel's `Failed` event, which laravel-rust doesn't have. A failure is an `sso::SsoFailed` inside the error, whose `reason` is an `SsoFailure`. Its message never carries a code, token or secret.
+Failures are logged and dispatched as in the PHP package (`factor_failed`, `second_factor_failed`, `enrollment_refused`), apart from Laravel's `Failed` event, which Laravel for Rust doesn't have. A failure is an `sso::SsoFailed` inside the error, whose `reason` is an `SsoFailure`. Its message never carries a code, token or secret.
 
 ## No Sign Up, and No Linking by Email
 
@@ -290,7 +290,7 @@ fn to_login(request: &Request, answer: laravel::Result<Response>) -> laravel::Re
 
 The [PHP example's notes](../sso.md#signing-up-with-a-provider) hold here too. `address_taken()` and `create_user_without_password()` are yours: check the address as registration does, counting `laravel_keyring::address_reserved()` too. The PHP example creates the user and the link in one transaction; here, delete the user you just created if `link_new_account()` fails, so nobody is left with an account they can't sign in to.
 
-Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. It takes `Verified::password()` or `Verified::authenticator(id)`, one of the user's own sign-in methods. Put the routes behind laravel-rust's `RedirectIfAuthenticated`, as the PHP example puts them behind `guest`: `attempt()` sends a browser someone is signed in on `home`, and `as_user()` refuses one that's impersonating someone with a `403`.
+Only a new account goes through `as_user()`, which asks neither the policy nor risk, so never call it for an existing one. It takes `Verified::password()` or `Verified::authenticator(id)`, one of the user's own sign-in methods. Put the routes behind Laravel for Rust's `RedirectIfAuthenticated`, as the PHP example puts them behind `guest`: `attempt()` sends a browser someone is signed in on `home`, and `as_user()` refuses one that's impersonating someone with a `403`.
 
 The PHP example limits its callback with `throttle:keyring-login-options`, as each call may create an account. The crate has no named limiter to give a route of yours, so put a rate limit of your own on the callback with `laravel::rate_limit`. "Remember me" goes in `StartOptions`' `data`, read back from `identity.request.data`, as Keyring's own redirect does with `?remember`. `StartOptions` also takes `max_age` and `login_hint`.
 
@@ -416,7 +416,7 @@ The callback's checks, the authorization parameters, the exchange and the privat
 
 ## Testing
 
-`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through laravel-rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
+`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
 
 ```rust
 use laravel_keyring::testing::{AuthenticatorFactory, FakeIdentityProvider};
@@ -453,7 +453,7 @@ async fn signs_in_with_google(app: laravel::Application) -> laravel::Result<()> 
 
 `provider(name)` is the `SsoProvider` to configure, as `register()`. `serve()` answers the application's requests until `stop()`, one fake at a time. `sign_in(json)` says who signs in next, `approve(url)` is the callback URL for a user who signed in at the authorization URL, and `deny(url, error)` for one who said no. `signed_in_at()`, `ignoring_reauthentication()`, `with_auth_time_claim()`, `with_key_issuer()`, and `with_claims()`, `expired()`, `unsigned()`, `signed_with_unpublished_key()`, `rotate_keys()`, `fail_exchange()` and `down()` are the PHP fake's. There's no `HostResolver` fake.
 
-laravel-rust's test client doesn't carry cookies between requests, so carry the session cookie from the redirect to the callback yourself, as the crate's own tests do. See [Testing](testing.md).
+Laravel for Rust's test client doesn't carry cookies between requests, so carry the session cookie from the redirect to the callback yourself, as the crate's own tests do. See [Testing](testing.md).
 
 ## Migrating From the Socialite Recipe
 

@@ -39,7 +39,7 @@ Post `email` (or your `Config.Username` field) and `password` to `/login`, with 
 
 ### Finding the User
 
-Keyring finds the user with the `FindForLogin` of your users, given the value after trimming and lowercasing it. By default that's Laravel Go's `auth.ModelUsers[U]`, looking in the `Config.Username` column. Laravel Go doesn't let a package reach the users the application registered, so if yours are your own `auth.Users[U]`, give them to Keyring as well:
+Keyring finds the user with the `FindForLogin` of your users, given the value after trimming and lowercasing it. By default that's Laravel for Go's `auth.ModelUsers[U]`, looking in the `Config.Username` column. Laravel for Go doesn't let a package reach the users the application registered, so if yours are your own `auth.Users[U]`, give them to Keyring as well:
 
 ```go
 k := keyring.New[models.User]().FindUsersWith(users.Users{})
@@ -219,7 +219,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 
 `PasswordRules` is the PHP package's password rules (see [Password Rules](protected-changes.md#password-rules)). `Create` returns the user as stored, with their ID, address and password hash, which Keyring reads to mail the link and to sign them in.
 
-Don't check whether the address is free yourself. Keyring does that after `Validate` and before `Create`, reading the address from what `Validate` returned under `Config.Email`: an address counts as taken when the users table has it in the `Config.Email` column (whoever you keep from signing in, as the PHP package looks without global scopes), when it's [held for its previous owner](protected-changes.md#the-old-address-is-reserved) during an email change, or when the insert breaks a unique index. For users that aren't Laravel Go models, implement `keyring.TakenAddresses` on the action, a `Taken(ctx, email) (bool, error)`, and Keyring asks it instead. `PasswordRules` also refuses a password bcrypt would cut short or can't take (over 72 bytes, or a NUL), so use it as the password's only rule.
+Don't check whether the address is free yourself. Keyring does that after `Validate` and before `Create`, reading the address from what `Validate` returned under `Config.Email`: an address counts as taken when the users table has it in the `Config.Email` column (whoever you keep from signing in, as the PHP package looks without global scopes), when it's [held for its previous owner](protected-changes.md#the-old-address-is-reserved) during an email change, or when the insert breaks a unique index. For users that aren't Laravel for Go models, implement `keyring.TakenAddresses` on the action, a `Taken(ctx, email) (bool, error)`, and Keyring asks it instead. `PasswordRules` also refuses a password bcrypt would cut short or can't take (over 72 bytes, or a NUL), so use it as the password's only rule.
 
 `Create` runs in a database transaction of Keyring's own. If a unique index refuses it, Keyring looks for the address again: taken by then, it's answered as taken, and otherwise it's an error like any other.
 
@@ -244,13 +244,13 @@ A taken address is a `422` "has already been taken" on `email`, beside the form'
 
 A new user your `AllowSignInWhen` keeps out, for example until an admin approves them, isn't signed in. They get the `registered` status, naming the login page. There's no separate `signInAfterRegistering()`.
 
-`Registered[U]` is dispatched for a new user either way. It's Keyring's own event, since Laravel Go has none.
+`Registered[U]` is dispatched for a new user either way. It's Keyring's own event, since Laravel for Go has none.
 
 ## Signing Out
 
 `POST /logout` ends the registered session, signs the user out and moves the browser to a new session. JSON clients get `204 No Content`, and everyone else is redirected to `/`. The response sends `Clear-Site-Data: "cache", "storage"` and leaves cookies alone, so the device survives. `LoggedOut[U]` is dispatched.
 
-Signing out uses Laravel Go's `auth.Logout`, which gives the user a new remember token, so their other remembered browsers are signed out too. The PHP package signs only this browser out. See [Signing In and Out](differences.md#signing-in-and-out).
+Signing out uses Laravel for Go's `auth.Logout`, which gives the user a new remember token, so their other remembered browsers are signed out too. The PHP package signs only this browser out. See [Signing In and Out](differences.md#signing-in-and-out).
 
 There's no `SignIn::out()` to call from your own code. Call `auth.Logout(r)` on a route inside `AuthenticateSession` (any route in the `web` group): Keyring notices the session's record leaving once the handler returns, and ends it.
 
@@ -327,7 +327,7 @@ The contract app's [`policies` package](../../go/contract-app/policies/policies.
 
 Each outcome is answered as the PHP package's response contracts answer it, as its [docs](../sign-in-flow.md#responses) describe: `authenticated`, `registered`, the challenge's `202`, the confirm's `423`, `enroll-first`, `change-password`, `signed-out`, the logout's `204` and the status responses. "JSON" means the request expects JSON and isn't an Inertia visit.
 
-They can't be replaced: there's no `respondWith()`. A refused sign in or step-up is a Laravel Go validation error, `*web.InputError`, a lockout's wrapped to answer `429`: render it your own way with Laravel Go's error handling. A browser's refusal on fields is given a `422`, so Laravel Go redirects it back with the errors and the input, whatever status a JSON client gets. See [Pages and Responses](differences.md#pages-and-responses).
+They can't be replaced: there's no `respondWith()`. A refused sign in or step-up is a Laravel for Go validation error, `*web.InputError`, a lockout's wrapped to answer `429`: render it your own way with Laravel for Go's error handling. A browser's refusal on fields is given a `422`, so Laravel for Go redirects it back with the errors and the input, whatever status a JSON client gets. See [Pages and Responses](differences.md#pages-and-responses).
 
 ### Status Responses
 
@@ -344,7 +344,7 @@ See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts) for shari
 
 Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages), and `sign-in-link`'s in [Signing In From the Email](factors.md#signing-in-from-the-email).
 
-Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel Go's `inertia.Render`, unless you name another. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
+Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel for Go's `inertia.Render`, unless you name another. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
 
 A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`. A page you answer with `RenderPage`, below, is the exception to both.
 
@@ -396,10 +396,10 @@ The registration routes exist only when `Features.Registration` is on, and `POST
 > [!NOTE]
 > Your default cache store must support locks.
 
-A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest, but not the sign-in link's page, which answers any browser) is redirected where the PHP package's guest middleware sends it: the route named `dashboard`, else the one named `home`, else the site's root. Laravel Go has no `redirectUsersTo()`, so name the route you want `dashboard`.
+A signed-in browser at a guest page (`/login`, `/register`, the challenge page and the rest, but not the sign-in link's page, which answers any browser) is redirected where the PHP package's guest middleware sends it: the route named `dashboard`, else the one named `home`, else the site's root. Laravel for Go has no `redirectUsersTo()`, so name the route you want `dashboard`.
 
 ## Events
 
 The events are the PHP package's, dispatched where the PHP package dispatches them: `Attempting`, `FactorChallenged`, `FactorVerified`, `ProviderIdentityAccepted`, `FactorFailed`, `Lockout`, `VerificationRefused`, `AccountLocked`, `Authenticated`, `Confirmed`, `LoggedOut` and `SessionEnded`, plus `Registered` and `Verified`. Most are generic over your user type, as `keyring.Authenticated[models.User]`. They carry plain values rather than the request: `FactorFailed` has the `Username` that was typed, and `Attempting` the factor. See [Events](events.md).
 
-Laravel's own `Login`, `Logout`, `Failed` and `Lockout` events aren't dispatched, as Laravel Go has none of them.
+Laravel's own `Login`, `Logout`, `Failed` and `Lockout` events aren't dispatched, as Laravel for Go has none of them.

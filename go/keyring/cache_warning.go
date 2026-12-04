@@ -19,7 +19,7 @@ const perProcessCacheMessage = "Keyring keeps its rate limits, its locks (the se
 
 // cacheIsProcessLocal reports whether the application's cache store is one
 // no other process shares, as the Rust crate's cache_is_process_local():
-// Laravel Go's memory store, which only this process sees, or its discard
+// Laravel for Go's memory store, which only this process sees, or its discard
 // store, which keeps nothing, so its locks hold nothing back.
 func cacheIsProcessLocal(ctx context.Context) bool {
 	switch cache.Named(ctx, config.From(ctx).Cache.Store).Store().(type) {

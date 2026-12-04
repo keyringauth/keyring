@@ -82,7 +82,7 @@ The [table](#built-in-factors-table) lists each factor's key, setting, categorie
 
 The password stays in your `users` table, read through your user provider. Users change it through the [password change](protected-changes.md#changing-the-password) and [reset](protected-changes.md#resetting-the-password) flows, not the authenticator routes. Keyring normalises a typed password to Unicode NFC before checking it, and still runs a password hash for an unknown address, so the response takes the same time.
 
-Laravel's rehash of a password on sign in isn't ported: laravel-rust's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#not-available-yet).
+Laravel's rehash of a password on sign in isn't ported: Laravel for Rust's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#not-available-yet).
 
 ### Authenticator Apps (TOTP)
 
@@ -108,7 +108,7 @@ keyring.factors.totp = Some(Totp { algorithm: TotpAlgorithm::Sha256, ..Totp::def
 
 The QR code and URL then say `algorithm=SHA256`, and enrolling returns the `algorithm`. Existing authenticators keep their digest, so the setting only affects apps added afterwards. Signing in checks each authenticator with the digest it was set up with, as its `meta.algorithm` says.
 
-The issuer is `app.name` unless `issuer` says otherwise. The account name is the user's mail address, or their ID when they have none, since laravel-rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin.
+The issuer is `app.name` unless `issuer` says otherwise. The account name is the user's mail address, or their ID when they have none, since Laravel for Rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin.
 
 ### Email Codes
 
@@ -144,7 +144,7 @@ use laravel_keyring::config::EmailCodes;
 keyring.email_codes = Some(EmailCodes::as_extra_step().with_link());
 ```
 
-It works as the [PHP docs](../factors.md#signing-in-from-the-email) describe. The button proves what the code proves, so it's still `Category::Address`, never a factor. Step-up and enrollment emails carry the code alone. The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, in the PHP package's format. Only the token's format matches: laravel-rust keeps the code's record as JSON in the cache and Laravel keeps it PHP-serialized, so a link opens on the side that sent it. Nothing else is stored: it works once, while its code does and no longer than its sign in, and using either the link or the code uses up both.
+It works as the [PHP docs](../factors.md#signing-in-from-the-email) describe. The button proves what the code proves, so it's still `Category::Address`, never a factor. Step-up and enrollment emails carry the code alone. The link carries the code, encrypted with `APP_KEY` together with the sign in it was sent for, in the PHP package's format. Only the token's format matches: Laravel for Rust keeps the code's record as JSON in the cache and Laravel keeps it PHP-serialized, so a link opens on the side that sent it. Nothing else is stored: it works once, while its code does and no longer than its sign in, and using either the link or the code uses up both.
 
 Opening the link changes nothing. It opens the `sign-in-link` page, with the props `code`, `sameBrowser`, `url` and `expiresAt`. In the browser that started the sign in, its button posts `{ code }` to `url`, `POST /login/challenge/email-code/link`, which verifies it as `POST /login/challenge/email-code` would, through the same pipeline, rate limits, guess limit, events and security log. Anywhere else the page shows no code and finishes nothing, and asks for the code from the email to be typed where the sign in started.
 

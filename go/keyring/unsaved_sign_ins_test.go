@@ -86,7 +86,7 @@ func TestASessionMovedByARequestWhoseSessionCantBeSavedEndsItsNewRecord(t *testi
 }
 
 // A request that fails once its session is saved leaves the browser on
-// the record it moved to: Laravel Go saves the session whatever the
+// the record it moved to: Laravel for Go saves the session whatever the
 // handler answered.
 func TestASignInWhoseRequestFailsOnceItsSessionIsSavedKeepsItsRecord(t *testing.T) {
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
@@ -147,7 +147,7 @@ func signingInThen(path string, then func(r *web.Request) *web.Response) laravel
 	})
 }
 
-// A panic is answered as a 500 by the layer it happens in (Laravel Go's
+// A panic is answered as a 500 by the layer it happens in (Laravel for Go's
 // Handler.Respond), so StartSession saves the session as for any 5xx: the
 // browser stays on the record it signed in on. Once the session can't be
 // saved, the record is ended, as for any other failure.

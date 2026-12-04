@@ -401,7 +401,7 @@ func holdingUserRow(ctx context.Context, owner account, ended *[]endedRecord, ch
 // transaction, or MySQL's innodb_lock_wait_timeout for the connection, put
 // back as it was once the row is locked.
 //
-// On PostgreSQL the lock is FOR NO KEY UPDATE, which Laravel Go's query
+// On PostgreSQL the lock is FOR NO KEY UPDATE, which Laravel for Go's query
 // builder can't write, so it's raw SQL. It waits for the PHP package's
 // lockForUpdate() (FOR UPDATE) and for Keyring's own, as they wait for it,
 // but not for the FOR KEY SHARE that inserting a row with a foreign key to

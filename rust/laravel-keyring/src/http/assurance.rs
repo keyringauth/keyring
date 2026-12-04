@@ -32,7 +32,7 @@ use crate::user::IntegerId;
 /// requirement afresh, where the PHP package's builds on what still counts
 /// toward the level. A user without the authenticators for it gets the
 /// `403` `enroll-first`, a browser impersonating the user the `403`
-/// `impersonating`, and a guest laravel-rust's `401` (a browser is sent to
+/// `impersonating`, and a guest Laravel for Rust's `401` (a browser is sent to
 /// the login page), as the PHP package throws `AuthenticationException`.
 ///
 /// It goes in the `web` group, after the session has started: without the
@@ -178,7 +178,7 @@ where
         };
 
         let (request, auth) = auth_of::<P::User>(request).await?;
-        // A guest is turned away as laravel-rust's `Authenticated` turns one
+        // A guest is turned away as Laravel for Rust's `Authenticated` turns one
         // away, whose error only it can make. Never let through.
         let Some(user) = auth.user().await? else {
             let (mut parts, _) = request.into_http().into_parts();

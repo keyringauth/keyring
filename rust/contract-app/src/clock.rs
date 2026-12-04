@@ -13,14 +13,14 @@ use tokio::sync::Mutex;
 
 const HEADER: &str = "x-keyring-test-clock";
 
-/// The application, for its clock. laravel-rust keeps one clock per
+/// The application, for its clock. Laravel for Rust keeps one clock per
 /// application, and only the `Application` handle can move it, so the
 /// binary keeps a clone here before it serves.
 pub static APP: OnceLock<Application> = OnceLock::new();
 
 /// Moves the application's clock for a request that asks, and back after.
 ///
-/// laravel-rust has no clock per request, so this moves the clock for the
+/// Laravel for Rust has no clock per request, so this moves the clock for the
 /// whole application while the request runs, and a lock keeps two moved
 /// requests from overlapping. A request without the header that runs at
 /// the same time sees the moved clock too. The suite sends one request at

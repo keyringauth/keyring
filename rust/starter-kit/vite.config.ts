@@ -6,7 +6,7 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [
     // Writes public/hot while the dev server runs, and the build to
-    // public/build with its manifest, which laravel-rust's `vite()` reads.
+    // public/build with its manifest, which Laravel for Rust's `vite()` reads.
     laravel({
       input: ['resources/js/app.tsx'],
       refresh: ['resources/views/**'],

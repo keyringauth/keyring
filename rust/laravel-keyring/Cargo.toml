@@ -16,9 +16,9 @@ categories = ["authentication", "web-programming"]
 include = ["/src/**", "/database/**", "/resources/**", "/build.rs", "/README.md", "/LICENSE.md"]
 
 [dependencies]
-# Keyring needs the database, but laravel-rust refuses `database` without a
+# Keyring needs the database, but Laravel for Rust refuses `database` without a
 # driver, so the application picks one: with a feature below, or with its own
-# laravel-rust dependency.
+# `laravel-rust` dependency.
 laravel-rust = { workspace = true, features = ["database"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -52,7 +52,7 @@ regex.workspace = true
 # builds with.
 getrandom_sys = { package = "getrandom", version = "0.4", features = ["sys_rng"], optional = true }
 # Conformance times a hash at production's rounds, with the version
-# laravel-rust hashes with.
+# Laravel for Rust hashes with.
 bcrypt = { version = "0.19", optional = true }
 
 [features]
@@ -61,11 +61,11 @@ bcrypt = { version = "0.19", optional = true }
 # contract apps.
 testing = ["dep:getrandom_sys", "dep:bcrypt"]
 # Keyring's pages as Inertia components, for an application that runs
-# laravel-rust's Inertia middleware. Without it they're views.
+# Laravel for Rust's Inertia middleware. Without it they're views.
 inertia = ["laravel-rust/inertia"]
-# The database drivers, laravel-rust's own, for an application that picks one
-# here rather than on its laravel-rust dependency. None is on by default, as
-# laravel-rust turns none on: the crate on its own doesn't build without one.
+# The database drivers, Laravel for Rust's own, for an application that picks one
+# here rather than on its `laravel-rust` dependency. None is on by default, as
+# Laravel for Rust turns none on: the crate on its own doesn't build without one.
 sqlite = ["laravel-rust/database-sqlite"]
 postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
@@ -83,7 +83,7 @@ laravel-keyring = { path = ".", features = ["testing"] }
 laravel-rust = { workspace = true, features = ["database-sqlite", "database-postgres", "database-mysql"] }
 # The tests' software passkey signs with it.
 p256 = "0.14"
-# To read the attributes of the cookies Keyring makes, as laravel-rust
+# To read the attributes of the cookies Keyring makes, as Laravel for Rust
 # builds them.
 cookie = "0.18"
 # Worker threads, for the tests whose calls race.

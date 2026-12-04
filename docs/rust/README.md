@@ -47,5 +47,5 @@ The crate is early. It shares no code with the PHP package, but it shares a data
 
 ## The Crate
 
-- [Differences From PHP](differences.md): what isn't there yet, what behaves differently, and what laravel-rust would need.
+- [Differences From PHP](differences.md): what isn't there yet, what behaves differently, and what Laravel for Rust would need.
 - [Crate README](../../rust/laravel-keyring/README.md): what's ported, part by part, and how to run the crate's own tests.

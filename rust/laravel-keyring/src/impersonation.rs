@@ -48,7 +48,7 @@ use crate::user::IntegerId;
 /// package's `Impersonation::KEY`.
 pub(crate) const KEY: &str = "keyring.impersonation";
 
-/// laravel-rust's remember cookie, which a sign-out of only this browser
+/// Laravel for Rust's remember cookie, which a sign-out of only this browser
 /// takes back without changing anyone's remember token.
 const REMEMBER_COOKIE: &str = "remember_web";
 
@@ -858,7 +858,7 @@ fn put_back(session: &Session, before: Map<String, Value>) {
 /// what the session held for the last one: what it proved, the pending
 /// sign ins and confirms, Laravel's password confirmation, and where the
 /// intended redirect would send them, as the PHP package's `switchTo()`.
-/// laravel-rust's `Auth::login` fires no event, so nobody's sign in is
+/// Laravel for Rust's `Auth::login` fires no event, so nobody's sign in is
 /// announced.
 async fn switch_to<U: Authenticatable>(
     auth: &Auth<U>,
@@ -891,7 +891,7 @@ async fn switch_to<U: Authenticatable>(
 ///
 /// `parked` and `current` are what the request found before the guard
 /// loaded `user`, which may have emptied the session. With no `user`, the
-/// guard let them go: laravel-rust's guard signs a session out once the
+/// guard let them go: Laravel for Rust's guard signs a session out once the
 /// user's password changes. When the user is still there and the session
 /// is still on the impersonated record that parked the impersonator's, it's
 /// still this browser's impersonation, ended by the password change as the
@@ -1306,7 +1306,7 @@ where
 
 /// Sign the browser out of the impersonation, and only this browser: its
 /// record ends for `reason`, its session is emptied on a new ID, and
-/// laravel-rust's remember cookie is taken back, as the PHP package's
+/// Laravel for Rust's remember cookie is taken back, as the PHP package's
 /// `logoutCurrentDevice()`. Nobody's remember token changes: the user's
 /// isn't the browser's, and they didn't sign out.
 pub(crate) async fn sign_out_browser(

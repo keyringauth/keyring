@@ -227,7 +227,7 @@ func optionalText[U any](user *U, name string) (string, bool) {
 }
 
 // columnText is the user's string or *string field for a column, as
-// Laravel Go's models map columns to fields, if the type has one.
+// Laravel for Go's models map columns to fields, if the type has one.
 func columnText[U any](user *U, column string) (string, bool) {
 	for _, field := range db.Fields(reflect.TypeFor[U]()) {
 		if field.Column != column {
@@ -713,7 +713,7 @@ func normalizePasswords(r *web.Request) {
 // unhashable is why bcrypt can't take a new password, as the PHP package's
 // PasswordRules::hashable(), with :attribute for the field: a longer one
 // is refused rather than cut short, and it can't hash a NUL. It's "" for
-// one it can. Laravel Go hashes with bcrypt alone.
+// one it can. Laravel for Go hashes with bcrypt alone.
 func unhashable(password string) string {
 	switch {
 	case strings.ContainsRune(password, 0):

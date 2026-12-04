@@ -46,7 +46,7 @@ A feature that's on without its action stops `Register`. With `UpdatePasswords` 
 cfg.Protected = []string{"phone"}
 ```
 
-The PHP package checks every save of the user model, on Eloquent's `updating` event. Laravel Go's models have an `Updating` hook instead, so your user model calls `GuardChanges` from it, with the columns the save writes:
+The PHP package checks every save of the user model, on Eloquent's `updating` event. Laravel for Go's models have an `Updating` hook instead, so your user model calls `GuardChanges` from it, with the columns the save writes:
 
 ```go
 func (u *User) Updating(ctx context.Context, values db.Values) error {
@@ -58,7 +58,7 @@ Outside a Keyring flow, that refuses a protected attribute the save changes with
 
 What counts as changed is decided against the user's stored row, read inside the save's transaction, as Eloquent's `isDirty()` decides it: `model.Save` hands the hook every column, so a `Save` that only changes the name goes through, and one that changes the address doesn't. A change of address that goes through also forgets the reset link the old address was sent, as the PHP package does on any save that changes the address.
 
-`Register` refuses a user type without an `Updating` hook while anything is protected, the closest Laravel Go has to the PHP package's trait guarding every save on its own. If your users aren't Laravel Go models, set `Config.GuardChangesManually` and call `GuardChanges` yourself before every write of a user.
+`Register` refuses a user type without an `Updating` hook while anything is protected, the closest Laravel for Go has to the PHP package's trait guarding every save on its own. If your users aren't Laravel for Go models, set `Config.GuardChangesManually` and call `GuardChanges` yourself before every write of a user.
 
 Keyring runs your password actions and its own address change with a context that lets their writes through, so write with the `ctx` they're given. `k.ProtectedAttributes()` lists what's protected, as `Keyring::protectedAttributes()`.
 
@@ -101,7 +101,7 @@ func (ValidateEmailChange) Validate(r *web.Request, _ *models.User) (string, err
 }
 ```
 
-Don't check whether the address is taken: Keyring does, without telling anyone. It looks in the user model's table, in the `Email` column, whoever you keep from signing in, as the PHP package looks without global scopes. An action that's also a `keyring.TakenAddresses` answers that itself, with `Taken(ctx, email) (bool, error)`, for users that aren't Laravel Go models.
+Don't check whether the address is taken: Keyring does, without telling anyone. It looks in the user model's table, in the `Email` column, whoever you keep from signing in, as the PHP package looks without global scopes. An action that's also a `keyring.TakenAddresses` answers that itself, with `Taken(ctx, email) (bool, error)`, for users that aren't Laravel for Go models.
 
 Keyring saves the new address itself with `model.Update`, writing the `Email` column and, for a new address that has just confirmed and a user type with an `EmailVerifiedAt` field, `email_verified_at` in the same write, as the PHP package saves the model. An action that's also a `keyring.SavesEmails` saves it instead:
 
@@ -201,7 +201,7 @@ Keyring checks `current_password` itself, and refuses the current password again
 On PostgreSQL and MySQL, a change whose action fails rolls back with the user's row lock. On SQLite the action's write stands, and what follows it is done before the failure is returned.
 
 > [!WARNING]
-> A new password signs out every other session, whatever `sign_out_others` says. Laravel Go's `auth.Session` keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so Keyring ends their records as `password_changed` straight away. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on, but isn't brought back by "remember me" afterwards. See [Differences From PHP](differences.md#passwords).
+> A new password signs out every other session, whatever `sign_out_others` says. Laravel for Go's `auth.Session` keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so Keyring ends their records as `password_changed` straight away. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on, but isn't brought back by "remember me" afterwards. See [Differences From PHP](differences.md#passwords).
 
 A first password, chosen by a user who had none, isn't established for `EstablishedAfter`, as in the PHP package.
 
@@ -233,7 +233,7 @@ Keyring remembers the page a held user was heading for, and after they change th
 
 `keyring.PasswordRules` is the PHP package's `PasswordRules::for()`, with the same rules, order and messages, all on `password`: confirmed, `Passwords.MinWithMFA` or `MinWithoutMFA` characters (8 once the user has a second factor, 15 otherwise and at registration) up to `Passwords.Max` (128), not breached when `Passwords.Uncompromised` asks (in production by default, letting a password through when Have I Been Pwned can't be asked, unless `Passwords.RefuseUnchecked`), not one of the most common passwords, not made up of `APP_NAME`, `Passwords.Context` or the user's own words, and within bcrypt's 72 bytes. See the [PHP docs](../protected-changes.md#password-rules) for why.
 
-Get them from `k.PasswordRules(ctx, user)`, with `nil` for a user registering. They're a Laravel Go `validation.Rule` for a form, and `Check` reads a map, for an action:
+Get them from `k.PasswordRules(ctx, user)`, with `nil` for a user registering. They're a Laravel for Go `validation.Rule` for a form, and `Check` reads a map, for an action:
 
 ```go
 k := keyring.From[models.User](r)
@@ -254,7 +254,7 @@ As a rule, it reads the field's `_confirmation` beside it, and refuses with ever
 
 Keyring converts each password to Unicode's NFC form before your action sees it, and before it measures, hashes or checks one. If your own code sets a password, such as a seeder, normalise it first, with `golang.org/x/text/unicode/norm`'s `norm.NFC.String`.
 
-Laravel Go checks bcrypt hashes only, so a PHP application's Argon2 passwords can't be checked here. See [Differences From PHP](differences.md#passwords).
+Laravel for Go checks bcrypt hashes only, so a PHP application's Argon2 passwords can't be checked here. See [Differences From PHP](differences.md#passwords).
 
 ### Context-Specific Words
 
@@ -266,7 +266,7 @@ cfg.Passwords.Context = []string{"Acme", "Acme Rockets", "Roadrunner"}
 
 ## Resetting the Password
 
-`POST /forgot-password` `{ "email" }` answers `reset-link-sent` for every address, and sends the link off the request's goroutine: nothing for an address nobody has or one sent a link in the last `Passwords.ResetThrottle` (a minute), otherwise a 64-character token kept as its bcrypt hash in Laravel's `password_reset_tokens` table, by address, so a link either side made works on the other. Keyring's migrations create that table where it's missing, in Laravel's schema, since a Laravel Go application doesn't have it. The link is `/reset-password/{token}?email=...` from `LinkRoot` (`APP_URL` unless you set it), never the request's host, in Keyring's own email with the wording of Laravel's `ResetPassword` and the subject "Reset your password". `Notifications.AccountMail` replaces it (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)), and the email's `Token` lets you link to a page of your own.
+`POST /forgot-password` `{ "email" }` answers `reset-link-sent` for every address, and sends the link off the request's goroutine: nothing for an address nobody has or one sent a link in the last `Passwords.ResetThrottle` (a minute), otherwise a 64-character token kept as its bcrypt hash in Laravel's `password_reset_tokens` table, by address, so a link either side made works on the other. Keyring's migrations create that table where it's missing, in Laravel's schema, since a Laravel for Go application doesn't have it. The link is `/reset-password/{token}?email=...` from `LinkRoot` (`APP_URL` unless you set it), never the request's host, in Keyring's own email with the wording of Laravel's `ResetPassword` and the subject "Reset your password". `Notifications.AccountMail` replaces it (see [Emails a Flow Needs](security-log-and-emails.md#emails-a-flow-needs)), and the email's `Token` lets you link to a page of your own.
 
 `POST /reset-password` takes `token`, `email`, `password` and `password_confirmation`. Your `ResetsUserPasswords` action checks the rules and saves the password, as the change action does:
 
@@ -280,13 +280,13 @@ func (ResetUserPassword) Reset(ctx context.Context, user *models.User, input map
 
 Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `Timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
 
-A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
+A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel for Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
 
 ## Email Verification
 
 With `Features.EmailVerification` on, Keyring answers `GET /email/verify` (`verify-email`, or `email-verified` for a verified user), `POST /email/verification-notification` (`verification-link-sent`), the emailed link's page, `GET /email/verify/{id}/{hash}`, and its button, `POST /email/verify/{id}/{hash}` `{ "expires", "signature" }`, as in the PHP package. Opening the link verifies nothing: only the button does.
 
-Laravel Go has no `MustVerifyEmail` a user type opts into, so `Features.EmailVerification` stands in for it. With it on, the user type needs an `EmailVerifiedAt` field (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified` bool, and the users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks both. With it off, no user is held back for an address they haven't verified. A Go application sharing users with a PHP application that verifies should turn it on.
+Laravel for Go has no `MustVerifyEmail` a user type opts into, so `Features.EmailVerification` stands in for it. With it on, the user type needs an `EmailVerifiedAt` field (a `*time.Time`, `time.Time` or `sql.NullTime`) or an `EmailVerified` bool, and the users Keyring finds them with must be an `auth.EmailVerifier`, as `auth.ModelUsers` is. `Register` checks both. With it off, no user is held back for an address they haven't verified. A Go application sharing users with a PHP application that verifies should turn it on.
 
 The link is signed relative to the site, as Laravel's `temporarySignedRoute(..., absolute: false)` signs it, with `APP_KEY` and every key in `APP_PREVIOUS_KEYS`, so a link either side sends opens on the other. It lasts `VerificationLinkFor` (an hour). A refused link is a `403` with `LinkRefused`, and one opened by someone else's account a `403` with `AccessRefused`. The email is Keyring's own, with the wording of Laravel's `VerifyEmail` and the subject "Verify your email address"; `Notifications.AccountMail` replaces it. Keyring dispatches its own `Verified[U]`.
 
@@ -309,4 +309,4 @@ Each is there while its feature is on.
 
 ## Events
 
-These are Keyring's own, each generic over the user type, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordReset`, `PasswordChangeRequired`, `ProtectionBypassed`, `Registered`, `Verified` and `LinkRefused`. Laravel Go dispatches no auth events of its own. See [Events](events.md).
+These are Keyring's own, each generic over the user type, as in the PHP package: `EmailChangeRequested`, `EmailChanged` and `EmailChangeReverted` (with a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens), `PasswordChanged`, `PasswordReset`, `PasswordChangeRequired`, `ProtectionBypassed`, `Registered`, `Verified` and `LinkRefused`. Laravel for Go dispatches no auth events of its own. See [Events](events.md).

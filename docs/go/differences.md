@@ -29,22 +29,22 @@
     - [Console Commands](#console-commands)
     - [Services for Your Own Code](#services-for-your-own-code)
     - [Test Helpers](#test-helpers)
-- [What Laravel Go Would Need](#what-laravel-go-would-need)
+- [What Laravel for Go Would Need](#what-laravel-for-go-would-need)
 
 ## Introduction
 
-Keyring for Go covers most of the PHP package and passes the whole [contract suite](../../contract/README.md): `contract/bin/run-go` runs every file in it. This page lists everything that isn't the same: what isn't there yet, what works differently because Go or Laravel Go works differently, where the Go port is stricter on purpose, and the Laravel Go API that would let it match the PHP package exactly. Each Go page links here from the sections it affects.
+Keyring for Go covers most of the PHP package and passes the whole [contract suite](../../contract/README.md): `contract/bin/run-go` runs every file in it. This page lists everything that isn't the same: what isn't there yet, what works differently because Go or Laravel for Go works differently, where the Go port is stricter on purpose, and the Laravel for Go API that would let it match the PHP package exactly. Each Go page links here from the sections it affects.
 
 The Go port follows the PHP package wherever the two can agree, and the [Rust crate](../rust/differences.md) where PHP doesn't apply. Where it parts from the Rust crate in a way you'd notice coming from Rust, this page says so.
 
 ## Not Available Yet
 
-These need something Laravel Go doesn't have (see [What Laravel Go Would Need](#what-laravel-go-would-need)):
+These need something Laravel for Go doesn't have (see [What Laravel for Go Would Need](#what-laravel-for-go-would-need)):
 
 - **Laravel's own auth events.** `Login`, `Logout`, `Failed` and `Lockout` aren't dispatched. Keyring dispatches its own `Registered`, `Verified`, `PasswordReset` and `PasswordChanged` in place of Laravel's.
-- **Translations.** Laravel Go has no translator or locale, so every message is the PHP package's English one.
-- **Argon2 passwords.** Laravel Go's `hash` checks bcrypt alone (`$2y$`, `$2a$` and `$2b$`), so a password a PHP application hashed with Argon2 can't be checked here.
-- **Rehashing a password on sign in.** Laravel Go's guard signs a fingerprint of the password hash into every session, so a new hash would sign out the user's other sessions.
+- **Translations.** Laravel for Go has no translator or locale, so every message is the PHP package's English one.
+- **Argon2 passwords.** Laravel for Go's `hash` checks bcrypt alone (`$2y$`, `$2a$` and `$2b$`), so a password a PHP application hashed with Argon2 can't be checked here.
+- **Rehashing a password on sign in.** Laravel for Go's guard signs a fingerprint of the password hash into every session, so a new hash would sign out the user's other sessions.
 - **Sharing sessions with a PHP application.** Session payloads, Laravel's own `sessions` table and the guard's remember cookie are in different formats, so a browser can't move between a Go and a PHP application. Only Keyring's own tables are shared. Each side needs its own `SESSION_TABLE` if both use database sessions.
 
 These have nothing in the way, and aren't done yet:
@@ -62,7 +62,7 @@ These have nothing in the way, and aren't done yet:
 - **The email for a sign in on an unrecorded device** your own `auth.Login` made, and marking a session recalled on routes `AuthenticateSession` doesn't cover.
 - **Tidying up after a deleted user**, as the `HasKeyring` trait's `deleted` listener does: signing them out with `account_deleted`, ending their reset links, and deleting their sign-in methods, devices and log entries. See [Protected Attributes and Users](#protected-attributes-and-users).
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
-- **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
+- **MySQL.** The schema is checked against PHP's on SQLite and PostgreSQL only. On MySQL, Laravel for Go's timestamp columns are `datetime`, where PHP's are `timestamp`.
 
 And these have no counterpart, because there are no Eloquent models:
 
@@ -74,14 +74,14 @@ And these have no counterpart, because there are no Eloquent models:
 ### Signing In and Out
 
 - **The user type is a type parameter.** `keyring.New[models.User]()` and `keyring.From[models.User](ctx)`. Users need an integer `ID`, string `Email` and `Password` fields and a `RememberToken`, which `Register` checks. The tables' `authenticatable_id` columns are big integers.
-- **Finding users.** Keyring finds users with `auth.ModelUsers[U]` on `Config.Username`, unless you hand it your `auth.Users[U]` with `Keyring.FindUsersWith`, since Laravel Go keeps the registered provider to itself.
-- **Signing out one browser.** Laravel Go has no `logoutCurrentDevice()`. Keyring empties the session and takes back both remember cookies itself, keeping the user's remember token, so a session that ends signs out that browser alone, as in the PHP package. Only `POST /logout`, but while impersonating, and a session whose record can't be ended, go through `auth.Logout`, which gives the user a new remember token. Unlike the Rust crate, which always uses `Auth::logout`.
+- **Finding users.** Keyring finds users with `auth.ModelUsers[U]` on `Config.Username`, unless you hand it your `auth.Users[U]` with `Keyring.FindUsersWith`, since Laravel for Go keeps the registered provider to itself.
+- **Signing out one browser.** Laravel for Go has no `logoutCurrentDevice()`. Keyring empties the session and takes back both remember cookies itself, keeping the user's remember token, so a session that ends signs out that browser alone, as in the PHP package. Only `POST /logout`, but while impersonating, and a session whose record can't be ended, go through `auth.Logout`, which gives the user a new remember token. Unlike the Rust crate, which always uses `Auth::logout`.
 - **A user with no remember token** is given one by `auth.Logout`, where Laravel's `logout()` only cycles a token that's there. Signing out everywhere doesn't give one, where the PHP package's `cycleRememberToken()` does. So `users.remember_token` can differ between the two sides for such a user.
-- **A new password signs out every other session.** Laravel Go's guard signs a fingerprint of the password hash into every session, so `sign_out_others: false` can't keep the others. Their records end at once anyway, as `password_changed`. `sign_out_others` decides the rest of signing out everywhere, such as a new remember token. The browser that changed the password is signed in again under the new hash before it moves to its new record.
+- **A new password signs out every other session.** Laravel for Go's guard signs a fingerprint of the password hash into every session, so `sign_out_others: false` can't keep the others. Their records end at once anyway, as `password_changed`. `sign_out_others` decides the rest of signing out everywhere, such as a new remember token. The browser that changed the password is signed in again under the new hash before it moves to its new record.
 - **Middleware order.** Keyring adds `AuthenticateSession[U]` to the web group itself, and runs `auth.Session[U]` inside it, since a package's middleware runs before the application's. Don't add `auth.Session` yourself. An `auth.Session` of yours that runs ahead of it is refused with a `500` on every request.
 - **Your own sign out.** Your `auth.Logout` is noticed by `AuthenticateSession` once the handler returns, by the record's ID leaving the session, so only on routes in the web group. The reason is `logged_out`.
-- **A signed-in browser at a guest page** goes where Laravel's `RedirectIfAuthenticated` sends it: the route named `dashboard`, else `home`, else the site's root. The Rust crate sends it to `home`. Laravel Go has no `redirectUsersTo()`, and can't look up an unnamed `/dashboard` route, so name the route if a PHP application sharing users points there.
-- **The session lock.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`: Laravel Go answers its own lock timeout with a `423`, which a Keyring client reads as a step-up.
+- **A signed-in browser at a guest page** goes where Laravel's `RedirectIfAuthenticated` sends it: the route named `dashboard`, else `home`, else the site's root. The Rust crate sends it to `home`. Laravel for Go has no `redirectUsersTo()`, and can't look up an unnamed `/dashboard` route, so name the route if a PHP application sharing users points there.
+- **The session lock.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`: Laravel for Go answers its own lock timeout with a `423`, which a Keyring client reads as a step-up.
 - **The user's row lock** is `FOR NO KEY UPDATE` on PostgreSQL, `FOR UPDATE` on MySQL and none on SQLite, and is waited for 5 seconds at most, where the PHP package waits as long as the database does. Past that the request answers `500`. There's no setting to turn it off.
 - **A passkey alone that fails** names its account, and its `factor_failed` entries are refusals, capped by `SecurityLog.Refusals`, where the PHP package writes every one. `FactorFailed.Identifying` says so.
 - **When `CloneSuspected` fires.** When the failure is counted, before `FactorFailed`, where the PHP package dispatches it from inside the check. The entries and their order are the same.
@@ -92,14 +92,14 @@ And these have no counterpart, because there are no Eloquent models:
 
 ### Remember Me
 
-- **The guard's cookie differs.** Laravel Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie is the same on both sides, but a browser can't move between a Go and a PHP application.
+- **The guard's cookie differs.** Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie is the same on both sides, but a browser can't move between a Go and a PHP application.
 - **A cookie sign in is told by the session ID changing**, as there's no `viaRemember()`. Keyring's own sign ins know they asked for it.
 - **Your own `auth.Login(r, user, true)`** gets Keyring's cookie, and its record is marked remembered just after. The Rust crate records such a session, but not as remembered.
 - **A browser that changes its password** isn't brought back by "remember me" afterwards, as with the PHP package. The Go port signs it in again without "remember me".
 
 ### Ending Another Session
 
-Laravel Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
+Laravel for Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
 `DELETE /user/devices/{device}` 404s on a device already marked signed out, as the PHP package's `->active()` does. After a sign out that failed part way, the report link or the sessions list finishes it.
 
@@ -121,7 +121,7 @@ A 404 for someone else's device or authenticator says `Not Found`, not the PHP p
 ### Requiring a Second Factor
 
 - **`RequireEnrollment` fails closed without the session**, a `500`, where the PHP package's finds no user and lets the request through.
-- **The page saved for `continue`** carries `RequireEnrollment`'s own requirement. Laravel Go doesn't let a middleware see the values of the route's other middleware, so give `RequireEnrollment` the same options as the route's `RequireAssurance`, or a user who enrolls enough for one is sent back by the other.
+- **The page saved for `continue`** carries `RequireEnrollment`'s own requirement. Laravel for Go doesn't let a middleware see the values of the route's other middleware, so give `RequireEnrollment` the same options as the route's `RequireAssurance`, or a user who enrolls enough for one is sent back by the other.
 - **A held user is let through to `PasswordChangeURL`'s page** past `RequireEnrollment`. In the PHP package and the Rust crate, a held user with no second factor goes round in a loop between the two pages.
 - **The hold's exceptions are route names**, as in the PHP package, so a route of yours with one of those names is let through too.
 - **The page saved is the URL as it came.** Laravel's `fullUrl()` sorts the query string, and `r.FullURL()` keeps it as sent.
@@ -159,7 +159,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **`Register` refuses what the PHP package refuses at first use**: `verification_code` in `Notifications.Off` with emailed codes on, and `Limits.Codes` under one or `Limits.CodesPer` under a second with a code factor on. Codes are capped at 18 digits.
 - **Emailed codes are off** until `Factors.EmailCodes` is set, as the PHP package has them only once registered.
 - **Codes are sent in the request**, never queued, so a code never sits in the jobs table. A sender's error is the request's `500`, with the new code already kept.
-- **Each cache keeps its values its own way.** PHP serializes and Laravel Go doesn't, so a code one side sent is checked only by the side that sent it. The keys and hashes are the same.
+- **Each cache keeps its values its own way.** PHP serializes and Laravel for Go doesn't, so a code one side sent is checked only by the side that sent it. The keys and hashes are the same.
 - **Sends for adding a factor are limited per account only**, as in the PHP package. Whoever is signed in chooses the destination, so a paid SMS sender can be made to text other people's numbers, a few every ten minutes per account. Limit by destination and IP in your `Deliver`.
 - **Wrong guesses are read, compared, then counted**, in all three ports, so two guesses at once can both be checked against the same count. An enrollment's code can get about twice `MaxGuesses` across a code begun again late in the window.
 
@@ -181,7 +181,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **The describer** is a function in `Devices.Describe`, and the locator a `LocatesIPs` value in `Devices.Locator`, not classes the container builds. The locator is asked once per request.
 - **Countries are compared as text**, so `"1"` and `"01"` are two countries, where the PHP package compares loosely. An empty location is unknown.
-- **The new-device email goes through the queue**, after commit, as in the PHP package. Laravel Go uses the `database` queue whenever `DATABASE_URL` is set, so without a worker (or `QUEUE_CONNECTION=sync`) nothing is sent.
+- **The new-device email goes through the queue**, after commit, as in the PHP package. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so without a worker (or `QUEUE_CONNECTION=sync`) nothing is sent.
 - **A failed device-trust mark** still ends the trust and answers `500`, where the PHP package stops before the update.
 - **The device a sign in comes from** is loaded again each time the policy is asked, so trust taken away meanwhile counts at once.
 
@@ -200,10 +200,10 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Who may impersonate whom** is given to `Keyring.AllowImpersonationWhen`, which also takes the request's context. One that panics fails a start with a `500`, and counts as a no while an impersonation runs.
 - **`Impersonation.Middleware` is a list of middleware values**, `RequireAssurance[U]{Level: keyring.AAL2}` and `RequireFreshVerification[U]{Within: 15 * time.Minute}` by default, standing in for the PHP package's `['keyring:aal2', 'keyring.fresh:15m']`. Unlike the Rust crate's two settings, the confirm for AAL2 builds on what still counts toward it, as in the PHP package.
 - **`Keyring.Impersonate`** asks what `Impersonation.Middleware` asks before it starts anything, and returns the step-up's answer for you to send, where the PHP package leaves that to the route's middleware. A refusal is an `*ImpersonationRefusedError`, and the reasons are string constants (`RefusalSelf` and the rest).
-- **`Keyring.StopImpersonating`, signed out instead,** leaves `auth.User` returning the impersonated user for the rest of the request, as Laravel Go can't make the guard forget a user without `auth.Logout`. Answer straight away.
+- **`Keyring.StopImpersonating`, signed out instead,** leaves `auth.User` returning the impersonated user for the rest of the request, as Laravel for Go can't make the guard forget a user without `auth.Logout`. Answer straight away.
 - **Every start, Keyring's route's too, also refuses**, as `impersonating`, a start from a session record an impersonation that hasn't ended already parked: a copy of the session from before a start. The PHP package doesn't check this. That impersonation ends as it's refused, so a session left that way isn't refused again. The Rust crate does the same.
 - **Someone's name** is their `Name` field, or the field of `Config.Username`'s column, standing in for the `name` attribute and username.
-- **Going back keeps both remember cookies**, even when the user's password changed while impersonated and Laravel Go's guard took its cookie back. The Rust crate loses the guard's cookie there.
+- **Going back keeps both remember cookies**, even when the user's password changed while impersonated and Laravel for Go's guard took its cookie back. The Rust crate loses the guard's cookie there.
 - **Your own `auth.Logout` while impersonating** ends the impersonation and the parked session, as in the PHP package, and gives the user a new remember token, as `Auth::logout()` does. There's no `logoutCurrentDevice()`, so use Keyring's `POST /logout`.
 - **The claim that only one request ends an impersonation** is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - **`Impersonation.ShowInActivity`** is read by nothing yet, as there's no activity feed.
@@ -236,7 +236,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **Pages are Inertia pages**, `auth/{name}` or the component `Config.Page` names, or the page's name and props for a JSON request. There are no views. `Config.RenderPage` is `Keyring::page()` with a closure, given the request beside the props. With `Config.Pages` off, anything but JSON or a page `RenderPage` answers is a `404`.
 - **A lockout's `429`** is a validation error with its own status. A browser gets the `422`, which goes back to the form.
-- **Answer bodies.** Keyring's own JSON keeps the PHP package's key order. Page props and Laravel Go's own error bodies are maps, so their key order varies.
+- **Answer bodies.** Keyring's own JSON keeps the PHP package's key order. Page props and Laravel for Go's own error bodies are maps, so their key order varies.
 - **A guest's redirect to log in** from a signed-in route carries Keyring's security headers, which the PHP package's lacks.
 - **The `Sec-Purpose` header** is read as Laravel reads it, so a Chrome prerender counts as a prefetch.
 
@@ -246,7 +246,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Route names are the PHP package's**, so `Sessions.ContinueAsGuest`, `Config.EnrollmentExcept` and `Config.PasswordChangeExcept` take names, as in the PHP package. The Rust crate takes paths.
 - **Middleware are typed values**: `RequireAssurance[U]{Level: keyring.AAL2, DeviceBound: true}` for `keyring:aal2,device-bound`, and `RequireFreshVerification[U]{Within: 5 * time.Minute}` for `keyring.fresh:5m`. `Config.ChangesMiddleware` is a list of them.
 - **`BlockSession`** marks a route for the session lock, standing in for `->block()`, and works on routes in the web group alone.
-- **Signed links** are signed relative to the site with Laravel Go's URL signer, so a link either side signs opens on the other.
+- **Signed links** are signed relative to the site with Laravel for Go's URL signer, so a link either side signs opens on the other.
 
 ### Risk
 
@@ -268,14 +268,14 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### The Security Log
 
-- **Writing never fails a sign in.** Each entry is written in its own savepoint. A failed write is reported and goes to `slog.Default()`, under a `keyring` group, with `notice` at info and `critical` at error. Laravel Go has no named log channels, so there's no `security_log.channel`. With `Features.SecurityLog` off, every entry goes there.
+- **Writing never fails a sign in.** Each entry is written in its own savepoint. A failed write is reported and goes to `slog.Default()`, under a `keyring` group, with `notice` at info and `critical` at error. Laravel for Go has no named log channels, so there's no `security_log.channel`. With `Features.SecurityLog` off, every entry goes there.
 - **Request IDs** come from your log context under `SecurityLog.ContextKey` (`trace_id`), or a UUID.
 - **The `once` refusal** (a lockout's `locked_out`) is taken with one atomic cache add, where the PHP package checks then counts.
 - **Setting a struct whole turns things off.** `cfg.Features = keyring.Features{Devices: true}` turns the security log off, and `cfg.SecurityLog = keyring.SecurityLog{...}` turns alerts off. Set fields one at a time.
 
 ### Emails
 
-- **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel Go hasn't got.
+- **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got.
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
 - **Security emails are queued** after commit. **Account emails** (the reset link, the verification link and `already_registered`) are sent with the mailer in the background, never queued, as the PHP package sends them in the request: a reset token never sits in the jobs table.
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
@@ -311,7 +311,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Protected Attributes and Users
 
-- **Laravel Go's models have an `Updating` hook**, not Eloquent's `updating` event. Call `Keyring.GuardChanges(ctx, user, values)` from it, or before a write that doesn't go through the model, with the columns it writes. It compares them with the stored row, as `isDirty()` does, and forgets the old address's reset link when the address changes, as the trait's `updated` listener does. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` is set. See [Protected Attributes](protected-changes.md#protected-attributes).
+- **Laravel for Go's models have an `Updating` hook**, not Eloquent's `updating` event. Call `Keyring.GuardChanges(ctx, user, values)` from it, or before a write that doesn't go through the model, with the columns it writes. It compares them with the stored row, as `isDirty()` does, and forgets the old address's reset link when the address changes, as the trait's `updated` listener does. `Register` refuses a user type without the hook while anything is protected, unless `Config.GuardChangesManually` is set. See [Protected Attributes](protected-changes.md#protected-attributes).
 - **Creating a user isn't a change.** Check its address with `Keyring.AddressReserved`.
 - **Deleting a user** isn't seen by Keyring. Their sessions carry on until `AuthenticateSession` finds the user gone and signs the browser out, as `logged_out`, and their rows stay in Keyring's tables. Delete them yourself where you delete users.
 - **`Keyring.WithoutProtection`** takes a context and a function, and logs `protection_bypassed` before the function runs: a bypass that can't be logged doesn't happen.
@@ -320,7 +320,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - They run as your application's commands (`go run . keyring:prune`), and exit with the PHP commands' codes: 0 when they worked, 1 when they didn't, and 2 for arguments that don't go together. `keyring:prune`, `keyring:sweep`, `keyring:sign-out` and `keyring:import` read from the database's writer, not a read replica, as the PHP package's `useWritePdo()` has them.
 - `keyring:prune` names each table rather than each model (`Pruned 3 [keyring_devices] records.`). A zero `SecurityLog.KeepFor`, `Devices.KeepRevokedFor`, `Devices.KeepUnseenFor` or `EmailChanges.KeepEndedFor` is its default, since Go can't tell zero from unset, so a struct set whole doesn't delete the whole table. `Register` refuses a negative one. `PruneAt` set to `""` leaves scheduling it to you, as the PHP package's `null` `prune_at`.
-- `keyring:sign-out` names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel Go's `memory` or `discard` store.
+- `keyring:sign-out` names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel for Go's `memory` or `discard` store.
 - `keyring:import` reads Fortify's columns from the table `SessionUserType` names, or the one `--table` names, warning that it files every row under `AuthenticatableType` when that's another table. It decrypts them with the application key, where the PHP package asks Fortify for its encrypter. It can't read Fortify's config, so a secret that was never confirmed needs `--fortify-confirm` (or `--unconfirmed`). A passkey it imports that can't sign in here is listed with the PHP package's warnings, naming `WebAuthn.Algorithms` and `WebAuthn.MinimumRSABits` where they say `config/keyring.php`. In place of "Register … first", it asks for `Factors.Passkeys` on. See [Importing Two-Factor Data](upgrading-from-fortify.md#importing-two-factor-data).
 - `keyring:install` writes nothing, as the migrations come with the package and the config, the package and the actions are your Go code. It prints the `keyring.New` for what was picked and what's left to do, asks nothing, and has no `--force`. Since Keyring for Go has passkeys and the security log on unless they're turned off, it prints `cfg.Factors.Passkeys = false` and `cfg.Features.SecurityLog = false` when they aren't picked. There's no `security-keys` factor. With an authenticator app or passkeys picked, it requires a second factor unless `--optional-second-factor`: it prints `EnrollmentURL` set to `/settings/security`, and a `Middleware` function that appends `RequireEnrollment` to the `web` group. Where the PHP command asks for the `HasKeyring` trait, it asks for the user model's `Updating` hook that calls `GuardChanges` (or `Config.GuardChangesManually`) whenever `update-passwords` or `email-changes` is on, since `Register` refuses those without it.
 - There's no `canSweep()` or `MissingMigration`, as Keyring for Go has the database registry alone and the migrations come with the package. `Sessions.SweepEvery` is a `time.Duration`, and zero is off, as the PHP package's `null`, since Go can't tell zero from unset. Over 12 hours is 12 hours, which `keyring:sweep` says as it runs and logs once a day. A zero `Sessions.SweepLimit` is 1000.
@@ -343,33 +343,33 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Factory states** are values given to `kt.Add(&user, ...)`. `RecoveryCodes()` is a new set Keyring made, returned with its codes, rather than the PHP factory's fixed ones, and there's no `securityKey()` or `attested()`, as Keyring for Go has no security keys or attestation.
 - **`VirtualAuthenticator`** registers with a `none` attestation only, and there's no `VirtualManufacturer`.
 - **`FakeIdentityProvider`** goes in Keyring's settings with `Register(name)` and is `Serve`d in the test, through `httpclienttest`.
-- **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update` (or its `Update`, for an application with `GuardChangesManually`), and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel Go only hashes with bcrypt).
+- **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update` (or its `Update`, for an application with `GuardChangesManually`), and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel for Go only hashes with bcrypt).
 
-## What Laravel Go Would Need
+## What Laravel for Go Would Need
 
-What the Go port works around, and the Laravel Go API that would let it match the PHP package. "As laravel-rust" means the Rust crate lacked it too.
+What the Go port works around, and the Laravel for Go API that would let it match the PHP package. "As Laravel for Rust" means Laravel for Rust lacked it too.
 
-| Missing in Laravel Go | What It Would Give | What the Go Port Does Instead |
+| Missing in Laravel for Go | What It Would Give | What the Go Port Does Instead |
 |---|---|---|
-| Signing out one browser (`logoutCurrentDevice()`), as laravel-rust | Signing out without a new remember token. | Empties the session and takes both remember cookies back itself, keeping the token. `auth.Logout` only for `POST /logout`, but while impersonating, and where a record can't be ended. |
-| Destroying another session by its ID, or the session store from a request, as laravel-rust | Removing an ended session's data at once. | The record's check signs that browser out on its next request. |
-| `viaRemember()`, and knowing the guard queued its remember cookie, as laravel-rust | Telling a remember cookie's sign in. | Tells it by the session ID changing. Keyring's own sign ins know they asked for it. |
-| Laravel's auth events (`Login`, `Logout`, `Failed`, `Lockout`, `PasswordReset`, `Registered`, `Verified`), or a hook before `auth.Login` writes the session, as laravel-rust | Writing a sign in's record alongside it, and seeing your own sign out as it happens. | Dispatches its own events, and notices your sign out once the handler returns. |
+| Signing out one browser (`logoutCurrentDevice()`), as Laravel for Rust | Signing out without a new remember token. | Empties the session and takes both remember cookies back itself, keeping the token. `auth.Logout` only for `POST /logout`, but while impersonating, and where a record can't be ended. |
+| Destroying another session by its ID, or the session store from a request, as Laravel for Rust | Removing an ended session's data at once. | The record's check signs that browser out on its next request. |
+| `viaRemember()`, and knowing the guard queued its remember cookie, as Laravel for Rust | Telling a remember cookie's sign in. | Tells it by the session ID changing. Keyring's own sign ins know they asked for it. |
+| Laravel's auth events (`Login`, `Logout`, `Failed`, `Lockout`, `PasswordReset`, `Registered`, `Verified`), or a hook before `auth.Login` writes the session, as Laravel for Rust | Writing a sign in's record alongside it, and seeing your own sign out as it happens. | Dispatches its own events, and notices your sign out once the handler returns. |
 | A per-request clock, or a public way to move the application's | A test clock for one request. | The contract app moves the application's clock with `reflect` and `unsafe`, under a lock. |
-| A route-level session lock (`->block()`), as laravel-rust | Taking the session lock for a route. | `BlockSession`, on a cache lock. |
-| A fixed-window rate limiter with decay, lock keys and `availableIn()`, as laravel-rust | Counting attempts as Laravel's `RateLimiter`. | Keeps its own counts in the cache, outside any transaction. |
+| A route-level session lock (`->block()`), as Laravel for Rust | Taking the session lock for a route. | `BlockSession`, on a cache lock. |
+| A fixed-window rate limiter with decay, lock keys and `availableIn()`, as Laravel for Rust | Counting attempts as Laravel's `RateLimiter`. | Keeps its own counts in the cache, outside any transaction. |
 | A public way to reach the application's `auth.Users[U]` | Finding users exactly as the guard does. | `auth.ModelUsers[U]` on `Config.Username`, or the users given to `Keyring.FindUsersWith`. |
 | A package placing middleware after the application's own | Appending `AuthenticateSession` after your `auth.Session`. | Runs `auth.Session[U]` inside `AuthenticateSession[U]`. |
 | A validation error with a status other than 422 | A lockout's `429` with its message on the field. | Wraps the error with a `429` status. A browser gets the `422`. |
-| A translator and locale, as laravel-rust | Translating Keyring's messages. | English only. |
-| Reset tokens in `password_reset_tokens`, as laravel-rust | Reset links either side sends working on the other. | Keeps the tokens in that table itself, as Laravel's `DatabaseTokenRepository`. |
-| Keeping other sessions when the password changes, as laravel-rust | `sign_out_others: false` honoured. | Ends the other records as `password_changed` either way, and signs this session in again with `auth.Login`. |
+| A translator and locale, as Laravel for Rust | Translating Keyring's messages. | English only. |
+| Reset tokens in `password_reset_tokens`, as Laravel for Rust | Reset links either side sends working on the other. | Keeps the tokens in that table itself, as Laravel's `DatabaseTokenRepository`. |
+| Keeping other sessions when the password changes, as Laravel for Rust | `sign_out_others: false` honoured. | Ends the other records as `password_changed` either way, and signs this session in again with `auth.Login`. |
 | A generic OpenID Connect driver that checks the ID token | Single sign-on through the framework. | Keyring's own OpenID Connect client, with the `jose` and `hosts` packages. |
 | A DNS resolver the HTTP client is pinned to, as PHP | Checking an endpoint's addresses and connecting to the same ones. | Resolves a name itself, then the client resolves it again. |
-| TOTP and WebAuthn, as laravel-rust | | Keyring's own `totp` and `webauthn` packages. |
-| A QR code renderer, as laravel-rust | An authenticator app's QR code. | `rsc.io/qr`, drawn as an SVG of Keyring's own. |
+| TOTP and WebAuthn, as Laravel for Rust | | Keyring's own `totp` and `webauthn` packages. |
+| A QR code renderer, as Laravel for Rust | An authenticator app's QR code. | `rsc.io/qr`, drawn as an SVG of Keyring's own. |
 | `session.CreateTable`'s `last_activity` as PHP's integer | One `sessions` table for both sides. | Each side keeps its own session table. Keyring's tables are shared. |
-| Timestamps at PHP's precision by default | `Y-m-d H:i:s` without thinking about it. | Keyring's columns are whole seconds and every time it writes is cut to the second. Set `DB_TIME_PRECISION=0` for what Laravel Go writes itself, such as `email_verified_at`. |
+| Timestamps at PHP's precision by default | `Y-m-d H:i:s` without thinking about it. | Keyring's columns are whole seconds and every time it writes is cut to the second. Set `DB_TIME_PRECISION=0` for what Laravel for Go writes itself, such as `email_verified_at`. |
 | A `MustVerifyEmail` a user type opts into | Telling a type that verifies its address from one that just has the column. | `Features.EmailVerification`. |
 | A timestamp column of PHP's `timestamp` type on MySQL | Identical MySQL schemas. | Not checked yet. |
 | Argon2 hashes | Checking Argon2 passwords a PHP application made. | bcrypt only. |
@@ -382,8 +382,8 @@ What the Go port works around, and the Laravel Go API that would let it match th
 | A middleware seeing the route's other middleware with their values | `RequireEnrollment` saving a page with what a `RequireAssurance` on the route asks. | `RequireEnrollment` takes the same options. Give it the route's. |
 | `Sec-Purpose: prefetch;prerender` read as a prefetch | `StartSession` not noting a prerender as the last page seen. | Keyring reads it as Laravel does for its own pages. |
 | `redirectUsersTo()`, and an unnamed `/dashboard` or `/home` route | Choosing where a signed-in browser at a guest page goes. | Asks the `dashboard` and `home` route names, then the site's root. |
-| Session payloads and the remember cookie in PHP's format, as laravel-rust | One session store for both sides. | Not shared. |
+| Session payloads and the remember cookie in PHP's format, as Laravel for Rust | One session store for both sides. | Not shared. |
 | A request's attribute bag | Keeping a request's location once looked up. | A memo in the request's context. |
 | Telling whether a named cache store exists without using it | `Register` refusing a `Risk.Store` that isn't configured. | The first lock panics, a `500`. |
-| A pipeline of types the container resolves, as laravel-rust | Steps an application names, Keyring's own among them in any order. | `Steps[U]` of `Step[U]` values between `VerifyFactor` and `CompleteAttempt`, Keyring's checks around them fixed. |
+| A pipeline of types the container resolves, as Laravel for Rust | Steps an application names, Keyring's own among them in any order. | `Steps[U]` of `Step[U]` values between `VerifyFactor` and `CompleteAttempt`, Keyring's checks around them fixed. |
 | Cache values in PHP's serialized format | Sharing codes, risk locks and discovery documents with PHP on one store. | Each side reads only what it wrote. |

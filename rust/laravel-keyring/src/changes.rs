@@ -694,7 +694,7 @@ async fn insert(
     let meta = (!adding.meta.is_empty()).then(|| Value::Object(adding.meta.clone()));
     let transports = (!adding.transports.is_empty()).then(|| json!(adding.transports));
     // A UUID column on PostgreSQL, text elsewhere: bound as a UUID, which
-    // laravel-rust writes as the column takes it.
+    // Laravel for Rust writes as the column takes it.
     let aaguid: Option<laravel::str::Uuid> = adding
         .aaguid
         .as_deref()

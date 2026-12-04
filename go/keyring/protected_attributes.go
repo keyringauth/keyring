@@ -21,7 +21,7 @@ import (
 // application lists in [Config.Protected].
 //
 // The PHP package checks every save of the user model, on Eloquent's
-// updating event. Laravel Go's models have an Updating hook instead, which
+// updating event. Laravel for Go's models have an Updating hook instead, which
 // the application's user model implements by calling [Keyring.GuardChanges]
 // with the columns the save writes:
 //
@@ -31,7 +31,7 @@ import (
 //
 // Register refuses a user type without an Updating hook while any
 // attribute is protected, unless [Config.GuardChangesManually] says the
-// application calls GuardChanges itself, for users that aren't Laravel Go
+// application calls GuardChanges itself, for users that aren't Laravel for Go
 // models. GuardChanges refuses, outside Keyring's flows, a change to any
 // protected attribute among the values, and, in any flow, an address held
 // for someone else (see [Keyring.AddressReserved]). A save that doesn't go
@@ -115,7 +115,7 @@ func protectedAttributes(cfg Config) []string {
 // guards: a user type without an Updating hook, when the application
 // hasn't said it calls [Keyring.GuardChanges] itself. The PHP package's
 // HasKeyring trait guards every save on its own; the hook is the nearest
-// Laravel Go has.
+// Laravel for Go has.
 func checkProtection[U any](cfg Config) error {
 	protected := protectedAttributes(cfg)
 	if len(protected) == 0 || cfg.GuardChangesManually {
@@ -125,7 +125,7 @@ func checkProtection[U any](cfg Config) error {
 		return nil
 	}
 
-	return fmt.Errorf("keyring: [%s] may only change through Keyring's flows, but *%s has no Updating hook to refuse other changes: add one that returns keyring.From[%[2]s](ctx).GuardChanges(ctx, u, values), or, for users that aren't Laravel Go models, set Config.GuardChangesManually and call GuardChanges before every write of a user", strings.Join(protected, ", "), reflect.TypeFor[U]())
+	return fmt.Errorf("keyring: [%s] may only change through Keyring's flows, but *%s has no Updating hook to refuse other changes: add one that returns keyring.From[%[2]s](ctx).GuardChanges(ctx, u, values), or, for users that aren't Laravel for Go models, set Config.GuardChangesManually and call GuardChanges before every write of a user", strings.Join(protected, ", "), reflect.TypeFor[U]())
 }
 
 // GuardChanges refuses a change to user that writes values, unless it's

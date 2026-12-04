@@ -23,7 +23,7 @@ use crate::sessions;
 use crate::user::IntegerId;
 
 /// The route parameter that names the authenticator to rename or remove:
-/// the PHP package's `{authenticator}`. laravel-rust's router takes one
+/// the PHP package's `{authenticator}`. Laravel for Rust's router takes one
 /// parameter name at each place in a path, so these routes share the
 /// enrolling routes' `{factor}`.
 const AUTHENTICATOR: &str = "factor";

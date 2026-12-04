@@ -75,7 +75,7 @@ async fn routes_that_dont_write_the_session_state_dont_wait(
     Ok(())
 }
 
-/// The session kept in its cookie, as laravel-rust's default driver keeps
+/// The session kept in its cookie, as Laravel for Rust's default driver keeps
 /// it.
 fn cookie_sessions() -> Application {
     support::configure(|_| {})

@@ -1,4 +1,4 @@
-//! "Remember me": laravel-rust's remember cookie signs a browser back in,
+//! "Remember me": Laravel for Rust's remember cookie signs a browser back in,
 //! and Keyring's `remembered_session` cookie says which session it carries
 //! on, once.
 
@@ -16,7 +16,7 @@ use self::support::{Browser, MORPH_CLASS, PASSWORD, User, code, totp, user};
 
 const EMAIL: &str = "taylor@example.test";
 
-/// laravel-rust's remember cookie.
+/// Laravel for Rust's remember cookie.
 const GUARDS_COOKIE: &str = "remember_web";
 
 /// Keyring's, over plain HTTP.

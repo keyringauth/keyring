@@ -13,7 +13,7 @@ import (
 
 // share is what every page gets, as Laravel's HandleInertiaRequests shares
 // it. The root view is resources/views/app.html, and the asset version a
-// hash of Vite's build manifest, Laravel Go's defaults.
+// hash of Vite's build manifest, Laravel for Go's defaults.
 func share(r *web.Request) (inertia.Props, error) {
 	var user any
 	if signedIn := auth.User[models.User](r); signedIn != nil {

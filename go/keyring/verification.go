@@ -61,7 +61,7 @@ func verificationHash(address string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// verifiesEmails reports whether the user type has what Laravel Go's auth
+// verifiesEmails reports whether the user type has what Laravel for Go's auth
 // reads an address's verification from: an EmailVerified bool, or an
 // EmailVerifiedAt that's a *time.Time, a time.Time or a sql.NullTime.
 func verifiesEmails[U any]() bool {

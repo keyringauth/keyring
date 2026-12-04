@@ -38,7 +38,7 @@ What differs is the server side: how pages are rendered, and how props are share
 
 ## Building the Pages
 
-With the crate's `inertia` feature, and laravel-rust's Inertia middleware in the `web` group, Keyring renders the components `auth/login`, `auth/challenge` and so on, with the PHP package's props:
+With the crate's `inertia` feature, and Laravel for Rust's Inertia middleware in the `web` group, Keyring renders the components `auth/login`, `auth/challenge` and so on, with the PHP package's props:
 
 ```rust
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};

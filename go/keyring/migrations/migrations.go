@@ -2,14 +2,14 @@
 // PHP package's, under the same names, so a database that either side
 // migrated has the same tables: the same columns, types, lengths,
 // nullability, defaults, indexes and index names, on SQLite and PostgreSQL.
-// MySQL and MariaDB aren't checked yet: Laravel Go's Timestamp is a datetime
+// MySQL and MariaDB aren't checked yet: Laravel for Go's Timestamp is a datetime
 // there, where PHP's is a timestamp, and MariaDB's uuid differs.
 //
 // Keyring registers them itself, so an application's migrate runs them with
 // its own. A database the PHP package migrated already has them in its
 // migrations table, under these names, so migrate skips them there. One is
 // the Go port's own: Laravel's password_reset_tokens, which a PHP
-// application has from Laravel's first migration and a Laravel Go one
+// application has from Laravel's first migration and a Laravel for Go one
 // doesn't, created only where it's missing.
 package migrations
 

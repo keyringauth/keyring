@@ -1,6 +1,6 @@
 //! Inertia's middleware, Laravel's `HandleInertiaRequests`: the props every
 //! page gets. The root view is `resources/views/app.html`, and the asset
-//! version is a hash of Vite's build manifest, laravel-rust's defaults.
+//! version is a hash of Vite's build manifest, Laravel for Rust's defaults.
 
 use laravel::http::Request;
 use laravel::inertia::{self, Props, props};

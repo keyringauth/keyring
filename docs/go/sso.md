@@ -183,7 +183,7 @@ A completed password reset unlinks every identity provider on the account, with 
 
 ### Failures and the Security Log
 
-Failures are logged and dispatched as in the PHP package (`factor_failed`, `second_factor_failed`, `enrollment_refused`), apart from Laravel's `Failed` event, which Laravel Go doesn't have. A refused callback dispatches `FactorFailed` with no user. A failure is a `*keyring.SSOFailed`, found with `errors.As`, whose `Reason` is an `SSOFailure`. Its message never carries a code, token or secret.
+Failures are logged and dispatched as in the PHP package (`factor_failed`, `second_factor_failed`, `enrollment_refused`), apart from Laravel's `Failed` event, which Laravel for Go doesn't have. A refused callback dispatches `FactorFailed` with no user. A failure is a `*keyring.SSOFailed`, found with `errors.As`, whose `Reason` is an `SSOFailure`. Its message never carries a code, token or secret.
 
 ## No Sign Up, and No Linking by Email
 
@@ -353,7 +353,7 @@ See [Differences From PHP](differences.md#single-sign-on).
 
 ## Testing
 
-`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests.
+`keyringtest.FakeIdentityProvider` stands in for a provider, as the PHP package's `FakeIdentityProvider`. It answers Keyring's requests through Laravel for Go's HTTP client fake (`httpclienttest`) as the real one would: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, with keys it makes, so every check Keyring runs on them runs in your tests.
 
 Its `Register(name)` goes in Keyring's settings, as the PHP package's `register()`: it adds the provider under that name, turns `Factors.SingleSignOn` on, and, unless you set `SSO.ResolveHosts` yourself, has no host resolve to anything, as the PHP package's `register()` calls `HostResolver::fake()` with no hosts: Keyring never asks DNS, and a host with a dot in its name that has no address counts as outside your network. `Serve(t, client)` answers the application's requests from then on:
 

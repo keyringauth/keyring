@@ -1,5 +1,5 @@
 //! `FakeIdentityProvider`: Google, Microsoft, GitHub and any OpenID Connect
-//! provider, answering through laravel-rust's HTTP client fake with really
+//! provider, answering through Laravel for Rust's HTTP client fake with really
 //! signed ID tokens, as the PHP package's.
 
 mod support;

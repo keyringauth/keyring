@@ -107,7 +107,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 `DELETE /user/sessions/{session}` ends one by its handle (`200` `session-revoked`; `404` for someone else's, one that has ended, or anything not shaped like a handle; ending this browser's is signing out, a `204`). `DELETE /user/sessions` ends every other one (`200` `sessions-revoked`), which also gives the user a new remember token, stops trusting their devices, stops their browsers counting as known until each signs in again, cancels a waiting email change, and moves this browser to a new session ID and record. Those happen whether or not the ones before them failed, as in the PHP package. Both are behind the fresh check and the `keyring-session-changes` limiter: `limits.session_changes` (six) a minute from one session and `limits.session_changes_per_user` (thirty) from all the user's together.
 
-laravel-rust has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
+Laravel for Rust has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
 From your own code, `laravel_keyring::Sessions<Users>` wraps the same:
 
@@ -147,11 +147,11 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. It runs 
 
 ## Remember Me
 
-`"remember": true` with the password (or a passkey) signs in with laravel-rust's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. When laravel-rust's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`sessions.remember_idle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
+`"remember": true` with the password (or a passkey) signs in with Laravel for Rust's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. When Laravel for Rust's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`sessions.remember_idle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Two differences from the PHP package, from laravel-rust:
+Two differences from the PHP package, from Laravel for Rust:
 
-- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since laravel-rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
+- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
 - Every sign-out uses `Auth::logout`, which gives the user a new remember token, so any sign-out also stops "remember me" in the user's other browsers.
 
 ### A Cookie Used Twice
@@ -211,7 +211,7 @@ As with any sign-out that isn't the browser's own, these take effect on a sessio
 
 `keyring:prune` deletes what Keyring no longer needs, as the PHP package's does: devices signed out longer ago than `devices.keep_revoked_for` or unseen for `devices.keep_unseen_for`, email changes that ended longer ago than `email_changes.keep_ended_for`, security log entries older than `security_log.keep_for`, sign-in changes that freeze nothing any more, ended session records nothing is left to announce for, and password holds lifted over a year ago. It names each table rather than each model (`Pruned 3 [keyring_devices] records.`).
 
-The provider schedules it every day at `prune_at`, `03:00` UTC, through laravel-rust's scheduler, so run your application's `schedule:run` every minute. Set `prune_at` to `None` to schedule it yourself. `laravel_keyring::prune_devices(&config)` prunes devices alone.
+The provider schedules it every day at `prune_at`, `03:00` UTC, through Laravel for Rust's scheduler, so run your application's `schedule:run` every minute. Set `prune_at` to `None` to schedule it yourself. `laravel_keyring::prune_devices(&config)` prunes devices alone.
 
 ## Keyring's Cookies
 
@@ -225,11 +225,11 @@ A browser that still holds the device cookie under its plain name from before th
 
 On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in, with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `Auth::login`, and ends the record of one it signs out itself with `auth.logout()` once the handler returns. It runs [risk signals](risk.md#checkpoints) that check every request.
 
-`AuthenticateSession` tells a sign in by laravel-rust's remember cookie from one the application made by the session ID changing as it asks for the user, since laravel-rust doesn't say how the user was loaded. That only works while it's the first thing in the request to ask: keep any middleware that loads the user after it. Signed-in routes outside the `web` group don't get it, so keep them in the group.
+`AuthenticateSession` tells a sign in by Laravel for Rust's remember cookie from one the application made by the session ID changing as it asks for the user, since Laravel for Rust doesn't say how the user was loaded. That only works while it's the first thing in the request to ask: keep any middleware that loads the user after it. Signed-in routes outside the `web` group don't get it, so keep them in the group.
 
 ### Your Own StartSession
 
-Keyring doesn't replace `StartSession`, as laravel-rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces laravel-rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware.
+Keyring doesn't replace `StartSession`, as Laravel for Rust's `Backend` and `Session::start`/`save` are private (see [Requests That Overlap a Sign In](#requests-that-overlap-a-sign-in)). If your application replaces Laravel for Rust's `StartSession` with a session middleware of its own, the provider has nothing to put `BlockSession` and `EndUnsavedSignIns` ahead of, so add them yourself, in the `web` group, just ahead of your session middleware.
 
 ## Writing a Driver
 
@@ -267,7 +267,7 @@ laravel::Application::configure().with_config(|config, _| {
 
 Keep what the trait's docs promise, above all that a revocation sticks (a stale copy saved over a revoked record mustn't bring it back) and that of two calls revoking or replacing one record at the same moment, only one wins. A driver only stores and revokes: Keyring announces what it ends. Signing a user out everywhere, or off a device, calls `revoke_all` or `revoke_device`, then looks at `for_user` again and calls it again until nothing it meant to end is open, as it finds again on the database: a record another process moved to a new one while the driver revoked is ended too. Sessions still open after 64 rounds are an error, never a quiet success. Unlike the PHP package's, a driver is an instance rather than a closure for the manager, and is given the reason and the time with each call.
 
-The cache driver keeps the PHP package's keys and fields, but laravel-rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry. The database driver's rows are shared. Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create.
+The cache driver keeps the PHP package's keys and fields, but Laravel for Rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry. The database driver's rows are shared. Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create.
 
 ## Routes
 
@@ -297,7 +297,7 @@ Every change to a user's sessions runs under a cache lock keyed on the user, as 
 
 ### Requests That Overlap a Sign In
 
-Not available yet. The PHP package's `sessions.overlapping_requests` replaces Laravel's `StartSession` with one that doesn't save a session another request replaced after it was sent. laravel-rust has no public way to skip a session's save, so the crate behaves as the PHP package does with it off: a request that overlapped a sign in, step-up or sign-out can save the old session again. What laravel-rust would need is in [Differences From PHP](differences.md#what-laravel-rust-would-need).
+Not available yet. The PHP package's `sessions.overlapping_requests` replaces Laravel's `StartSession` with one that doesn't save a session another request replaced after it was sent. Laravel for Rust has no public way to skip a session's save, so the crate behaves as the PHP package does with it off: a request that overlapped a sign in, step-up or sign-out can save the old session again. What Laravel for Rust would need is in [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
 
 The session lock (`BlockSession`) still makes Keyring's own routes that spend session state take turns: `POST /login`, the passkey routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes and the authenticator routes but the proof options. It's keyed on the session's ID on every session driver, read from inside the cookie with the `cookie` driver. List routes of your own in `sessions.block`.
 

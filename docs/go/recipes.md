@@ -18,7 +18,7 @@ Worked examples of common changes, in Go. Each follows its [PHP recipe](../recip
 
 ## Locations With stevebauman/location
 
-stevebauman/location is a PHP package. In Go, a locator of your own implements `keyring.LocatesIPs` and asks a geolocation API with Laravel Go's HTTP client, or reads a local MaxMind database:
+stevebauman/location is a PHP package. In Go, a locator of your own implements `keyring.LocatesIPs` and asks a geolocation API with Laravel for Go's HTTP client, or reads a local MaxMind database:
 
 ```go
 type IPAPI struct{}
@@ -74,7 +74,7 @@ For another proxy, list its headers by field: `keyring.HeaderLocator{Headers: []
 
 ## Emails With Maizzle
 
-Build the templates with Maizzle as the [PHP recipe](../recipes.md#emails-with-maizzle) does, into Laravel Go views under `resources/views`, then send them from `Notifications.Mail` for the security notices, and `Notifications.AccountMail` for the emails a flow needs:
+Build the templates with Maizzle as the [PHP recipe](../recipes.md#emails-with-maizzle) does, into Laravel for Go views under `resources/views`, then send them from `Notifications.Mail` for the security notices, and `Notifications.AccountMail` for the emails a flow needs:
 
 ```go
 cfg.Notifications.Mail = func(ctx context.Context, notice keyring.SecurityNotice) mail.Mailable {
@@ -98,11 +98,11 @@ cfg.Notifications.Mail = func(ctx context.Context, notice keyring.SecurityNotice
 }
 ```
 
-Laravel Go makes the plain-text part from the rendered view unless you set `Text` or `TextView`. Its views escape what they print, as Blade's `{{ }}` does. Check the template syntax against Laravel Go's view docs.
+Laravel for Go makes the plain-text part from the rendered view unless you set `Text` or `TextView`. Its views escape what they print, as Blade's `{{ }}` does. Check the template syntax against Laravel for Go's view docs.
 
 ## SMS Codes
 
-A text message is a code factor of your own, as in [Writing a Code Factor](factors.md#writing-a-code-factor), sent with Laravel Go's `sms` package:
+A text message is a code factor of your own, as in [Writing a Code Factor](factors.md#writing-a-code-factor), sent with Laravel for Go's `sms` package:
 
 ```go
 type TextMessage struct{}
@@ -209,4 +209,4 @@ laravel.Options{
 }
 ```
 
-`RequireEnrollment` lets guests, Keyring's own routes and `EnrollmentURL`'s page through. Keep the enrollment page and the routes it calls out of `RequireAssurance`, since a user without a second factor can't reach AAL2. Laravel Go doesn't tell a middleware what else a route runs, so where a route has both, give `RequireEnrollment` the same options as its `RequireAssurance`. A browser impersonating someone gets a `403` on every `RequireAssurance` route, so keep pages support staff need outside it. See the [PHP recipe](../recipes.md#an-app-whose-every-page-needs-aal2).
+`RequireEnrollment` lets guests, Keyring's own routes and `EnrollmentURL`'s page through. Keep the enrollment page and the routes it calls out of `RequireAssurance`, since a user without a second factor can't reach AAL2. Laravel for Go doesn't tell a middleware what else a route runs, so where a route has both, give `RequireEnrollment` the same options as its `RequireAssurance`. A browser impersonating someone gets a `403` on every `RequireAssurance` route, so keep pages support staff need outside it. See the [PHP recipe](../recipes.md#an-app-whose-every-page-needs-aal2).

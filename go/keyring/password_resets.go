@@ -33,7 +33,7 @@ import (
 // The links are kept as Laravel's DatabaseTokenRepository keeps them, in a
 // new Laravel application's password_reset_tokens table: one row per
 // address, the token's bcrypt hash and when it was made. So a link either
-// side sends works on the other. Laravel Go's own password resets keep
+// side sends works on the other. Laravel for Go's own password resets keep
 // their tokens in the cache, keyed their own way, which the PHP side can't
 // read.
 

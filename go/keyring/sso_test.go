@@ -27,7 +27,7 @@ import (
 // The fake identity provider the single sign-on tests sign in with, as the
 // contract suite's src/idp.ts: discovery, an ES256 key set and a token
 // endpoint that checks the client's secret, the redirect URI and the PKCE
-// verifier, all answered through Laravel Go's HTTP client fake, so nothing
+// verifier, all answered through Laravel for Go's HTTP client fake, so nothing
 // leaves the test. Its issuer resolves to a public address (ssoOn's
 // resolver), as a provider on the internet would.
 

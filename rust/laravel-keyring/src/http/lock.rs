@@ -43,7 +43,7 @@ const BETWEEN_ATTEMPTS: Duration = Duration::from_millis(50);
 ///
 /// A request that can't take the lock within 10 seconds fails with a server
 /// error, as the PHP package's does unless the app renders Laravel's
-/// `LockTimeoutException` itself. laravel-rust would answer its own
+/// `LockTimeoutException` itself. Laravel for Rust would answer its own
 /// `LockTimeout` with a `423`, which a Keyring client reads as a step-up
 /// the request needs, so it's turned into a plain error here.
 #[derive(Debug, Clone, Copy, Default)]

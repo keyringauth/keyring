@@ -187,7 +187,7 @@ Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`,
 
 A refusal is an `*keyring.ImpersonationRefusedError`, logged on the impersonator's account. Its `Reason` says why, for your own code, and its message and its answer are the same whatever the reason, so `web.Fail(err)` never tells the browser why. Find it with `errors.AsType[*keyring.ImpersonationRefusedError](err)`.
 
-`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
+`StopImpersonating` is an error when nobody is being impersonated, so check `Impersonating` first. When it signs the browser out instead of going back, the session is emptied, but Laravel for Go has no way to make the guard forget a user without `auth.Logout`, which would change the user's remember token: `auth.User` still returns the impersonated user for the rest of the request. Answer straight away, with a redirect, rather than carry on as them.
 
 `k.Impersonator(r)` loads who is impersonating, or `nil`, as `Keyring::impersonator()`.
 
@@ -204,7 +204,7 @@ Someone's name, for the banner and the sessions list, is their `Name` field (a `
 
 Going back, on a stop, when `Lifetime` runs out, or when the user ends the session, takes the impersonator's record still being good, the impersonator still allowed to sign in, not held for a new password, on the password they had when it started, and under `Sessions.EndOnLapse` a level that hasn't lapsed. They come back on a new session ID and record, at AAL1 at most with nothing counting as fresh, so a second factor is asked for again. Otherwise the browser is signed out. Under `Sessions.EndOnLapse`, one that signed in above AAL1 doesn't come back, and the browser is signed out with `impersonator_session_ended`. The rules are the [PHP package's](../impersonation.md#going-back).
 
-"Remember me" goes back with them: both Keyring's `remembered_session` cookie and Laravel Go's `remember_web`, even when the user's password changed while they were impersonated and the guard took its cookie back.
+"Remember me" goes back with them: both Keyring's `remembered_session` cookie and Laravel for Go's `remember_web`, even when the user's password changed while they were impersonated and the guard took its cookie back.
 
 Put admin routes behind `RequireAssurance` or `RequireFreshVerification`, not `auth.Authenticate` alone. A script on the user's pages that sends the stop is then held at the step-up.
 

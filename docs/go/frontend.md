@@ -38,7 +38,7 @@ What differs is the server side: how pages are rendered, and how props are share
 
 ## Building the Pages
 
-Keyring renders its pages through Laravel Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group, as the starter kit's `bootstrap/app.go` does:
+Keyring renders its pages through Laravel for Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group, as the starter kit's `bootstrap/app.go` does:
 
 ```go
 laravel.Options{

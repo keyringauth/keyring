@@ -1,5 +1,5 @@
 //! `PasswordRules` in an application: the length a user's second factor
-//! allows, their own words, and the breach check against laravel-rust's HTTP
+//! allows, their own words, and the breach check against Laravel for Rust's HTTP
 //! fake.
 
 mod support;

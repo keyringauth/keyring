@@ -30,10 +30,10 @@ func (keyringCookies) Handle(r *web.Request, next web.Next) *web.Response {
 // JSON request too, where the PHP package's guest middleware (Laravel's
 // RedirectIfAuthenticated) sends it: the route named dashboard, else the
 // one named home, else the site's root, written as Laravel's url('/').
-// Laravel Go's auth.RedirectIfAuthenticated asks the same names, but writes
+// Laravel for Go's auth.RedirectIfAuthenticated asks the same names, but writes
 // the root with a trailing slash. Not Config.Home, which is where a sign
 // in goes on to: the PHP package leaves this to the application's
-// redirectUsersTo(), which Laravel Go doesn't have.
+// redirectUsersTo(), which Laravel for Go doesn't have.
 type Guest[U any] struct{}
 
 // Handle sends a signed-in browser on, and lets a guest through.
@@ -185,7 +185,7 @@ func holdGuardsCookieTo(res *web.Response, absolute time.Duration) {
 // guardOutside reports whether a guard already runs on the request:
 // auth.Session, for U or another type, or auth.Via. One auth.WithUser put
 // there, as laraveltest's ActingAs does, doesn't count, as auth.Session
-// takes its user as it is. Laravel Go has no way to ask which kind a guard
+// takes its user as it is. Laravel for Go has no way to ask which kind a guard
 // is, so auth.Via is asked to authenticate the request: it asks its
 // function for a user unless the guard is ActingAs's, and the function
 // answers none, so nothing changes.
@@ -481,7 +481,7 @@ func (k *Keyring[U]) endedBeforeGuard(r *web.Request, recorded string) (*Session
 
 // carryOn runs the rest of a signed-in request, and ends the session's
 // record when the application signed the browser out itself, with
-// auth.Logout, as Laravel Go dispatches nothing Keyring could hear it by.
+// auth.Logout, as Laravel for Go dispatches nothing Keyring could hear it by.
 // Keyring's own sign out has ended it already.
 func (k *Keyring[U]) carryOn(r *web.Request, next web.Next) *web.Response {
 	id := recordOf(r)

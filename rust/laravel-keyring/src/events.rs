@@ -1,5 +1,5 @@
 //! Keyring's events, as the PHP package's `Keyring\Events` has them: one for
-//! each thing that happens to an account, dispatched through laravel-rust's
+//! each thing that happens to an account, dispatched through Laravel for Rust's
 //! event system, so an application listens for them as for any event:
 //!
 //! ```no_run
@@ -629,7 +629,7 @@ pub struct PasswordChanged<U> {
     pub user: U,
 }
 
-/// The password was reset from a reset link. laravel-rust has no
+/// The password was reset from a reset link. Laravel for Rust has no
 /// `PasswordReset` of Laravel's own to dispatch beside it.
 #[derive(Clone)]
 pub struct PasswordReset<U> {

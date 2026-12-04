@@ -63,7 +63,7 @@ type ValidatesEmailChanges[U any] interface {
 }
 
 // SavesEmails is what a [ValidatesEmailChanges] implements to save an
-// address itself, for users that aren't Laravel Go models, say. Without
+// address itself, for users that aren't Laravel for Go models, say. Without
 // it Keyring saves it with model.Update, writing [Config.Email] and, when
 // verified is true and the user type has an EmailVerifiedAt field,
 // email_verified_at, in the same write, as the PHP package saves the

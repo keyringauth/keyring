@@ -31,8 +31,8 @@ import (
 // only believed once it's signed by one of the provider's published keys,
 // from its issuer, for this app, current, and carrying the nonce.
 //
-// Laravel Go's auth/social drops the ID token and checks none of that, so
-// this is Keyring's own client, on Laravel Go's httpclient.
+// Laravel for Go's auth/social drops the ID token and checks none of that, so
+// this is Keyring's own client, on Laravel for Go's httpclient.
 
 // SSO is single sign-on's settings, the PHP package's keyring.sso. Turn
 // the factor on with [Factors.SingleSignOn].
@@ -658,7 +658,7 @@ func (p *ssoProvider) identify(ctx context.Context, request AuthorizationRequest
 }
 
 // headline is a provider's name as its button says it without a label of
-// its own, as Laravel's Str::headline() writes it, which Laravel Go's
+// its own, as Laravel's Str::headline() writes it, which Laravel for Go's
 // str.Headline doesn't: split before each capital letter, each piece in
 // title case, and - and _ as spaces. So my_provider is "My Provider",
 // AzureAD "Azure A D", OKTA "O K T A" and b2c "B2C", as in the PHP

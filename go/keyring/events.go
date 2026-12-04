@@ -3,7 +3,7 @@ package keyring
 import "time"
 
 // Keyring's events, as the PHP package dispatches them, through Laravel's
-// event package: listen with laravel.Listen. Laravel Go's auth dispatches
+// event package: listen with laravel.Listen. Laravel for Go's auth dispatches
 // none of its own (no Login, Logout, Failed or Lockout), so these are the
 // only ones a sign in has. Keyring's security log listens to them too, as
 // each is dispatched (security_log_listeners.go).
@@ -278,7 +278,7 @@ type LinkRefused[U any] struct {
 }
 
 // Registered is dispatched once a user registered, as Laravel's event,
-// which Laravel Go's auth doesn't have. Where registration hides who has
+// which Laravel for Go's auth doesn't have. Where registration hides who has
 // an account it's dispatched with the verification link, on a goroutine
 // of its own (r.Background) that the answer never waits on, so how long a
 // free address took doesn't show, in the answer or in the next request on
@@ -290,7 +290,7 @@ type Registered[U any] struct {
 
 // Verified is dispatched once a user verified their address, with the
 // emailed link's button or by signing in from the browser that followed
-// it, as Laravel's event, which Laravel Go's auth doesn't have.
+// it, as Laravel's event, which Laravel for Go's auth doesn't have.
 type Verified[U any] struct {
 	User *U
 }

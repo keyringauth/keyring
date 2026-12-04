@@ -62,7 +62,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 /// Your registration, as the PHP package's `CreatesNewUsers`.
 pub trait CreatesNewUsers<U>: Send + Sync + 'static {
     /// Validate a registration and return what [`create`](Self::create)
-    /// needs, failing with laravel-rust's `InvalidInput` for a form that
+    /// needs, failing with Laravel for Rust's `InvalidInput` for a form that
     /// isn't right. Don't check here whether the address is taken: Keyring
     /// does, after this has passed, and by default answers the same way
     /// either way, so nobody can use the form to find out who has an
@@ -506,7 +506,7 @@ impl<U: Sync + 'static, T: ChangesEmails<U>> ErasedEmailChanges<U> for T {
 }
 
 /// What Keyring knows of a user type that verifies its email address:
-/// laravel-rust's `MustVerifyEmail`, and its provider's
+/// Laravel for Rust's `MustVerifyEmail`, and its provider's
 /// `mark_email_as_verified`.
 pub(crate) struct Emails<U> {
     address: fn(&U) -> String,

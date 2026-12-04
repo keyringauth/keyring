@@ -241,7 +241,7 @@ jobs:
         working-directory: rust
       - run: cargo test --locked
         working-directory: rust
-      # The starter kit builds laravel-rust with MiniJinja, which the
+      # The starter kit builds Laravel for Rust with MiniJinja, which the
       # workspace's builds above then share. The crate on its own, as an
       # application without it gets it, with and without Inertia.
       - run: cargo check -p laravel-keyring --all-targets --locked && cargo check -p laravel-keyring --all-targets --features inertia --locked

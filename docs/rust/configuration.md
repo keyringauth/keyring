@@ -193,7 +193,7 @@ See [Single Sign-On](sso.md).
 | `enrollment_except` | Empty | Paths of your own a user who still has to enroll may reach past `RequireEnrollment`. A `*` matches anything. The PHP package's option names routes. `password_change_url` gets past it too while the user has to choose a new password. |
 | `authenticators_url` | `None` | Your page for sign-in methods, for the emails that link to it. A path goes after `APP_URL` (or the root from `link_root_using()`), never the request's host, and a full URL is used as it is. |
 
-The PHP package's `changes_middleware` lists middleware. laravel-rust has no middleware names for a setting to list, so the crate's setting is the window alone. See [Managing Authenticators](authenticators.md).
+The PHP package's `changes_middleware` lists middleware. Laravel for Rust has no middleware names for a setting to list, so the crate's setting is the window alone. See [Managing Authenticators](authenticators.md).
 
 ## Devices
 
@@ -287,7 +287,7 @@ There's no `risk.store`: risk locks are in the default cache store. See [Risk](r
 | Setting | Default | Notes |
 |---|---|---|
 | `security_log.enabled` | `true` | Whether entries go to `keyring_events`, as `Features::securityLog()`. Off, each is a `tracing` event under `keyring::security_log`. |
-| `security_log.context_key` | `trace_id` | Where your application keeps a request's ID in laravel-rust's context. Without one, Keyring makes a UUID per request. |
+| `security_log.context_key` | `trace_id` | Where your application keeps a request's ID in Laravel for Rust's context. Without one, Keyring makes a UUID per request. |
 | `security_log.refusals`, `refusals_per` | 20, one hour | How many entries of one refused kind are written per account or address. |
 | `security_log.alerts` | As the PHP package | The entry types a sign in answers as `alerts`. |
 | `security_log.unlisted` | Empty | Your own types that `security_log::activity()` leaves out. |
@@ -315,11 +315,11 @@ There's no `security_log.channel`. See [Security Log & Emails](security-log-and-
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |
 | `limits.forms`, `guest_forms`, `pages` | 6, 6, 60 | The `keyring` limiter on the form routes, a minute per signed-in user and per address, and `keyring-pages` on the pages emailed links open. |
 
-The limiters are the PHP package's, under the same names in the security log and `RateLimited`, but they're settings rather than limiters you redefine, as laravel-rust has no named limiters. Rate limits are counted in the default cache store. See [Rate Limiting](security.md#rate-limiting).
+The limiters are the PHP package's, under the same names in the security log and `RateLimited`, but they're settings rather than limiters you redefine, as Laravel for Rust has no named limiters. Rate limits are counted in the default cache store. See [Rate Limiting](security.md#rate-limiting).
 
 ## Messages and Translations
 
-laravel-rust has no translator or locale, so there are no translation files. Every message is the PHP package's English one, and `http::status_message(status)` gives a status slug's. Email wording lives in your own closures on `notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
+Laravel for Rust has no translator or locale, so there are no translation files. Every message is the PHP package's English one, and `http::status_message(status)` gives a status slug's. Email wording lives in your own closures on `notifications`. See [Your Own Templates](security-log-and-emails.md#your-own-templates).
 
 ## The Keyring Facade
 

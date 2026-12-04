@@ -48,7 +48,7 @@ func holdSessionLock(t testing.TB, client *laraveltest.Client, id string) {
 }
 
 // assertWaitedForTheSessionLock checks a request waited for the session
-// lock, then failed with a server error: not the 423 Laravel Go answers its
+// lock, then failed with a server error: not the 423 Laravel for Go answers its
 // own lock timeout with, which a Keyring client reads as a step-up.
 func assertWaitedForTheSessionLock(t testing.TB, send func() *webtest.Response) {
 	t.Helper()

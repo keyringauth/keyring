@@ -25,7 +25,7 @@
 
 ## Introduction
 
-This guide is for a frontend that Laravel for Go doesn't serve, such as a Nuxt app on `app.example.com` calling the application on `api.example.com`. Keyring for Go's routes and JSON are the PHP package's, so the frontend side of the [PHP guide](../headless.md) holds unchanged. This page covers the server side, in Laravel Go's terms.
+This guide is for a frontend that Laravel for Go doesn't serve, such as a Nuxt app on `app.example.com` calling the application on `api.example.com`. Keyring for Go's routes and JSON are the PHP package's, so the frontend side of the [PHP guide](../headless.md) holds unchanged. This page covers the server side, in Laravel for Go's terms.
 
 ## Choosing a Layout
 
@@ -50,15 +50,15 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 
 ### Session Cookies
 
-Set the session cookie's domain to the site, so every subdomain gets it, with Laravel Go's session settings: `SESSION_DOMAIN=.example.com`, `SESSION_SECURE_COOKIE=true`, and `SESSION_SAME_SITE` left at `lax`. Keyring's own cookies take the session cookie's path and domain, and over HTTPS they're `Secure` and get the `__Host-` or `__Secure-` prefix, unless you named them yourself.
+Set the session cookie's domain to the site, so every subdomain gets it, with Laravel for Go's session settings: `SESSION_DOMAIN=.example.com`, `SESSION_SECURE_COOKIE=true`, and `SESSION_SAME_SITE` left at `lax`. Keyring's own cookies take the session cookie's path and domain, and over HTTPS they're `Secure` and get the `__Host-` or `__Secure-` prefix, unless you named them yourself.
 
 ### Sanctum
 
-Not needed: there's no Sanctum in Laravel Go. Keyring's routes are in the `web` group and use the session cookie, and so should any route of your own the frontend calls while signed in, so `AuthenticateSession` checks it.
+Not needed: there's no Sanctum in Laravel for Go. Keyring's routes are in the `web` group and use the session cookie, and so should any route of your own the frontend calls while signed in, so `AuthenticateSession` checks it.
 
 ### CORS
 
-The frontend's requests are cross-origin, so the application has to allow them with credentials. Laravel Go's `middleware.HandleCORS` is in the global stack, opening `api/*` to everyone by default. Replace it with one for the frontend:
+The frontend's requests are cross-origin, so the application has to allow them with credentials. Laravel for Go's `middleware.HandleCORS` is in the global stack, opening `api/*` to everyone by default. Replace it with one for the frontend:
 
 ```go
 laravel.Options{
@@ -76,7 +76,7 @@ List every path the frontend calls, Keyring's included. The PHP guide's [advice]
 
 ### CSRF
 
-Keyring's routes keep Laravel Go's CSRF protection, `middleware.ValidateCSRFToken` in the `web` group. It sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at a `GET` route of your own in the `web` group that answers `204`.
+Keyring's routes keep Laravel for Go's CSRF protection, `middleware.ValidateCSRFToken` in the `web` group. It sets the `XSRF-TOKEN` cookie on every response in the `web` group, and takes the token back in the `X-XSRF-TOKEN` header, so the frontend reads the cookie and sends it, as the browser package's `json()` does. There's no `/sanctum/csrf-cookie`: point `csrfCookie` in `configureRequests()` at a `GET` route of your own in the `web` group that answers `204`.
 
 A request from `app.example.com` to `api.example.com` comes with `Sec-Fetch-Site: same-site`, which the check doesn't take on its own unless you set `AllowSameSite`. Keep the token: Keyring takes that header away from a request whose session was ended under it, so the token decides, as PHP's `419` does.
 
@@ -152,7 +152,7 @@ See the [PHP guide](../headless.md#rendering-on-the-server).
 As in the [PHP guide](../headless.md#what-doesnt-work):
 
 - **Different sites.** The frontend and the application must be on [one site](#choosing-a-layout).
-- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel Go's session guard.
+- **Bearer tokens and mobile apps.** Pending logins and step-up live in the session, so Keyring only signs in with Laravel for Go's session guard.
 - **Going back after signing in, confirming or enrolling.** Keyring only goes back to pages on its own origins, so keep the page the user was going to in the frontend.
 - **Guest pages for a signed-in browser.** Keyring redirects a signed-in browser at its guest pages to the route named `dashboard`, else `home`, else the site's root, a JSON request too, rather than answering it. Check whether the user is signed in first.
 - **Clearing the browser's data on sign out.** `Clear-Site-Data` only clears what the browser keeps for the application's origin. Clear what the frontend kept itself.

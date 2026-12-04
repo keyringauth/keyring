@@ -47,7 +47,7 @@ As in the PHP package. A refused sign in takes at least `Config.Timebox` (500 ms
 
 The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `Limits.LongestLock` (`Limits.LongestIPLock` for an address), counted for a day; failures in a row up to `Limits.Consecutive` (100), kept in `keyring_failure_counts`; and `Limits.LockAfter`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `Limits.ConsecutiveElsewhere` (80) of them, once `Features.Devices` is on. A known browser's minute and failures under a name as typed count under `{factor}|account-known|typed:{name}` and `{factor}|consecutive-known|typed:{name}`, and the account's minute under `{factor}|account-known|{account}`, where any other browser's use `|account|` and `|consecutive|`, so no name can be typed to share a known browser's. Without devices no browser is known, so the whole cap is shared, as in the PHP package. A second factor's limits are counted under its own keys.
 
-Laravel Go's `rate` limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them, written outside any database transaction. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are fields of `Limits`, not limiters you redefine. Guests' presses of Keyring's form buttons are counted apart from signed-in users', in `Limits.GuestForms`.
+Laravel for Go's `rate` limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them, written outside any database transaction. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are fields of `Limits`, not limiters you redefine. Guests' presses of Keyring's form buttons are counted apart from signed-in users', in `Limits.GuestForms`.
 
 #### At the Cap
 
@@ -67,7 +67,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 
 #### Octane's Cache Store
 
-There's no Octane here, but the same holds for Laravel Go's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Keyring warns once per process when the cache store is `memory`, outside `APP_ENV=testing`. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
+There's no Octane here, but the same holds for Laravel for Go's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Keyring warns once per process when the cache store is `memory`, outside `APP_ENV=testing`. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
 
 ### Single-Use Codes
 
@@ -87,10 +87,10 @@ Nothing reaches AAL3 yet, as there are no attested keys. See [Differences From P
 
 ### Sessions and Devices
 
-As in the PHP package, with these differences, each from Laravel Go:
+As in the PHP package, with these differences, each from Laravel for Go:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
-- A new password signs out every other session, whatever `sign_out_others` says, as Laravel Go's guard signs a fingerprint of the password hash into every session.
+- A new password signs out every other session, whatever `sign_out_others` says, as Laravel for Go's guard signs a fingerprint of the password hash into every session.
 - Requests that overlap a sign in, step-up or sign-out are kept from saving the old session again (`Sessions.OverlappingRequests`, on), on the web group's `StartSession`. A `StartSession` you add yourself isn't covered.
 - A session record is ended only by its own user, stricter than the PHP package.
 
@@ -98,7 +98,7 @@ Signing out one browser keeps the user's remember token, as Laravel's `logoutCur
 
 ### Account Changes
 
-As in the PHP package, except that Laravel Go has no model events: the password, the address and `Config.Protected` only stay inside Keyring's flows where your user model's `Updating` hook calls `Keyring.GuardChanges`, which `Register` checks the user type has. See [Protected Attributes](protected-changes.md#protected-attributes).
+As in the PHP package, except that Laravel for Go has no model events: the password, the address and `Config.Protected` only stay inside Keyring's flows where your user model's `Updating` hook calls `Keyring.GuardChanges`, which `Register` checks the user type has. See [Protected Attributes](protected-changes.md#protected-attributes).
 
 ### Links and Headers
 
@@ -130,7 +130,7 @@ As in the PHP package: Keyring reads its fields from the body, as a form or as J
 
 ### Storage
 
-As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash. Laravel Go's `crypt` reads and writes Laravel's encrypted payloads, so a secret either side encrypted decrypts on the other.
+As in the PHP package: secrets are encrypted with the application key, recovery codes, sent codes and session handles are keyed hashes, device tokens are kept as their SHA-256, and reset tokens as their bcrypt hash. Laravel for Go's `crypt` reads and writes Laravel's encrypted payloads, so a secret either side encrypted decrypts on the other.
 
 ### Logging
 
@@ -180,13 +180,13 @@ As in the PHP package: Keyring has no CAPTCHA. Add one of your own where you nee
 
 The default cache store has to support locks and be shared by every server, as it holds what Keyring has to see the same everywhere: the session lock, the locks on each user's sessions and sign-in methods, the sign-in rate limits and their marks, the `keyring-session-changes`, `keyring-login-options`, `keyring` and `keyring-pages` limits, the session IDs replaced for overlapping requests, the passkey challenges already answered, the single sign-on states already used, the codes a code factor sent with their guesses and the codes already used, the enrollments and freeze proofs already used, the records a risk step-up moved sessions to, the claim on each impersonation's end, the counts that keep the security log's refusals and the security emails to a few an hour, and the scheduler's locks that keep `keyring:sweep` to one runner and one run at a time. Risk locks go in `Risk.Store`, and identity providers' discovery documents and keys in `SSO.Store`, each the default store when empty.
 
-The `memory` store is one process's alone. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the Go port keeps them in the default store, apart from `Risk.Store` and `SSO.Store`. A `Risk.Store` that isn't configured panics at the first lock, a `500`, as Laravel Go can't say whether a store exists without using it.
+The `memory` store is one process's alone. The contract app uses the `database` store (`CACHE_STORE=database`). Where the PHP package splits these between `cache.limiter`, `risk.store` and `session.block_store`, the Go port keeps them in the default store, apart from `Risk.Store` and `SSO.Store`. A `Risk.Store` that isn't configured panics at the first lock, a `500`, as Laravel for Go can't say whether a store exists without using it.
 
 Every change to a user's sessions, password and sign-in methods runs under a cache lock keyed on the user, and the changes that need it also lock the user's row as the PHP package does: `FOR NO KEY UPDATE` on PostgreSQL, so inserts that reference the user don't wait for it, and `FOR UPDATE` on MySQL. So a PHP application sharing the database is kept out too. The row is waited for 5 seconds at most, where the PHP package waits as long as the database does. Past that the change fails with a `500` rather than going ahead without the lock. SQLite has no row locks, so there the cache lock alone keeps two changes apart.
 
 ## Cryptography
 
-The Go port adds no cipher or hash of its own. Everything belongs to Laravel Go or Go's standard library, chosen to make the PHP package's values, so the two read each other's.
+The Go port adds no cipher or hash of its own. Everything belongs to Laravel for Go or Go's standard library, chosen to make the PHP package's values, so the two read each other's.
 
 ### Keys
 
@@ -200,10 +200,10 @@ Use the PHP side's `APP_KEY` when the two share a database.
 
 | Algorithm | Where |
 |---|---|
-| Laravel's encryption, through Laravel Go's `crypt` | Secrets, pending logins, flashed results, cookies. |
+| Laravel's encryption, through Laravel for Go's `crypt` | Secrets, pending logins, flashed results, cookies. |
 | HMAC-SHA256 | Recovery codes, sent codes, session handles, reserved addresses, signed links, reset tokens. |
 | SHA-256 | Device tokens, `sso` credential IDs. |
-| bcrypt, through Laravel Go's `hash` | Passwords, reset tokens. |
+| bcrypt, through Laravel for Go's `hash` | Passwords, reset tokens. |
 | ES256, EdDSA, RS256 (Keyring's `webauthn` package) | Passkeys. |
 | RS256, PS256, ES256, EdDSA (Keyring's `jose` package) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
@@ -216,7 +216,7 @@ Every random value comes from the operating system's generator, through Go's `cr
 
 ### Changing an Algorithm
 
-Not available: there's no hasher to swap, as Laravel Go only hashes passwords with bcrypt, and passwords aren't rehashed on sign in. An Argon2 hash a PHP application made can't be checked here.
+Not available: there's no hasher to swap, as Laravel for Go only hashes passwords with bcrypt, and passwords aren't rehashed on sign in. An Argon2 hash a PHP application made can't be checked here.
 
 ### Peppering Passwords
 
@@ -243,7 +243,7 @@ As in the PHP package, plus:
 
 The PHP package's [other limits](../security.md#other-limits) hold. These are the Go port's own:
 
-- **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel Go can't destroy another browser's session.
+- **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session.
 - **No attested keys.** Security keys and attestation aren't ported yet, so nothing reaches AAL3.
 - **Four security emails** (`second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected`) aren't sent yet. The log entries are written.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.

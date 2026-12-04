@@ -2,7 +2,7 @@
 //! PHP package's `Keyring\Testing` namespace: they let the tests exercise
 //! the application's rules, such as who needs which factors and which
 //! routes need step-up, without real codes, signatures or waiting. They're
-//! shaped for laravel-rust's own test tooling: `#[laravel::test]`, its
+//! shaped for Laravel for Rust's own test tooling: `#[laravel::test]`, its
 //! [`TestRequest`](laravel::testing::TestRequest) and
 //! [`TestResponse`](laravel::testing::TestResponse), and its HTTP client's
 //! fake.

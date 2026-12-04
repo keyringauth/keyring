@@ -15,7 +15,7 @@
 
 ## Introduction
 
-Keyring is a frontend agnostic authentication backend for PHP Laravel. It registers the routes and controllers needed for sign in, registration, password resets, and email verification, and lets you grow from there with passkeys, authenticator apps, security keys, single sign-on, step-up authentication, and device management.
+Keyring is a frontend agnostic authentication backend for Laravel. It registers the routes and controllers needed for sign in, registration, password resets, and email verification, and lets you grow from there with passkeys, authenticator apps, security keys, single sign-on, step-up authentication, and device management.
 
 Every way a user can prove who they are is a **factor**. Users may hold as many **authenticators** as they like, and your **policy** decides what they need to prove. You're free to write factors of your own, too.
 

@@ -304,7 +304,7 @@ pub fn configure_with(
         .refresh_database()
 }
 
-/// The application in the `production` environment, where laravel-rust
+/// The application in the `production` environment, where Laravel for Rust
 /// won't refresh a database: on a new SQLite file of its own (whatever
 /// `KEYRING_TEST_DATABASE_URL` says), which the test migrates with
 /// `migrate --force`. The file is left in the temporary directory.
@@ -725,7 +725,7 @@ pub async fn recovery_codes(id: i64) -> laravel::Result<Vec<String>> {
 /// row as `NEW`.
 ///
 /// On MySQL creating a trigger commits the test's transaction, and
-/// laravel-rust rebuilds the database before the next test borrows it.
+/// Laravel for Rust rebuilds the database before the next test borrows it.
 pub async fn refuse_sessions(name: &str, event: &str, when: &str) -> laravel::Result<()> {
     refuse("keyring_sessions", name, event, when).await
 }

@@ -49,7 +49,7 @@ An OpenID Connect provider's token endpoint, key set and userinfo endpoint have 
 
 The limits are the PHP package's `Throttle`, counted under the same keys: attempts a minute per address (shared, so a success only gives back its own attempt), per username as typed and per account; locks that double each time up to `longest_lock` (`longest_ip_lock` for an address), counted for a day; failures in a row up to `consecutive` (100), kept in `keyring_failure_counts`; and `lock_after`. Browsers the account has signed in from count apart, so someone guessing elsewhere can only make `consecutive_elsewhere` (80) of them, under keys a typed name can't spell: `{factor}|consecutive-known|typed:{name}` for their failures in a row under a name, and `{factor}|account-known|{account}` for their per-minute counts and locks, where everyone else's are `{factor}|consecutive|typed:{name}` and `{factor}|account|{account}`. A second factor's limits are counted under its own keys.
 
-laravel-rust's limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are settings in `limits`, not limiters you redefine.
+Laravel for Rust's limiter is a token bucket, so the throttle keeps its own counts in the default cache store, as Laravel's `RateLimiter` would count them. The limiters on Keyring's other routes (`keyring`, `keyring-pages`, `keyring-login-options` and `keyring-session-changes`) are settings in `limits`, not limiters you redefine.
 
 #### At the Cap
 
@@ -67,7 +67,7 @@ laravel_keyring::clear_account(&user).await?;
 
 #### Octane's Cache Store
 
-There's no Octane here, but the same holds for laravel-rust's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
+There's no Octane here, but the same holds for Laravel for Rust's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
 
 ### Single-Use Codes
 
@@ -77,13 +77,13 @@ As in the PHP package: a TOTP code can't be reused (each authenticator keeps the
 
 As in the PHP package, with one tightening: `RequireAssurance::aal1()` takes no recovery code alone, where the PHP package's `keyring:aal1` does. `RequireAssurance`'s confirm asks for the whole level afresh, where the PHP package builds on what still counts toward it.
 
-The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()` and `meets()`, and the step-up before impersonating) count what the browser session proved only for the user its Keyring record belongs to, and only that user's own authenticators. The PHP package gets this by working with session guards only. Here a route can take its user from a request guard, with laravel-rust's `Authenticate::via()`, while the browser session is someone else's: that session counts as having proved nothing, so the gate asks for a confirm (or enrollment) and never lets the request through on another account's proofs. Put the gate after `Authenticate::via()` on such a route. A gate ahead of it checks the session's own user, and the request guard changes who the handler acts as afterwards. When an application can't order the two, such as a gate added to a whole group whose routes pick their own guards, one middleware of its own that runs the guard and then the gate does the same.
+The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()` and `meets()`, and the step-up before impersonating) count what the browser session proved only for the user its Keyring record belongs to, and only that user's own authenticators. The PHP package gets this by working with session guards only. Here a route can take its user from a request guard, with Laravel for Rust's `Authenticate::via()`, while the browser session is someone else's: that session counts as having proved nothing, so the gate asks for a confirm (or enrollment) and never lets the request through on another account's proofs. Put the gate after `Authenticate::via()` on such a route. A gate ahead of it checks the session's own user, and the request guard changes who the handler acts as afterwards. When an application can't order the two, such as a gate added to a whole group whose routes pick their own guards, one middleware of its own that runs the guard and then the gate does the same.
 
 `SessionAssurance` reads the session alone, and says what the session's own user proved. Don't report it for a user a request guard gave.
 
 ### Sessions and Devices
 
-As in the PHP package, with these differences, each from laravel-rust:
+As in the PHP package, with these differences, each from Laravel for Rust:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires, and a request it has in flight still finishes.
 - Every sign-out gives the user a new remember token, so it also stops "remember me" in their other browsers.
@@ -92,7 +92,7 @@ As in the PHP package, with these differences, each from laravel-rust:
 
 ### Account Changes
 
-As in the PHP package, except that laravel-rust has no model events: `password` and the address only stay inside Keyring's flows where you call `protection::guard()` as you save users. See [Protected Attributes](protected-changes.md#protected-attributes).
+As in the PHP package, except that Laravel for Rust has no model events: `password` and the address only stay inside Keyring's flows where you call `protection::guard()` as you save users. See [Protected Attributes](protected-changes.md#protected-attributes).
 
 ### Links and Headers
 
@@ -116,7 +116,7 @@ As in the PHP package: the links' tokens and signatures are in the URL of the pa
 
 As in the PHP package: Keyring reads its fields from the body, as a form or as JSON, and ignores the query string.
 
-The routes that take a passkey or security key's answer read a body of up to 64 KB rather than laravel-rust's 2 MB, and answer a larger one with a `413`, as decoding a crafted answer takes many times its size in memory. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
+The routes that take a passkey or security key's answer read a body of up to 64 KB rather than Laravel for Rust's 2 MB, and answer a larger one with a `413`, as decoding a crafted answer takes many times its size in memory. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
 
 ### Storage
 
@@ -138,7 +138,7 @@ As in the PHP package: serve the whole app over HTTPS, redirect HTTP to it, and 
 
 ### Trusted Proxies
 
-Per-address limits go by `Request::ip()`. Behind a load balancer or proxy, list it with laravel-rust's `trust_proxies`, or every request comes from the proxy's address and shares one count:
+Per-address limits go by `Request::ip()`. Behind a load balancer or proxy, list it with Laravel for Rust's `trust_proxies`, or every request comes from the proxy's address and shares one count:
 
 ```rust
 laravel::Application::configure().with_middleware(|middleware, _| {
@@ -174,7 +174,7 @@ Every change to a user's sessions, password and sign-in methods runs under one c
 
 ## Cryptography
 
-The crate adds no cipher or hash of its own. Everything belongs to laravel-rust or a Rust crate, chosen to make the PHP package's values, so the two read each other's.
+The crate adds no cipher or hash of its own. Everything belongs to Laravel for Rust or a Rust crate, chosen to make the PHP package's values, so the two read each other's.
 
 ### Keys
 
@@ -188,21 +188,21 @@ Use the PHP side's `APP_KEY` when the two share a database.
 
 | Algorithm | Where |
 |---|---|
-| Laravel's encryption, through laravel-rust | Secrets, pending logins, flashed results, cookies. |
+| Laravel's encryption, through Laravel for Rust | Secrets, pending logins, flashed results, cookies. |
 | HMAC-SHA256 | Recovery codes, sent codes, session handles, reserved addresses, signed links. |
 | SHA-256 | Device tokens, `sso` credential IDs. |
-| bcrypt, through laravel-rust | Passwords, reset tokens. |
+| bcrypt, through Laravel for Rust | Passwords, reset tokens. |
 | ES256, RS256 (webauthn-rs-core) | Passkeys and security keys. |
 | RS256, PS256, ES256, EdDSA (`rsa`, `p256`, `ed25519-dalek`) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
 
 ### Random Values
 
-Every random value comes from the operating system's generator, through the `getrandom` crate or laravel-rust's `str::random()`.
+Every random value comes from the operating system's generator, through the `getrandom` crate or Laravel for Rust's `str::random()`.
 
 ### Changing an Algorithm
 
-Not available: there's no hasher to swap, as laravel-rust only hashes passwords with bcrypt. Ed25519 passkeys can't be added. See [Signature Algorithms](passkeys.md#signature-algorithms).
+Not available: there's no hasher to swap, as Laravel for Rust only hashes passwords with bcrypt. Ed25519 passkeys can't be added. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
 ### Peppering Passwords
 
@@ -230,7 +230,7 @@ As in the PHP package, plus:
 The PHP package's [other limits](../security.md#other-limits) hold. These are the crate's own:
 
 - **Overlapping requests.** A request that overlapped a sign in, step-up or sign-out can save the old session again, as `sessions.overlapping_requests` isn't there.
-- **Ended sessions' data.** An ended session's data stays in the store until it expires, as laravel-rust can't destroy another browser's session.
+- **Ended sessions' data.** An ended session's data stays in the store until it expires, as Laravel for Rust can't destroy another browser's session.
 - **Reserved lookalikes** in scripts beyond Latin, Greek and Cyrillic only match themselves, and a reservation for such an address isn't found by the other side.
 - **Ed25519 passkeys** can't be verified, so a user with only one can't sign in here.
 - **Lock timeouts.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`.

@@ -1,5 +1,5 @@
 //! What deleting a user ends, as the PHP package's `HasKeyring` trait does
-//! from the model's `deleted` event. laravel-rust has no model events, so
+//! from the model's `deleted` event. Laravel for Rust has no model events, so
 //! the application calls [`user_soft_deleted`] or [`user_deleted`] where
 //! it deletes a user.
 

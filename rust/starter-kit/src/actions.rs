@@ -156,7 +156,7 @@ async fn save(user: &User, input: &Input) -> laravel::Result<()> {
     Users.update_password(user, &hash).await
 }
 
-/// Whether it's one address, as laravel-rust's `email` rule checks it: no
+/// Whether it's one address, as Laravel for Rust's `email` rule checks it: no
 /// display name, comment, whitespace, control character or second `@`, and
 /// a domain that converts to ASCII.
 pub(crate) async fn valid_email(email: &str) -> bool {

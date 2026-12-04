@@ -451,7 +451,7 @@ func TestOverlappingRequestsOffLeavesStartSessionAsItIs(t *testing.T) {
 	before := sessionIDAt(t, b.GetJSON("/confirm").AssertOK())
 
 	// The second saves the session it came with again, and sends its
-	// cookie, which signs the browser out, as with Laravel Go's own.
+	// cookie, which signs the browser out, as with Laravel for Go's own.
 	_, second := sentTogether(t, client, before, func() *webtest.Response {
 		return b.PostJSON("/confirm/password", map[string]any{"password": password})
 	})

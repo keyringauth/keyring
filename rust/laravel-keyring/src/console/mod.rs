@@ -14,7 +14,7 @@
 //!
 //! The provider schedules `keyring:prune` every day at `prune_at`, and
 //! `keyring:sweep` every `sessions.sweep_every` once that's set, through
-//! laravel-rust's scheduler, so they run wherever `schedule:run` does.
+//! Laravel for Rust's scheduler, so they run wherever `schedule:run` does.
 //!
 //! Each answers with the PHP command's exit codes: `0` when it worked, `1`
 //! when it didn't, and `2` for arguments that don't go together.

@@ -182,7 +182,7 @@ async fn import_one(
     let public_key = Value::Object(record.clone()).to_string();
     let sign_count = record.get("counter").and_then(Value::as_i64).unwrap_or(0);
     // A UUID column on PostgreSQL, text elsewhere: bound as a UUID, which
-    // laravel-rust writes as the column takes it.
+    // Laravel for Rust writes as the column takes it.
     let aaguid = record
         .get("aaguid")
         .and_then(Value::as_str)
