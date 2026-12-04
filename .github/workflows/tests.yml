@@ -240,7 +240,9 @@ jobs:
       # The toolchain's version, which the cache's key names: a new one
       # builds everything again, so it starts a cache of its own.
       - id: rustc
-        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       # The registry and what the dependencies built, from the last cache
       # main saved: a pull request reads main's caches, and only main saves
       # one, once per Cargo.lock and toolchain.
@@ -252,8 +254,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust/target
-          key: ${{ github.job }}-${{ runner.os }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-rustc-${{ steps.rustc.outputs.version }}-
+          key: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-
       # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -354,7 +356,9 @@ jobs:
       # A cache as the rust job keeps, of this job's own: both servers build
       # the same, so they share it, and the pgsql one saves it.
       - id: rustc
-        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
         with:
@@ -363,8 +367,8 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             rust/target
-          key: ${{ github.job }}-${{ runner.os }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: ${{ github.job }}-${{ runner.os }}-rustc-${{ steps.rustc.outputs.version }}-
+          key: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+          restore-keys: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-
       - run: cargo test --locked
         working-directory: rust
       # Left out of the cache as the rust job leaves them out.
