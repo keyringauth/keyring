@@ -61,6 +61,17 @@ it('takes the format from the translation, for each language its own', function 
     expect($this->notice->whenFor($this->user))->toBe('Thu, Dec 3, 2026 8:41 PM');
 });
 
+it('keeps Keyring\'s format for a language with no line of its own, whatever the fallback', function () {
+    // A published Dutch file from before notice_time, with Dutch as the
+    // fallback too, so the translator gives back the key.
+    app('translator')->addLines(['keyring.invalid' => 'Dat werkte niet.'], 'nl', 'keyring');
+    app('translator')->setFallback('nl');
+    app()->setLocale('nl');
+
+    expect(__('keyring::keyring.notice_time'))->toBe('keyring::keyring.notice_time')
+        ->and($this->notice->whenFor($this->user))->toBe('do. 3 dec. 2026 19:41');
+});
+
 it('shows it in the language the user prefers, as Laravel sends it', function () {
     config(['mail.default' => 'array']);
     $dutch = new class(['email' => 'anna@example.com']) extends User implements HasLocalePreference

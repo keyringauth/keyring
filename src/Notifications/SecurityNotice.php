@@ -120,7 +120,12 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
             fn () => $at->setTimezone($appTimezone),
         );
 
-        return $at->isoFormat(__('keyring::keyring.notice_time'));
+        // With a fallback locale other than English, a language Keyring has
+        // no line for gives back the key, which isoFormat() would read as a
+        // format: Keyring's own stands in.
+        $format = __($key = 'keyring::keyring.notice_time');
+
+        return $at->isoFormat($format === $key ? 'llll' : $format);
     }
 
     abstract public function subject(): string;

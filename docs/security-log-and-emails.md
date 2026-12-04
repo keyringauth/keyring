@@ -347,7 +347,7 @@ Values such as `name`, `device` and `reasons` can contain what a user or browser
 
 Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and `app.timezone` as it was when the notice was made, so a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
 
-The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
+The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language, and a language with no `notice_time` of its own gets `llll` too, whatever your fallback locale. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
 
 ```php
 // lang/vendor/keyring/nl/keyring.php
