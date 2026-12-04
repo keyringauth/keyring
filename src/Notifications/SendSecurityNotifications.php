@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -238,17 +239,23 @@ class SendSecurityNotifications
      * for its device, so a sign in asks no more than it did. A request
      * that wasn't located before, such as a password change, now is, for
      * a notice that's on. With no
-     * locator, or one that failed (and was reported), it's unknown. Its
-     * text is capped like the rest, since a header locator's comes from the
-     * request.
+     * locator, or one that failed (and was reported), it's unknown.
      *
-     * @return array<string, mixed>|null
+     * Only the town, region and country the email names: coordinates, and
+     * whatever else a locator returns, would otherwise sit in the queue
+     * and in failed jobs. Each is capped like the rest, since a header
+     * locator's comes from the request.
+     *
+     * @return array<string, string>|null
      */
     protected function locationOf(Request $request): ?array
     {
-        $location = Location::of($request);
+        $location = array_map(
+            $this->clean(...),
+            array_filter(Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']), is_string(...)),
+        );
 
-        return $location === null ? null : array_map(fn (mixed $value) => is_string($value) ? $this->clean($value) : $value, $location);
+        return $location === [] ? null : $location;
     }
 
     /**
@@ -276,6 +283,8 @@ class SendSecurityNotifications
     /**
      * One capped line, whatever the app does with it: a key's name and a
      * user agent are whatever was sent.
+     *
+     * @return ($value is null ? null : string)
      */
     protected function clean(?string $value): ?string
     {

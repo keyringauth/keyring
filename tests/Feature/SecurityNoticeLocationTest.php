@@ -42,10 +42,25 @@ it('says where a sign in came from, as near the town the locator gave', function
     $notice = noticeOfNewSignIn();
     $mail = renderedMail($notice->toMail($this->user));
 
-    expect($notice->location)->toBe(['city' => 'Leeds', 'region' => 'England', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55])
+    expect($notice->location)->toBe(['city' => 'Leeds', 'region' => 'England', 'country' => 'GB'])
         ->and($notice->place())->toBe('near Leeds, United Kingdom')
         ->and($mail['text'])->toContain("Device: Firefox on Windows\n\nLocation: near Leeds, United Kingdom\n\nIP address: 127.0.0.1")
         ->and($mail['html'])->toContain('Location: near Leeds, United Kingdom');
+});
+
+it('puts only the town, region and country on the queue, whatever else the locator gives', function () {
+    app()->instance(LocatesIps::class, new class implements LocatesIps
+    {
+        public function locate(Request $request): array
+        {
+            return ['city' => 'Leeds', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55, 'postcode' => 'LS1 4DY', 'region' => ['not' => 'text']];
+        }
+    });
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBe(['city' => 'Leeds', 'country' => 'GB'])
+        ->and(serialize($notice))->not->toContain('latitude')->not->toContain('53.8')->not->toContain('LS1 4DY')->toContain('Leeds');
 });
 
 it('says only the country when that is all the locator knows', function () {
@@ -74,6 +89,13 @@ it('says nothing of where a sign in came from when nothing placed it', function 
         public function locate(Request $request): ?array
         {
             return null;
+        }
+    }],
+    'a locator with only coordinates' => [fn () => new class implements LocatesIps
+    {
+        public function locate(Request $request): array
+        {
+            return ['latitude' => 53.8, 'longitude' => -1.55];
         }
     }],
 ]);

@@ -39,8 +39,9 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * so escape them for wherever you show them. $when is $at as text in
      * the app's timezone: format $at yourself for the user's own. $contact
      * is "support_contact" from config/keyring.php: a URL or an address.
-     * $location is where the locator placed the request, as
-     * Location::of() gives it, when it could: place() says it in words.
+     * $location is where the locator placed the request, when it could:
+     * its city, region and country, whichever it knew. place() says it in
+     * words.
      *
      * @param  array<string, mixed>|null  $location
      */
