@@ -1,10 +1,10 @@
 # Release Notes
 
-## Unreleased
+## v0.5.1 - 2026-12-04
 
 ### Security
 
-- Keyring now requires Laravel 13.44.1 or later, which fixes CVE-2026-142610 ([GHSA-c25c-x5r7-2v5m](https://github.com/advisories/GHSA-c25c-x5r7-2v5m)): numeric validation given an extreme exponent could use up the server's memory and time. Keyring's own forms don't validate numbers, but the rest of an app on an older Laravel 13 may. See [UPGRADE.md](UPGRADE.md#from-05-to-06).
+- Keyring now requires Laravel 13.44.1 or later, which fixes CVE-2026-142610 ([GHSA-c25c-x5r7-2v5m](https://github.com/advisories/GHSA-c25c-x5r7-2v5m)): numeric validation given an extreme exponent could use up the server's memory and time. Keyring's own forms don't validate numbers, but the rest of an app on an older Laravel 13 may. See [UPGRADE.md](UPGRADE.md#from-050-to-051).
 
 ### HTTP Contract, Rust and Go
 
