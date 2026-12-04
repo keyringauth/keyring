@@ -49,6 +49,9 @@ it('shows the time in the app\'s language and timezone', function (string $local
     'Dutch in Amsterdam' => ['nl', 'Europe/Amsterdam', 'do. 3 dec. 2026 20:41'],
     'German in Berlin' => ['de', 'Europe/Berlin', 'Do., 3. Dez 2026 20:41'],
     'English in New York' => ['en', 'America/New_York', 'Thu, Dec 3, 2026 2:41 PM'],
+    // Regional English isn't the old line: each region's own.
+    'British English in London' => ['en_GB', 'Europe/London', 'Thu, 3 Dec 2026 19:41'],
+    'Indian English in Kolkata' => ['en_IN', 'Asia/Kolkata', 'Dec 4, 2026 01:11'],
     // Carbon has no formats for it, so English stands in for an empty line.
     'a locale Carbon doesn\'t know' => ['xx', 'UTC', 'Thu, Dec 3, 2026 7:41 PM'],
 ]);

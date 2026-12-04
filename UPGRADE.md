@@ -8,7 +8,7 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Times in Security Emails
 
-The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An English app sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
+The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
 
 The timezone hasn't changed: it was, and still is, PHP's timezone in the request that made the notice, which Laravel sets from `app.timezone` and which a queued notice keeps. That's UTC unless you set another, or change it per request with `date_default_timezone_set()`. To keep the emails in UTC while `app.timezone` is something else, add `SecurityNotice::timezoneUsing(fn () => 'UTC')` to your `KeyringServiceProvider`.
 
