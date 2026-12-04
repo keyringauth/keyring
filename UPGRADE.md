@@ -8,11 +8,11 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Times in Security Emails
 
-The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in `app.timezone`. An English app sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
+The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An English app sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
 
-The timezone hasn't changed: it was, and still is, `app.timezone` as it was when the notice was made, in the request, not the queue worker's. That's UTC unless you set another. To keep the emails in UTC while `app.timezone` is something else, add `SecurityNotice::timezoneUsing(fn () => 'UTC')` to your `KeyringServiceProvider`.
+The timezone hasn't changed: it was, and still is, PHP's timezone in the request that made the notice, which Laravel sets from `app.timezone` and which a queued notice keeps. That's UTC unless you set another, or change it per request with `date_default_timezone_set()`. To keep the emails in UTC while `app.timezone` is something else, add `SecurityNotice::timezoneUsing(fn () => 'UTC')` to your `KeyringServiceProvider`.
 
-Your own templates and notification classes are left alone. `$notice->when` still holds the English text in your app's timezone, so a template that shows it shows what it did. To show the translated line there too, use `$notice->whenFor($notifiable)`. To keep the English line in Keyring's own emails whatever the locale, write them with [`SecurityNotice::toMailUsing()`](docs/security-log-and-emails.md#your-own-templates) and show `$notice->when`.
+Your own templates and notification classes are left alone. `$notice->when` still holds the English text, in the same timezone, so a template that shows it shows what it did. To show the translated line there too, use `$notice->whenFor($notifiable)`. To keep the English line in Keyring's own emails whatever the locale, write them with [`SecurityNotice::toMailUsing()`](docs/security-log-and-emails.md#your-own-templates) and show `$notice->when`.
 
 If you published Keyring's translations, you don't need to add `notice_time`: a line your copy leaves out comes from Keyring's.
 

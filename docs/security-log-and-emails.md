@@ -337,7 +337,7 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text in your app's timezone, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text, in the same timezone as `at`, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
@@ -345,7 +345,7 @@ Values such as `name`, `device` and `reasons` can contain what a user or browser
 
 ### Times in Emails
 
-Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and `app.timezone` as it was when the notice was made, so a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
+Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and the timezone `at` was made in. Keyring makes `at` with `now()`, so that's PHP's timezone during the request, which Laravel sets from `app.timezone`, the same one `when` has always used. So a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an English app in UTC shows `Thu, Dec 3, 2026 7:41 PM`. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
 
 The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language, and a language with no `notice_time` of its own gets `llll` too, whatever your fallback locale. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
 
@@ -354,7 +354,7 @@ The format is the `keyring::keyring.notice_time` translation. It's `llll` by def
 'notice_time' => 'D MMMM YYYY [om] HH:mm',   // 3 december 2026 om 20:41
 ```
 
-To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for your app's:
+To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for the one `at` has:
 
 ```php
 use Keyring\Notifications\SecurityNotice;
@@ -362,9 +362,9 @@ use Keyring\Notifications\SecurityNotice;
 SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable->timezone ?? null);
 ```
 
-The notices are queued, so the line is built on the queue worker. The callback runs there, which is why it reads the timezone from the notifiable rather than from anything the request set. Without a callback, the notice keeps the `app.timezone` the request had when it was made, so an app that sets it per request still gets that one, not the worker's. Laravel picks the locale on the worker too: the notifiable's `HasLocalePreference`, or else the worker's own locale, so a locale your app only set for the request is lost. Implement `HasLocalePreference` on your user model to keep each user's language in queued emails.
+The notices are queued, so the line is built on the queue worker. The callback runs there, which is why it reads the timezone from the notifiable rather than from anything the request set. Without a callback, the line keeps the timezone `at` was made in, which survives the queue, so an app that sets PHP's timezone per request with `date_default_timezone_set()` still gets that one, not the worker's. Laravel picks the locale on the worker too: the notifiable's `HasLocalePreference`, or else the worker's own locale, so a locale your app only set for the request is lost. Implement `HasLocalePreference` on your user model to keep each user's language in queued emails.
 
-The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get your app's. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in your app's timezone. A notice built with no `at`, by your own code say, shows `when` as it was given.
+The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get the one `at` has. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in the timezone `at` has. A notice built with no `at`, by your own code say, shows `when` as it was given.
 
 ### A Support Contact
 

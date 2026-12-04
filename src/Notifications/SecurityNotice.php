@@ -45,11 +45,9 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * Keyring fills in whichever of these the notice has. Some hold what
      * users and browsers sent (a key's name, a user agent), cut to one line,
      * so escape them for wherever you show them. $when is $at as English
-     * text in the app's timezone, as it was when the notice was made:
-     * whenFor() is the time as the email shows it. $contact is
-     * "support_contact" from config/keyring.php: a URL or an address.
-     * $timezone is the app's timezone when the notice was made, so a queued
-     * notice keeps the one the request had rather than the worker's.
+     * text, in the timezone $at was made in: whenFor() is the time as the
+     * email shows it. $contact is "support_contact" from config/keyring.php:
+     * a URL or an address.
      */
     public function __construct(
         public string $when,
@@ -61,10 +59,7 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         public ?string $reasons = null,
         public ?string $url = null,
         public ?string $contact = null,
-        public ?string $timezone = null,
-    ) {
-        $this->timezone ??= config()->string('app.timezone', 'UTC');
-    }
+    ) {}
 
     /**
      * Write the email of every notice yourself, from your own views say.
@@ -84,7 +79,7 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * the queue, so read the timezone from the notifiable rather than from
      * what the request set. The notifiable is a bare address for the copies
      * sent to an address the account no longer has. Null, from the callback
-     * or here, means the app's timezone when the notice was made.
+     * or here, means the timezone $at was made in.
      *
      * @param  (Closure(object): (DateTimeZone|string|null))|null  $callback
      */
@@ -96,10 +91,11 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
     /**
      * $at as the email shows it: in the app's locale, or the notifiable's
      * preferred one, which Laravel switches to while it sends, and in the
-     * app's timezone when the notice was made or the one timezoneUsing()
-     * gives. The format is the
-     * "keyring::keyring.notice_time" translation, read by isoFormat(). A
-     * notice made with only $when shows that.
+     * timezone $at was made in, as $when is, or the one timezoneUsing()
+     * gives. Keyring makes $at with now(), so that's the request's, which
+     * Laravel sets from app.timezone, and a queued notice keeps it. The
+     * format is the "keyring::keyring.notice_time" translation, read by
+     * isoFormat(). A notice made with only $when shows that.
      */
     public function whenFor(object $notifiable): string
     {
@@ -110,14 +106,12 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         // Carbon has no formats for a locale it doesn't know, and would give
         // an empty string: English stands in.
         $at = CarbonImmutable::instance($this->at)->settings(['locale' => [app()->getLocale(), 'en']]);
-        // A notice queued before $timezone existed has none: the worker's.
-        $appTimezone = $this->timezone ?? config()->string('app.timezone', 'UTC');
 
         // A timezone the app gives that isn't one is reported, and the email
-        // still goes, with the app's.
+        // still goes, in $at's own.
         $at = rescue(
-            fn () => $at->setTimezone((self::$timezoneCallback === null ? null : (self::$timezoneCallback)($notifiable)) ?? $appTimezone),
-            fn () => $at->setTimezone($appTimezone),
+            fn () => $at->setTimezone((self::$timezoneCallback === null ? null : (self::$timezoneCallback)($notifiable)) ?? $at->getTimezone()),
+            $at,
         );
 
         // With a fallback locale other than English, a language Keyring has

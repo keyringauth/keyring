@@ -16,17 +16,23 @@ use Keyring\Notifications\SecurityNotice;
 use Keyring\Tests\Fixtures\User;
 
 // A security email's "When" line is the moment in the reader's language and
-// in the app's timezone when the notice was made, or one the app picks per
-// person.
+// in the timezone the notice was made in, or one the app picks per person.
 beforeEach(function () {
     $this->user = taylor();
     $this->at = CarbonImmutable::parse('2026-12-03 19:41:00', 'UTC');
-    $this->makeNotice = fn () => new PasswordChanged(when: $this->at->toDayDateTimeString(), at: $this->at);
+    // As Keyring makes one: at now(), in PHP's timezone, which Laravel sets
+    // from app.timezone.
+    $this->makeNotice = function () {
+        $at = $this->at->setTimezone(date_default_timezone_get());
+
+        return new PasswordChanged(when: $at->toDayDateTimeString(), at: $at);
+    };
     $this->notice = ($this->makeNotice)();
 });
 
 afterEach(function () {
     SecurityNotice::timezoneUsing(null);
+    date_default_timezone_set('UTC');
 });
 
 it('shows the time as it always did for an English app in UTC', function () {
@@ -36,7 +42,7 @@ it('shows the time as it always did for an English app in UTC', function () {
 
 it('shows the time in the app\'s language and timezone', function (string $locale, string $timezone, string $shown) {
     app()->setLocale($locale);
-    config(['app.timezone' => $timezone]);
+    date_default_timezone_set($timezone);
 
     expect(renderedMail(($this->makeNotice)()->toMail($this->user))['text'])->toContain("When: {$shown}");
 })->with([
@@ -50,7 +56,7 @@ it('shows the time in the app\'s language and timezone', function (string $local
 it('takes the format from the translation, for each language its own', function () {
     app('translator')->addLines(['keyring.notice_time' => 'D MMMM YYYY [om] HH:mm'], 'nl', 'keyring');
     app()->setLocale('nl');
-    config(['app.timezone' => 'Europe/Amsterdam']);
+    date_default_timezone_set('Europe/Amsterdam');
     $this->notice = ($this->makeNotice)();
 
     expect($this->notice->whenFor($this->user))->toBe('3 december 2026 om 20:41');
@@ -89,7 +95,7 @@ it('shows it in the language the user prefers, as Laravel sends it', function ()
 });
 
 it('shows it in the timezone the app gives for each person, and the app\'s for the rest', function () {
-    config(['app.timezone' => 'Europe/Amsterdam']);
+    date_default_timezone_set('Europe/Amsterdam');
     $this->notice = ($this->makeNotice)();
     SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable instanceof User ? 'America/New_York' : null);
 
@@ -105,9 +111,9 @@ it('shows it in the timezone the app gives for each person, and the app\'s for t
 
 it('keeps the timezone the request had on the queue, where the worker has another', function () {
     // The request set the user's timezone; the worker runs with the app's default.
-    config(['app.timezone' => 'Europe/Amsterdam']);
+    date_default_timezone_set('Europe/Amsterdam');
     $queued = unserialize(serialize(($this->makeNotice)()));
-    config(['app.timezone' => 'UTC']);
+    date_default_timezone_set('UTC');
 
     expect($queued->whenFor($this->user))->toBe('Thu, Dec 3, 2026 8:41 PM');
 
@@ -115,15 +121,6 @@ it('keeps the timezone the request had on the queue, where the worker has anothe
     SecurityNotice::timezoneUsing(fn () => 'America/New_York');
 
     expect($queued->whenFor($this->user))->toBe('Thu, Dec 3, 2026 2:41 PM');
-});
-
-it('uses the worker\'s timezone for a notice queued before it kept one', function () {
-    config(['app.timezone' => 'Europe/Amsterdam']);
-    $old = new ReflectionClass(PasswordChanged::class)->newInstanceWithoutConstructor();
-    $old->when = $this->at->toDayDateTimeString();
-    $old->at = $this->at;
-
-    expect($old->whenFor($this->user))->toBe('Thu, Dec 3, 2026 8:41 PM');
 });
 
 it('reports a timezone that isn\'t one, and still sends the email with the app\'s', function () {
@@ -138,17 +135,23 @@ it('shows the text it was given when it has no moment', function () {
     expect(new NewDevice(when: 'Monday')->whenFor(new AnonymousNotifiable))->toBe('Monday');
 });
 
-it('shows the moment of the event in the emails Keyring sends', function () {
+it('shows the moment of the event in the emails Keyring sends, in the timezone the request set', function () {
     Notification::fake();
     sendNotifications(['password_changed']);
     $this->travelTo($this->at);
-    app()->setLocale('nl');
-    config(['app.timezone' => 'Europe/Amsterdam']);
+    // Set for this request only: app.timezone stays UTC.
+    date_default_timezone_set('Europe/Amsterdam');
 
     event(new PasswordChangedEvent($this->user));
 
     $notice = Notification::sent($this->user, PasswordChanged::class)->sole();
 
+    // The same as $when, in English.
     expect($notice->at->getTimestamp())->toBe($this->at->getTimestamp())
-        ->and(renderedMail($notice->toMail($this->user))['text'])->toContain('When: do. 3 dec. 2026 20:41');
+        ->and(config('app.timezone'))->toBe('UTC')
+        ->and($notice->whenFor($this->user))->toBe('Thu, Dec 3, 2026 8:41 PM')->toBe($notice->when);
+
+    app()->setLocale('nl');
+
+    expect(renderedMail($notice->toMail($this->user))['text'])->toContain('When: do. 3 dec. 2026 20:41');
 });
