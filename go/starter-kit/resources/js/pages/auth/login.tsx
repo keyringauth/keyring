@@ -1,11 +1,17 @@
-import { useForm } from '@inertiajs/react'
+import { Head, useForm } from '@inertiajs/react'
 import { usePasskeyLogin, type LoginProps } from '@keyringjs/keyring/react'
+import { KeyRound } from 'lucide-react'
 import type { FormEvent } from 'react'
+import InputError from '@/components/input-error'
+import PasswordInput from '@/components/password-input'
 import StatusMessage from '@/components/status-message'
 import TextLink from '@/components/text-link'
 import { Button } from '@/components/ui/button'
-import { Checkbox, Field, InputError } from '@/components/ui/input'
-import AuthLayout from '@/layouts/auth-layout'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Separator } from '@/components/ui/separator'
+import { Spinner } from '@/components/ui/spinner'
 import { useFieldErrors } from '@/lib/errors'
 
 /**
@@ -25,75 +31,118 @@ export default function Login({ canResetPassword, canRegister, status, providers
   }
 
   return (
-    <AuthLayout title="Sign in" description="Enter your email and password, or use a passkey.">
-      <div className="grid gap-6">
-        <StatusMessage status={status} />
+    <>
+      <Head title="Sign in" />
 
-        <form onSubmit={submit} className="grid gap-4">
-          <Field
-            id="email"
-            label="Email address"
-            type="email"
-            required
-            autoFocus
-            autoComplete="username webauthn"
-            value={form.data.email}
-            onChange={e => form.setData('email', e.target.value)}
-            error={error('email')}
-          />
+      <StatusMessage status={status} className="mb-4 text-center" />
 
-          <div className="grid gap-1">
-            <Field
+      {passkey.supported && (
+        <>
+          <div className="grid gap-2">
+            <Button type="button" variant="outline" className="w-full" disabled={passkey.processing} onClick={() => passkey.signIn()}>
+              {passkey.processing ? <Spinner /> : <KeyRound className="h-4 w-4" />}
+              {passkey.processing ? 'Signing in...' : 'Sign in with a passkey'}
+            </Button>
+            <InputError message={passkey.error} className="text-center" />
+          </div>
+
+          <OrSeparator label="Or continue with email" />
+        </>
+      )}
+
+      <form onSubmit={submit} className="flex flex-col gap-6">
+        <div className="grid gap-6">
+          <div className="grid gap-2">
+            <Label htmlFor="email">Email address</Label>
+            <Input
+              id="email"
+              type="email"
+              name="email"
+              required
+              autoFocus
+              autoComplete="username webauthn"
+              placeholder="email@example.com"
+              value={form.data.email}
+              onChange={e => form.setData('email', e.target.value)}
+            />
+            <InputError message={error('email')} />
+          </div>
+
+          <div className="grid gap-2">
+            <div className="flex items-center">
+              <Label htmlFor="password">Password</Label>
+              {canResetPassword && (
+                <TextLink href="/forgot-password" className="ml-auto text-sm">
+                  Forgot your password?
+                </TextLink>
+              )}
+            </div>
+            <PasswordInput
               id="password"
-              label="Password"
-              type="password"
+              name="password"
               required
               autoComplete="current-password"
+              placeholder="Password"
               value={form.data.password}
               onChange={e => form.setData('password', e.target.value)}
-              error={error('password')}
             />
-            {canResetPassword && (
-              <TextLink href="/forgot-password" className="justify-self-end text-sm">Forgot your password?</TextLink>
-            )}
+            <InputError message={error('password')} />
           </div>
 
-          <Checkbox
-            label="Remember me"
-            name="remember"
-            checked={form.data.remember}
-            onChange={e => form.setData('remember', e.target.checked)}
-          />
-
-          <Button type="submit" disabled={form.processing}>Sign in</Button>
-        </form>
-
-        {passkey.supported && (
-          <div className="grid gap-2">
-            <Button variant="secondary" disabled={passkey.processing} onClick={() => passkey.signIn()}>
-              Sign in with a passkey
-            </Button>
-            <InputError message={passkey.error} />
+          <div className="flex items-center space-x-3">
+            <Checkbox
+              id="remember"
+              name="remember"
+              checked={form.data.remember}
+              onCheckedChange={checked => form.setData('remember', checked === true)}
+            />
+            <Label htmlFor="remember">Remember me</Label>
           </div>
-        )}
+
+          <Button type="submit" className="mt-4 w-full" disabled={form.processing}>
+            {form.processing && <Spinner />}
+            Sign in
+          </Button>
+        </div>
 
         {providers.length > 0 && (
           <div className="grid gap-2">
             {providers.map(provider => (
               // The browser leaves for the provider, so a plain link.
-              <a key={provider.name} href={`${provider.url}${form.data.remember ? '?remember=1' : ''}`} className="rounded-md border px-4 py-2 text-center text-sm hover:bg-background">
-                Sign in with {provider.label}
-              </a>
+              <Button key={provider.name} variant="outline" className="w-full" asChild>
+                <a href={`${provider.url}${form.data.remember ? '?remember=1' : ''}`}>Sign in with {provider.label}</a>
+              </Button>
             ))}
           </div>
         )}
 
         {canRegister && (
-          <p className="text-center text-sm text-muted">
-            Don't have an account? <TextLink href="/register">Register</TextLink>
-          </p>
+          <div className="text-center text-sm text-muted-foreground">
+            Don't have an account?{' '}
+            <TextLink href="/register">
+              Sign up
+            </TextLink>
+          </div>
         )}
+      </form>
+    </>
+  )
+}
+
+Login.layout = {
+  title: 'Sign in to your account',
+  description: 'Enter your email and password below to sign in, or use a passkey',
+}
+
+function OrSeparator({ label }: { label: string }) {
+  return (
+    <div className="relative my-6">
+      <div className="absolute inset-0 flex items-center">
+        <Separator className="w-full" />
       </div>
-    </AuthLayout>
+      <div className="relative flex justify-center text-xs uppercase">
+        <span className="bg-background px-2 text-muted-foreground">{label}</span>
+      </div>
+    </div>
   )
 }

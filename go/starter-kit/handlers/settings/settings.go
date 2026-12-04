@@ -101,3 +101,10 @@ func Security(r *web.Request) *web.Response {
 func Sessions(*web.Request) *web.Response {
 	return inertia.Render("settings/sessions")
 }
+
+// Appearance is light, dark or the system's: the page saves the choice in
+// the browser itself, and HandleAppearance reads it back for the root
+// view.
+func Appearance(*web.Request) *web.Response {
+	return inertia.Render("settings/appearance")
+}

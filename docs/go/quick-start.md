@@ -17,7 +17,7 @@ Signing in with a password, signing out, challenges and step-up are always on. U
 
 ## Installing
 
-The quickest way in is the [starter kit](../../go/starter-kit/README.md): a Laravel for Go application with Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), settings pages for the email address, the password, sign-in methods, and sessions and devices, and a second factor required of everyone. Copy `go/starter-kit` out and follow its README:
+The quickest way in is the [starter kit](../../go/starter-kit/README.md): a Laravel for Go application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `go/starter-kit` out and follow its README:
 
 ```bash
 go run . key:generate

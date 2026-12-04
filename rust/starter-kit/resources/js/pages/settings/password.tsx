@@ -1,10 +1,13 @@
-import { useForm, usePage } from '@inertiajs/react'
-import type { FormEvent } from 'react'
+import { Head, useForm, usePage } from '@inertiajs/react'
+import { useRef, type FormEvent } from 'react'
 import Heading from '@/components/heading'
+import InputError from '@/components/input-error'
+import PasswordInput from '@/components/password-input'
 import StatusMessage from '@/components/status-message'
 import { Button } from '@/components/ui/button'
-import { Checkbox, Field } from '@/components/ui/input'
-import SettingsLayout from '@/layouts/settings-layout'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 
 /**
  * Changing the password, through Keyring's `PUT /user/password`. It's also
@@ -14,35 +17,117 @@ import SettingsLayout from '@/layouts/settings-layout'
 export default function Password({ hasPassword }: { hasPassword: boolean }) {
   const { status } = usePage().props
   const form = useForm({ current_password: '', password: '', password_confirmation: '', sign_out_others: true })
+  const passwordInput = useRef<HTMLInputElement>(null)
+  const currentPasswordInput = useRef<HTMLInputElement>(null)
 
   function submit(event: FormEvent) {
     event.preventDefault()
     form.put('/user/password', {
       preserveScroll: true,
+      onError: errors => {
+        if (errors.password) {
+          passwordInput.current?.focus()
+        }
+
+        if (errors.current_password) {
+          currentPasswordInput.current?.focus()
+        }
+      },
       onFinish: () => form.reset('current_password', 'password', 'password_confirmation'),
     })
   }
 
   return (
-    <SettingsLayout title="Password">
-      <StatusMessage />
+    <>
+      <Head title="Password settings" />
 
-      <section className="space-y-6">
+      <h1 className="sr-only">Password settings</h1>
+
+      <div className="space-y-6">
         <Heading
-          title={hasPassword ? 'Change your password' : 'Set a password'}
-          description={status === 'change-password' ? 'Choose a new password to carry on.' : 'Use a long password you don’t use anywhere else.'}
+          variant="small"
+          title={hasPassword ? 'Update password' : 'Set a password'}
+          description={status === 'change-password' ? 'Choose a new password to carry on.' : 'Ensure your account is using a long, random password to stay secure'}
         />
 
-        <form onSubmit={submit} className="grid max-w-md gap-4">
+        <StatusMessage />
+
+        <form onSubmit={submit} className="space-y-6">
           {hasPassword && (
-            <Field id="current_password" label="Current password" type="password" required autoComplete="current-password" value={form.data.current_password} onChange={e => form.setData('current_password', e.target.value)} error={form.errors.current_password} />
+            <div className="grid gap-2">
+              <Label htmlFor="current_password">Current password</Label>
+              <PasswordInput
+                id="current_password"
+                ref={currentPasswordInput}
+                name="current_password"
+                required
+                className="mt-1 block w-full"
+                autoComplete="current-password"
+                placeholder="Current password"
+                value={form.data.current_password}
+                onChange={e => form.setData('current_password', e.target.value)}
+              />
+              <InputError message={form.errors.current_password} />
+            </div>
           )}
-          <Field id="password" label="New password" type="password" required autoComplete="new-password" value={form.data.password} onChange={e => form.setData('password', e.target.value)} error={form.errors.password} />
-          <Field id="password_confirmation" label="Confirm password" type="password" required autoComplete="new-password" value={form.data.password_confirmation} onChange={e => form.setData('password_confirmation', e.target.value)} error={form.errors.password_confirmation} />
-          <Checkbox label="Sign out my other sessions" checked={form.data.sign_out_others} onChange={e => form.setData('sign_out_others', e.target.checked)} />
-          <Button type="submit" className="justify-self-start" disabled={form.processing}>Save password</Button>
+
+          <div className="grid gap-2">
+            <Label htmlFor="password">New password</Label>
+            <PasswordInput
+              id="password"
+              ref={passwordInput}
+              name="password"
+              required
+              className="mt-1 block w-full"
+              autoComplete="new-password"
+              placeholder="New password"
+              value={form.data.password}
+              onChange={e => form.setData('password', e.target.value)}
+            />
+            <InputError message={form.errors.password} />
+          </div>
+
+          <div className="grid gap-2">
+            <Label htmlFor="password_confirmation">Confirm password</Label>
+            <PasswordInput
+              id="password_confirmation"
+              name="password_confirmation"
+              required
+              className="mt-1 block w-full"
+              autoComplete="new-password"
+              placeholder="Confirm password"
+              value={form.data.password_confirmation}
+              onChange={e => form.setData('password_confirmation', e.target.value)}
+            />
+            <InputError message={form.errors.password_confirmation} />
+          </div>
+
+          <div className="flex items-center space-x-3">
+            <Checkbox
+              id="sign_out_others"
+              checked={form.data.sign_out_others}
+              onCheckedChange={checked => form.setData('sign_out_others', checked === true)}
+            />
+            <Label htmlFor="sign_out_others">Sign out my other sessions</Label>
+          </div>
+
+          <div className="flex items-center gap-4">
+            <Button type="submit" disabled={form.processing}>
+              {form.processing && <Spinner />}
+              Save
+            </Button>
+          </div>
         </form>
-      </section>
-    </SettingsLayout>
+      </div>
+    </>
   )
+}
+
+Password.layout = {
+  breadcrumbs: [
+    {
+      title: 'Password settings',
+      href: '/settings/password',
+    },
+  ],
 }

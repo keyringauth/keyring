@@ -17,7 +17,7 @@ Signing in with a password, signing out, challenges and step-up are always on. U
 
 ## Installing
 
-The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, and sessions and devices, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
+The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
 
 ```bash
 cp .env.example .env
