@@ -2,16 +2,17 @@
 
 Keyring for [Laravel for Rust](https://crates.io/crates/laravel-rust): signing in with a password and other factors, and a registry of where each user is signed in. It's the Rust implementation of the PHP package in this repository. The two share no code, and share a database: the crate's migrations are the PHP package's tables, and the HTTP contract suite in [`contract/`](../../contract/README.md) holds both to the same behaviour.
 
-**Early.** It covers nearly all of the PHP package and passes the whole contract suite: passwords, passkeys and security keys, authenticator apps, recovery and emailed codes, single sign-on, step-up, sessions and devices, impersonation, and the events, security log and emails around them. What's left is in [Not Ported Yet](#not-ported-yet). It isn't on crates.io yet, and its API will change before 1.0.
+**Early.** It covers nearly all of the PHP package and passes the whole contract suite: passwords, passkeys and security keys, authenticator apps, recovery and emailed codes, single sign-on, step-up, sessions and devices, impersonation, and the events, security log and emails around them. What's left is in [Not Ported Yet](#not-ported-yet). It's on crates.io, and its API will change before 1.0.
 
 ## Getting Started
 
-The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, depend on this repository, pinned to a commit:
+The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel for Rust app with Inertia, React and Tailwind, and a page for everything Keyring renders. To add the crate to an app of your own, add it from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on laravel-rust's matching `database-*` feature, so your application doesn't name the driver twice.
+
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.4", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-rust = "=0.1.6"
+laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
 Then follow [Installation](../../docs/rust/installation.md). The [documentation](../../docs/rust/README.md) has a page for each page of the PHP docs, and [Differences From PHP](../../docs/rust/differences.md) lists what the crate does differently.
@@ -137,3 +138,22 @@ The tests run on SQLite in memory unless `KEYRING_TEST_DATABASE_URL` names a Pos
 KEYRING_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/keyring_rust_test cargo test --workspace
 KEYRING_TEST_DATABASE_URL=mysql://root:password@127.0.0.1/keyring_rust_test cargo test --workspace
 ```
+
+## Releasing
+
+The crate is published to crates.io by [`.github/workflows/rust-release.yml`](../../.github/workflows/rust-release.yml) when a tag `rust/laravel-keyring/vX.Y.Z` is pushed, through crates.io's Trusted Publishing, so no token is stored in the repository. The tag has to name the version in `Cargo.toml`, or the workflow stops before publishing.
+
+1. Set `version` in `rust/laravel-keyring/Cargo.toml`, add the release to `CHANGELOG.md`, and merge to `main`.
+2. Check the package builds on its own. It needs a driver, as docs.rs builds it with `sqlite`:
+
+   ```bash
+   cd rust && cargo publish -p laravel-keyring --features sqlite --locked --dry-run
+   ```
+
+3. Tag the merge commit and push the tag:
+
+   ```bash
+   git tag rust/laravel-keyring/v0.1.1 && git push origin rust/laravel-keyring/v0.1.1
+   ```
+
+Trusted Publishing is set up on the crate's settings page on crates.io (Settings, then Trusted Publishing), naming this repository, `rust-release.yml` and the environment `crates-io`, which the publish job runs in. Create that environment in the repository's settings and have it allow only tags matching `rust/laravel-keyring/v*`. crates.io only offers that once the crate exists, so its first version is published by hand with an API token, and every release after it from the tag.
