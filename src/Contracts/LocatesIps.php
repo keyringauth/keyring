@@ -8,7 +8,8 @@ use Illuminate\Http\Request;
 
 /**
  * Works out roughly where a request came from. Bind your own (MaxMind, an
- * API...) to show locations on devices and power location risk signals.
+ * API...) to show locations on devices and in security emails, and to
+ * power location risk signals.
  */
 interface LocatesIps
 {
