@@ -239,7 +239,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         id: rust
         with:
-          cache: rust-test
+          cache: rust
       - run: cargo test --locked
         working-directory: rust
       - uses: ./.github/actions/save-rust-cache
@@ -366,7 +366,7 @@ jobs:
       # so the build is the same. That job saves it.
       - uses: ./.github/actions/setup-rust
         with:
-          cache: rust-test
+          cache: rust
       - run: cargo test --locked
         working-directory: rust
 
