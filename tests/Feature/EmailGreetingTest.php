@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Illuminate\Auth\Notifications\ResetPassword;
+use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Exceptions;
@@ -127,6 +129,37 @@ it('sends the email with laravel\'s greeting when the app\'s callback throws', f
     expect(greetedMail('email_change_notice', Notification::route('mail', 'taylor@example.com'))['text'])->toContain('Hello!');
 
     Exceptions::assertReported(ErrorException::class);
+});
+
+// The snippet in "Greeting the Reader by Name", as it's written there.
+it('greets the reader of laravel\'s reset and verification emails through their own callbacks', function () {
+    greetByFirstName();
+
+    ResetPassword::toMailUsing(fn (object $notifiable, string $token) => MailText::message($notifiable)
+        ->subject(__('Reset your password'))
+        ->line(__('You are receiving this email because we received a password reset request for your account.'))
+        ->action(__('Reset Password'), (ResetPassword::$createUrlCallback)($notifiable, $token))
+        ->line(__('This password reset link will expire in :count minutes.', ['count' => config('auth.passwords.'.config('auth.defaults.passwords').'.expire')]))
+        ->line(__('If you did not request a password reset, no further action is required.')));
+
+    VerifyEmail::toMailUsing(fn (object $notifiable, string $url) => MailText::message($notifiable)
+        ->subject(__('Verify your email address'))
+        ->line(__('Please click the button below to verify your email address.'))
+        ->action(__('Verify Email Address'), $url)
+        ->line(__('If you did not create an account, no further action is required.')));
+
+    try {
+        $reset = new ResetPassword('a-token')->toMail($this->user);
+        $verify = new VerifyEmail()->toMail($this->user);
+
+        expect(renderedMail($reset)['text'])->toContain('Hello Taylor,')->toContain('expire in 60 minutes')
+            ->and($reset->actionUrl)->toBe((ResetPassword::$createUrlCallback)($this->user, 'a-token'))->toContain('a-token')
+            ->and(renderedMail($verify)['text'])->toContain('Hello Taylor,')
+            ->and($verify->actionUrl)->toContain('/email/verify/'.$this->user->getKey());
+    } finally {
+        ResetPassword::toMailUsing(null);
+        VerifyEmail::toMailUsing(null);
+    }
 });
 
 it('greets in the reader\'s language', function () {
