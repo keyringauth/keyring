@@ -78,7 +78,7 @@ func Options() laravel.Options {
 			m.Global.Prepend(moveClock)
 			// Inertia, so an Inertia visit gets Keyring's pages as page
 			// objects, sharing nothing of the app's own but the errors a
-			// form flashed (and Laravel Go's head, which the suite leaves
+			// form flashed (and Laravel for Go's head, which the suite leaves
 			// out), as the PHP app's HandleInertiaRequests.
 			m.Web.Append(inertia.Middleware{})
 		},
@@ -187,7 +187,7 @@ func Env() *config.Env {
 		"MAIL_MAILER":      "capture",
 		"QUEUE_CONNECTION": "sync",
 		// Times in whole seconds, as the PHP app writes them, for what
-		// Laravel Go writes itself: the address auth.ModelUsers marks
+		// Laravel for Go writes itself: the address auth.ModelUsers marks
 		// verified, with its updated_at.
 		"DB_TIME_PRECISION": "0",
 	}

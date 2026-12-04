@@ -91,7 +91,7 @@ async fn partner_callback(auth: Auth<User>, session: Session, request: Request) 
 
 It runs the same [pipeline](#the-verification-pipeline) as the login form, and answers as that route would: signed in, on to the challenge (`202`), or the refusal as an error (`422` on the username field, `429` for a lockout). `SignInWith::Password` and `SignInWith::Passkey` read what the request sent, as `POST /login` and `POST /login/passkey` do, and `SignInWith::Sso { identity, remember }` signs in whoever linked an identity provider's account (see [Single Sign-On](sso.md#signing-up-with-a-provider)).
 
-laravel-rust has no `->block()`, so list the route in `sessions.block` for it to take the session lock: `(Method::POST, "/partner/callback".to_owned())`. A browser someone is already signed in on is sent `home`, where the PHP package signs the new user in over them. Keep your own routes away from `/auth/{provider}/...`, which [single sign-on](sso.md) uses.
+Laravel for Rust has no `->block()`, so list the route in `sessions.block` for it to take the session lock: `(Method::POST, "/partner/callback".to_owned())`. A browser someone is already signed in on is sent `home`, where the PHP package signs the new user in over them. Keep your own routes away from `/auth/{provider}/...`, which [single sign-on](sso.md) uses.
 
 ## The Challenge Page
 
@@ -191,7 +191,7 @@ KeyringServiceProvider::<Users>::new()
 
 `POST /logout` ends the registered session, signs the user out and moves the browser to a new session. JSON clients get `204 No Content`, and everyone else is redirected to `/`. The response sends `Clear-Site-Data: "cache", "storage"` and leaves cookies alone, so the device survives.
 
-Signing out uses laravel-rust's `Auth::logout`, which gives the user a new remember token, so their other remembered browsers are signed out too. The PHP package signs only this browser out. See [Signing In and Out](differences.md#signing-in-and-out).
+Signing out uses Laravel for Rust's `Auth::logout`, which gives the user a new remember token, so their other remembered browsers are signed out too. The PHP package signs only this browser out. See [Signing In and Out](differences.md#signing-in-and-out).
 
 From your own code, call `Sessions::sign_out()`, as `SignIn::out()`. It returns the user who was signed out, or `None`, and dispatches `LoggedOut`:
 
@@ -293,7 +293,7 @@ config.section_mut::<KeyringConfig>().responses.respond_with(|request, response|
 });
 ```
 
-A refused sign in or step-up is laravel-rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with laravel-rust's `Errors::render`. A browser's refusal on fields is given a `422` so laravel-rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
+A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`. A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
 
 ### Status Responses
 
@@ -303,7 +303,7 @@ Every action that isn't a sign in or confirmation answers with `KeyringResponse:
 
 Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and, with [`with_link()`](factors.md#signing-in-from-the-email), `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages).
 
-With the crate's `inertia` feature, and for a request that ran laravel-rust's Inertia middleware, each page renders the Inertia component `auth/{name}`, such as `auth/login`. Otherwise Keyring renders the view `auth.{name}`, given the props as its data, and a view that doesn't exist is a `MissingPage` error naming what it would get. An Inertia component that doesn't exist isn't checked for.
+With the crate's `inertia` feature, and for a request that ran Laravel for Rust's Inertia middleware, each page renders the Inertia component `auth/{name}`, such as `auth/login`. Otherwise Keyring renders the view `auth.{name}`, given the props as its data, and a view that doesn't exist is a `MissingPage` error naming what it would get. An Inertia component that doesn't exist isn't checked for.
 
 A JSON request for a page gets its name and props instead, as in the PHP package. With [`pages.enabled`](configuration.md#pages) off, anything but JSON gets a `404`.
 
@@ -322,7 +322,7 @@ pages.render_using("login", |_request, props| {
 
 ## Routes
 
-The paths are the PHP package's. laravel-rust's routes have no names.
+The paths are the PHP package's. Laravel for Rust's routes have no names.
 
 | Method | URI | Purpose |
 |---|---|---|
@@ -353,4 +353,4 @@ A signed-in browser at a guest page (`/login`, `/register`, the challenge page a
 
 The events are the PHP package's, in `laravel_keyring::events`, dispatched where the PHP package dispatches them: `Attempting`, `FactorChallenged`, `FactorVerified`, `ProviderIdentityAccepted`, `FactorFailed`, `Lockout`, `VerificationRefused`, `AccountLocked`, `Authenticated`, `Confirmed`, `LoggedOut` and `SessionEnded`. They carry plain values rather than the request or models: `FactorFailed` has the `username` that was typed, and `Lockout` and `Attempting` the factor. See [Events](events.md).
 
-Laravel's `Login`, `Logout`, `Registered`, `Failed`, `Lockout` and `PasswordReset` events aren't dispatched, as laravel-rust has none of them.
+Laravel's `Login`, `Logout`, `Registered`, `Failed`, `Lockout` and `PasswordReset` events aren't dispatched, as Laravel for Rust has none of them.

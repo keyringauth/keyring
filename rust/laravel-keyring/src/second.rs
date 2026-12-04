@@ -120,7 +120,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 pub trait ChecksProofs<U>: Send + Sync + 'static {
     /// Check the proof in the request for the authenticator it's aimed at,
     /// on the challenge and confirm pages, as the PHP package's `verify()`.
-    /// Validate the fields here, failing with laravel-rust's `InvalidInput`,
+    /// Validate the fields here, failing with Laravel for Rust's `InvalidInput`,
     /// as the PHP package's `rules()` would: Keyring doesn't.
     ///
     /// Anything single use has to be used up here, with
@@ -160,7 +160,7 @@ pub trait Enrolls<U>: Send + Sync + 'static {
     /// the browser is answered with, under `enrollment`, and the state kept
     /// (encrypted) in the session for the confirm, for
     /// `KeyringConfig::enrollments`. Validate the fields here, failing with
-    /// laravel-rust's `InvalidInput`.
+    /// Laravel for Rust's `InvalidInput`.
     fn begin(
         &self,
         user: &U,

@@ -58,7 +58,7 @@ type CreatesNewUsers[U any] interface {
 
 // TakenAddresses is what a [CreatesNewUsers] implements to say itself
 // whether nobody new can have an address, as the Rust crate's taken(): for
-// users that aren't Laravel Go models, say. Without it, Keyring looks for
+// users that aren't Laravel for Go models, say. Without it, Keyring looks for
 // the address in the user model's table, in the [Config.Email] column,
 // whoever the application keeps from signing in, as the PHP package looks
 // without global scopes: a hidden account still holds its address.

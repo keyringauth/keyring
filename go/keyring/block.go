@@ -53,7 +53,7 @@ var waitForSession = 10 * time.Second
 //
 // A request that can't take the lock within 10 seconds fails with a server
 // error, as the PHP package's does unless the application renders
-// Laravel's LockTimeoutException itself: Laravel Go answers its own lock
+// Laravel's LockTimeoutException itself: Laravel for Go answers its own lock
 // timeout with a 423, which a Keyring client reads as a step-up the
 // request needs.
 //

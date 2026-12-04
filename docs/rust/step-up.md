@@ -22,7 +22,7 @@ Step-up asks a signed-in user to prove something again before a sensitive action
 - `RequireAssurance` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
 - `RequireFreshVerification` requires a verification within a time window, as `keyring.fresh:{window}`.
 
-laravel-rust has no middleware names, so they're values on a route or group rather than strings:
+Laravel for Rust has no middleware names, so they're values on a route or group rather than strings:
 
 ```rust
 use std::time::Duration;
@@ -42,7 +42,7 @@ fn billing(route: &mut Router) {
 }
 ```
 
-Put them on routes in the `web` group, after the session has started. Without a session they're a server error, not a way past them. A guest gets laravel-rust's `401`, and a browser is sent to the login page.
+Put them on routes in the `web` group, after the session has started. Without a session they're a server error, not a way past them. A guest gets Laravel for Rust's `401`, and a browser is sent to the login page.
 
 What the session proved counts only for the user its record belongs to. On a route whose user comes from a request guard (`Authenticate::via()`), put the gate after the guard: a browser session someone else signed in to then proves nothing for the guard's user. See [Second Factors and Step-Up](security.md#second-factors-and-step-up).
 
@@ -178,7 +178,7 @@ Send the user to `redirect` and let them try again. See [Handling Step-Up in Jav
 
 ## Laravel's Password Confirmation
 
-Confirming through Keyring sets `auth.password_confirmed_at` in the session, as in the PHP package, for anything of yours that reads it. laravel-rust has no `password.confirm` middleware of Laravel's to satisfy.
+Confirming through Keyring sets `auth.password_confirmed_at` in the session, as in the PHP package, for anything of yours that reads it. Laravel for Rust has no `password.confirm` middleware of Laravel's to satisfy.
 
 ## Events
 

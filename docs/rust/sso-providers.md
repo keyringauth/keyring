@@ -230,7 +230,7 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 6. Set `email_verified` to `true` only when the provider's API says the address is verified, as a boolean.
 7. Leave `freshness()` and `supports_reauthentication()` at their defaults.
 8. A refused code answered with a `200` and an `error` in the body is already read as a failed exchange by `OAuth2`.
-9. Test it with laravel-rust's HTTP client fake, answering the token endpoint and the API with the bodies from the provider's docs.
+9. Test it with Laravel for Rust's HTTP client fake, answering the token endpoint and the API with the bodies from the provider's docs.
 
 `OAuth2` only reads the callback from the query string, so the provider has to send the user back with a `GET`.
 

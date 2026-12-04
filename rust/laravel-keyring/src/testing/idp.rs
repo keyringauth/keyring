@@ -211,12 +211,12 @@ struct State {
 
 /// An identity provider for tests, as the PHP package's
 /// `FakeIdentityProvider`: Google, Microsoft, GitHub or any OpenID Connect
-/// provider, answering Keyring's requests through laravel-rust's HTTP
+/// provider, answering Keyring's requests through Laravel for Rust's HTTP
 /// client fake as the real one would (discovery, signing keys, the token
 /// endpoint and, for GitHub, its user API), with ID tokens really signed by
 /// keys it makes, so every check Keyring runs on them runs in the test.
 ///
-/// laravel-rust's config is fixed once the application is built, so the
+/// Laravel for Rust's config is fixed once the application is built, so the
 /// provider goes in `sso.providers` as the application is configured, with
 /// [`provider`](Self::provider), where the PHP package's `register()` adds
 /// it afterwards. [`serve`](Self::serve) then answers its requests, for as
@@ -265,7 +265,7 @@ struct State {
 /// [`rotate_keys`](Self::rotate_keys) to sign with a key Keyring hasn't
 /// cached yet.
 ///
-/// laravel-rust answers a request with its most recent HTTP fake alone, so
+/// Laravel for Rust answers a request with its most recent HTTP fake alone, so
 /// one served provider answers for the application at a time, and a fake of
 /// the test's own made after it takes its place: give the test's own
 /// patterns to [`serve_with`](Self::serve_with) instead.
@@ -434,7 +434,7 @@ impl FakeIdentityProvider {
     ///
     /// # Panics
     ///
-    /// Outside the application, as laravel-rust's `client::fake()` does.
+    /// Outside the application, as Laravel for Rust's `client::fake()` does.
     #[track_caller]
     pub fn serve(&self) -> &Self {
         self.serve_with(|fake| fake)
@@ -471,7 +471,7 @@ impl FakeIdentityProvider {
     }
 
     /// The requests the application sent while it was served, as
-    /// laravel-rust's fake recorded them.
+    /// Laravel for Rust's fake recorded them.
     pub fn sent(&self) -> Vec<Request> {
         self.http
             .lock()

@@ -2,7 +2,7 @@
 //! and ending one or all of the others, as the PHP package's
 //! `SessionController` does.
 //!
-//! laravel-rust can't destroy another session by its ID, so ending a
+//! Laravel for Rust can't destroy another session by its ID, so ending a
 //! session ends its record, and [`AuthenticateSession`](super::AuthenticateSession)
 //! signs the browser on it out on its very next request, whatever brought
 //! it back: its session cookie, or a remember cookie.
@@ -117,7 +117,7 @@ fn is_handle(value: &str) -> bool {
 }
 
 /// The PHP package's route constraint on `DELETE /user/sessions/{session}`,
-/// `[0-9a-f]{64}`, which laravel-rust's router doesn't have: anything not
+/// `[0-9a-f]{64}`, which Laravel for Rust's router doesn't have: anything not
 /// shaped like a handle is the `404` of a route that doesn't match, before
 /// the route's other checks, a fresh verification among them.
 #[derive(Debug, Clone, Copy, Default)]

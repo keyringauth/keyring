@@ -1,5 +1,5 @@
 //! Google, Microsoft and GitHub, the PHP package's other built-in drivers,
-//! against laravel-rust's HTTP fake: each one's issuers, and where GitHub
+//! against Laravel for Rust's HTTP fake: each one's issuers, and where GitHub
 //! says who its user is.
 
 mod support;

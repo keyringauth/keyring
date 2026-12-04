@@ -205,11 +205,11 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
-    /// When `keyring:prune` runs each day, `HH:MM` in UTC (laravel-rust's
+    /// When `keyring:prune` runs each day, `HH:MM` in UTC (Laravel for Rust's
     /// scheduler reads every time in UTC, where the PHP package's uses
     /// the app's timezone), as the PHP package's `prune_at`. A time that
     /// isn't `HH:MM` stops the application starting. The provider adds it to
-    /// laravel-rust's scheduler, so it runs wherever `schedule:run` does.
+    /// Laravel for Rust's scheduler, so it runs wherever `schedule:run` does.
     /// `None` leaves scheduling it to the application.
     pub prune_at: Option<String>,
 }
@@ -222,7 +222,7 @@ pub struct KeyringConfig {
 ///
 /// A JSON request gets the page's name and props, `{ "page", "props" }`,
 /// for a frontend to render. Any other request gets the page as an Inertia
-/// component, `auth/{name}` by default, when the request ran laravel-rust's
+/// component, `auth/{name}` by default, when the request ran Laravel for Rust's
 /// Inertia middleware (with the crate's `inertia` feature), or else as the
 /// view of that name (`auth.login`), given the props as its data. A view
 /// that doesn't exist is a [`MissingPage`](crate::http::MissingPage)
@@ -246,7 +246,7 @@ pub struct KeyringConfig {
 #[derive(Clone)]
 pub struct Pages {
     /// Whether Keyring renders its pages, the PHP package's `pages`. Turn it
-    /// off when every page is in a frontend laravel-rust doesn't serve:
+    /// off when every page is in a frontend Laravel for Rust doesn't serve:
     /// anything but a JSON request for a page is then a `404`, unless the
     /// application renders that page itself with
     /// [`render_using`](Self::render_using).
@@ -423,7 +423,7 @@ pub struct Features {
     /// `Features::resetPasswords()`.
     pub reset_passwords: bool,
     /// `/email/verify` and its emailed link: `Features::emailVerification()`.
-    /// The user type derives laravel-rust's `MustVerifyEmail`, and the
+    /// The user type derives Laravel for Rust's `MustVerifyEmail`, and the
     /// provider is told with
     /// [`verify_emails`](crate::KeyringServiceProvider::verify_emails).
     pub email_verification: bool,
@@ -626,7 +626,7 @@ pub struct SecurityLog {
     /// the application's log instead (a `tracing` event under the
     /// `keyring::security_log` target), so it's always recorded somewhere.
     pub enabled: bool,
-    /// Where the application keeps a request's ID in laravel-rust's
+    /// Where the application keeps a request's ID in Laravel for Rust's
     /// context (`laravel::context::add`), so a request's entries carry it.
     /// Without a value there, Keyring makes a UUID for the request and keeps
     /// it hidden. `None` leaves `request_id` empty.

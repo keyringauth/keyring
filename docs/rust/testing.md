@@ -14,7 +14,7 @@
 
 ## Introduction
 
-The crate's test helpers, in `laravel_keyring::testing`, are the PHP package's `Keyring\Testing`, shaped for laravel-rust's own test tooling: `#[laravel::test]`, its `TestRequest` and `TestResponse`, and its HTTP client's fake. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
+The crate's test helpers, in `laravel_keyring::testing`, are the PHP package's `Keyring\Testing`, built on Laravel for Rust's own test tooling: `#[laravel::test]`, its `TestRequest` and `TestResponse`, and its HTTP client's fake. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
 
 ## Setting Up
 
@@ -40,7 +40,7 @@ fn app() -> Application {
 }
 ```
 
-laravel-rust's test client doesn't carry cookies or the session between a test's requests, so a test that signs in through Keyring's routes and then makes another request carries the session cookie itself. The helpers below act as a signed-in user on one request instead.
+Laravel for Rust's test client doesn't carry cookies or the session between a test's requests, so a test that signs in through Keyring's routes and then makes another request carries the session cookie itself. The helpers below act as a signed-in user on one request instead.
 
 ## Acting at an Assurance Level
 
@@ -206,4 +206,4 @@ async fn keeps_keyrings_guarantees(app: Application) -> laravel::Result<()> {
 
 The first closure makes a new user for each check, and the second gives the username they sign in with. `registration(form)` gives a registration form for a new address, and `production_hash_rounds()` says how many bcrypt rounds production uses, for the timing check. `run()` runs every check, each a `testing::Check`, and `check(&app, check)` runs one. The report's `failures()` and `skipped()` say what didn't pass, and `assert_passed()` fails the test with them.
 
-A check that doesn't apply, such as one for a feature that's off, is skipped. `acknowledge_dangerous_steps(&[...])` acknowledges a pipeline step you dangerously replaced or removed, as `keyringAcknowledgedDangerousSteps()`, and `acknowledge_unchecked_routes(&[...])` a route that uses the session without `AuthenticateSession`. It doesn't check that a registry returns what it revokes, or bcrypt's half of the 64-character password check, as laravel-rust only hashes with bcrypt.
+A check that doesn't apply, such as one for a feature that's off, is skipped. `acknowledge_dangerous_steps(&[...])` acknowledges a pipeline step you dangerously replaced or removed, as `keyringAcknowledgedDangerousSteps()`, and `acknowledge_unchecked_routes(&[...])` a route that uses the session without `AuthenticateSession`. It doesn't check that a registry returns what it revokes, or bcrypt's half of the 64-character password check, as Laravel for Rust only hashes with bcrypt.

@@ -22,7 +22,7 @@ Step-up asks a signed-in user to prove something again before a sensitive action
 - `RequireAssurance[U]` requires the session to have reached an [assurance level](policies.md#assurance-levels), as `keyring:{level}`.
 - `RequireFreshVerification[U]` requires a verification within a time window, as `keyring.fresh:{window}`.
 
-Laravel Go's middleware are typed values with fields, so they go on a route or group as values rather than strings:
+Laravel for Go's middleware are typed values with fields, so they go on a route or group as values rather than strings:
 
 ```go
 func Web(route *routing.Router, _ *config.Config) {
@@ -36,7 +36,7 @@ func Web(route *routing.Router, _ *config.Config) {
 }
 ```
 
-Put them on routes in the `web` group, inside `AuthenticateSession`, which Keyring adds to the group. Without the session they fail closed with a `500`, never a way past them. A guest is turned away as Laravel Go's `auth.Authenticate` turns one away: a `401` for JSON, and a browser is sent to the login page.
+Put them on routes in the `web` group, inside `AuthenticateSession`, which Keyring adds to the group. Without the session they fail closed with a `500`, never a way past them. A guest is turned away as Laravel for Go's `auth.Authenticate` turns one away: a `401` for JSON, and a browser is sent to the login page.
 
 What the session proved counts only for the user its record belongs to. See [Second Factors and Step-Up](security.md#second-factors-and-step-up).
 
@@ -125,7 +125,7 @@ Send the user to `redirect` and let them try again. See [Handling Step-Up in Jav
 
 ## Laravel's Password Confirmation
 
-Confirming through Keyring sets `auth.password_confirmed_at` in the session, as in the PHP package, for anything of yours that reads it. Laravel Go has no `password.confirm` middleware to satisfy.
+Confirming through Keyring sets `auth.password_confirmed_at` in the session, as in the PHP package, for anything of yours that reads it. Laravel for Go has no `password.confirm` middleware to satisfy.
 
 ## Events
 

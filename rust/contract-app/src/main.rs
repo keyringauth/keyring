@@ -2,7 +2,7 @@
 //! contract/, set up as contract/README.md says, plus the test hooks under
 //! /_keyring-test. contract/bin/run-rust builds and starts it.
 //!
-//! It reads, besides laravel-rust's own variables such as `APP_KEY` and
+//! It reads, besides Laravel for Rust's own variables such as `APP_KEY` and
 //! `SERVER_PORT`:
 //!
 //! - `KEYRING_CONTRACT_DATABASE`: the SQLite file it keeps everything in.
@@ -182,7 +182,7 @@ fn main() -> ExitCode {
             // Passkey options and every trip to the identity provider and
             // back count against one address, so the suite as a whole would
             // reach the sixty a minute too. Off rather than raised:
-            // laravel-rust's limiter is a token bucket, which a request on a
+            // Laravel for Rust's limiter is a token bucket, which a request on a
             // browser whose clock was moved on (X-Keyring-Test-Clock) would
             // leave empty for every request after it on the real clock.
             keyring.limits.login_options = None;
@@ -220,7 +220,7 @@ fn main() -> ExitCode {
         })
         .with_auth(|auth, _| {
             auth.session::<Users>();
-            // The verification link's page, which laravel-rust needs marked
+            // The verification link's page, which Laravel for Rust needs marked
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })

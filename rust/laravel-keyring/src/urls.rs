@@ -18,7 +18,7 @@ pub(crate) fn path(path: &str) -> String {
     path_in(&laravel::config().section::<KeyringConfig>().prefix, path)
 }
 
-/// The path under a prefix, as laravel-rust's router joins a group's
+/// The path under a prefix, as Laravel for Rust's router joins a group's
 /// prefix and a route's URI: one slash between them, none at the end, and
 /// `/` for nothing at all.
 pub(crate) fn path_in(prefix: &str, path: &str) -> String {

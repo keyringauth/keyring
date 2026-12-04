@@ -1,5 +1,5 @@
 //! Ending the user's sessions: one of them by its handle, or every one but
-//! this browser's. laravel-rust can't destroy another session by its ID, so
+//! this browser's. Laravel for Rust can't destroy another session by its ID, so
 //! each ends by its record, and the browser on it is signed out on its very
 //! next request, whatever brings it back.
 
@@ -209,7 +209,7 @@ async fn signing_out_everywhere_else_keeps_this_session_alone(
 }
 
 /// A browser the application signed in itself, remembered with
-/// laravel-rust's remember cookie. Returns the cookie.
+/// Laravel for Rust's remember cookie. Returns the cookie.
 async fn remembered(browser: &mut Browser<'_>) -> String {
     let answer = browser
         .post("/own-login", json!({ "email": EMAIL, "remember": true }))

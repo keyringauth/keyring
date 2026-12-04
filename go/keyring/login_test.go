@@ -250,7 +250,7 @@ func TestARequestWithNoHostTakesNoOtherSitesIntendedURL(t *testing.T) {
 		b := browser(client, "Browser 1")
 		b.PostJSON("/intend", map[string]any{"url": intended}).AssertNoContent()
 
-		// An HTTP/1.0 request may come with no Host. Laravel Go takes it
+		// An HTTP/1.0 request may come with no Host. Laravel for Go takes it
 		// as localhost's, so the site still has a root of its own, and
 		// onSite refuses one it hasn't.
 		body, _ := json.Marshal(map[string]any{"email": "taylor@example.test", "password": password})

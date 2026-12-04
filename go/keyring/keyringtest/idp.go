@@ -61,7 +61,7 @@ var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 
 // FakeIdentityProvider is an identity provider for tests, as the PHP
 // package's FakeIdentityProvider. It answers Keyring's requests through
-// Laravel Go's HTTP client fake as the real one would: discovery, signing
+// Laravel for Go's HTTP client fake as the real one would: discovery, signing
 // keys, the token endpoint and, for GitHub, its user API. Its ID tokens are
 // really signed, with keys it makes, so every check Keyring runs on them
 // runs in the test.

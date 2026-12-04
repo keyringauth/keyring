@@ -49,7 +49,7 @@ const EMAILED_LINKS: &[(Route, Route)] = &[
 ///
 /// An answer that already says how it may be framed keeps its say. Global
 /// middleware runs outside this one, so only a handler's own headers count:
-/// laravel-rust's global `SecurityHeaders` adds `SAMEORIGIN` only where this
+/// Laravel for Rust's global `SecurityHeaders` adds `SAMEORIGIN` only where this
 /// left none, so it never weakens `DENY`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SecurityHeaders;
@@ -58,7 +58,7 @@ impl Middleware for SecurityHeaders {
     async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
         // Whether a refusal on fields is a browser's, to be redirected back
         // with its errors whatever its status (see `invalid`): what
-        // laravel-rust's renderer goes by to redirect one, so an Inertia
+        // Laravel for Rust's renderer goes by to redirect one, so an Inertia
         // visit that asks for JSON is told its `429` as JSON, as in Laravel.
         if laravel::context::Context::current().is_some() {
             laravel::context::add_hidden(super::BROWSER, !request.expects_json());

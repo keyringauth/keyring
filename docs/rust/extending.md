@@ -67,4 +67,4 @@ There's no `Detours` to override: the page a user was going to is saved for a pa
 
 As in the [PHP docs](../extending.md#what-stays-fixed): email codes are only the extra step, a user can't remove their last way to sign in, an email change is confirmed from the new address and announced to the old one, trusting a device takes a real second factor, the pipeline's mandatory steps can only be changed dangerously, and emailed links are never built from the request's host.
 
-Keyring also needs a user provider with integer IDs and laravel-rust's session guard, and one user type per application. The form field names, the paths and the status slugs are fixed, as the browser package relies on them.
+Keyring also needs a user provider with integer IDs and Laravel for Rust's session guard, and one user type per application. The form field names, the paths and the status slugs are fixed, as the browser package relies on them.

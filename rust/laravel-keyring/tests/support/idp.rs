@@ -1,4 +1,4 @@
-//! An OpenID Connect provider for the tests, answered by laravel-rust's HTTP
+//! An OpenID Connect provider for the tests, answered by Laravel for Rust's HTTP
 //! fake: discovery, its keys and a token endpoint that hands over whichever
 //! ID token the test made for the request. Nothing reaches the network.
 

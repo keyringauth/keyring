@@ -24,7 +24,7 @@ import (
 )
 
 // ownStartSession replaces the web group's StartSession with one holding
-// store, as Laravel Go's error for an unknown SESSION_DRIVER suggests for a
+// store, as Laravel for Go's error for an unknown SESSION_DRIVER suggests for a
 // store of the application's own, and counts the times errStoreUnwatched
 // is reported.
 func ownStartSession(store session.Store, reported *atomic.Int32) laraveltest.Option {

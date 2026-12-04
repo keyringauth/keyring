@@ -19,8 +19,8 @@ The crate is version 0.1.0 and early. It's on crates.io, and its API will change
 ## Requirements
 
 - Rust 1.99 or later.
-- `laravel-rust` `=0.1.6` exactly, since laravel-rust makes no promises between 0.x releases.
-- A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver, so each of them turns on laravel-rust's matching `database-*` feature. None is on by default, and the crate doesn't build without one.
+- `laravel-rust` `=0.1.6` exactly, since Laravel for Rust makes no promises between 0.x releases.
+- A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs `laravel-rust`'s `database` feature, which it refuses without a driver, so each of them turns on `laravel-rust`'s matching `database-*` feature. None is on by default, and the crate doesn't build without one.
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
 
@@ -28,7 +28,7 @@ There's no `sodium` requirement: the crate can't verify Ed25519 keys, so it only
 
 ## Installing Keyring
 
-Depend on the crate from crates.io, along with laravel-rust and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on laravel-rust's matching `database-*` feature, so your application doesn't name the driver twice.
+Depend on the crate from crates.io, along with `laravel-rust` and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on `laravel-rust`'s matching `database-*` feature, so your application doesn't name the driver twice.
 
 
 ```toml
@@ -98,7 +98,7 @@ The tables' `authenticatable_id` columns are big integers, so user IDs must be i
 
 ## Preparing Your User Model
 
-There's no model and no `HasKeyring` trait. Your application needs a user type and a user provider for its session guard. The provider finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names, so an account's rate limits are its user's. The user implements laravel-rust's `ReceivesMail`, the address Keyring's security emails go to:
+There's no model and no `HasKeyring` trait. Your application needs a user type and a user provider for its session guard. The provider finds users by ID and by the username on the login form, and Keyring uses the same provider to find the user a typed username names, so an account's rate limits are its user's. The user implements Laravel for Rust's `ReceivesMail`, the address Keyring's security emails go to:
 
 ```rust
 use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
@@ -189,7 +189,7 @@ impl UserProvider for Users {
 The [starter kit's `users.rs`](../../rust/starter-kit/src/users.rs) is this file. What the PHP trait does, your application does where it saves and deletes users:
 
 - **`$user->keyring`** is `UserKeyring::of(&user)`, and `laravel_keyring::sign_in_methods(&user)` gives a settings page what it shows. See [From PHP](authenticators.md#from-php).
-- **Protected attributes.** laravel-rust has no model events, so call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users, as `update_password()` does above. It fails outside Keyring's flows for a protected attribute. See [Protected Attributes](protected-changes.md#protected-attributes).
+- **Protected attributes.** Laravel for Rust has no model events, so call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users, as `update_password()` does above. It fails outside Keyring's flows for a protected attribute. See [Protected Attributes](protected-changes.md#protected-attributes).
 - **Deleting a user.** Call `laravel_keyring::user_soft_deleted(&user)` or `laravel_keyring::user_deleted(&user)` where you delete users. The first forgets their reset links and signs them out everywhere. The second also deletes their authenticators, devices, pending changes, failure counts, log entries, password holds and sign-in changes.
 
 A user type that derives `MustVerifyEmail` gets no security emails until its address is verified, as in the PHP package. If your application tracks verification some other way, return `None` from `mail_address()` for an address nobody has verified yet, since it may be anyone's. A user with no address gets `None` too, and is sent nothing.
@@ -197,7 +197,7 @@ A user type that derives `MustVerifyEmail` gets no security emails until its add
 `MustVerifyEmail` and `features.email_verification` go together, as in the PHP package:
 
 - With registration on and hiding taken addresses, the application won't boot unless email verification is on, with `verify_emails()` on the provider. [`registration.reveal_taken`](configuration.md#registration) turns that rule off.
-- laravel-rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`. See [Email Verification](protected-changes.md#email-verification).
+- Laravel for Rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`. See [Email Verification](protected-changes.md#email-verification).
 - With registration on, adding a sign-in method is a server error, naming what to change, for a user who can't prove their address. See [Managing Authenticators](authenticators.md#email-verification).
 
 Keyring looks users up with the provider's `find_for_login()`, by `email` by default (`username` changes the field the form sends). Lookups trim and lowercase the input, so store addresses the same way. `laravel_keyring::normalize_username()` does that, and `normalize_usernames_using()` on the provider changes it. See [Finding the User](sign-in-flow.md#finding-the-user).
@@ -211,7 +211,7 @@ The PHP package writes a user's type in two places, and the crate has a setting 
 | `authenticatable_type` | `keyring_authenticators.authenticatable_type`, `keyring_failure_counts.authenticatable_type`, `keyring_devices.authenticatable_type` | The user model's morph class, such as `App\Models\User`, or its morph map alias | `App\Models\User` |
 | `session_user_type` (`KEYRING_SESSION_USER_TYPE`) | `keyring_sessions.user_type` | The connection and table the user's ID is unique in, as `connection:table`, such as `pgsql:users` | `DB_CONNECTION:users`, or `postgres:users` when `DB_CONNECTION` is unset |
 
-When the two share a database, set both to what the PHP side writes. Laravel names a PostgreSQL connection `pgsql` where laravel-rust's default is `postgres`, so the default `session_user_type` is often not what the PHP side writes: `keyring:install` prints the value in use. Each setting fails closed in its own way:
+When the two share a database, set both to what the PHP side writes. Laravel names a PostgreSQL connection `pgsql` where Laravel for Rust's default is `postgres`, so the default `session_user_type` is often not what the PHP side writes: `keyring:install` prints the value in use. Each setting fails closed in its own way:
 
 - A sign in with authenticators stored under any other `authenticatable_type` fails with a server error that names both types, rather than signing in on the password alone. So an application supports one user type.
 - A sign in for a user with open sessions under another `session_user_type` for the same table (`pgsql:users` against `postgres:users`, say) fails with a server error that names both, rather than splitting their sessions in two, where each side's sessions list would hide the other's. Only sessions that have expired, or were ended, don't count: one unused for longer than `sessions.idle` still does, since the PHP side's idle setting may differ. A mismatch is only found once both sides have a session for the same user, so check the setting before going live.
@@ -234,11 +234,11 @@ If you offer passkeys or security keys, install the browser package, `@keyringjs
 npm install @keyringjs/keyring
 ```
 
-For an Inertia frontend, turn on the crate's `inertia` feature, which turns on laravel-rust's, and add laravel-rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. See [Frontend](frontend.md).
+For an Inertia frontend, turn on the crate's `inertia` feature, which turns on `laravel-rust`'s, and add Laravel for Rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. See [Frontend](frontend.md).
 
 ## Routes Keyring Registers
 
-Keyring registers its routes in the `web` middleware group, so they get the session, cookies and CSRF check. laravel-rust's routes have no names, so there are no `login` or `password.reset` names to clash with, but don't register your own routes at Keyring's paths.
+Keyring registers its routes in the `web` middleware group, so they get the session, cookies and CSRF check. Laravel for Rust's routes have no names, so there are no `login` or `password.reset` names to clash with, but don't register your own routes at Keyring's paths.
 
 The full list is in [The Sign In Flow](sign-in-flow.md#routes), [Step-Up](step-up.md), [Managing Authenticators](authenticators.md#routes), [Devices & Sessions](devices-and-sessions.md#routes) and [Protected Changes](protected-changes.md#routes). To change the prefix or domain, or turn the routes off, see [Configuration](configuration.md#routes).
 
@@ -255,4 +255,4 @@ The provider also adds middleware to the `web` group: `BlockSession` and `EndUns
 - Keep signed-in routes in the `web` group, where `AuthenticateSession` runs. Otherwise, a revoked or timed-out session keeps working on them. See [The Session Middleware](devices-and-sessions.md#the-session-middleware).
 - To hear about every session that ends, set `sessions.sweep_every`. Keyring then schedules `keyring:sweep`. See [Sweeping Ended Sessions](devices-and-sessions.md#sweeping-ended-sessions).
 - `keyring:sign-out` signs one user out everywhere, and `--all` signs everyone out. See [For Administrators](devices-and-sessions.md#for-administrators).
-- Behind a load balancer or proxy, list it with laravel-rust's `trust_proxies`. See [Trusted Proxies](security.md#trusted-proxies).
+- Behind a load balancer or proxy, list it with Laravel for Rust's `trust_proxies`. See [Trusted Proxies](security.md#trusted-proxies).

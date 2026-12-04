@@ -31,7 +31,7 @@ bun run dev
 cargo run
 ```
 
-Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`. A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and laravel-rust's mail settings to send them for real.
+Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`. A new account's verification link, a password reset link and the codes Keyring emails are all there. Set `MAIL_MAILER` and Laravel for Rust's mail settings to send them for real.
 
 ## Signing Up and In
 
@@ -91,7 +91,7 @@ It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.
 
 Inside this repository, the starter kit uses the crate and the browser package from their directories here, and builds as part of the `rust/` workspace. Copied anywhere else, it's a package of its own: Cargo makes a `Cargo.lock` on the first build, which you commit. To start from the versions this repository tests, copy `rust/Cargo.lock` in first. Then point both packages somewhere else.
 
-**The crate.** Depend on the published `laravel-keyring` instead of the path in `Cargo.toml`. Pick `sqlite`, `postgres` or `mysql` to match the app's database. That feature turns on laravel-rust's matching `database-*` feature, so the app doesn't name the driver twice.
+**The crate.** Depend on the published `laravel-keyring` instead of the path in `Cargo.toml`. Pick `sqlite`, `postgres` or `mysql` to match the app's database. That feature turns on `laravel-rust`'s matching `database-*` feature, so the app doesn't name the driver twice.
 
 
 ```toml
@@ -113,7 +113,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 - **HTTPS.** Set `APP_URL` to the `https://` address people use, and `SESSION_SECURE_COOKIE=true`. Passkeys and security keys are tied to `APP_URL`'s host (or `KEYRING_WEBAUTHN_RP_ID`), so changing it later strands the keys people added.
 - **Email.** `MAIL_MAILER=log` writes every email to the logs, and with them the links to verify an address, reset a password, confirm an email change and sign a device out. Anyone who can read the logs can use them. Set up a real mailer before anyone else signs up.
 - **The schedule.** Keyring schedules `keyring:prune` every day, to delete old devices, ended sessions, email changes and security log entries, so run the scheduler every minute, for example from cron: `* * * * * cd /path/to/app && ./target/release/app schedule:run`.
-- **Behind a proxy or load balancer,** list it with laravel-rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [A Shared Lock Store](../../docs/rust/security.md#a-shared-lock-store) says.
+- **Behind a proxy or load balancer,** list it with Laravel for Rust's `trust_proxies` in `with_middleware` in `src/lib.rs`, or every request looks like it comes from the proxy: they'd share one rate limit, and the sessions page would show its address. Every server needs the same cache, a database or Redis store with locks, as [A Shared Lock Store](../../docs/rust/security.md#a-shared-lock-store) says.
 - **A queue.** Keyring queues its emails, and `QUEUE_CONNECTION=sync` sends them as the request runs. With a real queue, run a worker.
 
 ## Checks

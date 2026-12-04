@@ -10,7 +10,7 @@ import (
 // password_reset_tokens table, which Keyring's password resets keep their
 // links in, unless the database has it already. A PHP application gets it
 // from Laravel's first migration (0001_01_01_000000_create_users_table);
-// a Laravel Go application has none of its own, so without this a reset
+// a Laravel for Go application has none of its own, so without this a reset
 // link couldn't be sent, nor a change finish forgetting the links. It's
 // Laravel's schema, so a link either side sends works on the other.
 //

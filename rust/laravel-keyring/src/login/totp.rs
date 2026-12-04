@@ -4,7 +4,7 @@
 //! The RFC is a few lines over HMAC, which the crate already builds, so it's
 //! done here rather than with `totp-rs`: that crate checks a code against
 //! the system clock and only says whether it matched, where Keyring needs
-//! laravel-rust's clock (which tests and the contract app move) and the
+//! Laravel for Rust's clock (which tests and the contract app move) and the
 //! step the code was made for, which is what stops it being used twice.
 //!
 //! The last step used is kept in the authenticator's `meta`, as

@@ -2,7 +2,7 @@
 //! seconds in UTC with no offset, `Y-m-d H:i:s`, as Laravel writes them
 //! with `app.timezone` at its default, UTC.
 //!
-//! On SQLite times are text. laravel-rust binds a timestamp there as RFC
+//! On SQLite times are text. Laravel for Rust binds a timestamp there as RFC
 //! 3339 (`2026-12-01T10:00:00.123456+00:00`), which neither matches what
 //! the PHP package writes nor compares in order with it as text. A civil
 //! time binds as `Y-m-d H:i:s`, so every time Keyring writes or compares

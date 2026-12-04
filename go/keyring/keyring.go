@@ -2,7 +2,7 @@
 // registry to a Laravel application, as the PHP package Keyring does, with
 // the same tables, stored data and JSON, so one database or one frontend
 // works with either. The tables are checked on SQLite and PostgreSQL. On
-// MySQL and MariaDB they aren't yet: Laravel Go's Timestamp is a datetime
+// MySQL and MariaDB they aren't yet: Laravel for Go's Timestamp is a datetime
 // there, where PHP's is a timestamp, and MariaDB's uuid type differs, so
 // don't share a MySQL database between the two until that's checked.
 //
@@ -92,7 +92,7 @@ func New[U any](configure ...func(cfg *Config)) *Keyring[U] {
 // FindUsersWith has Keyring find and load users with users, the same
 // auth.Users the application registers in laravel.Options.Users, so a user
 // it leaves out can't sign in with Keyring either. Without it Keyring uses
-// auth.ModelUsers on [Config.Username]: Laravel Go keeps the application's
+// auth.ModelUsers on [Config.Username]: Laravel for Go keeps the application's
 // own provider to itself.
 func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 	k.users = users
@@ -116,7 +116,7 @@ func (k *Keyring[U]) FindUsersWith(users auth.Users[U]) *Keyring[U] {
 // listener that fails can't keep an entry from being written. A listener
 // of a package listed before Keyring in laravel.Options.Packages runs
 // first, and one of those that fails still stops the dispatch before
-// Keyring's: Laravel Go has no way for a package to go first.
+// Keyring's: Laravel for Go has no way for a package to go first.
 func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	cfg := configFromEnv(app.Env())
 	// keyring.fresh:15m, the PHP package's changes_middleware, which needs

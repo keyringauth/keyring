@@ -242,7 +242,7 @@ where
     };
 
     // The routes that take a passkey's answer, which is a few kilobytes,
-    // read no more than that: one near laravel-rust's 2 MB limit costs many
+    // read no more than that: one near Laravel for Rust's 2 MB limit costs many
     // times its size to decode.
     let answers = LimitBody::bytes(login::passkeys::MOST_ANSWER_BYTES);
 
@@ -315,7 +315,7 @@ where
                 // package's `keyring.authenticators.*` routes, with
                 // `Features::manageAuthenticators()`. Renaming and removing
                 // name the authenticator where enrolling names the factor:
-                // laravel-rust's router takes one parameter name there, so
+                // Laravel for Rust's router takes one parameter name there, so
                 // both are `{factor}`.
                 if features.manage_authenticators {
                     route.post("/user/authenticators/{factor}", authenticators::store::<P>);
@@ -434,7 +434,7 @@ where
 }
 
 /// Mark Keyring's email verification link as the application's
-/// `verify_email` page, which laravel-rust asks of a session guard whose
+/// `verify_email` page, which Laravel for Rust asks of a session guard whose
 /// user type derives `MustVerifyEmail`. A service provider can't, so the
 /// application calls it in `with_auth`, beside the guard:
 ///
@@ -762,7 +762,7 @@ pub(crate) fn refused(field: &str, refusal: &Refusal) -> laravel::Error {
 /// `429` for a lockout: as JSON, with that status, and for a browser that
 /// doesn't ask for JSON, a redirect back with the errors and the input, as
 /// Laravel's `ValidationException` answers whatever its status.
-/// laravel-rust only redirects a `422` back, so a browser's is given that
+/// Laravel for Rust only redirects a `422` back, so a browser's is given that
 /// status, which the redirect doesn't show.
 pub(crate) fn invalid(status: u16, errors: InvalidInput) -> laravel::Error {
     let browser = laravel::context::Context::current().is_some()

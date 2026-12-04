@@ -1,10 +1,10 @@
 //! The security emails: a notice to the user for each event worth telling
 //! them about, as the PHP package's `SendSecurityNotifications` sends them,
-//! through laravel-rust's notifications and mail.
+//! through Laravel for Rust's notifications and mail.
 //!
 //! Each is a [`SecurityNotice`] queued to the user, who has to implement
-//! laravel-rust's [`ReceivesMail`]: a user whose `mail_address()` is `None`
-//! gets none. A user type that derives laravel-rust's `MustVerifyEmail`
+//! Laravel for Rust's [`ReceivesMail`]: a user whose `mail_address()` is `None`
+//! gets none. A user type that derives Laravel for Rust's `MustVerifyEmail`
 //! gets none until their address is verified, as in the PHP package. Each
 //! kind can be turned off, or given an email of the application's own, in
 //! [`KeyringConfig::notifications`](crate::config::Notifications),
@@ -453,7 +453,7 @@ fn clean(value: &str) -> String {
     limited.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Whether the user may be told: a user type that derives laravel-rust's
+/// Whether the user may be told: a user type that derives Laravel for Rust's
 /// `MustVerifyEmail` only once the address is verified, since until then it
 /// may be anyone's.
 pub(crate) fn address_proven<U: Any>(user: &U) -> bool {
@@ -518,7 +518,7 @@ where
 
     let notice = notice(kind, with, true, &config).await;
 
-    // laravel-rust builds the email as it queues it, where the PHP package
+    // Laravel for Rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
     // reported, and the request carries on, as it would in PHP.
     if let Err(error) = laravel::notification::to(user).queue(notice).await {
@@ -891,7 +891,7 @@ mod tests {
 
     use super::*;
 
-    /// A user type that derives `MustVerifyEmail`, which laravel-rust
+    /// A user type that derives `MustVerifyEmail`, which Laravel for Rust
     /// registers, and whose address may be missing.
     #[derive(Clone, laravel::auth::MustVerifyEmail)]
     struct Member {

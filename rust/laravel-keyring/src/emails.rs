@@ -198,7 +198,7 @@ fn message(
 }
 
 /// Send `message` to `address`, through the queue, which keeps it
-/// encrypted, as laravel-rust's own reset links go.
+/// encrypted, as Laravel for Rust's own reset links go.
 pub(crate) async fn send(address: &str, message: Message) -> laravel::Result<()> {
     laravel::mail::to(Address::new(address))
         .queue(message)

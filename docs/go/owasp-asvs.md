@@ -55,13 +55,13 @@ The actions are yours, as in the contract app. Users can't add a second factor u
 As the [PHP page](../owasp-asvs.md#level-1) says, with these in Go terms:
 
 1. Keep a server-side session driver. Keyring ends an old copy of a session through its registry either way.
-2. Keep the default cache store in a store that holds its keys, supports locks and is shared by every server, not Laravel Go's `memory` store. Everything the PHP page puts in `cache.limiter` is there.
+2. Keep the default cache store in a store that holds its keys, supports locks and is shared by every server, not Laravel for Go's `memory` store. Everything the PHP page puts in `cache.limiter` is there.
 3. Mask password fields, and let paste and password managers work.
 4. Give users a form that posts to `PUT /user/password`, with `Features.UpdatePasswords` on.
 5. When your app disables an account, have `Keyring.AllowSignInWhen` answer `false` for it (7.4.2). Keyring then refuses every sign in, and signs out every session of the user's, ending their records, on the next request any of them makes. There's no call to end them all from your own code at the moment you set the flag.
 6. Put a sign-out button on every signed-in page.
 
-Call `Keyring.GuardChanges` from your user model's `Updating` hook, since Laravel Go has no model events Keyring can listen to.
+Call `Keyring.GuardChanges` from your user model's `Updating` hook, since Laravel for Go has no model events Keyring can listen to.
 
 ## Level 2
 
@@ -101,7 +101,7 @@ The rows are the PHP page's, with these differences:
 
 | Requirement | In the Go Port |
 |---|---|
-| 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as Laravel Go can't destroy another browser's session. |
+| 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as Laravel for Go can't destroy another browser's session. |
 | 7.4.2 Sessions end when an account is disabled or deleted | Partly: a disabled account is your app's flag, read by `AllowSignInWhen`, as above. A deleted user's sessions are signed out on their next request. Either way each session ends on its next request, not at once. |
 | 7.4.3 The option to end other sessions after a factor changes | Met: a password change always ends every other session, as `sign_out_others: false` can't keep them. |
 | 7.5.1 Re-authentication before changing sign-in details | Met by default: `Config.ChangesMiddleware` starts as `RequireFreshVerification` within 15 minutes. Don't set it to nil. |
@@ -118,7 +118,7 @@ The levels are the PHP package's, worked out the same way. See the [PHP page](..
 
 ### Section by Section
 
-As the [PHP page](../owasp-asvs.md#section-by-section) says, with one difference: Sec. 3.1.1.2's advice to rehash passwords isn't followed on sign in, as Laravel Go's guard would sign out every other session of the user.
+As the [PHP page](../owasp-asvs.md#section-by-section) says, with one difference: Sec. 3.1.1.2's advice to rehash passwords isn't followed on sign in, as Laravel for Go's guard would sign out every other session of the user.
 
 ## The OWASP Cheat Sheets
 
@@ -129,5 +129,5 @@ As the [PHP page](../owasp-asvs.md#the-owasp-cheat-sheets) says. Keyring's cooki
 As the [PHP page](../owasp-asvs.md#what-is-left-to-your-app) lists, plus:
 
 - **Your user model and actions.** Registration, password changes, resets and email changes run your code, which saves users through a model whose `Updating` hook calls `Keyring.GuardChanges`, and checks passwords with `Keyring.PasswordRules`.
-- **Trusted proxies** in Laravel Go's `Middleware.Proxies`.
-- **A queue worker**, or the `sync` queue, for the security emails. Laravel Go uses the `database` queue whenever `DATABASE_URL` is set.
+- **Trusted proxies** in Laravel for Go's `Middleware.Proxies`.
+- **A queue worker**, or the `sync` queue, for the security emails. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set.

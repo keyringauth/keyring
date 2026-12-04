@@ -722,7 +722,7 @@ where
 }
 
 /// A transaction's result, telling apart one that committed and then had
-/// a listener held for the commit fail (laravel-rust holds an event's
+/// a listener held for the commit fail (Laravel for Rust holds an event's
 /// listeners until the outermost transaction commits): its work stands, so
 /// what follows it still runs, and the listener's error is returned at the
 /// end, as for any listener that fails once the change behind its event is

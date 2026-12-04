@@ -3,7 +3,7 @@
 //! address, the token's bcrypt hash and when it was made. So a link either
 //! side sends works on the other.
 //!
-//! laravel-rust's own `Passwords` keeps its tokens in the cache, as keyed
+//! Laravel for Rust's own `Passwords` keeps its tokens in the cache, as keyed
 //! hashes, which the PHP side can't read, so this is Keyring's own.
 
 use hmac::{Hmac, KeyInit, Mac};

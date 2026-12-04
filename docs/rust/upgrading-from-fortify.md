@@ -102,11 +102,11 @@ The routes are the PHP package's, as its [table](../upgrading-from-fortify.md#ro
 
 ### Responses
 
-Replace Keyring's responses with `responses.respond_with()`: `Authenticated` for Fortify's `LoginResponse` and `TwoFactorLoginResponse`, `Registered`, `Logout`, `Challenge` and `Status`. There's no `FailedResponse` or `LockoutResponse`: a refusal is laravel-rust's `InvalidInput` error. See [Responses](sign-in-flow.md#responses).
+Replace Keyring's responses with `responses.respond_with()`: `Authenticated` for Fortify's `LoginResponse` and `TwoFactorLoginResponse`, `Registered`, `Logout`, `Challenge` and `Status`. There's no `FailedResponse` or `LockoutResponse`: a refusal is Laravel for Rust's `InvalidInput` error. See [Responses](sign-in-flow.md#responses).
 
 ### Events
 
-The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel's `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` and `PasswordReset` aren't dispatched, as laravel-rust has none of them.
+The events map as in the [PHP table](../upgrading-from-fortify.md#events), in `laravel_keyring::events`. Laravel's `Login`, `Logout`, `Registered`, `Verified`, `Failed`, `Lockout` and `PasswordReset` aren't dispatched, as Laravel for Rust has none of them.
 
 ### Rate Limiting
 

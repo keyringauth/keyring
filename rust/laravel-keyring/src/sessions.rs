@@ -253,7 +253,7 @@ where
     crate::announce::revoked(ended).await;
 
     match changed {
-        // laravel-rust answers its own `LockTimeout` with a `423`, which a
+        // Laravel for Rust answers its own `LockTimeout` with a `423`, which a
         // Keyring client reads as a step-up the request needs.
         Err(error) if error.is::<LockTimeout>() => Err(laravel::Error::msg(format!(
             "the lock on the user's sessions wasn't free within {} seconds",
@@ -927,7 +927,7 @@ fn still_open() -> laravel::Error {
 /// row lock.
 ///
 /// One statement a record, as each says whether it ended that record:
-/// laravel-rust has no `RETURNING` on every database. On a driver other
+/// Laravel for Rust has no `RETURNING` on every database. On a driver other
 /// than the database, each is revoked through the registry, which says the
 /// same. What was ended is announced even when a later statement fails,
 /// then the failure is returned. Returns how many ended.

@@ -51,7 +51,7 @@ describe('changing the password', () => {
   })
 
   // Whether the others then stay signed in isn't part of the contract: the
-  // PHP package keeps them, and laravel-rust's guard signs out every session
+  // PHP package keeps them, and Laravel for Rust's guard signs out every session
   // made before a password changed (see the crate's README).
   test('asking to leave the other sessions signed in is taken', async () => {
     const { user, here } = await signedInTwice()

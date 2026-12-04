@@ -108,7 +108,7 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
         })
         .with_auth(|auth, _| {
             auth.session::<Users>();
-            // The verification link's page, which laravel-rust needs marked
+            // The verification link's page, which Laravel for Rust needs marked
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })

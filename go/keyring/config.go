@@ -58,7 +58,7 @@ type Config struct {
 	// refuses an empty one while registration is on.
 	Email string
 	// Guard is the guard name each session's record keeps, as the PHP
-	// package keeps it. Laravel Go has one session guard, so it only names
+	// package keeps it. Laravel for Go has one session guard, so it only names
 	// it.
 	Guard string
 	// AuthenticatableType is what keyring_authenticators, keyring_devices
@@ -198,7 +198,7 @@ type Config struct {
 	Protected []string
 	// GuardChangesManually says the application calls
 	// [Keyring.GuardChanges] itself before every write of a user, for users
-	// that aren't Laravel Go models. Without it, Register refuses a user
+	// that aren't Laravel for Go models. Without it, Register refuses a user
 	// type with no Updating hook while any attribute is protected. Off.
 	GuardChangesManually bool
 	Features             Features
@@ -572,14 +572,14 @@ type Sessions struct {
 	// the old session again or send its cookies, so the browser keeps the
 	// new one, and one sent with the old ID after a few seconds more starts
 	// on a fresh, empty session. It covers the web group's StartSession,
-	// where Laravel Go starts the session, but not one the application adds
-	// to another group or lists on a route: Laravel Go runs a package's
+	// where Laravel for Go starts the session, but not one the application adds
+	// to another group or lists on a route: Laravel for Go runs a package's
 	// middleware changes before the application's. A session store of the
 	// application's own is covered when it's registered by name
 	// (laravel.Options.SessionStores) and named in SESSION_DRIVER; given to
 	// a StartSession that replaces the web group's, it isn't, which is
 	// reported once. On, as in the PHP
-	// package; off leaves Laravel Go's StartSession as it is, and Keyring
+	// package; off leaves Laravel for Go's StartSession as it is, and Keyring
 	// remembers nothing.
 	OverlappingRequests bool
 	// SweepEvery runs keyring:sweep that often, as the PHP package's
@@ -797,7 +797,7 @@ type Features struct {
 	Registration bool
 	// EmailVerification is /email/verify and its emailed link, for a user
 	// type with an EmailVerifiedAt field (a *time.Time, time.Time or
-	// sql.NullTime) or an EmailVerified bool, as Laravel Go's auth reads
+	// sql.NullTime) or an EmailVerified bool, as Laravel for Go's auth reads
 	// them, whose users Keyring finds with an auth.Users that's an
 	// auth.EmailVerifier, as auth.ModelUsers is. It's what the PHP
 	// package's MustVerifyEmail is here: with it off, no user is held back
@@ -809,7 +809,7 @@ type Features struct {
 	// [Keyring.ResetPasswordsWith]. The links are kept in Laravel's
 	// password_reset_tokens table, which a new Laravel application has,
 	// so one either side sends works on the other. Keyring's migrations
-	// create the table where it's missing (a Laravel Go application), in
+	// create the table where it's missing (a Laravel for Go application), in
 	// Laravel's schema. Off, as the Rust crate starts it, where the PHP
 	// package's config turns it on.
 	ResetPasswords bool

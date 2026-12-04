@@ -17,7 +17,7 @@ describe('pages and answers for a browser', () => {
 
   /**
    * The page an Inertia visit gets: its component and props, with only
-   * what Keyring and the errors put there. laravel-rust also shares the
+   * what Keyring and the errors put there. Laravel for Rust also shares the
    * page's head, which isn't Keyring's.
    */
   async function inertiaPage(browser: Browser, path: string): Promise<{ component: string, props: Record<string, any>, url: string }> {

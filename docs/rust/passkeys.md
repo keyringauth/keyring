@@ -183,7 +183,7 @@ The routes and steps are the PHP package's: `GET /login/passkey/options`, then `
 
 These requests name no account, so only the per-address rate limit applies. Fetching options has its own limit of 60 a minute per address (`limits.login_options`).
 
-The routes that take an answer (`POST /login/passkey`, `POST /login/challenge/{factor}`, `POST /confirm/{factor}` and `POST /user/authenticators/{factor}/confirm`) take a body of up to 64 KB, where laravel-rust's default is 2 MB, and answer a larger one with a `413` before reading it. A real answer is a few kilobytes, and decoding a crafted one near 2 MB would take many times its size in memory. An answer whose decoded fields come to more than 64 KB is refused as a wrong one, wherever it comes from, `sign_in::attempt()` included.
+The routes that take an answer (`POST /login/passkey`, `POST /login/challenge/{factor}`, `POST /confirm/{factor}` and `POST /user/authenticators/{factor}/confirm`) take a body of up to 64 KB, where Laravel for Rust's default is 2 MB, and answer a larger one with a `413` before reading it. A real answer is a few kilobytes, and decoding a crafted one near 2 MB would take many times its size in memory. An answer whose decoded fields come to more than 64 KB is refused as a wrong one, wherever it comes from, `sign_in::attempt()` included.
 
 Adding a key refuses one whose authenticator data names an empty credential ID, or one longer than 512 bytes, as invalid.
 

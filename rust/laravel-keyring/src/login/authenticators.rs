@@ -350,7 +350,7 @@ impl std::fmt::Debug for Stored {
 /// The first statement writes the row, so it holds the row's lock (the
 /// database's write lock on SQLite) until the transaction ends, and the
 /// read after it sees whatever another request wrote first. That works the
-/// same on every database laravel-rust supports, where a `FOR UPDATE` would
+/// same on every database Laravel for Rust supports, where a `FOR UPDATE` would
 /// need SQL of its own for each. The race-freedom rests on that write being
 /// first: a read ahead of it could see a row another request is about to
 /// change. Whether the row exists is the read's to say, not the write's

@@ -22,7 +22,7 @@
 //! the transaction that holds the user's row
 //! ([`holding_user_row`](crate::sessions::holding_user_row)), always under
 //! the owner's lock, so they're announced once it goes, after the commit;
-//! one that rolled back is left out, as its row isn't ended. laravel-rust
+//! one that rolled back is left out, as its row isn't ended. Laravel for Rust
 //! has no public way to ask whether one is open, so this can't be asserted.
 //!
 //! What the sweep reads is read from the database that was written to, as
@@ -724,7 +724,7 @@ pub(crate) async fn sweep(limit: usize, idle: Idle) -> laravel::Result<Swept> {
 /// are left.
 ///
 /// One statement a record, as each says whether it ended that record:
-/// laravel-rust has no `RETURNING` on every database, and a statement for
+/// Laravel for Rust has no `RETURNING` on every database, and a statement for
 /// many records couldn't say which of them this call ended.
 async fn timed_out(
     database: &DatabaseSessionRegistry,

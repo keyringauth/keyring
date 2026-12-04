@@ -67,7 +67,7 @@ A fresh verification asks the policy about a browser nothing is known of too, so
 
 ### New Device Sign Ins
 
-A sign in from a browser the account hasn't used dispatches `NewDeviceSignedIn`, and sends the `new_device` [security email](security-log-and-emails.md#security-emails) with its "this wasn't me" button. The email goes through the queue once the transaction commits, as the PHP package's `ShouldQueueAfterCommit`: run a queue worker, or set `QUEUE_CONNECTION=sync`. Laravel Go uses the `database` queue whenever `DATABASE_URL` is set, so an application without a worker sends nothing.
+A sign in from a browser the account hasn't used dispatches `NewDeviceSignedIn`, and sends the `new_device` [security email](security-log-and-emails.md#security-emails) with its "this wasn't me" button. The email goes through the queue once the transaction commits, as the PHP package's `ShouldQueueAfterCommit`: run a queue worker, or set `QUEUE_CONNECTION=sync`. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so an application without a worker sends nothing.
 
 Where `Devices.Limit` leaves no room for a "remember me" sign in, `UnrecordedDeviceSignedIn` is dispatched instead.
 
@@ -141,7 +141,7 @@ Not available: there are no Eloquent models, so there's no `useDeviceModel()`. D
 
 `DELETE /user/sessions/{session}` ends one by its handle (`200` `session-revoked`; `404` for someone else's, one that has ended, or anything not shaped like a handle; ending this browser's is signing out, a `204`). `DELETE /user/sessions` ends every other one (`200` `sessions-revoked`), which also gives the user a new remember token, stops trusting their devices, stops their browsers counting as known until each signs in again, cancels a waiting email change, and moves this browser to a new session ID and record. Both are behind `ChangesMiddleware`, and `DELETE /user/sessions` behind the `keyring-session-changes` limit: `Limits.SessionChanges` (six) a minute from one session and `Limits.SessionChangesPerUser` (thirty) from all the user's together.
 
-Laravel Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
+Laravel for Go has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 
 Keyring for Go has no public API yet to list or end sessions from your own code, as the PHP package's `Sessions` and `SessionRegistry` do. See [Differences From PHP](differences.md#not-available-yet).
 
@@ -169,13 +169,13 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. The swee
 
 ## Remember Me
 
-`"remember": true` with the password (or a passkey) signs in with Laravel Go's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. The guard's cookie is cut to `Sessions.Absolute`, as the PHP package does, from Laravel Go's 400 days. When the guard's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`Sessions.RememberIdle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
+`"remember": true` with the password (or a passkey) signs in with Laravel for Go's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. The guard's cookie is cut to `Sessions.Absolute`, as the PHP package does, from Laravel for Go's 400 days. When the guard's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`Sessions.RememberIdle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Laravel Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
+Laravel for Go doesn't say when its guard signed a browser in from its cookie, so Keyring tells by the session ID changing. A session your application signs in itself with `auth.Login(r, user, true)` gets Keyring's cookie too, and its record is marked remembered once the request is done.
 
 Signing out a browser on its own, as when its session ends, keeps the user's remember token, as the PHP package's `logoutCurrentDevice()` does, so the user's other remembered browsers stay. Only `POST /logout` uses `auth.Logout`, which gives the user a new token and so stops "remember me" in their other browsers too, but on a browser that's [impersonating](impersonation.md#signing-out-while-impersonating) someone, where it signs that browser out alone. See [Differences From PHP](differences.md#remember-me).
 
-A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.
+A browser can't carry "remember me" between a PHP and a Go application sharing a database: Laravel for Go's guard cookie is JSON named `remember_web`, where Laravel's is `id|token|hash` under `remember_web_<sha1>`. Keyring's own `remembered_session` cookie reads the same on both.
 
 ### A Cookie Used Twice
 
@@ -228,7 +228,7 @@ go run . keyring:sign-out taylor@example.com
 go run . keyring:sign-out --all
 ```
 
-The command is the PHP package's, with its names, options and exit codes: one user by ID or username (`--id` for an ID alone, and a name that could be two people signs out neither), as signing out everywhere else does (`signed_out_everywhere`), with `SessionsRevoked`; or `--all`, asking first unless `--force`, with one `EveryoneSignedOut`. It names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel Go's `memory` or `discard` store, whose locks don't keep the web server's requests out. Keyring still looks for the user's sessions again until none is left open. It reads the sessions from the database's writer, not a read replica.
+The command is the PHP package's, with its names, options and exit codes: one user by ID or username (`--id` for an ID alone, and a name that could be two people signs out neither), as signing out everywhere else does (`signed_out_everywhere`), with `SessionsRevoked`; or `--all`, asking first unless `--force`, with one `EveryoneSignedOut`. It names a user by their `Config.Username` column and ID, and only takes an ID made of digits. It warns when the default cache store is Laravel for Go's `memory` or `discard` store, whose locks don't keep the web server's requests out. Keyring still looks for the user's sessions again until none is left open. It reads the sessions from the database's writer, not a read replica.
 
 As with any sign-out that isn't the browser's own, it takes effect on a session's next request, where `AuthenticateSession` runs.
 
@@ -259,7 +259,7 @@ A browser that still holds the device cookie under its plain name from before th
 
 ## The Session Middleware
 
-`AuthenticateSession[U]` checks each signed-in request, as the PHP package's does. Keyring appends it to the `web` group, followed by `RequirePasswordChange[U]`, which does nothing until a user is held for a new password. It runs Laravel Go's `auth.Session[U]` itself, inside it, so it can read which record the session is on before the guard empties the session or a remember cookie signs it in. Don't add `auth.Session` to the `web` group yourself.
+`AuthenticateSession[U]` checks each signed-in request, as the PHP package's does. Keyring appends it to the `web` group, followed by `RequirePasswordChange[U]`, which does nothing until a user is held for a new password. It runs Laravel for Go's `auth.Session[U]` itself, inside it, so it can read which record the session is on before the guard empties the session or a remember cookie signs it in. Don't add `auth.Session` to the `web` group yourself.
 
 With `Sessions.Middleware` off, add both yourself, `AuthenticateSession` in place of `auth.Session`, around every route that signs anyone in:
 
@@ -273,13 +273,13 @@ Middleware: func(m *laravel.Middleware, _ *config.Config) {
 },
 ```
 
-Every route that runs `auth.Session` (or any other guard) has to run it inside `AuthenticateSession`. One before it would sign the session in or out before Keyring checks its record, so `AuthenticateSession` answers every request it finds one on with a `500`. One on routes `AuthenticateSession` doesn't run on at all, in a group beside its own, can't be caught: its remember cookie signs the browser in on a session with no record, which Keyring then records as a new sign in. Keep signed-in routes in the `web` group. Laravel Go's test client's `ActingAs` is fine.
+Every route that runs `auth.Session` (or any other guard) has to run it inside `AuthenticateSession`. One before it would sign the session in or out before Keyring checks its record, so `AuthenticateSession` answers every request it finds one on with a `500`. One on routes `AuthenticateSession` doesn't run on at all, in a group beside its own, can't be caught: its remember cookie signs the browser in on a session with no record, which Keyring then records as a new sign in. Keep signed-in routes in the `web` group. Laravel for Go's test client's `ActingAs` is fine.
 
 On each signed-in request, it signs the user out if the record was revoked, has expired, idled out or can't be found, or the account may no longer sign in (`AllowSignInWhen`), with the `signed-out` answer and `Clear-Site-Data`. It records a session your application signed in itself with `auth.Login`, once the request is done, and ends the record of one it signs out itself with `auth.Logout` (`logged_out`). A session `auth.Session` lets go of because the user is gone or their password changed is ended as `logged_out` too. It runs [risk signals](risk.md#checkpoints) that check every request.
 
 ### Your Own StartSession
 
-Keyring places the session lock and the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) around the `web` group's `StartSession`. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
+Keyring places the session lock and the wrapper for [overlapping requests](#requests-that-overlap-a-sign-in) around the `web` group's `StartSession`. A `StartSession` your application adds to another group, or lists on a route, isn't covered: Laravel for Go runs a package's middleware changes before the application's. A session store of your own is covered when it's registered by name (`laravel.Options.SessionStores`) and named in `SESSION_DRIVER`. One given to a `StartSession` that replaces the web group's keeps the lock but not the wrapper, which is reported once.
 
 ## Writing a Driver
 
@@ -311,11 +311,11 @@ As in the PHP package: every signed-in session gets a record with a 40-character
 
 `SessionUserType` is what the record keeps as the user's type, `connection:table`, such as `pgsql:users`, as the PHP package's `RegisteredSession::typeOf()` writes it. It starts as `DB_CONNECTION`, or the PHP name of `DATABASE_URL`'s driver, and `users`. Set it to what the PHP side writes when the two share a database.
 
-Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares. Keyring warns once per process when the default store is Laravel Go's `memory` store. A move to a new record, signing out everywhere, ending a session and `Sessions.Max` also take the PHP package's row lock on the user (`FOR NO KEY UPDATE` on PostgreSQL, `FOR UPDATE` on MySQL), so they wait for a sign out everywhere or a sign in the PHP side is running, and those wait for them. The row is waited for 5 seconds at most, where PHP waits as long as the database does, and past that the request answers `500`. SQLite has no row locks. See [Security](security.md).
+Every change to a user's sessions runs under a cache lock keyed on the user, as the PHP package's `Sessions::holding()` runs them under a row lock, so it needs a cache store with locks that every server shares. Keyring warns once per process when the default store is Laravel for Go's `memory` store. A move to a new record, signing out everywhere, ending a session and `Sessions.Max` also take the PHP package's row lock on the user (`FOR NO KEY UPDATE` on PostgreSQL, `FOR UPDATE` on MySQL), so they wait for a sign out everywhere or a sign in the PHP side is running, and those wait for them. The row is waited for 5 seconds at most, where PHP waits as long as the database does, and past that the request answers `500`. SQLite has no row locks. See [Security](security.md).
 
 ### Requests That Overlap a Sign In
 
-As in the PHP package, with `Sessions.OverlappingRequests` on (the default): a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session again or send its cookies, so the browser keeps the new one, and one sent with the old ID after a few seconds more starts on a fresh, empty session. A double click no longer signs a browser out. Laravel Go has no hook around `StartSession`, so Keyring wraps the web group's session store, and takes the cookies off such a request's answer. See [Differences From PHP](differences.md#sessions-and-the-registry) and [Your Own StartSession](#your-own-startsession).
+As in the PHP package, with `Sessions.OverlappingRequests` on (the default): a request sent before a sign in, step-up or sign-out gave the session a new ID doesn't save the old session again or send its cookies, so the browser keeps the new one, and one sent with the old ID after a few seconds more starts on a fresh, empty session. A double click no longer signs a browser out. Laravel for Go has no hook around `StartSession`, so Keyring wraps the web group's session store, and takes the cookies off such a request's answer. See [Differences From PHP](differences.md#sessions-and-the-registry) and [Your Own StartSession](#your-own-startsession).
 
 The session lock (`BlockSession`) makes Keyring's own routes that spend session state take turns: `POST /login`, `POST /login/{factor}` and the login options routes, the challenge and confirm routes, `DELETE /user/sessions`, `DELETE /user/devices`, `PUT /user/password`, `POST /email-changes/{change}/confirm`, single sign-on's redirects and callback, the impersonation routes, and the authenticator routes but the proof options. It's a cache lock keyed on the session's ID, taken ahead of the web group's `StartSession`, so the second request reads the session only once the first has saved it. A request that can't take it within 10 seconds fails with a `500`. List it on routes of your own:
 

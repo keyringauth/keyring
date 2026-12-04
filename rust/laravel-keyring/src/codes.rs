@@ -148,7 +148,7 @@ pub trait SendsCodes<U>: Send + Sync + 'static {
     /// The authenticator a new enrollment will create, from the form that
     /// began it: collect a phone number or similar into `secret`
     /// (encrypted as it's stored) or `meta`, and validate it here, failing
-    /// with laravel-rust's `InvalidInput`. Keyring doesn't validate it. By
+    /// with Laravel for Rust's `InvalidInput`. Keyring doesn't validate it. By
     /// default, one with the name the user gave or the factor's default.
     fn new_authenticator(
         &self,

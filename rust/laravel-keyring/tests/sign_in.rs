@@ -140,7 +140,7 @@ async fn ended(record: &str) -> laravel::Result<Option<String>> {
     .await
 }
 
-/// laravel-rust names its default connection `postgres`, where Laravel
+/// Laravel for Rust names its default connection `postgres`, where Laravel
 /// names it `pgsql`: `session_user_type` left at that default doesn't match
 /// what the PHP side writes.
 fn on_another_connection_name() -> Application {

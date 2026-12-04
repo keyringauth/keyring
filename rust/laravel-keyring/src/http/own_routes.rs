@@ -124,9 +124,9 @@ where
 /// for the security log, naming the route by the name it's given. Put it
 /// after the session middleware and the route's other checks, as Keyring
 /// puts it on its own routes, so a request that's turned away anyway isn't
-/// counted. laravel-rust has no named limiters, so there's no
+/// counted. Laravel for Rust has no named limiters, so there's no
 /// `keyring.throttle:{name}` for one of the application's own: use
-/// laravel-rust's rate limiting for that.
+/// Laravel for Rust's rate limiting for that.
 pub struct ThrottleForms<U> {
     route: String,
     user: PhantomData<fn() -> U>,
