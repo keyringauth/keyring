@@ -132,6 +132,8 @@ cargo test --workspace
 cd .. && contract/bin/run-rust
 ```
 
+The integration tests are one binary, `tests/it/main.rs`, with a module for each file in `tests/it/`, as linking a binary for each file was most of what building them cost. `cargo test -p laravel-keyring --test it sessions::` runs one module's tests. The modules share a process, so a factor key a test registers is the whole binary's: give a new test's factors keys no other module uses.
+
 `contract/bin/run-rust` builds the contract app in `rust/contract-app`, and needs `bun install` in `contract/`, `python3` and `curl`. With no files named it runs the whole contract suite. `bin/ci rust` runs all of it.
 
 The tests run on SQLite in memory unless `KEYRING_TEST_DATABASE_URL` names a PostgreSQL or MySQL database, which has to exist. Each test then borrows a numbered copy of it, such as `keyring_rust_test_unit_1`, which the tests create and migrate, and the tests that race two requests against each other (two spends of one code, a revocation and a move of the same session) run on the database itself, one run at a time (they take a lock on the server), holding a row lock until both requests wait on it and deleting the rows they add. That database only gets `migrate --force`, so recreate `keyring_rust_test` after editing a migration. Those races only test something on a server: SQLite runs one writer at a time. `bin/ci rust-databases` runs the tests on both.

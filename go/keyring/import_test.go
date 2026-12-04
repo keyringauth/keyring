@@ -22,8 +22,8 @@ import (
 	"keyringauth.com/go/webauthn"
 )
 
-// keyring:import, as the Rust crate's tests/console.rs and
-// tests/import_passkeys.rs have it: Fortify's two-factor columns and
+// keyring:import, as the Rust crate's tests/it/console.rs and
+// tests/it/import_passkeys.rs have it: Fortify's two-factor columns and
 // laravel/passkeys' passkeys come across as the PHP package imports them,
 // and sign in.
 
