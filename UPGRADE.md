@@ -14,7 +14,12 @@ Your own templates and notification classes are left alone. A class of yours tha
 
 Keyring now asks the locator on more requests: each one that sends a security notice, such as a password change, a failed second factor or a new sign-in method, where it only asked on sign ins before. It's still asked at most once per request, and a sign in asks no more than it did. A notice you've turned off asks nothing. If your locator calls a paid or rate-limited API, expect a lookup for each notice sent, or use a local database such as MaxMind's (see [Locations With stevebauman/location](docs/recipes.md#locations-with-stevebaumanlocation)).
 
-If you published Keyring's translations, you don't need to add `near_in`: a line your copy leaves out comes from Keyring's.
+Keyring ships its translations in English only. If your app sends email in another language, translate both new lines, or the emails mix English in, such as `Location: near Leeds, Verenigd Koninkrijk`:
+
+- `Location`, a new string for your `lang/{locale}.json`, as `When`, `Device` and `IP address` are.
+- `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
+
+An English app needs neither: a line a published copy leaves out comes from Keyring's.
 
 ## From 0.5.0 to 0.5.1
 
