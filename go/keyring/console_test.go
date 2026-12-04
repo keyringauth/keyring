@@ -23,7 +23,7 @@ import (
 
 // The console commands (keyring:prune, keyring:sweep and keyring:sign-out),
 // and the registry's announcement of every session that ends, which the
-// sweep keeps up, as the Rust crate's tests/console.rs has them.
+// sweep keeps up, as the Rust crate's tests/it/console.rs has them.
 
 const (
 	consoleEmail = "taylor@example.test"

@@ -1,0 +1,684 @@
+//! Email verification for a user type that derives `MustVerifyEmail`, for
+//! what the contract suite can't reach: a signed-in user whose address
+//! isn't verified, which the contract apps' hidden registration never lets
+//! sign in, and a link signed the way Laravel signs one.
+
+// The support module's migrations, for an application of this file's own
+// user type, which the support module's application can't take.
+#![allow(
+    clippy::duplicate_mod,
+    reason = "the users table both applications share"
+)]
+
+use crate::support;
+
+use hmac::{Hmac, KeyInit, Mac};
+use laravel::Application;
+use laravel::auth::{Auth, Authenticatable, MustVerifyEmail, UserProvider};
+use laravel::db;
+use laravel::hash::PasswordHash;
+use laravel::http::{IntoResponse, Json, Request, Response};
+use laravel::session::Session;
+use laravel::testing::prelude::*;
+use laravel_keyring::sign_in::{self, Verified};
+use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+
+use self::support::{Browser, PASSWORD, database, user};
+
+const EMAIL: &str = "taylor@example.test";
+
+#[derive(Clone, db::FromRow, MustVerifyEmail)]
+struct Member {
+    id: i64,
+    email: String,
+    #[auth(email_verified_at)]
+    verified: bool,
+    password: Option<PasswordHash>,
+    remember_token: Option<String>,
+}
+
+impl laravel::notification::ReceivesMail for Member {
+    fn mail_address(&self) -> Option<laravel::mail::Address> {
+        Some(laravel::mail::Address::new(&self.email))
+    }
+}
+
+impl Authenticatable for Member {
+    type Id = i64;
+
+    fn auth_id(&self) -> i64 {
+        self.id
+    }
+
+    fn auth_password(&self) -> Option<&PasswordHash> {
+        self.password.as_ref()
+    }
+
+    fn remember_token(&self) -> Option<&str> {
+        self.remember_token.as_deref()
+    }
+}
+
+struct Members;
+
+impl UserProvider for Members {
+    type User = Member;
+
+    async fn find(&self, id: &i64) -> laravel::Result<Option<Member>> {
+        db::query!(
+            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            FROM users WHERE id = {id}"
+        )
+        .select_one_as()
+        .await
+    }
+
+    async fn find_for_login(&self, email: &str) -> laravel::Result<Option<Member>> {
+        db::query!(
+            "SELECT id, email, email_verified_at IS NOT NULL AS verified, password, remember_token
+            FROM users WHERE email = {email}"
+        )
+        .select_one_as()
+        .await
+    }
+
+    async fn update_password(&self, user: &Member, password: &PasswordHash) -> laravel::Result<()> {
+        let (id, password) = (user.id, password.as_str());
+        db::query!("UPDATE users SET password = {password} WHERE id = {id}")
+            .update()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn update_remember_token(&self, user: &Member, token: &str) -> laravel::Result<()> {
+        let id = user.id;
+        db::query!("UPDATE users SET remember_token = {token} WHERE id = {id}")
+            .update()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn mark_email_as_verified(&self, user: &Member) -> laravel::Result<()> {
+        let (id, now) = (
+            user.id,
+            laravel::time::tz::Offset::UTC.to_datetime(laravel::now().timestamp()),
+        );
+        db::query!("UPDATE users SET email_verified_at = {now} WHERE id = {id}")
+            .update()
+            .await?;
+
+        Ok(())
+    }
+}
+
+/// Unverified users may sign in here: the gate that keeps them out where
+/// registration hides who has an account is off.
+fn members() -> Application {
+    members_with(false)
+}
+
+/// Unverified users are kept out, as the PHP package keeps them out while
+/// its registration hides who has an account.
+fn gated_members() -> Application {
+    members_with(true)
+}
+
+fn members_with(verified_before_sign_in: bool) -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(KeyringServiceProvider::<Members>::new().verify_emails());
+        })
+        .with_config(move |config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.registration.verified_before_sign_in = verified_before_sign_in;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.post("/members/sign-in-as", sign_in_as);
+            });
+        })
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+/// A sign in of the application's own, as `sign_in::as_user()` makes one:
+/// the member `email` names, with their password.
+async fn sign_in_as(
+    auth: Auth<Member>,
+    session: Session,
+    request: Request,
+) -> laravel::Result<Response> {
+    let input: serde_json::Map<String, serde_json::Value> = request.parse()?;
+    let email = input["email"].as_str().unwrap_or_default();
+    let member = Members.find_for_login(email).await?.expect("the member");
+
+    sign_in::as_user(
+        &auth,
+        &session,
+        &request,
+        &member,
+        &[Verified::password()],
+        false,
+    )
+    .await?;
+
+    Ok(Json(json!({ "signedIn": true })).into_response())
+}
+
+/// The user's link, signed here as Laravel's `temporarySignedRoute(...,
+/// absolute: false)` signs it, with `APP_KEY` as the text it is.
+fn laravel_link(id: i64) -> (String, String, String) {
+    laravel_link_for(id, EMAIL)
+}
+
+/// The link for another address, as [`laravel_link`] signs it.
+fn laravel_link_for(id: i64, email: &str) -> (String, String, String) {
+    let path = format!(
+        "/email/verify/{id}/{}",
+        hex::encode(Sha1::digest(email.as_bytes()))
+    );
+    let expires = (laravel::now().timestamp().as_second() + 3600).to_string();
+    let key = laravel::config().app.key.clone().expect("an APP_KEY");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).unwrap();
+    mac.update(format!("{path}?expires={expires}").as_bytes());
+
+    (path, expires, hex::encode(mac.finalize().into_bytes()))
+}
+
+async fn verified() -> laravel::Result<bool> {
+    Ok(Members
+        .find_for_login(EMAIL)
+        .await?
+        .expect("the user")
+        .has_verified_email())
+}
+
+#[laravel::test(app = members)]
+async fn an_unverified_user_verifies_with_the_pages_button(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (path, expires, signature) = laravel_link(id);
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .get("/email/verify")
+        .await
+        .assert_ok()
+        .assert_json_path("page", "verify-email");
+
+    // The page the link opens changes nothing.
+    browser
+        .get(&format!("{path}?expires={expires}&signature={signature}"))
+        .await
+        .assert_ok()
+        .assert_json_path("page", "email-verification")
+        .assert_json_path("props.url", path.as_str())
+        .assert_json_path("props.signature", signature.as_str());
+    assert!(!verified().await?);
+
+    // Its button with another signature is refused, and changes nothing.
+    browser
+        .post(
+            &path,
+            json!({ "expires": expires, "signature": "0".repeat(64) }),
+        )
+        .await
+        .assert_forbidden();
+    assert!(!verified().await?);
+
+    browser
+        .post(&path, json!({ "expires": expires, "signature": signature }))
+        .await
+        .assert_ok()
+        .assert_json_path("status", "email-verified")
+        .assert_json_path("justNow", true);
+    assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = members)]
+async fn someone_elses_link_followed_by_an_inertia_visit_loads_in_full(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let other = user("other@example.test").await?;
+    let (path, expires, signature) = laravel_link_for(other, "other@example.test");
+    let link = format!("{path}?expires={expires}&signature={signature}");
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let inertia = |request: laravel::testing::TestRequest| {
+        request
+            .header("x-inertia", "true")
+            // As Inertia's client asks.
+            .header("accept", "text/html, application/xhtml+xml")
+    };
+
+    // Sent on to it once signed in, inside Inertia's request: the link
+    // loads in full, rather than its 403 in Inertia's modal.
+    browser
+        .send_for_page(inertia(app.get(&link)))
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+    // Which shows the 403, as it always has.
+    browser
+        .send_for_page(app.get(&link))
+        .await
+        .assert_forbidden();
+    browser.get(&link).await.assert_forbidden();
+
+    // Its button, the same, back to the page it's on.
+    let request = inertia(app.post(&path))
+        .header("referer", laravel::url::to(&link))
+        .json(json!({ "expires": expires, "signature": signature }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+    browser
+        .post(&path, json!({ "expires": expires, "signature": signature }))
+        .await
+        .assert_forbidden();
+
+    Ok(())
+}
+
+#[laravel::test(app = gated_members)]
+async fn the_applications_own_sign_in_keeps_an_unverified_member_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    // As `SignIn::as()` refuses someone `allowsSignIn()` keeps out.
+    let answer = browser
+        .post("/members/sign-in-as", json!({ "email": EMAIL }))
+        .await;
+    answer.assert_unprocessable();
+    assert_eq!(
+        answer.json()["errors"]["email"][0],
+        "These credentials do not match our records."
+    );
+    assert!(!browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = members)]
+async fn the_applications_own_sign_in_lets_a_member_in_where_the_gate_is_off(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .post("/members/sign-in-as", json!({ "email": EMAIL }))
+        .await
+        .assert_ok();
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}
+
+#[laravel::test(app = gated_members)]
+async fn an_address_no_longer_verified_ends_the_session_remember_me_would_carry_on(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the user"))
+        .await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser
+        .post(
+            "/login",
+            json!({ "email": EMAIL, "password": PASSWORD, "remember": true }),
+        )
+        .await
+        .assert_ok();
+    let record = browser
+        .cookie("remembered_session")
+        .expect("Keyring's remember cookie")
+        .to_owned();
+
+    db::query!("UPDATE users SET email_verified_at = NULL WHERE id = {id}")
+        .update()
+        .await?;
+    // Back on "remember me" alone, the session's own cookie gone: the
+    // record its cookie names ends too.
+    browser.drop_cookie(&laravel::config().session.cookie);
+
+    assert!(!browser.signed_in().await);
+    let reason = db::query!("SELECT end_reason FROM keyring_sessions WHERE id = {record}")
+        .scalar::<String>()
+        .await?;
+    assert_eq!(reason.as_deref(), Some("not_allowed"));
+    assert!(browser.cookie("remembered_session").is_none());
+
+    Ok(())
+}
+
+struct MemberEmails;
+
+impl laravel_keyring::ChangesEmails<Member> for MemberEmails {
+    async fn validate(
+        &self,
+        _user: &Member,
+        input: laravel_keyring::Input,
+    ) -> laravel::Result<String> {
+        Ok(input["email"].as_str().unwrap_or_default().to_owned())
+    }
+
+    fn email(&self, user: &Member) -> String {
+        user.email.clone()
+    }
+
+    async fn update(&self, _user: &Member, _email: &str, _verified: bool) -> laravel::Result<()> {
+        Ok(())
+    }
+}
+
+/// The application's own verification page, as Keyring's isn't on.
+async fn own_verification_page() -> laravel::http::StatusCode {
+    laravel::http::StatusCode::NO_CONTENT
+}
+
+/// Email changes for a user type that derives `MustVerifyEmail`, without
+/// `verify_emails()`.
+fn members_changing_emails() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers
+                .add(KeyringServiceProvider::<Members>::new().change_emails_using(MemberEmails));
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_changes = true;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            auth.__page(
+                laravel::auth::__PageKind::VerifyEmail,
+                own_verification_page,
+                concat!(file!(), ":", line!()),
+            );
+        })
+        .with_routing(|routing, _| {
+            routing.web(|route| {
+                route.get("/verify-email/{id}/{hash}", own_verification_page);
+            });
+        })
+        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = members_changing_emails)]
+async fn an_unverified_address_cant_be_changed_whether_or_not_keyring_verifies_it(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    browser
+        .post("/user/email", json!({ "email": "taylor@new.test" }))
+        .await
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.email.0",
+            "Please verify your email address before changing it.",
+        );
+
+    Ok(())
+}
+
+/// Registration for members, which never gets as far as making one here.
+struct MemberAccounts;
+
+impl laravel_keyring::CreatesNewUsers<Member> for MemberAccounts {
+    async fn validate(
+        &self,
+        input: laravel_keyring::Input,
+    ) -> laravel::Result<laravel_keyring::Input> {
+        Ok(input)
+    }
+
+    async fn create(&self, _input: laravel_keyring::Input) -> laravel::Result<Member> {
+        Err(laravel::Error::msg("no new members in these tests"))
+    }
+}
+
+/// Members, with registration hiding who has an account, and the
+/// application's own verification link and "already registered" emails.
+fn own_member_emails() -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .create_users_using(MemberAccounts),
+            );
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = false;
+            keyring.registration.verified_before_sign_in = false;
+            keyring
+                .notifications
+                .verification_link(|link| {
+                    let member = link.user::<Member>().expect("the member");
+
+                    laravel::mail::Message::new()
+                        .subject("Verify at Acme")
+                        .text(format!(
+                            "{} {} {} {}",
+                            member.id, link.address, link.minutes, link.url
+                        ))
+                })
+                .already_registered(|registered| {
+                    laravel::mail::Message::new()
+                        .subject("Already at Acme")
+                        .text(format!(
+                            "{} {:?}",
+                            registered.login_url, registered.reset_url
+                        ))
+                });
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+/// Every email sent or queued so far, waiting a little for those that go
+/// out after the answer.
+async fn emails(mail: &laravel::mail::MailFake) -> Vec<laravel::mail::Email> {
+    let mut emails = Vec::new();
+
+    for _ in 0..100 {
+        emails = mail
+            .sent::<laravel::mail::Message>()
+            .iter()
+            .map(|email| (**email).clone())
+            .chain(
+                mail.queued::<laravel::mail::Message>()
+                    .iter()
+                    .map(|email| (**email).clone()),
+            )
+            .collect();
+        if !emails.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    emails
+}
+
+#[laravel::test(app = own_member_emails)]
+async fn a_verification_links_own_email_is_given_the_signed_link_and_the_member(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (path, expires, signature) = laravel_link(id);
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let mail = laravel::mail::fake();
+
+    browser
+        .post("/email/verification-notification", json!({}))
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert_eq!(emails[0].subject(), "Verify at Acme");
+    // Keyring's link, as Laravel signs it.
+    let expected =
+        format!("{id} {EMAIL} 60 http://localhost{path}?expires={expires}&signature={signature}");
+    assert_eq!(emails[0].text(), Some(expected.as_str()));
+
+    Ok(())
+}
+
+#[laravel::test(app = own_member_emails)]
+async fn an_address_registered_again_gets_the_applications_own_email(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the member"))
+        .await?;
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    assert!(emails[0].has_to(EMAIL));
+    assert_eq!(emails[0].subject(), "Already at Acme");
+    assert_eq!(emails[0].text(), Some("http://localhost/login None"));
+
+    Ok(())
+}
+
+/// Members, where `admin@` may impersonate anyone with a password alone.
+fn impersonating_members() -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .allow_impersonation_when(|admin: &Member, _: &Member| {
+                        admin.email.starts_with("admin@")
+                    }),
+            );
+        })
+        .with_config(move |config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.impersonation = true;
+            keyring.impersonation.requires_aal2 = false;
+            keyring.impersonation.fresh_for = None;
+            keyring.registration.verified_before_sign_in = false;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+// The button is refused while impersonating, and the link's page isn't, as
+// in the PHP package, so loading the page again would show nothing wrong.
+#[laravel::test(app = impersonating_members)]
+async fn the_button_refused_while_impersonating_keeps_its_403_for_inertia(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    user("admin@example.test").await?;
+    let (path, expires, signature) = laravel_link(id);
+    let link = format!("{path}?expires={expires}&signature={signature}");
+    let mut browser = Browser::new(&app, "Admin's browser");
+    browser
+        .sign_in("admin@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    browser
+        .post(&format!("/impersonate/{id}"), json!({}))
+        .await
+        .assert_ok();
+
+    let request = app
+        .post(&path)
+        .header("x-inertia", "true")
+        .header("accept", "text/html, application/xhtml+xml")
+        .header("referer", laravel::url::to(&link))
+        .json(json!({ "expires": expires, "signature": signature }));
+    let answer = browser.send_for_page(request).await;
+
+    answer.assert_forbidden();
+    assert!(answer.headers().get("x-inertia-location").is_none());
+    assert!(!verified().await?);
+
+    Ok(())
+}

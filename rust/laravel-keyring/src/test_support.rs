@@ -10,7 +10,7 @@ use laravel::db;
 use laravel::testing::MakesConsoleRequests;
 use tokio::sync::Notify;
 
-#[path = "../tests/support/database.rs"]
+#[path = "../tests/it/support/database.rs"]
 pub(crate) mod database;
 
 use self::database::Driver;
