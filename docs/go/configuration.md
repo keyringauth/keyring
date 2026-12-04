@@ -144,7 +144,7 @@ return laravel.Options{
 
 | Setting | Default | Notes |
 |---|---|---|
-| `Pages` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`, and JSON requests still get the page's name and props. |
+| `Pages` | `true` | Render Keyring's pages for a request that doesn't want JSON. Off, those are a `404`, and JSON requests still get the page's name and props. A page `RenderPage` answers is answered either way. |
 | `Page(name, component)` | `auth/{name}` | Render a page as another Inertia component, such as `cfg.Page("login", "Auth/Login")`. JSON requests still get the page's own name. |
 | `RenderPage(name, render)` | | Answer a page with your own `*web.Response`, given the request and the page's props. It answers JSON requests too, and with `Pages` off. |
 

@@ -51,14 +51,30 @@ func TestAPageTheApplicationRendersItselfAnswersEveryRequestWithItsProps(t *test
 	if _, ok := given["status"]; !ok {
 		t.Errorf("the application's answer was given the props %v, want the page's status among them", given)
 	}
-	// With pages off, a page visit gets it too, not a 404, and the page is
-	// where its failed form goes back to.
-	pageVisit(b).Get("/forgot-password?from=email").AssertOK().
+	// With pages off, a page visit gets it too, not a 404.
+	pageVisit(b).Get("/forgot-password").AssertOK().
 		AssertJSONPath("own", "forgot-password").AssertJSONPath("json", false)
-	pageVisit(b).Post("/forgot-password", url.Values{"email": {"not an address"}}).
-		AssertRedirect(site("/forgot-password?from=email"))
 	// Another page is answered as before.
 	pageVisit(b).Get("/login").AssertNotFound()
+}
+
+func TestAPageTheApplicationRendersItselfIsWhereItsFailedFormGoesBack(t *testing.T) {
+	client := newApp(t, passwords(passwordAction{}, func(cfg *keyring.Config) {
+		cfg.RenderPage("forgot-password", func(*web.Request, map[string]any) *web.Response {
+			return web.JSON(map[string]any{"own": "forgot-password"})
+		})
+	}), withInertia)
+	b := browser(client, "Browser 1")
+	visit := inertiaVisit(b)
+
+	// Laravel Go notes no XMLHttpRequest as the last page seen; Keyring
+	// notes the page it answered with the application's own response.
+	visit.Get("/forgot-password?from=email").AssertOK().AssertJSONPath("own", "forgot-password")
+	// A JSON request for it, as a frontend sends one, keeps its own place.
+	b.WithHeader("X-Requested-With", "XMLHttpRequest").GetJSON("/forgot-password?from=json").AssertOK()
+
+	visit.Post("/forgot-password", url.Values{"email": {"not an address"}}).
+		AssertRedirect(site("/forgot-password?from=email"))
 }
 
 func TestAPageThatIsntKeyringsOrAnEmptyComponentStopsTheApplicationStarting(t *testing.T) {
@@ -91,7 +107,7 @@ func TestEveryOneOfKeyringsPagesCanBeGivenAComponent(t *testing.T) {
 			cfg.Page(name, "Auth/"+name)
 		}
 	})
-	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil && strings.Contains(err.Error(), "keyring:") {
+	if _, err := laravel.New(laravel.Options{Packages: []laravel.Package{k}}); err != nil {
 		t.Errorf("Keyring refused one of its own pages: %v", err)
 	}
 }

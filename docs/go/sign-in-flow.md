@@ -346,7 +346,7 @@ Keyring renders the PHP package's pages, with the same props: `login`, `challeng
 
 Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel Go's `inertia.Render`, unless you name another. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
 
-A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`.
+A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`. A page you answer with `RenderPage`, below, is the exception to both.
 
 Change a page's component with `Page`, or answer it your own way with `RenderPage`, as the PHP package's `Keyring::page()` does with a component or a closure:
 

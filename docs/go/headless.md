@@ -35,7 +35,7 @@ As in the [PHP guide](../headless.md#choosing-a-layout): the frontend and the ap
 
 ### Pages and Redirects
 
-Turn `Config.Pages` off, so anything but a JSON request for one of Keyring's pages is a `404`, and point `Home` and the other URLs Keyring sends people to at the frontend:
+Turn `Config.Pages` off, so anything but a JSON request for one of Keyring's pages is a `404` (apart from a page you answer yourself with [`Config.RenderPage`](sign-in-flow.md#pages)), and point `Home` and the other URLs Keyring sends people to at the frontend:
 
 ```go
 keyring.New[models.User](func(cfg *keyring.Config) {
@@ -117,7 +117,7 @@ As in the [PHP guide](../headless.md#one-origin): the frontend can proxy the app
 
 ## Pages as JSON
 
-As in the PHP package: a request for one of Keyring's pages that expects JSON, and isn't an Inertia visit, gets `{ "page", "props" }`, with the status and headers it would have had. Page props are maps, so their keys can come in any order.
+As in the PHP package: a request for one of Keyring's pages that expects JSON, and isn't an Inertia visit, gets `{ "page", "props" }`, with the status and headers it would have had. Page props are maps, so their keys can come in any order. A page you answer yourself with [`Config.RenderPage`](sign-in-flow.md#pages) answers JSON requests too, so that's where to change what a JSON client gets.
 
 ## Where Each Answer Goes
 
