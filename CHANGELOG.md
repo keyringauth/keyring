@@ -1,5 +1,11 @@
 # Release Notes
 
+## Unreleased
+
+### Testing
+
+- `Keyring\Testing\FakeLocator` places requests wherever a test or a local app says: given one location, every request is there, and given several, it takes them in turn, one for each request Keyring locates, or at random after `randomly()`. Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. `FakeLocator::fromString('city=Leeds,country=GB;country=BR')` reads them from an env value. Before, an app behind a proxy that adds location headers had no locations in local development, and each test that needed one wrote its own `LocatesIps`. Never bind it in production: as a safeguard, in the `production` environment it asks the locator `devices.locator` names instead, whoever binds it. See [Locations](docs/testing.md#locations) in Testing and [Locations in Local Development](docs/devices-and-sessions.md#locations-in-local-development).
+
 ## v0.5.1 - 2026-12-04
 
 ### Security
