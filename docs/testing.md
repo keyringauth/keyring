@@ -283,7 +283,7 @@ The fake's ID tokens carry `auth_time`, except the fake Google's (only when the 
 
 ## Locations
 
-`Keyring\Testing\FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own. Give it one location for every request, or several to take in turn, one per request:
+`Keyring\Testing\FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own. Give it one location for every request, or several to take in turn, one for each request Keyring locates:
 
 ```php
 use Keyring\Contracts\LocatesIps;

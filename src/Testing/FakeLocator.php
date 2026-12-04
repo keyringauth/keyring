@@ -11,7 +11,9 @@ use Keyring\Contracts\LocatesIps;
 /**
  * Places every request where you say, for tests and local development,
  * where no real locator knows anything. Given several places, it takes
- * them in turn, one per request, or at random after randomly().
+ * them in turn, one for each request Keyring locates (at most once per
+ * request, and only when something needs a location), or at random after
+ * randomly().
  *
  *     $this->app->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'country' => 'GB']));
  *     $this->app->instance(LocatesIps::class, new FakeLocator(['country' => 'GB'], ['country' => 'BR']));
@@ -82,8 +84,8 @@ class FakeLocator implements LocatesIps
     }
 
     /**
-     * Pick one of the locations at random for each request, rather than in
-     * turn. A local app starts afresh for each request, so this is the way
+     * Pick one of the locations at random for each request Keyring locates,
+     * rather than in turn. A local app starts afresh for each request, so this is the way
      * to move between places there.
      */
     public function randomly(): static
