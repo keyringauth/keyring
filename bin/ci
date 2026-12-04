@@ -144,7 +144,8 @@ rust() {
         step cargo clippy --all-targets --locked -- -D warnings &&
         step cargo test --locked &&
         step cargo check -p laravel-keyring --all-targets --locked &&
-        step cargo check -p laravel-keyring --all-targets --features inertia --locked
+        step cargo check -p laravel-keyring --all-targets --features inertia --locked &&
+        step cargo publish -p laravel-keyring --features sqlite --locked --dry-run
     ) &&
     (cd contract && step bun install --frozen-lockfile) &&
     step contract/bin/run-rust --randomize

@@ -14,13 +14,13 @@
 
 This page covers adding the `laravel-keyring` crate to a Laravel for Rust application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The crate is version 0.1.0 and early. It isn't on crates.io yet, so an application depends on this repository, pinned to a commit, and its API will change before 1.0.
+The crate is version 0.1.0 and early. It's on crates.io, and its API will change before 1.0.
 
 ## Requirements
 
 - Rust 1.99 or later.
-- `laravel-rust` `=0.1.4` exactly, since laravel-rust makes no promises between 0.x releases.
-- A database driver for laravel-rust: `database-postgres`, `database-mysql` or `database-sqlite`. Keyring needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver.
+- `laravel-rust` `=0.1.6` exactly, since laravel-rust makes no promises between 0.x releases.
+- A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs laravel-rust's `database` feature, and laravel-rust refuses that without a driver, so each of them turns on laravel-rust's matching `database-*` feature. None is on by default, and the crate doesn't build without one.
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
 
@@ -28,15 +28,16 @@ There's no `sodium` requirement: the crate can't verify Ed25519 keys, so it only
 
 ## Installing Keyring
 
-Depend on this repository, pinned to a commit, along with laravel-rust and a database driver:
+Depend on the crate from crates.io, along with laravel-rust and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on laravel-rust's matching `database-*` feature, so your application doesn't name the driver twice.
+
 
 ```toml
 [dependencies]
-laravel-rust = { version = "=0.1.4", features = ["database-postgres"] }
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-rust = "=0.1.6"
+laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
 
-Leave out `features = ["inertia"]` if your pages aren't Inertia components.
+Leave out `"inertia"` if your pages aren't Inertia components.
 
 Then add `KeyringServiceProvider` for your user provider, register that provider as a service, and register the session guard for it:
 

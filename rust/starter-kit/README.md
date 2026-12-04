@@ -91,10 +91,11 @@ It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.
 
 Inside this repository, the starter kit uses the crate and the browser package from their directories here, and builds as part of the `rust/` workspace. Copied anywhere else, it's a package of its own: Cargo makes a `Cargo.lock` on the first build, which you commit. To start from the versions this repository tests, copy `rust/Cargo.lock` in first. Then point both packages somewhere else.
 
-**The crate.** `laravel-keyring` isn't on crates.io yet, so depend on the repository instead of the path in `Cargo.toml`, pinned to a commit:
+**The crate.** Depend on the published `laravel-keyring` instead of the path in `Cargo.toml`. Pick `sqlite`, `postgres` or `mysql` to match the app's database. That feature turns on laravel-rust's matching `database-*` feature, so the app doesn't name the driver twice.
+
 
 ```toml
-laravel-keyring = { git = "https://github.com/keyringauth/keyring", rev = "<commit>", features = ["inertia"] }
+laravel-keyring = { version = "0.1", features = ["inertia", "sqlite"] }
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:

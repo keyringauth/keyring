@@ -251,6 +251,9 @@ jobs:
       # application is, without it, so the test helpers stay out of it.
       - run: cargo check -p keyring-starter-kit --locked
         working-directory: rust
+      # The crate packaged as crates.io gets it, built with a driver as docs.rs does.
+      - run: cargo publish -p laravel-keyring --features sqlite --locked --dry-run
+        working-directory: rust
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the crate passes, listed
