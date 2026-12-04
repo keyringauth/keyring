@@ -778,3 +778,50 @@ async fn a_describer_that_panics_or_runs_long_never_fails_the_sign_in(
 
     Ok(())
 }
+
+#[laravel::test(app = app)]
+async fn an_inertia_visit_refused_loads_the_page_in_full(app: Application) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let link = report_link().await?;
+    let (path, _) = link.split_once('?').unwrap();
+    let inertia = |request: laravel::testing::TestRequest| {
+        request
+            .header("x-inertia", "true")
+            .header("accept", "text/html, application/xhtml+xml")
+    };
+    let mut stranger = Browser::new(&app, "Phone");
+
+    // The page, opened with a signature that's wrong, loads itself again,
+    // in full, which shows the 403.
+    let tampered = link.replace("expires=", "expires=1");
+    stranger
+        .send_for_page(inertia(app.get(&tampered)))
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&tampered));
+    stranger
+        .send_for_page(app.get(&tampered))
+        .await
+        .assert_forbidden();
+
+    // Its form, so refused, loads the page it's on.
+    let request = inertia(app.post(path))
+        .header("referer", &laravel::url::to(&link))
+        .json(json!({ "expires": "1", "signature": "nope" }));
+    stranger
+        .send_for_page(request)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+
+    // JSON clients still get the error itself.
+    stranger
+        .post(path, json!({ "expires": "1", "signature": "nope" }))
+        .await
+        .assert_forbidden();
+    assert!(browser.signed_in().await);
+
+    Ok(())
+}

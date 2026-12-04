@@ -2,7 +2,7 @@
 //! AddSecurityHeaders sets them.
 
 use laravel::http::header::{self, HeaderValue};
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Method, Middleware, Next, Request, Response, StatusCode};
 
 /// The routes of the pages emailed links open, and of the forms on them,
 /// which Keyring's routes are registered with, so the two can't drift.
@@ -47,6 +47,14 @@ const EMAILED_LINKS: &[(Route, Route)] = &[
 /// link opened, and swapping the next page in would leave it sending no
 /// Referer from every page after.
 ///
+/// An Inertia visit to a page Keyring turns away with a `403` or a `404`,
+/// such as someone else's verification link followed once signed in, or a
+/// link whose signature ran out, loads that page in full as well, so the
+/// browser shows the error page rather than Inertia showing it in its debug
+/// modal. So does an emailed link's form refused that way: it loads the
+/// link's page, which refuses it the same way. JSON clients and page loads
+/// still get the error itself.
+///
 /// An answer that already says how it may be framed keeps its say. Global
 /// middleware runs outside this one, so only a handler's own headers count:
 /// laravel-rust's global `SecurityHeaders` adds `SAMEORIGIN` only where this
@@ -81,6 +89,18 @@ impl Middleware for SecurityHeaders {
         let emailed_link = EMAILED_LINKS.iter().any(|(page, _)| is(page));
         let leaving =
             request.header("x-inertia").is_some() && EMAILED_LINKS.iter().any(|(_, form)| is(form));
+        // Where an Inertia visit refused here loads in full: a page visit,
+        // itself, and an emailed link's form, the page it's on, on this
+        // site, which refuses it the same way.
+        let reload = if request.header("x-inertia").is_some() && request.method() == Method::GET {
+            Some(request.full_url())
+        } else if leaving {
+            request
+                .extension::<laravel::session::Session>()
+                .map(|session| super::respond::intended_url(&request, session, "/"))
+        } else {
+            None
+        };
         let previous = leaving
             .then(|| {
                 request
@@ -107,9 +127,15 @@ impl Middleware for SecurityHeaders {
             {
                 response.headers_mut().remove(header::LOCATION);
                 response = response
-                    .with_status(laravel::http::StatusCode::CONFLICT)
+                    .with_status(StatusCode::CONFLICT)
                     .with_header("x-inertia-location", location);
             }
+        }
+
+        if let Some(url) = reload
+            && refused(&response)
+        {
+            response = super::respond::load_in_full(&url);
         }
 
         let headers = response.headers_mut();
@@ -141,6 +167,14 @@ impl Middleware for SecurityHeaders {
 
         Ok(response)
     }
+}
+
+/// Whether the answer is a `403` or a `404` that isn't an Inertia page.
+fn refused(response: &Response) -> bool {
+    matches!(
+        response.status(),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ) && !response.headers().contains_key("x-inertia")
 }
 
 /// Whether the answer has an `X-Frame-Options` of its own, or a

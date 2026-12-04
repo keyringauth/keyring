@@ -186,9 +186,14 @@ async fn sign_in_as(
 /// The user's link, signed here as Laravel's `temporarySignedRoute(...,
 /// absolute: false)` signs it, with `APP_KEY` as the text it is.
 fn laravel_link(id: i64) -> (String, String, String) {
+    laravel_link_for(id, EMAIL)
+}
+
+/// The link for another address, as [`laravel_link`] signs it.
+fn laravel_link_for(id: i64, email: &str) -> (String, String, String) {
     let path = format!(
         "/email/verify/{id}/{}",
-        hex::encode(Sha1::digest(EMAIL.as_bytes()))
+        hex::encode(Sha1::digest(email.as_bytes()))
     );
     let expires = (laravel::now().timestamp().as_second() + 3600).to_string();
     let key = laravel::config().app.key.clone().expect("an APP_KEY");
@@ -248,6 +253,54 @@ async fn an_unverified_user_verifies_with_the_pages_button(
         .assert_json_path("status", "email-verified")
         .assert_json_path("justNow", true);
     assert!(verified().await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = members)]
+async fn someone_elses_link_followed_by_an_inertia_visit_loads_in_full(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let other = user("other@example.test").await?;
+    let (path, expires, signature) = laravel_link_for(other, "other@example.test");
+    let link = format!("{path}?expires={expires}&signature={signature}");
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    let inertia = |request: laravel::testing::TestRequest| {
+        request
+            .header("x-inertia", "true")
+            // As Inertia's client asks.
+            .header("accept", "text/html, application/xhtml+xml")
+    };
+
+    // Sent on to it once signed in, inside Inertia's request: the link
+    // loads in full, rather than its 403 in Inertia's modal.
+    browser
+        .send_for_page(inertia(app.get(&link)))
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+    // Which shows the 403, as it always has.
+    browser
+        .send_for_page(app.get(&link))
+        .await
+        .assert_forbidden();
+    browser.get(&link).await.assert_forbidden();
+
+    // Its button, the same, back to the page it's on.
+    let request = inertia(app.post(&path))
+        .header("referer", &laravel::url::to(&link))
+        .json(json!({ "expires": expires, "signature": signature }));
+    browser
+        .send_for_page(request)
+        .await
+        .assert_status(409)
+        .assert_header("x-inertia-location", &laravel::url::to(&link));
+    browser
+        .post(&path, json!({ "expires": expires, "signature": signature }))
+        .await
+        .assert_forbidden();
 
     Ok(())
 }
