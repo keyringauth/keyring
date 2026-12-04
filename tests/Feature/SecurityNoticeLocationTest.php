@@ -8,9 +8,13 @@ use Illuminate\Notifications\Notification as BaseNotification;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Notification;
 use Keyring\Contracts\LocatesIps;
+use Keyring\Events\CloneSuspected;
+use Keyring\Events\PasswordChanged;
 use Keyring\Facades\Keyring;
 use Keyring\KeyringManager;
+use Keyring\Models\Authenticator;
 use Keyring\Notifications\NewDevice;
+use Keyring\Notifications\PasswordChanged as PasswordChangedNotice;
 use Keyring\Notifications\SecurityNotice;
 use Keyring\Testing\FakeLocator;
 
@@ -151,6 +155,35 @@ it('gives the location to the app\'s own notification when it takes one, and bui
 
     Notification::assertSentTo($this->user, NewDeviceWithLocation::class, fn (NewDeviceWithLocation $notice) => $notice->location === ['country' => 'GB']);
     expect(Keyring::requiredNotification('password_changed', ['when' => 'now', 'location' => ['country' => 'GB']]))->toBeInstanceOf(PasswordChangedWithoutLocation::class);
+});
+
+it('asks the locator nothing for a notice that is off', function () {
+    $locator = new class implements LocatesIps
+    {
+        public int $calls = 0;
+
+        public function locate(Request $request): array
+        {
+            $this->calls++;
+
+            return ['country' => 'GB'];
+        }
+    };
+    app()->instance(LocatesIps::class, $locator);
+    Keyring::notifications(['password_changed' => null]);
+
+    // clone_suspected is off until the app turns it on.
+    CloneSuspected::dispatch(Authenticator::factory()->passkey()->for($this->user, 'authenticatable')->create());
+    PasswordChanged::dispatch($this->user);
+
+    expect($locator->calls)->toBe(0);
+    Notification::assertNothingSent();
+
+    sendNotifications(['password_changed']);
+    PasswordChanged::dispatch($this->user);
+
+    expect($locator->calls)->toBe(1);
+    Notification::assertSentTo($this->user, PasswordChangedNotice::class, fn (PasswordChangedNotice $notice) => $notice->place() === 'United Kingdom');
 });
 
 it('still renders every security email, with a location and without', function (string $type, ?array $location) {

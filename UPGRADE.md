@@ -12,6 +12,8 @@ If you've set `devices.locator`, Keyring's security emails gain a line saying wh
 
 Your own templates and notification classes are left alone. A class of yours that Keyring builds receives `location` only if its constructor takes it. To show the line in a template written with `SecurityNotice::toMailUsing()`, use `$notice->place()`. A class that extends `SecurityNotice` and declares its own `$location` property or `place()` method needs to rename it, or match the new one: `public ?array $location`, and `place(): ?string`.
 
+Keyring now asks the locator on more requests: each one that sends a security notice, such as a password change, a failed second factor or a new sign-in method, where it only asked on sign ins before. It's still asked at most once per request, and a sign in asks no more than it did. A notice you've turned off asks nothing. If your locator calls a paid or rate-limited API, expect a lookup for each notice sent, or use a local database such as MaxMind's (see [Locations With stevebauman/location](docs/recipes.md#locations-with-stevebaumanlocation)).
+
 If you published Keyring's translations, you don't need to add `near_in`: a line your copy leaves out comes from Keyring's.
 
 ## From 0.5.0 to 0.5.1

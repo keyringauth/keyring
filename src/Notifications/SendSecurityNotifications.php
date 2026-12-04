@@ -187,6 +187,12 @@ class SendSecurityNotifications
      */
     protected function send(Authenticatable|AnonymousNotifiable $user, string $type, array $with = [], bool $describeRequest = true, bool $addressProven = false): void
     {
+        // One the app turned off asks nothing of the request, so it can't
+        // cost a locator's lookup.
+        if (! $this->keyring->hasNotification($type)) {
+            return;
+        }
+
         // A model without Notifiable (say, staff that sign in through
         // another guard) has nowhere to send it, so it's skipped rather than
         // failing the request or the queued job.
@@ -229,7 +235,9 @@ class SendSecurityNotifications
 
     /**
      * Where the locator placed the request, looked up once per request as
-     * for its device, so a sign in asks no more than it did. With no
+     * for its device, so a sign in asks no more than it did. A request
+     * that wasn't located before, such as a password change, now is, for
+     * a notice that's on. With no
      * locator, or one that failed (and was reported), it's unknown. Its
      * text is capped like the rest, since a header locator's comes from the
      * request.
