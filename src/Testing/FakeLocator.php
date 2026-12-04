@@ -54,6 +54,10 @@ class FakeLocator implements LocatesIps
                 throw new InvalidArgumentException('Each FakeLocator location needs a country, such as [\'country\' => \'GB\'].');
             }
 
+            if (isset($location['latitude']) !== isset($location['longitude'])) {
+                throw new InvalidArgumentException('A FakeLocator location needs both a latitude and a longitude, or neither.');
+            }
+
             foreach (['latitude', 'longitude'] as $coordinate) {
                 if (isset($location[$coordinate])) {
                     $location[$coordinate] = is_numeric($location[$coordinate])
@@ -78,7 +82,11 @@ class FakeLocator implements LocatesIps
 
             foreach (array_filter(array_map(trim(...), explode(',', $location))) as $pair) {
                 [$field, $value] = array_map(trim(...), explode('=', $pair, 2)) + [1 => ''];
-                $fields[$field] = $value;
+
+                // A comma for a semicolon would otherwise keep only the last.
+                $fields[$field] = array_key_exists($field, $fields)
+                    ? throw new InvalidArgumentException("A FakeLocator location has {$field} twice, in [{$location}]. Separate locations with a semicolon.")
+                    : $value;
             }
 
             return $fields;

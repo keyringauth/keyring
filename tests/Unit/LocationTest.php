@@ -66,7 +66,10 @@ it('says what is wrong with a fake locator\'s locations', function (Closure $mak
     'no country' => [fn () => new FakeLocator(['city' => 'Leeds']), 'needs a country'],
     'an empty country' => [fn () => FakeLocator::fromString('city=Leeds,country'), 'needs a country'],
     'an unknown field' => [fn () => FakeLocator::fromString('country=GB,town=Leeds'), 'can\'t have town. It takes: city, region, country, latitude, longitude.'],
-    'a coordinate that isn\'t a number' => [fn () => FakeLocator::fromString('country=GB,latitude=north'), 'latitude must be a number, not [north]'],
+    'a coordinate that isn\'t a number' => [fn () => FakeLocator::fromString('country=GB,latitude=north,longitude=0'), 'latitude must be a number, not [north]'],
+    'a field twice' => [fn () => FakeLocator::fromString('country=GB,country=BR'), 'has country twice, in [country=GB,country=BR]. Separate locations with a semicolon.'],
+    'a latitude alone' => [fn () => FakeLocator::fromString('country=GB,latitude=53.8'), 'needs both a latitude and a longitude, or neither'],
+    'a longitude alone' => [fn () => new FakeLocator(['country' => 'GB', 'longitude' => -1.55]), 'needs both a latitude and a longitude, or neither'],
 ]);
 
 it('asks the configured locator in production, whoever binds a fake one', function () {
