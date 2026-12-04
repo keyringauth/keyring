@@ -118,7 +118,7 @@ keyring.risk.signals.push(Arc::new(BreachedPassword::default()));
 keyring.password_change_url = Some("/settings/password".to_owned());
 ```
 
-`BreachedPassword` asks Have I Been Pwned's range API through laravel-rust's HTTP client, as Laravel's `NotPwnedVerifier` does (padding asked for, `timeout` 30 seconds, an answer that doesn't come taken as not breached). A response of your own answers for its finding with `.require_password_change()`, and a user with no password is never held. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
+`BreachedPassword` asks Have I Been Pwned's range API through Laravel for Rust's HTTP client, as Laravel's `NotPwnedVerifier` does (padding asked for, `timeout` 30 seconds, an answer that doesn't come taken as not breached). A response of your own answers for its finding with `.require_password_change()`, and a user with no password is never held. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
 
 ## Checkpoints
 

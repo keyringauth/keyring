@@ -2,7 +2,7 @@
 //! package's `Url::signed()` and its `keyring.signed:relative` check, so a
 //! link either side emails is one the other accepts.
 //!
-//! laravel-rust's own signed URLs can't be used: they sign the whole URL,
+//! Laravel for Rust's own signed URLs can't be used: they sign the whole URL,
 //! origin included, and normalise it first (a lowercase origin, no default
 //! port, no trailing slash), so their signatures are never Laravel's. A
 //! relative one, which the PHP package uses so a link can open on a

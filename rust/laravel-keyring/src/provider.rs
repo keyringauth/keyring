@@ -26,7 +26,7 @@ use crate::user::IntegerId;
 /// can't add a guard from a provider, since the `Registrar` has no handle on
 /// the auth config. Keyring resolves `P` to find the user a typed username
 /// names before checking the password, so the account's rate limits are its
-/// user's. Its user implements laravel-rust's `ReceivesMail`, the address
+/// user's. Its user implements Laravel for Rust's `ReceivesMail`, the address
 /// Keyring's [security emails](crate::notifications) go to: `None` for a
 /// user who gets none.
 ///
@@ -312,7 +312,7 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
     }
 
     /// The users verify their email addresses, for
-    /// `features.email_verification`: their type derives laravel-rust's
+    /// `features.email_verification`: their type derives Laravel for Rust's
     /// `MustVerifyEmail`, and `P` implements `mark_email_as_verified`.
     #[must_use]
     pub fn verify_emails(mut self) -> Self

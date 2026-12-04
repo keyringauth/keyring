@@ -81,7 +81,7 @@ impl std::fmt::Debug for SignInWith {
 /// for JSON, or a redirect to the challenge page).
 ///
 /// A browser someone is already signed in on is sent `home`, as Keyring's
-/// own routes send it. Put the route behind laravel-rust's `guest`
+/// own routes send it. Put the route behind Laravel for Rust's `guest`
 /// middleware, as the PHP package's example does. A sign in that was half
 /// done in this browser is over before this one starts.
 ///

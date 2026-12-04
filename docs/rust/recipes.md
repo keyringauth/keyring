@@ -79,7 +79,7 @@ config.section_mut::<laravel_keyring::KeyringConfig>().devices.locator = Some(Ar
 
 ## Emails With Maizzle
 
-Build the templates with Maizzle as the [PHP recipe](../recipes.md#emails-with-maizzle) does, into laravel-rust views, then render them from `notifications.mail_using` for the security notices, and the flow emails' methods for the rest:
+Build the templates with Maizzle as the [PHP recipe](../recipes.md#emails-with-maizzle) does, into Laravel for Rust views, then render them from `notifications.mail_using` for the security notices, and the flow emails' methods for the rest:
 
 ```rust
 use laravel::mail::Message;
@@ -100,11 +100,11 @@ config.section_mut::<laravel_keyring::KeyringConfig>().notifications.mail_using 
 });
 ```
 
-The view escapes what it prints, as Blade's `{{ }}` does. Check the view's syntax against laravel-rust's view docs.
+The view escapes what it prints, as Blade's `{{ }}` does. Check the view's syntax against Laravel for Rust's view docs.
 
 ## SMS Codes
 
-A text message is a code factor of your own, as in [Writing a Code Factor](factors.md#writing-a-code-factor), with laravel-rust's SMS sender:
+A text message is a code factor of your own, as in [Writing a Code Factor](factors.md#writing-a-code-factor), with Laravel for Rust's SMS sender:
 
 ```rust
 use laravel_keyring::KeyringServiceProvider;

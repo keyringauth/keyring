@@ -369,7 +369,7 @@ async fn an_answer_too_large_to_decode_is_refused_unread(app: Application) -> la
     let mut browser = Browser::new(&app, "Browser 1");
     let options = options(&mut browser).await;
 
-    // Far under laravel-rust's 2 MB, but no browser's answer is this large,
+    // Far under Laravel for Rust's 2 MB, but no browser's answer is this large,
     // and decoding authenticator or attestation data costs many times its
     // size.
     let mut large = key.assert(&options);

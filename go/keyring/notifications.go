@@ -234,7 +234,7 @@ func contactHref(contact string) string {
 // device and IP address and the support contact are filled in here.
 //
 // The email is queued, as the PHP package queues its notices once any open
-// transaction commits (Laravel Go's queue waits for the commit itself), so
+// transaction commits (Laravel for Go's queue waits for the commit itself), so
 // a change that's rolled back is never announced. Nothing here fails what
 // it's about: an email that can't be built or queued, or a count that
 // can't be kept, is reported. Nor does a panic anywhere in it, such as a

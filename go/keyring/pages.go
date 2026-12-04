@@ -109,8 +109,8 @@ func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *
 // rememberPage notes the page being rendered as the one a failed form goes
 // back to, as the PHP package's RendersPages::rememberPage(). The pages
 // emailed links open send no Referer (their URLs carry a token), and
-// neither Laravel nor Laravel Go notes an Inertia visit, an XMLHttpRequest,
-// as the last page seen, so "back" would otherwise be whichever page was
+// Laravel doesn't note an Inertia visit or an XMLHttpRequest as the last page
+// seen, and nor does Laravel for Go, so "back" would otherwise be whichever page was
 // last loaded in full. A JSON client keeps its own place, and a prefetch
 // isn't a page the browser is on.
 func rememberPage(r *web.Request) {
@@ -156,7 +156,7 @@ func siteRoot(r *web.Request) string {
 }
 
 // siteURL is a path on this site as an absolute URL, as Laravel's
-// url()->to() writes it, which Laravel Go's urls.To doesn't quite: without
+// url()->to() writes it, which Laravel for Go's urls.To doesn't quite: without
 // a trailing slash on the path, so the root is the bare origin
 // (http://localhost, not http://localhost/), and with its query string as
 // given. A URL that's absolute already is left as it is.

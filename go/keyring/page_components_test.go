@@ -67,7 +67,7 @@ func TestAPageTheApplicationRendersItselfIsWhereItsFailedFormGoesBack(t *testing
 	b := browser(client, "Browser 1")
 	visit := inertiaVisit(b)
 
-	// Laravel Go notes no XMLHttpRequest as the last page seen; Keyring
+	// Laravel for Go notes no XMLHttpRequest as the last page seen; Keyring
 	// notes the page it answered with the application's own response.
 	visit.Get("/forgot-password?from=email").AssertOK().AssertJSONPath("own", "forgot-password")
 	// A JSON request for it, as a frontend sends one, keeps its own place.

@@ -417,7 +417,7 @@ fn request_id(config: &KeyringConfig) -> Option<String> {
 /// A new entry's ID: a lowercase ULID, as the PHP package's `HasUlids`
 /// makes them. Those come from Symfony's `Ulid`, which goes up within a
 /// millisecond too, and the log relies on it: a later entry has a greater
-/// ID ([`count`] reads "since" by it). laravel-rust's own ULIDs are random
+/// ID ([`count`] reads "since" by it). Laravel for Rust's own ULIDs are random
 /// within a millisecond, so the last one this process made is kept, and
 /// one made in the same millisecond (or before it, should the clock step
 /// back) is that one plus one.

@@ -103,7 +103,7 @@ func TestAPageAnInertiaVisitRendersIsWhereItsFailedFormGoesBack(t *testing.T) {
 	b := browser(client, "Browser 1")
 	visit := inertiaVisit(b)
 
-	// Laravel Go notes no XMLHttpRequest as the last page seen; Keyring
+	// Laravel for Go notes no XMLHttpRequest as the last page seen; Keyring
 	// notes its own page, so the form goes back to it with no Referer.
 	visit.Get("/forgot-password?from=email").AssertOK()
 	visit.Post("/forgot-password", url.Values{"email": {"not an address"}}).
@@ -120,7 +120,7 @@ func TestAPrefetchOrAJSONRequestForAPageIsntWhereAFormGoesBack(t *testing.T) {
 	visit.Get("/forgot-password").AssertOK()
 	visit.WithHeader("Sec-Purpose", "prefetch;prerender").Get("/login").AssertOK()
 	// An XMLHttpRequest, as a frontend sends one: Laravel notes a JSON
-	// request that isn't one itself, as Laravel Go does.
+	// request that isn't one itself, as Laravel for Go does.
 	b.WithHeader("X-Requested-With", "XMLHttpRequest").GetJSON("/login").AssertOK()
 
 	visit.Post("/forgot-password", url.Values{"email": {"not an address"}}).

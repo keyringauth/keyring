@@ -291,7 +291,7 @@ impl PasswordRules {
         }
     }
 
-    /// The form's `password` once it passes, or laravel-rust's
+    /// The form's `password` once it passes, or Laravel for Rust's
     /// `InvalidInput` with every rule it breaks, for an action whose only
     /// field it is.
     ///

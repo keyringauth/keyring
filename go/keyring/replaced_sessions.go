@@ -33,7 +33,7 @@ import (
 // copy of the session under that ID again and send the browser its cookie,
 // putting the browser back in the session from before: signed out, with the
 // record the first request moved it to left open and listed until it idles
-// out. Laravel Go saves the session at the end of every request, whatever it
+// out. Laravel for Go saves the session at the end of every request, whatever it
 // did, as Laravel does.
 //
 // So the ID the browser sent is remembered when it's replaced, in the
@@ -47,7 +47,7 @@ import (
 // empty session. An ID changed without Keyring, by the application's own
 // Regenerate or auth.Login, is remembered as that request ends.
 //
-// Laravel Go's StartSession is the framework's, and a package can't stand
+// Laravel for Go's StartSession is the framework's, and a package can't stand
 // in for it as the PHP package's does for Laravel's, so Keyring works around
 // it in the web group (watchSessionStart): noteSessionStart before the
 // session lock notes when the request arrived and takes the cookies off a
@@ -57,9 +57,9 @@ import (
 // session starts and decides, once the rest of the request is done, whether
 // it's saved.
 //
-// Where Laravel Go differs from PHP:
+// Where Laravel for Go differs from PHP:
 //
-//   - Laravel Go's ValidateCSRFToken lets a request through on its
+//   - Laravel for Go's ValidateCSRFToken lets a request through on its
 //     Sec-Fetch-Site header alone, where Laravel's checks the session's token.
 //     A request whose session was destroyed on its way, or emptied as one
 //     sent too late, holds no token the session knows, so in PHP its form
@@ -76,19 +76,19 @@ import (
 //     one it takes off with a cookie with no name, which net/http never
 //     writes. A Response.WithoutCookieSet(name), or Cookies a middleware may
 //     shorten, would make that plain.
-//   - Laravel Go has no logoutCurrentDevice, so a copy of a cookie session
+//   - Laravel for Go has no logoutCurrentDevice, so a copy of a cookie session
 //     that is signed out on its way (its record ended under it) is signed
 //     out as any session that ended is (signOutThisBrowser): emptied
 //     without auth.Logout, which would give the user a new remember token
 //     and sign out their other remembered browsers. Its answer isn't kept,
 //     so nothing of the guard's is written.
 //   - The PHP package keeps the IDs in the rate limiter's store
-//     (cache.limiter). Laravel Go has no store of its own for that, so they go
+//     (cache.limiter). Laravel for Go has no store of its own for that, so they go
 //     in the default cache store, as Keyring's rate limits and session lock
 //     do, which every server has to share.
 //   - A store that's down is reported once per request rather than once a
-//     minute per process, and the session saved as Laravel Go would save it.
-//   - Only the web group's StartSession is covered, where Laravel Go starts
+//     minute per process, and the session saved as Laravel for Go would save it.
+//   - Only the web group's StartSession is covered, where Laravel for Go starts
 //     the session, with the store it was given when Keyring registered. An
 //     application with a session store of its own registers it by name
 //     (laravel.Options.SessionStores, or a package's
@@ -100,7 +100,7 @@ import (
 //     alongside still writes and destroys its session: that's reported
 //     once (errStoreUnwatched). A StartSession the application adds to the
 //     API group, or lists on a route, isn't covered, and isn't warned
-//     about: Laravel Go runs a package's middleware changes before the
+//     about: Laravel for Go runs a package's middleware changes before the
 //     application's (laravel.go, newMiddleware), so Keyring never sees it. A StartSession that took a hook around its
 //     load and save, or a middleware change a package could run after the
 //     application's, would let Keyring cover it, and stand in for the store
@@ -520,7 +520,7 @@ func settleReplaced(ctx context.Context, o *overlap, id, current string) bool {
 
 // findReplaced is the record of id, if it was replaced in the last few
 // minutes, or nil. A store that's down is reported, and the session saved
-// as Laravel Go would save it.
+// as Laravel for Go would save it.
 func findReplaced(ctx context.Context, o *overlap, id string) *replacedRecord {
 	record, present := readReplaced(ctx, o, replacedKey(id))
 	if !present {
@@ -564,7 +564,7 @@ func reportStore(ctx context.Context, o *overlap, err error) {
 	o.mu.Unlock()
 
 	if !reported {
-		laravel.Report(ctx, fmt.Errorf("keyring: the replaced session IDs couldn't be read or written, so sessions are saved as Laravel Go saves them: %w", err))
+		laravel.Report(ctx, fmt.Errorf("keyring: the replaced session IDs couldn't be read or written, so sessions are saved as Laravel for Go saves them: %w", err))
 	}
 }
 
@@ -675,7 +675,7 @@ func watchSessionStart(stack *web.Stack, rememberCookie string) int {
 	return at + 1
 }
 
-// startsSession reports whether m is Laravel Go's StartSession.
+// startsSession reports whether m is Laravel for Go's StartSession.
 func startsSession(m web.Middleware) bool {
 	switch m.(type) {
 	case middleware.StartSession, *middleware.StartSession:

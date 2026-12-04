@@ -12,7 +12,7 @@ use laravel::http::{Request, Response};
 
 /// The cookies Keyring gives the browser during a request, for
 /// [`AuthenticateSession`](crate::http::AuthenticateSession) to attach to
-/// the response: laravel-rust only lets its own code queue a cookie from
+/// the response: Laravel for Rust only lets its own code queue a cookie from
 /// outside the handler that returns the response.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct QueuedCookies(Arc<Mutex<Vec<(String, Cookie)>>>);

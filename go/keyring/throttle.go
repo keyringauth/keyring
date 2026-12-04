@@ -26,7 +26,7 @@ import (
 //
 // The per-minute limits and their locks live in the cache, counted the way
 // Laravel's RateLimiter counts: a window that starts at the first attempt.
-// Laravel Go's rate package is a token bucket, which can't lock a key for a
+// Laravel for Go's rate package is a token bucket, which can't lock a key for a
 // while or tell a lock from a count, so it isn't used. Failures in a row on
 // an account's password live in keyring_failure_counts, where clearing the
 // cache can't reach them.

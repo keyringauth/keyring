@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/keyringauth/keyring"
 
 [workspace.dependencies]
-# Pinned exactly, as laravel-rust pins its own crates: 0.x makes no promise
+# Pinned exactly, as Laravel for Rust pins its own crates: 0.x makes no promise
 # between patch releases.
 laravel-rust = { version = "=0.1.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -18,12 +18,12 @@ tokio = { version = "1", features = ["time", "macros", "rt"] }
 getrandom = "0.3"
 hex = "0.4"
 # The keyed hashes and rate limiter keys the PHP package makes, with the
-# versions laravel-rust already builds.
+# versions Laravel for Rust already builds.
 hmac = "0.13"
 hkdf = "0.13"
 sha1 = "0.11"
 sha2 = "0.11"
-# Constant-time comparisons, the crate laravel-rust uses for its own.
+# Constant-time comparisons, the crate Laravel for Rust uses for its own.
 subtle = "2"
 # WebAuthn assertions: the checks and signatures, with the stored record and
 # the ceremony JSON converted at the edges to what the PHP package keeps.
@@ -50,10 +50,10 @@ rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 # The security log's lines in the application's log, when the table is off
-# or won't take an entry, through the logging laravel-rust sets up.
+# or won't take an entry, through the logging Laravel for Rust sets up.
 tracing = "0.1"
 # Passwords in Unicode's NFC form, as the PHP package's PasswordRules puts them.
 unicode-normalization = "0.1"
 # PasswordRules reads letters and digits as the PHP package's patterns do
-# (\p{L}, \p{N}), with the version laravel-rust already builds.
+# (\p{L}, \p{N}), with the version Laravel for Rust already builds.
 regex = "1"

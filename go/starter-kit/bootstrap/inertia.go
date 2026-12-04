@@ -4,6 +4,7 @@ import (
 	"go.laravel.com/auth"
 	"go.laravel.com/config"
 	"go.laravel.com/inertia"
+	"go.laravel.com/view"
 	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
@@ -11,9 +12,14 @@ import (
 	"app/models"
 )
 
+// PlainCookies are the cookies the browser writes itself, which
+// EncryptCookies lets through as they are: the appearance settings page's
+// choice, and whether the sidebar is open.
+var PlainCookies = []string{"appearance", "sidebar_state"}
+
 // share is what every page gets, as Laravel's HandleInertiaRequests shares
 // it. The root view is resources/views/app.html, and the asset version a
-// hash of Vite's build manifest, Laravel Go's defaults.
+// hash of Vite's build manifest, Laravel for Go's defaults.
 func share(r *web.Request) (inertia.Props, error) {
 	var user any
 	if signedIn := auth.User[models.User](r); signedIn != nil {
@@ -37,9 +43,16 @@ func share(r *web.Request) (inertia.Props, error) {
 		alerts = []any{}
 	}
 
+	// Open unless the sidebar's own cookie says it was closed.
+	sidebarOpen := true
+	if state, err := r.Cookie("sidebar_state"); err == nil {
+		sidebarOpen = state.Value == "true"
+	}
+
 	return inertia.Props{
 		"name":          config.From(r).App.Name,
 		"auth":          map[string]any{"user": user},
+		"sidebarOpen":   sidebarOpen,
 		"status":        statusValue,
 		"statusMessage": message,
 		"keyringResult": keyring.FlashedResult(r),
@@ -59,4 +72,22 @@ func statusMessage(status string) string {
 	}
 
 	return status
+}
+
+// HandleAppearance shares the appearance cookie the appearance settings
+// page writes with the root view, as the Laravel starter kit's middleware
+// of the same name does: light, dark or system, the default. The root
+// view marks the page dark before it draws, so it doesn't flash light
+// first.
+type HandleAppearance struct{}
+
+// Handle shares the appearance with the views rendered for r.
+func (HandleAppearance) Handle(r *web.Request, next web.Next) *web.Response {
+	appearance := "system"
+	switch value := r.CookieValue("appearance"); value {
+	case "light", "dark":
+		appearance = value
+	}
+
+	return next(view.Share(r, "appearance", appearance))
 }

@@ -4,7 +4,7 @@
 //! include this file too.
 //!
 //! A test that refreshes the database runs on a numbered copy of the named
-//! database (`keyring_rust_test_unit_1` and so on), which laravel-rust creates
+//! database (`keyring_rust_test_unit_1` and so on), which Laravel for Rust creates
 //! and migrates. A test that races connections against each other runs on
 //! the named database itself, which has to exist, outside any test's
 //! transaction.

@@ -1,11 +1,28 @@
-import type { SharedData } from '@/types'
+import type { Auth, KeyringAlert } from '@/types/auth'
 
 declare module '@inertiajs/core' {
   export interface InertiaConfig {
-    sharedPageProps: SharedData
+    /** What every page gets, from share in bootstrap/inertia.go. */
+    sharedPageProps: {
+      name: string
+      auth: Auth
+      sidebarOpen: boolean
+      /** The status Keyring (or the app) flashed after a change, such as "authenticator-added". */
+      status: string | null
+      /** That status as a sentence, when Keyring has one for it. */
+      statusMessage: string | null
+      /** What came with the status, such as new recovery codes or `continue`. */
+      keyringResult: Record<string, any> | null
+      /** The "was this you?" alerts the last sign in flashed. */
+      keyringAlerts: KeyringAlert[]
+      errors: Record<string, string>
+      [key: string]: unknown
+    }
   }
 }
 
-interface ImportMetaEnv {
-  readonly VITE_APP_NAME?: string
+declare global {
+  interface ImportMetaEnv {
+    readonly VITE_APP_NAME?: string
+  }
 }

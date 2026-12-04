@@ -5,7 +5,7 @@
 //! any the application lists in [`KeyringConfig::protected`](crate::config::KeyringConfig::protected).
 //!
 //! The PHP package checks every save of the user model, on Eloquent's
-//! `updating` event. laravel-rust has no model events, so the application
+//! `updating` event. Laravel for Rust has no model events, so the application
 //! checks where it saves its users, with [`guard`], naming the attributes
 //! the save changes:
 //!

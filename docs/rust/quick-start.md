@@ -17,7 +17,7 @@ Signing in with a password, signing out, challenges and step-up are always on. U
 
 ## Installing
 
-The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, and sessions and devices, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
+The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
 
 ```bash
 cp .env.example .env
@@ -28,7 +28,7 @@ bun run build
 cargo run
 ```
 
-To add Keyring to an application of your own, add the crate from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on laravel-rust's matching `database-*` feature, so your application doesn't name the driver twice.
+To add Keyring to an application of your own, add the crate from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on `laravel-rust`'s matching `database-*` feature, so your application doesn't name the driver twice.
 
 
 ```toml
@@ -36,6 +36,8 @@ To add Keyring to an application of your own, add the crate from crates.io. Pick
 laravel-rust = "=0.1.6"
 laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
 ```
+
+Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
 
 Then add the provider, with your user provider and the actions for the features you turn on:
 
@@ -70,14 +72,14 @@ laravel::Application::configure()
 
 `User` and `Users` are your user type and provider, and the three actions are yours: see [Installation](installation.md#preparing-your-user-model) and [Registration](sign-in-flow.md#registration). The provider brings Keyring's migrations, so run `cargo run -- migrate`.
 
-The user type derives laravel-rust's `MustVerifyEmail`. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
+The user type derives Laravel for Rust's `MustVerifyEmail`. That keeps the registration form from revealing who has an account, since a new user stays signed out until they verify their address.
 
 > [!NOTE]
 > New users can't sign in until they follow the verification link, so your app must send mail. With `MAIL_MAILER=log`, the link is written to the log.
 
 ## Your Pages
 
-Keyring handles the requests, and you build the pages. With the `inertia` feature and laravel-rust's Inertia middleware, it renders `auth/{page}` components, and otherwise the views `auth.{page}`. For a frontend Laravel for Rust doesn't serve, see [Headless Frontends](headless.md). The [starter kit](../../rust/starter-kit/README.md) has every page in React. Build the pages for the features you turn on:
+Keyring handles the requests, and you build the pages. With the `inertia` feature and Laravel for Rust's Inertia middleware, it renders `auth/{page}` components, and otherwise the views `auth.{page}`. For a frontend Laravel for Rust doesn't serve, see [Headless Frontends](headless.md). The [starter kit](../../rust/starter-kit/README.md) has every page in React. Build the pages for the features you turn on:
 
 | Page | When It's Needed |
 |---|---|
@@ -160,7 +162,7 @@ The test helpers are behind the crate's `testing` feature. Add it to your dev-de
 laravel-keyring = { version = "0.1", features = ["testing", "postgres"] }
 ```
 
-`InteractsWithKeyring` adds `with_assurance`, `verified_with` and `with_proofs` to laravel-rust's `TestRequest`, and `testing::instant_timebox(&app)` skips the timing delay on failed checks. `KeyringConformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).
+`InteractsWithKeyring` adds `with_assurance`, `verified_with` and `with_proofs` to Laravel for Rust's `TestRequest`, and `testing::instant_timebox(&app)` skips the timing delay on failed checks. `KeyringConformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).
 
 ## Adding Features
 
@@ -192,7 +194,7 @@ features.impersonation = true;
 
 The security log isn't a feature: it's `security_log.enabled`, on by default. A few settings live outside the list:
 
-- **[Security emails](security-log-and-emails.md#security-emails)**: sent from the start, through laravel-rust's notifications, so run a queue worker or use the `sync` queue. `notifications.turn_off(kind)` turns one off.
+- **[Security emails](security-log-and-emails.md#security-emails)**: sent from the start, through Laravel for Rust's notifications, so run a queue worker or use the `sync` queue. `notifications.turn_off(kind)` turns one off.
 - **[Risk signals](risk.md)**: listed in `risk.signals`, which starts empty. When you turn on devices, add `NewDevice` and `InactiveAccount`.
 - **[Support contact](security-log-and-emails.md#a-support-contact)**: `support_contact` sets who the security emails tell users to contact.
 - **[Second factor requirement](policies.md#requiring-a-second-factor)**: the `RequireEnrollment` middleware, with `enrollment_url` set to your page for adding one.

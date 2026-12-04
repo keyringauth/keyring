@@ -112,7 +112,7 @@ k := keyring.New[models.User](func(cfg *keyring.Config) {
 }).RiskSignals(keyring.BreachedPassword{})
 ```
 
-`BreachedPassword` asks Have I Been Pwned's range API through Laravel Go's HTTP client, as Laravel's `NotPwnedVerifier` does (padding asked for, a 30 second timeout, an answer that doesn't come or isn't a 2xx taken as not breached). A response of your own answers for its finding (`keyring.FindingBreachedPassword`) with `ChangePassword: true`, and a user with no password is never held. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
+`BreachedPassword` asks Have I Been Pwned's range API through Laravel for Go's HTTP client, as Laravel's `NotPwnedVerifier` does (padding asked for, a 30 second timeout, an answer that doesn't come or isn't a 2xx taken as not breached). A response of your own answers for its finding (`keyring.FindingBreachedPassword`) with `ChangePassword: true`, and a user with no password is never held. See [Requiring a Password Change](protected-changes.md#requiring-a-password-change).
 
 ## Checkpoints
 

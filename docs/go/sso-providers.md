@@ -299,7 +299,7 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 6. Pick one issuer for the provider, such as its website, and never change it.
 7. Set `EmailVerified` to `true` only when the provider's API says the address is verified, as a boolean.
 8. Answer `false` from `SupportsReauthentication()` and `keyring.Never` from `Freshness()`.
-9. Test it with Laravel Go's HTTP client fake (`httpclienttest`), answering the token endpoint and the API with the bodies from the provider's docs.
+9. Test it with Laravel for Go's HTTP client fake (`httpclienttest`), answering the token endpoint and the API with the bodies from the provider's docs.
 
 `CallbackQuery` is the callback's query string, so the provider has to send the user back with a `GET`.
 

@@ -1,21 +1,40 @@
-import { usePage } from '@inertiajs/react'
+import { Head, usePage } from '@inertiajs/react'
 import StatusMessage from '@/components/status-message'
 import TextLink from '@/components/text-link'
-import AppLayout from '@/layouts/app-layout'
+import { PlaceholderPattern } from '@/components/ui/placeholder-pattern'
 
 export default function Dashboard() {
   const { auth } = usePage().props
 
   return (
-    <AppLayout title="Dashboard">
-      <div className="space-y-4">
+    <>
+      <Head title="Dashboard" />
+      <div className="flex h-full flex-1 flex-col gap-4 overflow-x-auto rounded-xl p-4">
         <StatusMessage />
-        <h1 className="text-2xl font-semibold">Dashboard</h1>
-        <p className="text-muted">
+        <p className="text-sm text-muted-foreground">
           You're signed in as {auth.user?.email}. Manage how you sign in, such as passkeys and authenticator apps, in{' '}
-          <TextLink href="/settings/security">your sign-in methods</TextLink>.
+          <TextLink href="/settings/security">your security settings</TextLink>.
         </p>
+        <div className="grid auto-rows-min gap-4 md:grid-cols-3">
+          {[0, 1, 2].map(index => (
+            <div key={index} className="relative aspect-video overflow-hidden rounded-xl border border-sidebar-border/70 dark:border-sidebar-border">
+              <PlaceholderPattern className="absolute inset-0 size-full stroke-neutral-900/20 dark:stroke-neutral-100/20" />
+            </div>
+          ))}
+        </div>
+        <div className="relative min-h-[100vh] flex-1 overflow-hidden rounded-xl border border-sidebar-border/70 md:min-h-min dark:border-sidebar-border">
+          <PlaceholderPattern className="absolute inset-0 size-full stroke-neutral-900/20 dark:stroke-neutral-100/20" />
+        </div>
       </div>
-    </AppLayout>
+    </>
   )
+}
+
+Dashboard.layout = {
+  breadcrumbs: [
+    {
+      title: 'Dashboard',
+      href: '/dashboard',
+    },
+  ],
 }

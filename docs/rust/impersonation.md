@@ -48,7 +48,7 @@ laravel::Application::configure()
 
 The migration that adds the impersonation columns always runs with the provider's others, so there's no `MissingMigration`.
 
-Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. laravel-rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` (what `RequireAssurance::aal2()` asks) and `impersonation.fresh_for`. For an application that only signs in with a password:
+Starting needs AAL2 and two factors proved in the last 15 minutes, as the PHP package's default `impersonation.middleware`. Laravel for Rust has no middleware names for a setting to list, so it's two settings instead: `impersonation.requires_aal2` (what `RequireAssurance::aal2()` asks) and `impersonation.fresh_for`. For an application that only signs in with a password:
 
 ```rust
 let impersonation = &mut config.section_mut::<KeyringConfig>().impersonation;
@@ -121,7 +121,7 @@ async fn stop(auth: Auth<User>, session: Session, request: Request) -> laravel::
 }
 ```
 
-`find_user()` is yours. Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation. laravel-rust has no `->block()`, so list the start route in `sessions.block`, so two starts sent at once take turns:
+`find_user()` is yours. Put the start on a `POST` in the `web` group, behind `RefuseWhileImpersonating`, as Keyring's route refuses a second impersonation. Laravel for Rust has no `->block()`, so list the start route in `sessions.block`, so two starts sent at once take turns:
 
 ```rust
 use laravel::http::Method;
@@ -144,11 +144,11 @@ Someone's name, for the banner and the sessions list, is their `mail_address()`'
 
 Going back, on a stop, when `lifetime` runs out, or when the user ends the session, takes the impersonator's record still being good, the impersonator still allowed to sign in, not held for a new password, on the password they had when it started, and under `sessions.end_on_lapse` a level that hasn't lapsed. They come back on a new session ID and record, at AAL1 at most with nothing counting as fresh. Otherwise the browser is signed out. The rules are the [PHP package's](../impersonation.md#going-back).
 
-A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the browser's `remember_web` cookie as it lets the user go: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
+A user's password changing while they're impersonated sends the admin back, but Laravel for Rust's guard takes back the browser's `remember_web` cookie as it lets the user go: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
 
 ### Signing Out While Impersonating
 
-Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is. Keyring empties the session and takes back laravel-rust's remember cookie itself, since `Auth::logout` would change the impersonated user's token for something the impersonator did. In your own code, use `Sessions::sign_out()`, which does the same while impersonating, rather than `auth.logout()`.
+Keyring's `POST /logout` signs the browser out of both sessions, and leaves every remember token as it is. Keyring empties the session and takes back Laravel for Rust's remember cookie itself, since `Auth::logout` would change the impersonated user's token for something the impersonator did. In your own code, use `Sessions::sign_out()`, which does the same while impersonating, rather than `auth.logout()`.
 
 ## What's Refused While Impersonating
 

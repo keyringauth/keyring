@@ -633,7 +633,7 @@ var lastEventID struct {
 
 // nextEventID is a new entry's ID: a lowercase ULID, as the PHP package's
 // HasUlids makes them with Symfony's Ulid, which goes up within a
-// millisecond too. Laravel Go's str.ULID is random within one, so two
+// millisecond too. Laravel for Go's str.ULID is random within one, so two
 // entries one request writes could sort either way: this process's last
 // one is kept, and one made in the same millisecond (or before it, should
 // the clock step back) is that one plus one. The time is the machine's, as

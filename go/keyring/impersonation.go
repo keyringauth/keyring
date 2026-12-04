@@ -1529,7 +1529,7 @@ func (k *Keyring[U]) Impersonation(r *web.Request) *ImpersonationBanner {
 // Check [Keyring.Impersonating] first: with nobody being impersonated it's
 // an error.
 //
-// Signed out, the session is emptied, but Laravel Go has no way to make
+// Signed out, the session is emptied, but Laravel for Go has no way to make
 // the guard forget a user without auth.Logout, which would change the
 // impersonated user's remember token: auth.User still returns them for the
 // rest of the request. Answer at once, with a redirect say, rather than

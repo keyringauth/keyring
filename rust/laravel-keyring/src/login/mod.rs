@@ -1,7 +1,7 @@
 //! Signing in, as a pipeline of steps in Keyring's own code that ends in
 //! `Auth::login`.
 //!
-//! laravel-rust's `Auth::login` signs the user in at once, with no hook
+//! Laravel for Rust's `Auth::login` signs the user in at once, with no hook
 //! before it, so Keyring decides everything first: the rate limits, the
 //! password, and whether the policy wants another factor. Only an
 //! [`Outcome::Authenticated`] reaches [`complete`], the one place a browser
@@ -576,7 +576,7 @@ pub(crate) fn boolean(input: &serde_json::Map<String, serde_json::Value>, field:
 
 /// Sign the user in: the one place a browser becomes signed in, for every
 /// factor that can finish a sign in. `Auth::login` moves the browser to a
-/// new session ID (with laravel-rust's remember cookie when the user ticked
+/// new session ID (with Laravel for Rust's remember cookie when the user ticked
 /// "remember me"), what was `proved` and when is kept in the session, the
 /// browser's device is recorded (and trusted, when the user asked and the
 /// sign in earned it), then the session is recorded in Keyring's registry

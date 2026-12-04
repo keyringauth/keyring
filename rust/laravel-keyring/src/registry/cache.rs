@@ -22,7 +22,7 @@
 //! can't do, as the PHP package's can't: list sessions other than by owner,
 //! so there's no sweep (each session is announced as it's ended, and one
 //! that times out with no request to end it is never announced), and
-//! nothing to prune, as the cache forgets on its own. laravel-rust's cache
+//! nothing to prune, as the cache forgets on its own. Laravel for Rust's cache
 //! keeps JSON where Laravel's keeps PHP's serialized arrays, so a PHP
 //! application and a Rust one can't share a cache registry, though they
 //! name the same keys.
@@ -47,7 +47,7 @@ use crate::login::unix_now;
 const LOCK_FOR: Duration = Duration::from_secs(5);
 
 /// How long "everyone was signed out" lasts: the PHP package keeps it
-/// forever, which laravel-rust's cache has no way to say.
+/// forever, which Laravel for Rust's cache has no way to say.
 const FOREVER: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
 
 tokio::task_local! {

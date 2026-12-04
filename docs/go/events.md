@@ -14,7 +14,7 @@
 
 ## Introduction
 
-Every event is a struct in the `keyring` package, dispatched through Laravel Go's `event` package where the PHP package dispatches them, so you listen for them as for any event. Those about a user are generic over your user type, so a listener names it:
+Every event is a struct in the `keyring` package, dispatched through Laravel for Go's `event` package where the PHP package dispatches them, so you listen for them as for any event. Those about a user are generic over your user type, so a listener names it:
 
 ```go
 laravel.Options{
@@ -27,7 +27,7 @@ laravel.Options{
 }
 ```
 
-Keyring registers its own listeners, for the security log and the security emails, and Laravel Go runs a package's listeners ahead of the application's, so a listener of yours that fails can't keep an entry off the log. You don't need your own copies. Keyring fires events whether or not a feature that uses them is on.
+Keyring registers its own listeners, for the security log and the security emails, and Laravel for Go runs a package's listeners ahead of the application's, so a listener of yours that fails can't keep an entry off the log. You don't need your own copies. Keyring fires events whether or not a feature that uses them is on.
 
 A listener of yours that fails fails the request with its error, once the change behind the event is done, as in the PHP package. A listener for `RegisteredSessionEnded` that fails is reported and stops nothing (see [Hearing About Ended Sessions](devices-and-sessions.md#hearing-about-ended-sessions)).
 
@@ -107,7 +107,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 
 `Change` is a `keyring.EmailChange`, the PHP package's `PendingChange` without its tokens. `ProtectionBypassed` is dispatched before the change runs. Its `Actor` is whoever is signed in on the request making the change, or nil outside one, as the PHP package's listener reads it from the guard. See [Protected Changes](protected-changes.md#events).
 
-`Registered` and `Verified` stand in for Laravel's events of those names, which Laravel Go's `auth` doesn't have. Where registration hides who has an account, `Registered` is dispatched off the request's goroutine, so how long a free address took doesn't show. Its listeners get a context without the request's cancellation, and what they fail with is reported.
+`Registered` and `Verified` stand in for Laravel's events of those names, which Laravel for Go's `auth` doesn't have. Where registration hides who has an account, `Registered` is dispatched off the request's goroutine, so how long a free address took doesn't show. Its listeners get a context without the request's cancellation, and what they fail with is reported.
 
 ## Risk
 
@@ -145,7 +145,7 @@ laravel.Options{
 
 ## Laravel's Auth Events
 
-Laravel Go's `auth` dispatches no events: there's no `Login`, `Logout`, `Failed` or `Lockout`. Listen for `keyring.Authenticated`, `LoggedOut`, `FactorFailed` and `Lockout` instead. Keyring dispatches `Registered[U]`, `Verified[U]` and `PasswordReset[U]` of its own, where Laravel would dispatch its own events of those names. See [Differences From PHP](differences.md#events).
+Laravel for Go's `auth` dispatches no events: there's no `Login`, `Logout`, `Failed` or `Lockout`. Listen for `keyring.Authenticated`, `LoggedOut`, `FactorFailed` and `Lockout` instead. Keyring dispatches `Registered[U]`, `Verified[U]` and `PasswordReset[U]` of its own, where Laravel would dispatch its own events of those names. See [Differences From PHP](differences.md#events).
 
 ## How It Works
 

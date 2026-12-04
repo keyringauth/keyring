@@ -61,7 +61,7 @@ With `security_log.enabled` off, or for an entry the table won't take, each entr
 
 ### Request IDs
 
-A request's entries share a `request_id`: your application's own, from laravel-rust's context under `security_log.context_key` (`trace_id`), or a UUID Keyring keeps hidden in the context. See the [PHP docs](../security-log-and-emails.md#request-ids).
+A request's entries share a `request_id`: your application's own, from Laravel for Rust's context under `security_log.context_key` (`trace_id`), or a UUID Keyring keeps hidden in the context. See the [PHP docs](../security-log-and-emails.md#request-ids).
 
 ### Times
 
@@ -73,7 +73,7 @@ Refusals (`locked_out`, `rate_limited`, `access_refused`, and `factor_failed` fo
 
 ### Refused Links
 
-A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as laravel-rust's routes have no names. An Inertia visit that's refused loads the page in full, which checks the link again: a verification or "this wasn't me" link's signature refused that way is on record twice, once for each request, as someone else's verification link is under `access_refused`. An email change's link that doesn't exist is on record once, for its form, since its page logs nothing (see [Links and Headers](security.md#links-and-headers)).
+A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as Laravel for Rust's routes have no names. An Inertia visit that's refused loads the page in full, which checks the link again: a verification or "this wasn't me" link's signature refused that way is on record twice, once for each request, as someone else's verification link is under `access_refused`. An email change's link that doesn't exist is on record once, for its form, since its page logs nothing (see [Links and Headers](security.md#links-and-headers)).
 
 ### Showing Recent Activity
 
@@ -138,7 +138,7 @@ Ok(props! {
 
 ## Security Emails
 
-Keyring's emails are a `notifications::SecurityNotice` queued to the user through laravel-rust's notifications, with the PHP package's subjects and wording. Your user implements laravel-rust's `ReceivesMail`, which says where they go. Run a queue worker, or use the `sync` queue connection.
+Keyring's emails are a `notifications::SecurityNotice` queued to the user through Laravel for Rust's notifications, with the PHP package's subjects and wording. Your user implements Laravel for Rust's `ReceivesMail`, which says where they go. Run a queue worker, or use the `sync` queue connection.
 
 Each kind can be turned off, or replaced with an email of your own, on `notifications`:
 
@@ -161,7 +161,7 @@ notifications.mail(NoticeKind::NewDevice, |notice| {
 
 `turn_off(kind)` and `turn_on(kind)` are `null` and listing a type in `Keyring::notifications()`, and `mail(kind, ...)` is a class of your own for it. `notifications.enabled(kind)` says whether a kind is sent. A replacement is always an email on the mail channel.
 
-laravel-rust builds an email as it queues it, where Laravel builds it in the worker, so one that can't be built (an address the mailer won't take) is reported and the request carries on. An account gets each kind `limits.notices` times every `limits.notices_per` at most (5 an hour), and a user type that derives `MustVerifyEmail` gets none until the address is verified, but for `password_changed` after a reset, as in the PHP package.
+Laravel for Rust builds an email as it queues it, where Laravel builds it in the worker, so one that can't be built (an address the mailer won't take) is reported and the request carries on. An account gets each kind `limits.notices` times every `limits.notices_per` at most (5 an hour), and a user type that derives `MustVerifyEmail` gets none until the address is verified, but for `password_changed` after a reset, as in the PHP package.
 
 ### Email Types
 
@@ -268,4 +268,4 @@ laravel::Application::configure()
 
 ## Laravel's Auth Events
 
-Not available: laravel-rust has no `Failed`, `Lockout`, `PasswordReset`, `Registered` or `Verified` events, so Keyring dispatches its own alone, and listeners built for Laravel's won't hear them. See [Events](events.md).
+Not available: Laravel for Rust has no `Failed`, `Lockout`, `PasswordReset`, `Registered` or `Verified` events, so Keyring dispatches its own alone, and listeners built for Laravel's won't hear them. See [Events](events.md).

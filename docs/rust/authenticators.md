@@ -33,7 +33,7 @@ Without it, users can't set up a sign-in method beyond their password. The rules
 
 ## Email Verification
 
-A user type that derives laravel-rust's `MustVerifyEmail` must verify its address before beginning or confirming an enrollment, as in the PHP package. Until it does, it gets a `403`.
+A user type that derives Laravel for Rust's `MustVerifyEmail` must verify its address before beginning or confirming an enrollment, as in the PHP package. Until it does, it gets a `403`.
 
 With `features.registration` on, anyone can type any address, so addresses have to be verified at all: the provider needs `verify_emails()` with `features.email_verification` on. Otherwise enrolling fails with a server error that says what to change, the PHP package's `EmailVerificationRequired`. Without registration, accounts come from you, so verification isn't required.
 
@@ -75,7 +75,7 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 
 ## Renaming and Choosing the Default
 
-`PATCH /user/authenticators/{factor}` renames it (`name`) or makes it the default (`default`, never for recovery codes or a single sign-on link). The URL names the authenticator by its ID, under the `{factor}` parameter: laravel-rust's router takes one parameter name at a place in a path, so every authenticator route uses `{factor}`. The URLs are the PHP package's. Making the default the default again keeps it. The authenticator is read again under the user's lock before it changes, so one another request removed since it was loaded is a `404`, and the account keeps its default.
+`PATCH /user/authenticators/{factor}` renames it (`name`) or makes it the default (`default`, never for recovery codes or a single sign-on link). The URL names the authenticator by its ID, under the `{factor}` parameter: Laravel for Rust's router takes one parameter name at a place in a path, so every authenticator route uses `{factor}`. The URLs are the PHP package's. Making the default the default again keeps it. The authenticator is read again under the user's lock before it changes, so one another request removed since it was loaded is a `404`, and the account keeps its default.
 
 ## Removing Authenticators
 

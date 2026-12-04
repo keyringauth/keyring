@@ -106,6 +106,7 @@
         "orchestra/testbench": "^11.0",
         "pestphp/pest": "^5.3",
         "pestphp/pest-plugin-laravel": "^5.0",
+        "phpstan/phpstan": "~2.3.7",
         "rector/rector": "^2.8"
     }
 }

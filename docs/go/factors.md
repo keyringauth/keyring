@@ -76,7 +76,7 @@ The [table](#built-in-factors-table) lists each factor's key, setting, categorie
 
 The password stays in your `users` table, read from your user type's `Password` field. Users change it through the [password change](protected-changes.md#changing-the-password) and [reset](protected-changes.md#resetting-the-password) flows, not the authenticator routes. Keyring normalises a typed password to Unicode NFC before checking it, and still runs a password hash for an unknown address, so the response takes the same time.
 
-Laravel Go's `hash` writes and checks bcrypt (`$2y$`, `$2a$` and `$2b$`), both ways with PHP. It has no Argon2, so a password a PHP app hashed with Argon2 can't be checked here. Laravel's rehash of a password on sign in isn't ported: Laravel Go's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#passwords).
+Laravel for Go's `hash` writes and checks bcrypt (`$2y$`, `$2a$` and `$2b$`), both ways with PHP. It has no Argon2, so a password a PHP app hashed with Argon2 can't be checked here. Laravel's rehash of a password on sign in isn't ported: Laravel for Go's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user. See [Differences From PHP](differences.md#passwords).
 
 ### Authenticator Apps (TOTP)
 

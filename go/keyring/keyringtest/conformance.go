@@ -143,7 +143,7 @@ type Outcome struct {
 // Not ported from the PHP package's: that a session registry returns what
 // it revokes and keeps a session's handle when it moves, as Keyring for Go
 // has one registry, keyring_sessions, migrated with its own migrations;
-// and the bcrypt half of the password length check, as Laravel Go only
+// and the bcrypt half of the password length check, as Laravel for Go only
 // hashes with bcrypt, so there's nothing to switch to.
 type Conformance[U any] struct {
 	// App makes the application to check, a new one each time it's

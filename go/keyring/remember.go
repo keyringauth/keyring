@@ -35,7 +35,7 @@ import (
 // in (the session it's on was given a new ID with no record) and carries
 // on the session the browser's cookie of Keyring's names, or signs the
 // browser out. On routes AuthenticateSession doesn't cover, an
-// auth.Session of the application's own can't be watched: Laravel Go
+// auth.Session of the application's own can't be watched: Laravel for Go
 // dispatches nothing as the guard signs in, and has no viaRemember(), so
 // the next route of Keyring's finds a signed-in session with no record,
 // which looks the same as one from before Keyring and is recorded as a
@@ -43,7 +43,7 @@ import (
 // as it signs in (Sessions::markRecalled, on Laravel's Login event).
 //
 // Neither cookie can be shared with a PHP application on the same
-// database. Keyring's could: Laravel Go encrypts cookies as Laravel does,
+// database. Keyring's could: Laravel for Go encrypts cookies as Laravel does,
 // with the cookie's name prefixed, so with the same APP_KEY and cookie name
 // either side reads the other's, and the record it names is in the shared
 // keyring_sessions. But Keyring only reads it once the guard has signed
@@ -558,7 +558,7 @@ func queuesGuardsRememberCookie(res *web.Response) bool {
 // session is emptied and moved to a new ID, and both remember cookies are
 // taken back, without auth.Logout, which would give the user a new remember
 // token and sign out every other browser they ticked "remember me" in.
-// Laravel Go has no logoutCurrentDevice(), so the guard isn't told: it
+// Laravel for Go has no logoutCurrentDevice(), so the guard isn't told: it
 // still holds the user for the rest of the request, which ends with the
 // signed-out answer.
 //

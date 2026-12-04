@@ -93,7 +93,7 @@ type Boxed<'a, T> = Pin<Box<dyn Future<Output = laravel::Result<T>> + Send + 'a>
 /// give the browser what it needs to start.
 pub trait IdentifiesUsers<U>: Send + Sync + 'static {
     /// Check the fields a sign in sent are there and well formed, failing
-    /// with laravel-rust's `InvalidInput`, as the PHP package's
+    /// with Laravel for Rust's `InvalidInput`, as the PHP package's
     /// `identificationRules()` and `rules()` are checked. Keyring calls it
     /// before anything else, the rate limits included, so a missing field
     /// gets the same answer whether or not the account is refused without

@@ -1,7 +1,7 @@
-import { Form } from '@inertiajs/react'
+import { Form, Head } from '@inertiajs/react'
+import InputError from '@/components/input-error'
 import { Button } from '@/components/ui/button'
-import { InputError } from '@/components/ui/input'
-import AuthLayout from '@/layouts/auth-layout'
+import { Spinner } from '@/components/ui/spinner'
 
 interface Props {
   action: 'confirm' | 'revert'
@@ -19,22 +19,24 @@ export default function EmailChange({ action, url, token }: Props) {
   const confirm = action === 'confirm'
 
   return (
-    <AuthLayout
-      title={confirm ? 'Confirm the email change' : 'Undo the email change'}
-      description={confirm
-        ? 'Confirm the change to the email address you sign in with.'
-        : 'Didn’t change your email address? Undo the change, and your account goes back to this address.'}
-    >
-      <Form action={url} method="post" transform={data => ({ ...data, token })} className="grid gap-4">
+    <>
+      <Head title={confirm ? 'Confirm the email change' : 'Undo the email change'} />
+
+      <Form action={url} method="post" transform={data => ({ ...data, token })} className="space-y-4">
         {({ processing, errors }) => (
           <>
-            <InputError message={errors.token ?? errors.email} />
-            <Button type="submit" variant={confirm ? 'primary' : 'danger'} disabled={processing}>
+            <InputError message={errors.token ?? errors.email} className="text-center" />
+            <Button type="submit" variant={confirm ? 'default' : 'destructive'} className="w-full" disabled={processing}>
+              {processing && <Spinner />}
               {confirm ? 'Confirm the change' : 'Undo the change'}
             </Button>
           </>
         )}
       </Form>
-    </AuthLayout>
+    </>
   )
 }
+
+EmailChange.layout = ({ action }: Props) => action === 'confirm'
+  ? { title: 'Confirm the email change', description: 'Confirm the change to the email address you sign in with.' }
+  : { title: 'Undo the email change', description: 'Didn’t change your email address? Undo the change, and your account goes back to this address.' }

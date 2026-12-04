@@ -12,7 +12,7 @@ import (
 
 // User is a user of the application, as a new Laravel application's is,
 // but that a user may have no password, as one who signed up with an
-// identity provider has none. Laravel Go's session guard and Keyring find
+// identity provider has none. Laravel for Go's session guard and Keyring find
 // users with auth.ModelUsers, by their email column.
 //
 // EmailVerifiedAt is what email verification reads: with

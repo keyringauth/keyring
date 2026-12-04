@@ -465,7 +465,7 @@ func (f *firstFailure) note(ctx context.Context, err error) {
 // everyRuleBroken refuses a new password bcrypt can't take before the
 // action runs, with every rule of the user's PasswordRules it breaks, as
 // the PHP package's action would answer it, rather than bcrypt's message
-// alone. Laravel Go's bcrypt refuses to hash it, so the action couldn't
+// alone. Laravel for Go's bcrypt refuses to hash it, so the action couldn't
 // save it anyway.
 func (k *Keyring[U]) everyRuleBroken(ctx context.Context, user *U, input map[string]any) error {
 	rules, err := k.PasswordRules(ctx, user)

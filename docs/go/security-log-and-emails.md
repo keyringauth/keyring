@@ -58,13 +58,13 @@ k.Record(ctx, keyring.Entry[models.User]{
 
 ### Without the Table
 
-With `Features.SecurityLog` off, or for an entry the table won't take, each entry goes to the application's log: `slog.Default()`, which Laravel Go makes the application's logger, under a `keyring` group, with the PHP package's message (`Keyring: {type}`) and context. There's no `security_log.channel`, as Laravel Go has no named log channels a package can write to. slog has no `notice` or `critical`, so `notice` goes out at `INFO` and `critical` at `ERROR`, with the severity as a field.
+With `Features.SecurityLog` off, or for an entry the table won't take, each entry goes to the application's log: `slog.Default()`, which Laravel for Go makes the application's logger, under a `keyring` group, with the PHP package's message (`Keyring: {type}`) and context. There's no `security_log.channel`, as Laravel for Go has no named log channels a package can write to. slog has no `notice` or `critical`, so `notice` goes out at `INFO` and `critical` at `ERROR`, with the severity as a field.
 
 While someone is [impersonating](impersonation.md#security-log-and-events) a user, the requests are the impersonator's, so the user's own `impersonation_started` and `impersonation_ended` entries, and any other entry written on the user's account in those requests, have no IP address or user agent, as in the PHP package. The impersonator's own entries keep them.
 
 ### Request IDs
 
-A request's entries share a `request_id`: your application's own, from the log context under `SecurityLog.ContextKey` (`trace_id`, set with Laravel Go's `log.With` or `log.WithHidden`), or a UUID Keyring makes and keeps hidden in the request's context under `keyring_request_id`. Keyring notes every request in global middleware, so entries written from any route carry it. An empty `ContextKey` writes no request IDs, as the PHP package's `null`. See the [PHP docs](../security-log-and-emails.md#request-ids).
+A request's entries share a `request_id`: your application's own, from the log context under `SecurityLog.ContextKey` (`trace_id`, set with Laravel for Go's `log.With` or `log.WithHidden`), or a UUID Keyring makes and keeps hidden in the request's context under `keyring_request_id`. Keyring notes every request in global middleware, so entries written from any route carry it. An empty `ContextKey` writes no request IDs, as the PHP package's `null`. See the [PHP docs](../security-log-and-emails.md#request-ids).
 
 ### Times
 
@@ -133,7 +133,7 @@ m.Web.Append(inertia.Middleware{
 
 ## Security Emails
 
-Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel Go's mailer once any open transaction commits, with the PHP package's subjects and wording. Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
+Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel for Go's mailer once any open transaction commits, with the PHP package's subjects and wording. Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
 
 Each type can be turned off with `Notifications.Off`, or every type replaced with an email of your own with `Notifications.Mail`:
 
@@ -144,7 +144,7 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel Go hasn't got.
+`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
 
 ### Email Types
 
@@ -224,7 +224,7 @@ cfg.Notifications.Mail = func(ctx context.Context, notice keyring.SecurityNotice
 }
 ```
 
-Values such as `Name`, `Device` and `Reasons` can contain what a user or browser sent, cut to one line of at most 500 characters. Escape them in HTML, as Laravel Go's views do. `Notifications.Mail` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
+Values such as `Name`, `Device` and `Reasons` can contain what a user or browser sent, cut to one line of at most 500 characters. Escape them in HTML, as Laravel for Go's views do. `Notifications.Mail` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
 
 ### Slack, SMS and Other Channels
 
@@ -252,4 +252,4 @@ laravel.Options{
 
 ## Laravel's Auth Events
 
-Laravel Go's `auth` dispatches no events, so there's no `Failed`, `Lockout`, `Login` or `Logout` to listen to. Keyring dispatches its own instead, and its own `Registered`, `Verified` and `PasswordReset`, named after Laravel's but in the `keyring` package. Listeners built for Laravel's won't hear them. See [Events](events.md#laravels-auth-events).
+Laravel for Go's `auth` dispatches no events, so there's no `Failed`, `Lockout`, `Login` or `Logout` to listen to. Keyring dispatches its own instead, and its own `Registered`, `Verified` and `PasswordReset`, named after Laravel's but in the `keyring` package. Listeners built for Laravel's won't hear them. See [Events](events.md#laravels-auth-events).

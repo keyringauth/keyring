@@ -15,7 +15,7 @@
 //!
 //! The per-minute limits and their locks live in the cache, counted the way
 //! Laravel's `RateLimiter` counts: a window that starts at the first attempt.
-//! laravel-rust's own limiter is a token bucket, which can't lock a key for
+//! Laravel for Rust's own limiter is a token bucket, which can't lock a key for
 //! a while or tell a lock from a count, so it isn't used. Failures in a row
 //! on an account's password live in the `keyring_failure_counts` table,
 //! where clearing the cache can't reach them.
@@ -909,7 +909,7 @@ async fn too_many_attempts(key: &str, max: u64) -> laravel::Result<bool> {
     rate::too_many_attempts(key, max).await
 }
 
-/// Laravel's `RateLimiter`, on laravel-rust's cache: a count that expires a
+/// Laravel's `RateLimiter`, on Laravel for Rust's cache: a count that expires a
 /// window after its first hit, and a timer that says when.
 pub(crate) mod rate {
     use std::time::Duration;

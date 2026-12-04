@@ -519,7 +519,7 @@ async fn an_assurance_level_of_the_apps_own_is_refused_while_impersonating(
     Ok(())
 }
 
-/// laravel-rust's remember cookie, which a remembered admin's browser holds
+/// Laravel for Rust's remember cookie, which a remembered admin's browser holds
 /// throughout.
 const REMEMBER_WEB: &str = "remember_web";
 
@@ -561,10 +561,10 @@ async fn signing_out_while_impersonating_takes_back_the_remember_cookie_and_chan
     Ok(())
 }
 
-// The user changing their password elsewhere: laravel-rust's guard lets the
+// The user changing their password elsewhere: Laravel for Rust's guard lets the
 // user go, as it does every session from before the change, which is the
 // impersonation's session ending, so the admin goes back, as in the PHP
-// package. The guard takes laravel-rust's remember cookie back as it lets
+// package. The guard takes Laravel for Rust's remember cookie back as it lets
 // the user go, which Keyring can't stop: the admin keeps their
 // `remembered_session`, which moves with their record, but not the cookie
 // that would sign them back in once their session runs out.

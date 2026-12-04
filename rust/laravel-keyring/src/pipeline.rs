@@ -98,7 +98,7 @@
 //! A step of the application's own runs between [`VERIFY_FACTOR`] and
 //! [`COMPLETE_ATTEMPT`], once the proof is right: Keyring's checks before
 //! the proof and its sign in after are fixed places in its own code here,
-//! not steps laravel-rust could run in any order. Failing it answers as a
+//! not steps Laravel for Rust could run in any order. Failing it answers as a
 //! wrong proof would, and counts toward the rate limits as one does,
 //! without saying the factor failed (`FactorFailed`): it was right.
 //!

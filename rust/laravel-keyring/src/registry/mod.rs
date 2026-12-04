@@ -1,6 +1,6 @@
 //! The session registry, as the PHP package's `SessionRegistry` contract and
 //! its drivers: where Keyring keeps track of signed-in sessions, separately
-//! from laravel-rust's session driver, so they can be listed and revoked
+//! from Laravel for Rust's session driver, so they can be listed and revoked
 //! whether sessions live in files, cookies, Redis or the database.
 //!
 //! `sessions.driver` picks the driver: `"database"`, the `keyring_sessions`

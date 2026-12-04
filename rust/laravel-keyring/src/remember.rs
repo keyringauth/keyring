@@ -1,9 +1,9 @@
-//! "Remember me", as the PHP package carries it: laravel-rust's remember
+//! "Remember me", as the PHP package carries it: Laravel for Rust's remember
 //! cookie signs the browser back in, and a cookie of Keyring's own names
 //! the session record it was ticked for, so it can only bring that session
 //! back, and only while the record lasts.
 //!
-//! laravel-rust's cookie holds the user's remember token, the same in every
+//! Laravel for Rust's cookie holds the user's remember token, the same in every
 //! browser they ticked it in, and nothing on the server makes it run out.
 //! Keyring's, `remembered_session` (prefixed over HTTPS as the device cookie
 //! is), names one record, works once and is replaced: the session moves to

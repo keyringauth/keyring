@@ -202,7 +202,7 @@ pub(crate) struct Change<'a> {
 /// limits start over, every other session ends (`password_changed`), and
 /// this one is signed in again under the new password and moves to a new ID
 /// and record. The other sessions end whatever `sign_out_others` says:
-/// laravel-rust's guard signs out every session made before the password
+/// Laravel for Rust's guard signs out every session made before the password
 /// changed, so their records end with them, and only the rest of signing
 /// out everywhere (a new remember token) waits for `sign_out_others`. Each
 /// is tried even when one before it fails, and the first failure is
@@ -406,7 +406,7 @@ async fn changed_over<P>(
             .await,
         );
     } else {
-        // laravel-rust's guard signs them out anyway, so their records end
+        // Laravel for Rust's guard signs them out anyway, so their records end
         // now, and each is said to have, rather than on its next request.
         match sessions::revoke_others(account, current.as_deref(), EndReason::PasswordChanged, now)
             .await
@@ -426,7 +426,7 @@ async fn changed_over<P>(
         }
     }
 
-    // laravel-rust's guard keeps a fingerprint of the password hash in the
+    // Laravel for Rust's guard keeps a fingerprint of the password hash in the
     // session, and signs out every session whose fingerprint is of another:
     // this one carries on under the new one.
     failures.note(auth.login(saved).await);

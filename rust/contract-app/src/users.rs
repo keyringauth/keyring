@@ -1,5 +1,5 @@
 //! The contract app's users: a `users` table, as a new Laravel app has, and
-//! the provider laravel-rust's session guard finds them with.
+//! the provider Laravel for Rust's session guard finds them with.
 
 use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};
 use laravel::db;

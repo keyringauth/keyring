@@ -162,7 +162,7 @@ func TestEveryPHPMigrationHasAGoTwin(t *testing.T) {
 	}
 }
 
-// A Laravel Go application has no password_reset_tokens of its own, as a
+// A Laravel for Go application has no password_reset_tokens of its own, as a
 // PHP one has from Laravel's first migration: Keyring adds Laravel's,
 // where it's missing, so resets and changes have it.
 func TestPasswordResetTokensIsCreatedWhereTheApplicationHasNone(t *testing.T) {

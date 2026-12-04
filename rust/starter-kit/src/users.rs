@@ -1,4 +1,4 @@
-//! The users: the `users` table, and the provider laravel-rust's session
+//! The users: the `users` table, and the provider Laravel for Rust's session
 //! guard and Keyring find them with.
 
 use laravel::auth::{Authenticatable, MustVerifyEmail, UserProvider};

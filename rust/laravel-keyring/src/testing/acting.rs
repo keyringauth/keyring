@@ -1,5 +1,5 @@
 //! Acting as a signed-in user who proved something, as the PHP package's
-//! `InteractsWithKeyring`, with laravel-rust's test requests.
+//! `InteractsWithKeyring`, with Laravel for Rust's test requests.
 
 use laravel::testing::{TestRequest, TestResponse};
 use serde_json::{Map, Value, json};
@@ -121,7 +121,7 @@ impl Proofs {
 }
 
 /// Test request methods for a signed-in user who proved something, as the
-/// PHP package's `InteractsWithKeyring`, for laravel-rust's
+/// PHP package's `InteractsWithKeyring`, on Laravel for Rust's
 /// [`TestRequest`]. Chain them after `acting_as`:
 ///
 /// ```no_run
@@ -220,7 +220,7 @@ fn code(secret: &str, algorithm: crate::login::totp::Algorithm, step: i64) -> St
 /// The validation errors a response gave, as the PHP package's
 /// `sessionErrors()`: flashed to the session's `default` form for a
 /// browser, or in the JSON body for a request that wants JSON.
-/// laravel-rust's own `assert_invalid` and `assert_invalid_messages` check
+/// Laravel for Rust's own `assert_invalid` and `assert_invalid_messages` check
 /// them too; this reads them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionErrors(Map<String, Value>);

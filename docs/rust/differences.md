@@ -29,20 +29,20 @@
     - [Console Commands](#console-commands)
     - [Services for Your Own Code](#services-for-your-own-code)
     - [Test Helpers](#test-helpers)
-- [What laravel-rust Would Need](#what-laravel-rust-would-need)
+- [What Laravel for Rust Would Need](#what-laravel-for-rust-would-need)
 
 ## Introduction
 
-The crate covers nearly all of the PHP package and passes the whole [contract suite](../../contract/README.md). This page lists everything that isn't the same: what isn't there yet, what works differently because Rust or laravel-rust works differently, and the laravel-rust API that would let the crate match the PHP package exactly. Each Rust page links here from the sections it affects.
+The crate covers nearly all of the PHP package and passes the whole [contract suite](../../contract/README.md). This page lists everything that isn't the same: what isn't there yet, what works differently because Rust or Laravel for Rust works differently, and the Laravel for Rust API that would let the crate match the PHP package exactly. Each Rust page links here from the sections it affects.
 
 ## Not Available Yet
 
-These need something laravel-rust doesn't have (see [What laravel-rust Would Need](#what-laravel-rust-would-need)):
+These need something Laravel for Rust doesn't have (see [What Laravel for Rust Would Need](#what-laravel-for-rust-would-need)):
 
 - **Laravel's own events.** `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` aren't dispatched. Keyring's own events are the only ones.
 - **`sessions.overlapping_requests`.** Keyring's own `StartSession`, which keeps a request that overlapped a sign in, step-up or sign-out from saving the old session again, isn't there. The crate behaves as the PHP package does with it off.
-- **Translations.** laravel-rust has no translator or locale, so every message is the PHP package's English one. There's no `lang/`.
-- **Rehashing a password on sign in.** The PHP `Password` factor's `rehash()` isn't ported: laravel-rust's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user.
+- **Translations.** Laravel for Rust has no translator or locale, so every message is the PHP package's English one. There's no `lang/`.
+- **Rehashing a password on sign in.** The PHP `Password` factor's `rehash()` isn't ported: Laravel for Rust's guard keeps a fingerprint of the password hash in every session, so a new hash would sign out every other session of the user.
 
 This one needs something webauthn-rs-core doesn't have:
 
@@ -64,12 +64,12 @@ And these have no counterpart, because there are no Eloquent models:
 
 ### Signing In and Out
 
-- **Signing out uses `Auth::logout`**, which gives the user a new remember token and so signs out their other remembered browsers too. laravel-rust has no way to sign out one browser alone, as Laravel's `logoutCurrentDevice()` does. That covers every sign-out: Keyring's own, a session that runs out, one used up by a "remember me" cookie used twice, and one with no cookie of Keyring's.
-- **Impersonation is the exception.** It signs the browser out itself, emptying the session and taking back the `remember_web` cookie, because `Auth::logout` would change the impersonated user's token for something the impersonator did. Only impersonation does this: it relies on `remember_web`, a cookie name laravel-rust keeps private, and it leaves the request's `Auth` holding the user until the request ends, which is only safe where Keyring answers straight away.
-- **A new password signs out every other session.** laravel-rust's guard keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so `sign_out_others: false` can't keep the others. Their records end at once anyway, as `password_changed`, with a `SessionEnded` for each, and each browser gets the `signed-out` `401` on its next request. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed the password carries on, signed in again under the new fingerprint as it moves to its new ID.
+- **Signing out uses `Auth::logout`**, which gives the user a new remember token and so signs out their other remembered browsers too. Laravel for Rust has no way to sign out one browser alone, as Laravel's `logoutCurrentDevice()` does. That covers every sign-out: Keyring's own, a session that runs out, one used up by a "remember me" cookie used twice, and one with no cookie of Keyring's.
+- **Impersonation is the exception.** It signs the browser out itself, emptying the session and taking back the `remember_web` cookie, because `Auth::logout` would change the impersonated user's token for something the impersonator did. Only impersonation does this: it relies on `remember_web`, a cookie name Laravel for Rust keeps private, and it leaves the request's `Auth` holding the user until the request ends, which is only safe where Keyring answers straight away.
+- **A new password signs out every other session.** Laravel for Rust's guard keeps a fingerprint of the password hash in each session and signs out every session made before it changed, so `sign_out_others: false` can't keep the others. Their records end at once anyway, as `password_changed`, with a `SessionEnded` for each, and each browser gets the `signed-out` `401` on its next request. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed the password carries on, signed in again under the new fingerprint as it moves to its new ID.
 - **A signed-in browser at a guest page** is redirected to `home`. The PHP package's `guest` middleware sends it where Laravel's `RedirectIfAuthenticated` does: `/` unless the application calls `redirectUsersTo()`.
 - **The session lock.** A request that waits the full 10 seconds for the session lock gets a `500`, not a `423`. With the `cookie` session driver, two requests sent with one cookie take turns, but each carries its own copy of the session, so the record each moves to is what stops a copy carrying on.
-- **Pending logins and the address.** A pending login ends when the user's address changes, reading it through your `ChangesEmails` action, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`, since laravel-rust's `Authenticatable` doesn't give one. A user type with neither has no address Keyring can read, and only a new password ends its pending logins.
+- **Pending logins and the address.** A pending login ends when the user's address changes, reading it through your `ChangesEmails` action, or for a user type that derives `MustVerifyEmail` its `email_for_verification()`, since Laravel for Rust's `Authenticatable` doesn't give one. A user type with neither has no address Keyring can read, and only a new password ends its pending logins.
 - **A passkey alone that fails** names its account, and only the address's limit bounds it, so its `factor_failed` entry is a refusal on the account, written `security_log.refusals` times an hour at most, where the PHP package writes every one.
 - **When `FactorFailed` fires.** After the failure is counted, so a listener that fails can't keep it from counting. The PHP package dispatches it before. `CloneSuspected` and the quiet refusal's `Lockout` likewise, still in the PHP package's order.
 - **Your own sign out.** Your `auth.logout()` is noticed by `AuthenticateSession` once the handler returns, so only on routes in the `web` group. The record ended is the one the session was on when it signed out, so a handler that moved the session to a new record first (a step-up, `Sessions::sign_out_others()`) ends the new one. One that signs someone else in after signing out isn't seen, and an impersonation the handler started before signing out leaves the impersonator's parked session to time out. The reason is always `logged_out`. There's no `Sessions::because()`.
@@ -78,12 +78,12 @@ And these have no counterpart, because there are no Eloquent models:
 
 ### Remember Me
 
-- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since laravel-rust doesn't say its remember cookie was set (the PHP package's `recallerQueued()`). It gets no `remembered_session` cookie, so its remember cookie is signed out as one without Keyring's cookie is.
+- A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set (the PHP package's `recallerQueued()`). It gets no `remembered_session` cookie, so its remember cookie is signed out as one without Keyring's cookie is.
 - Every sign-out uses `Auth::logout` (see above), so any sign-out also stops "remember me" in the user's other browsers, where the PHP package signs only that browser out.
 
 ### Ending Another Session
 
-laravel-rust has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires. A request that browser already has in flight when the record ends still finishes.
+Laravel for Rust has no way to destroy another browser's session by its ID, so ending one ends its Keyring record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires. A request that browser already has in flight when the record ends still finishes.
 
 ### Policies and the Pipeline
 
@@ -96,22 +96,22 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - **A step can only fail a verification** (`Flow::Fail`, as `$context->fail()`), not lock it out.
 - **The context** carries the request, the factor's key, whether it identified the user, the attempt as the policy sees it and the requirement once `DetermineRequirement` has run, not the PHP package's `Factor`, `Authenticator` or `Verification` objects.
 - **A factor checked inside another request** (the password that adds a first second factor or removes the last, the key that proves a change to a frozen account) doesn't run the steps, as the PHP package's `FactorCheck` doesn't.
-- **`RequireAssurance`'s confirm** asks for the whole level afresh, where the PHP package's `unlessReached()` builds on what still counts toward it. Its levels and modifiers are methods (`RequireAssurance::aal2().device_bound()`) rather than a parameter string, as laravel-rust has no middleware names.
+- **`RequireAssurance`'s confirm** asks for the whole level afresh, where the PHP package's `unlessReached()` builds on what still counts toward it. Its levels and modifiers are methods (`RequireAssurance::aal2().device_bound()`) rather than a parameter string, as Laravel for Rust has no middleware names.
 - **`RequireAssurance::aal1()` takes no recovery code alone**, where the PHP package's `keyring:aal1` does. This is a deliberate tightening: a recovery code stands in for a lost factor beside another one, never as the whole of what's asked.
 
 ### Requiring a Second Factor
 
-- `RequireEnrollment` and `RequirePasswordChange` know Keyring's own routes by the handler of the route the request matched (its path under `laravel_keyring::http`, from `std::any::type_name`), where the PHP package names them (`keyring.*`, `logout`, `verification.*`, `user-password.update`): laravel-rust's routes have no names. Should that path ever read differently, nothing of Keyring's is let through, rather than more.
+- `RequireEnrollment` and `RequirePasswordChange` know Keyring's own routes by the handler of the route the request matched (its path under `laravel_keyring::http`, from `std::any::type_name`), where the PHP package names them (`keyring.*`, `logout`, `verification.*`, `user-password.update`): Laravel for Rust's routes have no names. Should that path ever read differently, nothing of Keyring's is let through, rather than more.
 - `enrollment_except` and `password_change_except` take paths, a `*` matching anything, where the PHP package's take route names.
-- The requirement a page is saved with for `continue` is the middleware's own. A `RequireAssurance` on the same route isn't gathered into it, as the PHP package's `toCarryOn()` gathers `keyring:aal2`, since laravel-rust doesn't let a middleware see the route's other middleware. A user who enrolls enough for `RequireEnrollment` but not for the route's `RequireAssurance` is handed the page, and `RequireAssurance` sends them to enroll again, with the page saved for its own requirement.
+- The requirement a page is saved with for `continue` is the middleware's own. A `RequireAssurance` on the same route isn't gathered into it, as the PHP package's `toCarryOn()` gathers `keyring:aal2`, since Laravel for Rust doesn't let a middleware see the route's other middleware. A user who enrolls enough for `RequireEnrollment` but not for the route's `RequireAssurance` is handed the page, and `RequireAssurance` sends them to enroll again, with the page saved for its own requirement.
 - The page saved is the request's URL as it came, where Laravel's `fullUrl()` sorts the query. Keyring's own pages, which are never saved, are known by their paths.
 - A hold placed from code without a session reaches a session that found none within the last minute when that minute is up, as in the PHP package. The page a held user was headed for is kept only for a page the browser navigated to, as the PHP package's `Detours` keeps it.
 
 ### Managing Authenticators
 
 - The routes are there once `features.manage_authenticators` turns them on, off by default as in the PHP package's config. A browser that doesn't ask for JSON goes back with the status, and anything that came with it for `http::result()`.
-- laravel-rust's router takes one parameter name at a place in a path, so all five authenticator routes use `{factor}`, also where they name an authenticator. The URLs are the PHP package's.
-- An authenticator app is set up with six digits and `factors.totp`'s digest and issuer (SHA-1 and `app.name` by default), and the user's mail address as the account name (a passkey's `user.name` too), or the user's ID for one with no address, since laravel-rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin, not BaconQrCode's markup.
+- Laravel for Rust's router takes one parameter name at a place in a path, so all five authenticator routes use `{factor}`, also where they name an authenticator. The URLs are the PHP package's.
+- An authenticator app is set up with six digits and `factors.totp`'s digest and issuer (SHA-1 and `app.name` by default), and the user's mail address as the account name (a passkey's `user.name` too), or the user's ID for one with no address, since Laravel for Rust's user doesn't say its username. The QR code is the `qrcode` crate's SVG, 192 pixels across with no margin, not BaconQrCode's markup.
 - Who may enroll is given to the provider (`allow_enrollment_when()`). Without it, a user type that derives `MustVerifyEmail` waits for a verified address, and with registration on, whether addresses are verified at all is whether the provider was given `verify_emails()` with `features.email_verification` on, where the PHP package asks whether the model implements `MustVerifyEmail`. Enrolling then fails with a server error naming what to change.
 - The password checked for adding or removing a factor, and a proof, dispatch `Attempting` and `FactorVerified` as a challenge's answer does, besides the PHP package's `FactorFailed`, `Lockout` and `AccountLocked`.
 
@@ -158,7 +158,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 ### Sessions and the Registry
 
 - **The session limit.** When ending a session past `sessions.max` fails, the sign in fails. On the `database` driver on the default connection, where the sign in holds the user's row, it all rolls back, the new record and the sessions it ended, as the PHP package's database registry does when it shares the user's connection. Where it doesn't (another driver, a `sessions.connection` of its own, SQLite, or a user table that isn't there), its new record is deleted, and the sessions ended before the failure stay ended and announced.
-- **Registry drivers.** Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create. The cache driver keeps the PHP package's keys and fields, but laravel-rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry (the database driver's rows are still shared). "Everyone signed out" on it lasts ten years, not forever, and its lock on an owner is held per task. A driver of your own is an instance given to `sessions.extend()`, not a closure for the manager, and is given the reason and the time with each call. It never announces, so there's no `AnnouncingSessionRegistry` to wrap. The sweep, and the guard that ends an impersonation parked on a record that ends, are the database driver's alone.
+- **Registry drivers.** Keyring's migrations always create `keyring_sessions` on the default connection, so a `sessions.table` or `connection` of your own is yours to create. The cache driver keeps the PHP package's keys and fields, but Laravel for Rust's cache stores JSON where Laravel stores PHP-serialized arrays, so a PHP and a Rust application can't share a cache registry (the database driver's rows are still shared). "Everyone signed out" on it lasts ten years, not forever, and its lock on an owner is held per task. A driver of your own is an instance given to `sessions.extend()`, not a closure for the manager, and is given the reason and the time with each call. It never announces, so there's no `AnnouncingSessionRegistry` to wrap. The sweep, and the guard that ends an impersonation parked on a record that ends, are the database driver's alone.
 - **Announcing.** A session that ends is announced straight away, or, when it ended while the user's sessions were locked, once the lock is let go, so no listener runs under it. Nothing in the crate revokes inside your database transaction, so there's no waiting for one to commit, as the PHP package's `whenDurable()` does. Ending several sessions at once ends them one statement each, each only if it's still open, so what's announced is exactly what that call ended, and finds them again until none are left. The PHP package ends them in one statement under a row lock. What was ended before a statement fails is announced, then the failure is returned, except in a sign in that rolled back whole (see the session limit above), where nothing stayed ended. What the sweep and the announcements read is read from the database that was written to.
 - **Pages that also serve guests.** `sessions.continue_as_guest` lists paths, a trailing `*` matching the rest, where the PHP package's names routes. The URL a page visit is sent back to keeps its query string as the browser sent it, where Laravel's `fullUrl()` sorts its parameters.
 
@@ -166,12 +166,12 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 - Who may impersonate whom is given to the provider (`allow_impersonation_when()`), not a global `Keyring::allowImpersonationWhen()`. The closure has the PHP one's shape, the impersonator and then the user.
 - `impersonation::impersonate()` and `stop_impersonating()` take the request's `Auth`, `Session` and `Request`. `impersonate()` asks what `impersonation.requires_aal2` and `fresh_for` ask before it starts anything, and returns `ImpersonationStart::StepUp` with the step-up's answer for you to send, where the PHP package leaves that to the route's middleware.
-- Starting asks `impersonation.requires_aal2` and `impersonation.fresh_for` rather than a list of middleware, as laravel-rust has no middleware names for a setting to list. The confirm for AAL2 asks for both factors afresh, where the PHP package's builds on what still counts toward it.
-- laravel-rust has no `->block()` for a route, so you list your start route in `sessions.block`.
+- Starting asks `impersonation.requires_aal2` and `impersonation.fresh_for` rather than a list of middleware, as Laravel for Rust has no middleware names for a setting to list. The confirm for AAL2 asks for both factors afresh, where the PHP package's builds on what still counts toward it.
+- Laravel for Rust has no `->block()` for a route, so you list your start route in `sessions.block`.
 - Every start, Keyring's route's too, also refuses, as `impersonating`, a start from a session record an impersonation that hasn't ended already parked: a copy of the session from before a start. The PHP package doesn't check this. That impersonation ends as it's refused, so a session left that way isn't refused again.
 - `ImpersonationRefusal::Myself` is the PHP package's `Self`, a name Rust keeps for itself. Its value is `self`.
 - Someone's name, for the banner and the sessions list, is their `mail_address()`'s display name, or the address itself without one, standing in for the PHP package's `name` attribute, then the username.
-- A user's password changing while they're impersonated sends the admin back, but laravel-rust's guard takes back the browser's `remember_web` cookie as it lets the user go, which Keyring can't stop: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
+- A user's password changing while they're impersonated sends the admin back, but Laravel for Rust's guard takes back the browser's `remember_web` cookie as it lets the user go, which Keyring can't stop: the admin keeps `remembered_session`, and loses the cookie that would sign them in once their session runs out.
 - An impersonator's parked session ends only while its record hasn't moved, and is looked at again when it has, under the owner's lock and the user's row, so a "remember me" resume that landed in between, where there's no row to hold, is followed and said as a reuse rather than left open. The PHP package decides it holding the user's row, and ends the record whether or not it moved since it looked.
 - The claim that only one request ends an impersonation is kept in the default cache store, where the PHP package keeps it in `cache.limiter`'s.
 - The migration always runs, so there's no `MissingMigration`. A start whose session can't be saved has its record ended (`EndUnsavedSignIns`) rather than left for the sweep.
@@ -193,21 +193,21 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 ### Signing In From Your Own Routes
 
-- `sign_in::attempt()` takes a `SignInWith` rather than a factor's key, and for single sign-on the identity and "remember me" in it, where the PHP package reads them from the request, which laravel-rust's can't have added to. With `features.sso` off, `Sso` is a `404`.
+- `sign_in::attempt()` takes a `SignInWith` rather than a factor's key, and for single sign-on the identity and "remember me" in it, where the PHP package reads them from the request, which Laravel for Rust's can't have added to. With `features.sso` off, `Sso` is a `404`.
 - A browser someone is signed in on is sent `home` by `attempt()`, as by Keyring's own routes, where the PHP package signs the new user in over them.
 - `as_user()` refuses while the browser is impersonating someone, with an `Impersonating` error, a `403`, where the PHP package's ends the impersonation first. It takes `Verified::password()` or `Verified::authenticator(id)`, one of the user's own sign-in methods, where `SignIn::as()` takes any `Verification`.
-- There's no `keyring-login-options` limiter to put on your own callback, since laravel-rust has no named limiters for a route. Put a rate limit of your own on it.
+- There's no `keyring-login-options` limiter to put on your own callback, since Laravel for Rust has no named limiters for a route. Put a rate limit of your own on it.
 - After a confirm, the page a step-up goes back to is checked against the request's origin and `APP_URL`'s. The PHP package's `keyring.domain` has no counterpart.
 
 ### Pages and Responses
 
-- Keyring renders through Inertia only with the crate's `inertia` feature, and only for a request that ran laravel-rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. An Inertia component that doesn't exist isn't checked for.
+- Keyring renders through Inertia only with the crate's `inertia` feature, and only for a request that ran Laravel for Rust's Inertia middleware, where the PHP package uses Inertia whenever it's installed. An Inertia component that doesn't exist isn't checked for.
 - A page given with `render_using()` gets the request beside the props, and answers with a `Response`.
-- `KeyringResponse` covers the PHP package's response contracts but `FailedResponse` and `LockoutResponse`: a refusal is laravel-rust's `InvalidInput` error, which you render your own way with `Errors::render`.
-- A browser's refusal on fields is given a `422` so laravel-rust redirects it back. The redirect doesn't show it.
+- `KeyringResponse` covers the PHP package's response contracts but `FailedResponse` and `LockoutResponse`: a refusal is Laravel for Rust's `InvalidInput` error, which you render your own way with `Errors::render`.
+- A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back. The redirect doesn't show it.
 - An Inertia `GET` to one of Keyring's routes refused with a `403` or a `404` loads that URL in full (`409` with `X-Inertia-Location`), and so does the form on an emailed link's page refused that way, loading the link's page when that's the page it was sent from, where the PHP package answers the error and Inertia shows it in its modal. See [Links and Headers](security.md#links-and-headers) for when a form keeps its error.
 - A signed-in browser sent to the login, register or forgot-password page, which sends it on to `home`, keeps the flashed `status` for `home` to show, so a "this wasn't me" or undo link pressed in a browser that's still signed in shows its status there. The PHP package's `guest` middleware loses it.
-- laravel-rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so you call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`.
+- Laravel for Rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so you call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`.
 
 ### Routes
 
@@ -217,7 +217,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - `sessions.continue_as_guest` lists Keyring's own pages with their prefix.
 - With `sessions.middleware` off, Keyring's own routes are a `500` naming `AuthenticateSession` until you add it.
 - WebAuthn origins don't follow `domain`, as in the PHP package.
-- `ValidateSignature` names a refused link by the name it's given, as laravel-rust's routes have no names. There's no `keyring.throttle:{name}` for a limiter of your own.
+- `ValidateSignature` names a refused link by the name it's given, as Laravel for Rust's routes have no names. There's no `keyring.throttle:{name}` for a limiter of your own.
 
 ### Risk
 
@@ -227,7 +227,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - `risk::assess()` and `risk::enforce()` are public, for a pipeline step that replaces `AssessRisk`. `enforce::<P>()` takes the user provider's type, and has no session to note a password hold in. `Assessment::of_step()` builds the assessment from a step's context, and `Assessment::for_user()` outside a sign in.
 - Locks are in the default cache store. There's no `risk.store`.
 - A `Finding`'s and a `Risk`'s `score` is a `u32`, where PHP's is an `int` that could be negative.
-- `BreachedPassword` asks Have I Been Pwned's range API through laravel-rust's HTTP client, as Laravel's `NotPwnedVerifier` does. There's no `UncompromisedVerifier` to swap.
+- `BreachedPassword` asks Have I Been Pwned's range API through Laravel for Rust's HTTP client, as Laravel's `NotPwnedVerifier` does. There's no `UncompromisedVerifier` to swap.
 - A request-time step-up notes the record it moved to in the default cache store, where the PHP package uses `cache.limiter`.
 
 ### Events
@@ -247,7 +247,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 ### Emails
 
-- **Security emails.** Your user implements laravel-rust's `ReceivesMail`, which says where they go. laravel-rust builds an email as it queues it, where Laravel builds it in the worker, so one that can't be built (an address the mailer won't take) is reported and the request carries on. Each is Keyring's own plain-text and HTML email rather than Laravel's mail template.
+- **Security emails.** Your user implements Laravel for Rust's `ReceivesMail`, which says where they go. Laravel for Rust builds an email as it queues it, where Laravel builds it in the worker, so one that can't be built (an address the mailer won't take) is reported and the request carries on. Each is Keyring's own plain-text and HTML email rather than Laravel's mail template.
 - **Replacing one.** One kind's email is replaced with a closure given the notice (`notifications.mail(kind, ...)`) rather than a notification class built through the container, so it's always an email, on the mail channel. `mail_using` replaces every other kind's at once.
 - **Emails a flow needs** (`verification_code`, `confirm_email_change`, `email_change_notice`, `email_address_in_use` and `already_registered`) aren't kinds: each has a method of its own on `notifications`, given a value with what the email says, as do the reset and verification links. A replacement is always an email on the mail channel. There's no `createUrlUsing()`: the closure gets Keyring's link, and the reset token for a page of your own. None can be turned off: a PHP app that sets one to `null` gets a `MissingNotification` refusal, and a Rust app turns the flow off instead. Only the reset and verification links carry the user.
 - `when` is in UTC. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer, so a `sync` queue can't make a locked account's answer slower than a name nobody has.
@@ -277,13 +277,13 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 ### Protected Attributes and Users
 
-- laravel-rust has no model events, so nothing checks every save of a user as the PHP package's `HasKeyring` does on Eloquent's `updating` event. Call `protection::guard()` where you save users, and `address_reserved()` where you set an address.
+- Laravel for Rust has no model events, so nothing checks every save of a user as the PHP package's `HasKeyring` does on Eloquent's `updating` event. Call `protection::guard()` where you save users, and `address_reserved()` where you set an address.
 - `changing()` reaches what its future awaits, not a task it spawns.
 - **Deleting a user.** Call `user_soft_deleted()` or `user_deleted()` where you delete users, never from inside a lock Keyring holds. Both refuse a user of any type but the provider's before touching anything. Each tries every step whatever happened to the one before and returns the first failure, so calling it again finishes the job, where the PHP package's hook stops at the first exception.
 
 ### Console Commands
 
-- Their messages go to stderr through laravel-rust's console, and `keyring:prune` names each table rather than each model (`Pruned 3 [keyring_devices] records.`).
+- Their messages go to stderr through Laravel for Rust's console, and `keyring:prune` names each table rather than each model (`Pruned 3 [keyring_devices] records.`).
 - `keyring:sign-out` names a user by their `mail_address()` and ID, where the PHP package reads the username attribute, and only takes an ID made of digits.
 - `keyring:import` reads Fortify's columns from the user provider's table, as `session_user_type` names it, or the one `--table` names, warning that it files every row under `authenticatable_type` when that's another table. It decrypts them with the application key, where the PHP package asks Fortify for its encrypter. It can't read Fortify's config, so a secret that was never confirmed needs `--fortify-confirm` (or `--unconfirmed`). A passkey it imports that can't sign in here (an Ed25519 one, say) is listed with the PHP package's warnings, naming `KeyringConfig` where they say `config/keyring.php`. It counts as refused when the crate couldn't verify with its key, a little stricter than the PHP package. An AAGUID is taken in its 36-character form alone, and `public_key` is written by serde_json, which reads back the same on both sides. There's no "Register … first" check for passkeys.
 - `keyring:install` writes nothing, as the migrations come with the provider and the config, the provider and the actions are your Rust code. It prints the `with_config` for what was picked and what's left to do, asks nothing, and has no `--force`. With an authenticator app, passkeys or security keys picked, it requires a second factor unless `--optional-second-factor`: it prints `enrollment_url` set to `/settings/security`, and a `with_middleware` that appends `RequireEnrollment` to the `web` group.
@@ -293,7 +293,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 
 - `Sessions::sign_out_everywhere()` ends sessions as `revoked`, with no `SessionsRevoked`, as the PHP package's `signOutEverywhere()` without a reason does. There's no `because()`.
 - `still_signed_in()` is given no session, so a user who followed their verification link, where registration hides who has an account, answers `false`.
-- `sign_out()` doesn't follow a record another request moved the session to, and returns the user for your route to answer. Its `only_this_browser` leaves the remember token alone, as `logoutCurrentDevice()` does, by signing the browser out the way impersonation does: it relies on laravel-rust's private `remember_web` cookie name, and leaves the request's `Auth` holding the user until the request ends, so only use it where you answer straight away.
+- `sign_out()` doesn't follow a record another request moved the session to, and returns the user for your route to answer. Its `only_this_browser` leaves the remember token alone, as `logoutCurrentDevice()` does, by signing the browser out the way impersonation does: it relies on Laravel for Rust's private `remember_web` cookie name, and leaves the request's `Auth` holding the user until the request ends, so only use it where you answer straight away.
 - `revoke()` says whether a session ended and refuses one that isn't the user's, where the PHP package's returns nothing and doesn't check.
 - `list()` gives the route's JSON.
 - `StepUp::unless_met()` with a level asks for that level afresh, as `RequireAssurance` does. A guest is `abort_with(401)`, and bad arguments are a plain error.
@@ -309,11 +309,11 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - Factory states are builders ending in `create_for(user_id)`.
 - `VirtualAuthenticator::eddsa()` makes keys this crate refuses.
 - `FakeIdentityProvider` goes in `sso.providers` (`provider(name)` for `register()`) and is `serve()`d in the test, one at a time, with no `HostResolver` fake.
-- `KeyringConformance` is a builder that returns a report rather than a trait of test methods, acknowledges dangerous steps and unchecked routes with `acknowledge_dangerous_steps()` and `acknowledge_unchecked_routes()`, and doesn't check that a registry returns what it revokes or bcrypt's half of the 64-character password check (laravel-rust only hashes with bcrypt).
+- `KeyringConformance` is a builder that returns a report rather than a trait of test methods, acknowledges dangerous steps and unchecked routes with `acknowledge_dangerous_steps()` and `acknowledge_unchecked_routes()`, and doesn't check that a registry returns what it revokes or bcrypt's half of the 64-character password check (Laravel for Rust only hashes with bcrypt).
 
-## What laravel-rust Would Need
+## What Laravel for Rust Would Need
 
-What the crate works around, and the laravel-rust API that would let it match the PHP package:
+What the crate works around, and the Laravel for Rust API that would let it match the PHP package:
 
 | Missing | What It Would Give | What the Crate Does Instead |
 |---|---|---|
@@ -335,7 +335,7 @@ What the crate works around, and the laravel-rust API that would let it match th
 | `cache::forever()` | Values that never expire. | The throttle's marks last ten years. |
 | Laravel's `Failed`, `Lockout`, `PasswordReset`, `Registered` and `Verified` events | Listeners built for Laravel's events keep working, and the verification email goes through `Registered`. | Dispatches its own events alone. |
 | The current request in a listener, as Laravel's `request()` | The security log and emails reading the address and browser from anywhere. | `AuthenticateSession` fills a cell at the start of each request, through `laravel::once()`. |
-| A public way to ask whether a user type derives `MustVerifyEmail` | The security emails and enrollment checking verification. | Reads laravel-rust's hidden registry (`laravel::auth::__VerifiedUser`) through the `inventory` crate. |
+| A public way to ask whether a user type derives `MustVerifyEmail` | The security emails and enrollment checking verification. | Reads Laravel for Rust's hidden registry (`laravel::auth::__VerifiedUser`) through the `inventory` crate. |
 | ULIDs that go up within a millisecond, as Symfony's `Ulid` | Ordering two log entries made in one millisecond. | Makes its own for the log. |
 | An `updating` hook on the user, or on a provider's save | Checking protected attributes and reserved addresses on every save, as `HasKeyring`. | You call `protection::guard()` and `address_reserved()`. |
 | Reading a user's address from `Authenticatable` | A pending login ending when the address changes, without an action to read it. | Reads it through `ChangesEmails` or `email_for_verification()`. |

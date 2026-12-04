@@ -917,7 +917,7 @@ mod tests {
         };
 
         assert!(parse(&answer(&[0xa0; 1024])).is_some());
-        // Still well under laravel-rust's 2 MB, but not under Keyring's limit.
+        // Still well under Laravel for Rust's 2 MB, but not under Keyring's limit.
         assert!(parse(&answer(&vec![0xa0; passkeys::MOST_ANSWER_BYTES])).is_none());
     }
 

@@ -37,13 +37,13 @@ So to match the PHP page's default install, turn on the four features with their
 As the [PHP page](../owasp-asvs.md#level-1) says, with these in Rust terms:
 
 1. Keep a server-side session driver. Keyring ends an old copy of a session through its registry either way.
-2. Keep the default cache store in a store that holds its keys, supports locks and is shared by every server, not laravel-rust's `memory` store. Everything the PHP page puts in `cache.limiter` is there.
+2. Keep the default cache store in a store that holds its keys, supports locks and is shared by every server, not Laravel for Rust's `memory` store. Everything the PHP page puts in `cache.limiter` is there.
 3. Mask password fields, and let paste and password managers work.
 4. Give users a form that posts to `PUT /user/password`, with `features.update_passwords` on.
 5. When your app disables an account, call `Sessions::<Users>::sign_out_everywhere(&user, None)` as you set the flag (7.4.2), and give the provider `allow_sign_in_when()`.
 6. Put a sign-out button on every signed-in page.
 
-Call `protection::guard()` wherever you save users, since laravel-rust has no model events to check every save.
+Call `protection::guard()` wherever you save users, since Laravel for Rust has no model events to check every save.
 
 ## Level 2
 
@@ -72,7 +72,7 @@ The rows are the PHP page's, with these differences:
 | Requirement | In the Crate |
 |---|---|
 | 7.2.4 A new token on authentication, and the old one ended | Met by default, but a request that overlapped a sign in can save the old session again, as `sessions.overlapping_requests` isn't there. The old record is ended, so the copy is signed out on its next request. |
-| 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as laravel-rust can't destroy another browser's session. |
+| 7.4.1 A terminated session can't be used again | Met for Keyring's record and the browser's next request. The ended session's data stays in the store until it expires, as Laravel for Rust can't destroy another browser's session. |
 | 7.4.3 The option to end other sessions after a factor changes | Met: a password change always ends every other session, as `sign_out_others: false` can't keep them. |
 | 7.5.1 Re-authentication before changing sign-in details | Met by default: `changes_fresh_for` is 15 minutes. Don't set it to `None`. |
 
@@ -88,7 +88,7 @@ The levels are the PHP package's, worked out the same way. See the [PHP page](..
 
 ### Section by Section
 
-As the [PHP page](../owasp-asvs.md#section-by-section) says, with one difference: Sec. 3.1.1.2's advice to rehash passwords isn't followed on sign in, as laravel-rust's guard would sign out every other session of the user.
+As the [PHP page](../owasp-asvs.md#section-by-section) says, with one difference: Sec. 3.1.1.2's advice to rehash passwords isn't followed on sign in, as Laravel for Rust's guard would sign out every other session of the user.
 
 ## The OWASP Cheat Sheets
 
@@ -99,5 +99,5 @@ As the [PHP page](../owasp-asvs.md#the-owasp-cheat-sheets) says. Keyring's cooki
 As the [PHP page](../owasp-asvs.md#what-is-left-to-your-app) lists, plus:
 
 - **Your user provider and actions.** Registration, password changes, resets and email changes run your code, which saves users with `protection::guard()` and checks passwords with `PasswordRules`.
-- **Trusted proxies** with laravel-rust's `trust_proxies`.
+- **Trusted proxies** with Laravel for Rust's `trust_proxies`.
 - **A queue worker**, or the `sync` queue, for the security emails.

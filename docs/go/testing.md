@@ -16,7 +16,7 @@
 
 ## Introduction
 
-Keyring for Go's test helpers, in the `keyringtest` package, are the PHP package's `Keyring\Testing`, shaped for Laravel Go's own test tooling: `laraveltest`'s client, its `RefreshDatabase`, and its fakes for events and the HTTP client. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
+Keyring for Go's test helpers, in the `keyringtest` package, are the PHP package's `Keyring\Testing`, built on Laravel for Go's own test tooling: `laraveltest`'s client, its `RefreshDatabase`, and its fakes for events and the HTTP client. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
 
 None of it works in production: `keyringtest.New` fails the test where `APP_ENV` is `production`, and Keyring never asks a fake installed in an application that runs there.
 
@@ -262,7 +262,7 @@ keyringtest.Conformance[models.User]{
 }.Run(t)
 ```
 
-A correct password has to answer `202` for the challenge, or `200` with the browser signed in. The route check fails when a route starts a session or runs `auth.Session` without `AuthenticateSession`, and when no route runs `AuthenticateSession` at all. The check that every factor begins enrolling begins each for a user of its own, so it stays under `Limits.Forms`. It doesn't check that a registry returns what it revokes or keeps a session's handle when it moves, as Keyring for Go has one registry, nor bcrypt's half of the 64-character password check, as Laravel Go only hashes with bcrypt.
+A correct password has to answer `202` for the challenge, or `200` with the browser signed in. The route check fails when a route starts a session or runs `auth.Session` without `AuthenticateSession`, and when no route runs `AuthenticateSession` at all. The check that every factor begins enrolling begins each for a user of its own, so it stays under `Limits.Forms`. It doesn't check that a registry returns what it revokes or keeps a session's handle when it moves, as Keyring for Go has one registry, nor bcrypt's half of the 64-character password check, as Laravel for Go only hashes with bcrypt.
 
 ## The Contract Suite
 

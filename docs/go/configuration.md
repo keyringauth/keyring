@@ -249,7 +249,7 @@ Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a 
 | Setting | Default | Notes |
 |---|---|---|
 | `Protected` | Empty | Attributes of your own besides the password and the address that only Keyring's flows may change, for `GuardChanges`. |
-| `GuardChangesManually` | `false` | Your application calls `GuardChanges` itself before every write of a user, for users that aren't Laravel Go models. Without it, `Register` refuses a user type with no `Updating` hook while anything is protected. |
+| `GuardChangesManually` | `false` | Your application calls `GuardChanges` itself before every write of a user, for users that aren't Laravel for Go models. Without it, `Register` refuses a user type with no `Updating` hook while anything is protected. |
 | `EmailChanges.ConfirmableFor` | 24 hours | How long a change can be confirmed from its emailed links. |
 | `EmailChanges.RevertableFor` | 7 days | How long the old address can undo a change, and stays reserved. |
 | `EmailChanges.EstablishedAfter` | 7 days | How long a second factor has to be held before the session that proved it skips confirming from the current address. |

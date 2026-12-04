@@ -16,7 +16,7 @@ import (
 // checks them ("keyring.signed:relative" and ValidatePostedSignature), so a
 // link either side emails opens on the other.
 //
-// Laravel Go's signature is Laravel's: HMAC-SHA256, in hex, keyed with
+// Laravel for Go's signature is Laravel's: HMAC-SHA256, in hex, keyed with
 // APP_KEY as the text it is (base64: and all) or one of APP_PREVIOUS_KEYS,
 // compared in constant time. Its own signed URLs sign the whole URL, origin
 // included, so Keyring signs with a generator of its own that has no root:

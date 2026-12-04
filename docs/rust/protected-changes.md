@@ -60,7 +60,7 @@ A feature that's on without its action stops the application booting. With `upda
 config.section_mut::<KeyringConfig>().protected = vec!["phone".into()];
 ```
 
-laravel-rust has no model events, so nothing checks every save of a user, as the PHP package's `HasKeyring` does on Eloquent's `updating` event. Call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users. It fails with `ProtectedAttribute` for a protected one outside a Keyring flow:
+Laravel for Rust has no model events, so nothing checks every save of a user, as the PHP package's `HasKeyring` does on Eloquent's `updating` event. Call `laravel_keyring::protection::guard(&[...])` with the attributes a save changes wherever you save users. It fails with `ProtectedAttribute` for a protected one outside a Keyring flow:
 
 ```rust
 async fn update_profile(user: &User, name: &str, email: Option<&str>) -> laravel::Result<()> {
@@ -145,7 +145,7 @@ impl ChangesEmails<User> for ChangeEmail {
 }
 ```
 
-`update()` is called with `verified` true when a new address has just confirmed, so mark it verified, and false when an undo puts the old address back. The [starter kit's `actions.rs`](../../rust/starter-kit/src/actions.rs) validates the address with laravel-rust's `email` rule instead.
+`update()` is called with `verified` true when a new address has just confirmed, so mark it verified, and false when an undo puts the old address back. The [starter kit's `actions.rs`](../../rust/starter-kit/src/actions.rs) validates the address with Laravel for Rust's `email` rule instead.
 
 `taken()` answers whether another account has an address: `Some(true)`, `Some(false)`, or `None` for Keyring's own check, which asks your provider's `find_for_login()`. That finds users by what they sign in with, so if that's a username rather than the address, answer `taken()` yourself, or every address looks free. Answer it too for an account `find_for_login()` doesn't find, such as a soft-deleted one.
 
@@ -175,7 +175,7 @@ Undoing puts the old address back (even when a later change moved it), closes ev
 
 Two differences:
 
-- An undo announces what it removed once its transaction has committed and everyone is signed out, so a listener that fails can't take the undo back, as it would in PHP. Its error still answers the request. laravel-rust holds an event's listeners until the transaction commits; register a listener with `listen_at_dispatch` for one that runs inside the transaction.
+- An undo announces what it removed once its transaction has committed and everyone is signed out, so a listener that fails can't take the undo back, as it would in PHP. Its error still answers the request. Laravel for Rust holds an event's listeners until the transaction commits; register a listener with `listen_at_dispatch` for one that runs inside the transaction.
 - An undo loads the account with your provider's `find()`. A deactivated account that `find()` doesn't load gets no address back, and the link answers `email-change-invalid`, where the PHP package puts the address back for when the account is restored.
 
 ### The Old Address Is Reserved
@@ -213,7 +213,7 @@ impl UpdatesUserPasswords<User> for UpdateUserPassword {
 Keyring checks `current_password` itself, and refuses the current password again, one bcrypt can't take, and one a hold was placed over, before your action runs. It runs your action under the lock on the user, and does everything around the save as the PHP package does: forgets the reset links, cancels an email change, lifts a hold, stops trusting the user's devices, clears the account's sign-in limits, ends every other session (`password_changed`), and moves this one to a new ID and record. It answers `password-updated`.
 
 > [!WARNING]
-> A new password signs out every other session, whatever `sign_out_others` says. laravel-rust's guard keeps a fingerprint of the password hash in each session and signs out every session made before it changed. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on.
+> A new password signs out every other session, whatever `sign_out_others` says. Laravel for Rust's guard keeps a fingerprint of the password hash in each session and signs out every session made before it changed. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on.
 
 A first password, chosen by a user who had none, isn't established for `authenticator_changes.established_after`, as in the PHP package.
 
@@ -295,9 +295,9 @@ Everything around it is the PHP package's: a bad token gets the same `422` on `e
 
 ## Email Verification
 
-With `features.email_verification` on, for a user type that derives laravel-rust's `MustVerifyEmail` and a provider given `verify_emails()`, Keyring answers `GET /email/verify` (`verify-email`, or `email-verified` for a verified user), `POST /email/verification-notification` (`verification-link-sent`), the emailed link's page, `GET /email/verify/{id}/{hash}`, and its button, `POST /email/verify/{id}/{hash}` `{ "expires", "signature" }`, as in the PHP package. Opening the link verifies nothing: only the button does.
+With `features.email_verification` on, for a user type that derives Laravel for Rust's `MustVerifyEmail` and a provider given `verify_emails()`, Keyring answers `GET /email/verify` (`verify-email`, or `email-verified` for a verified user), `POST /email/verification-notification` (`verification-link-sent`), the emailed link's page, `GET /email/verify/{id}/{hash}`, and its button, `POST /email/verify/{id}/{hash}` `{ "expires", "signature" }`, as in the PHP package. Opening the link verifies nothing: only the button does.
 
-laravel-rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`. Your provider implements `mark_email_as_verified()`.
+Laravel for Rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`. Your provider implements `mark_email_as_verified()`.
 
 The link is signed relative to the site, as Laravel's `temporarySignedRoute(..., absolute: false)` signs it, with `APP_KEY` and every key in `APP_PREVIOUS_KEYS`, so a link either side sends opens on the other. It lasts `verification_expire` (one hour). A refused link is a `403` with `LinkRefused`, and one opened by someone else's account a `403` with `AccessRefused`. The email is Keyring's own, with the wording of Laravel's `VerifyEmail`; `notifications.verification_link()` replaces it. There's no Laravel `Verified` event.
 

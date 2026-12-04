@@ -200,7 +200,7 @@ pub(crate) async fn once(
 /// The most a browser's answer may hold, in bytes: the body of a route that
 /// takes one, and its binary fields together once they're decoded. A real
 /// answer is a few kilobytes, and decoding attestation or authenticator
-/// data as large as laravel-rust's 2 MB body limit takes many times its
+/// data as large as Laravel for Rust's 2 MB body limit takes many times its
 /// size in memory.
 pub(crate) const MOST_ANSWER_BYTES: usize = 64 * 1024;
 
@@ -979,7 +979,7 @@ mod tests {
         };
 
         assert!(Answer::parse(&with(&[0; 1024])).is_some());
-        // Still well under laravel-rust's 2 MB, but not under Keyring's limit.
+        // Still well under Laravel for Rust's 2 MB, but not under Keyring's limit.
         assert!(Answer::parse(&with(&vec![0; MOST_ANSWER_BYTES])).is_none());
     }
 

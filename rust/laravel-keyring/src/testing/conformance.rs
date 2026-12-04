@@ -267,7 +267,7 @@ type Username<U> = Box<dyn Fn(&U) -> String>;
 ///
 /// Not ported from the PHP package's: the check that a registry returns
 /// the sessions it revokes, and the bcrypt half of the password length
-/// check (laravel-rust only hashes with bcrypt, which reads 72 bytes, so
+/// check (Laravel for Rust only hashes with bcrypt, which reads 72 bytes, so
 /// Keyring refuses longer passwords and there's nothing to switch to).
 pub struct KeyringConformance<P: UserProvider> {
     user: Users<P::User>,

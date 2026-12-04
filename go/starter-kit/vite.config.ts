@@ -6,9 +6,9 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [
     // Writes public/hot while the dev server runs, and the build to
-    // public/build with its manifest, which Laravel Go's `vite` reads.
+    // public/build with its manifest, which Laravel for Go's `vite` reads.
     laravel({
-      input: ['resources/js/app.tsx'],
+      input: ['resources/css/app.css', 'resources/js/app.tsx'],
       refresh: ['resources/views/**'],
     }),
     react(),

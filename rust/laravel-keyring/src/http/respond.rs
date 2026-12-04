@@ -27,7 +27,7 @@ pub fn wants_json(request: &Request) -> bool {
 /// [`to_response`](Self::to_response) is Keyring's own.
 ///
 /// A refused sign in or step-up (the PHP package's `FailedResponse` and
-/// `LockoutResponse`) is an error, laravel-rust's `InvalidInput`, which
+/// `LockoutResponse`) is an error, Laravel for Rust's `InvalidInput`, which
 /// `Errors::render` renders differently.
 ///
 /// Keyring's own answers do what the PHP package's response classes do to
@@ -498,7 +498,7 @@ fn render_view(
 
 /// Note the page being rendered as the one a failed form goes back to, as
 /// the PHP package's `rememberPage()`. The pages emailed links open send no
-/// `Referer` (their URLs carry a token), and laravel-rust doesn't note an
+/// `Referer` (their URLs carry a token), and Laravel for Rust doesn't note an
 /// Inertia visit as the last page seen, so "back" would otherwise be
 /// whichever page was last loaded in full.
 fn remember_page(request: &Request) {

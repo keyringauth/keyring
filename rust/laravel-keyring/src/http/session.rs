@@ -32,7 +32,7 @@ use crate::user::IntegerId;
 /// - The application called `Auth::login` itself. Its session is recorded,
 ///   as the PHP package records one, at no assurance level: Keyring saw
 ///   nothing proved.
-/// - laravel-rust's remember cookie signed the browser in. As in the PHP
+/// - Laravel for Rust's remember cookie signed the browser in. As in the PHP
 ///   package, it only carries on the session Keyring's own cookie names,
 ///   while that session's record is good, moving it to a new record with a
 ///   new cookie; without one the browser is signed out, so a copy of the
@@ -41,7 +41,7 @@ use crate::user::IntegerId;
 ///   (`reused`), but for the browser's other requests sent alongside the
 ///   one that used it, which join it within `sessions.remember_grace`.
 ///
-/// laravel-rust can't destroy another browser's session by its ID, so this
+/// Laravel for Rust can't destroy another browser's session by its ID, so this
 /// check is what ends a session someone revoked from elsewhere (one session,
 /// or everywhere else): the browser is signed out on its very next request,
 /// whether its session cookie or a remember cookie brought it back.
@@ -67,7 +67,7 @@ use crate::user::IntegerId;
 ///
 /// Signing out here uses `Auth::logout`, which also gives the user a new
 /// remember token. The PHP package signs out only this browser
-/// (`logoutCurrentDevice`); laravel-rust has no way to leave the token as
+/// (`logoutCurrentDevice`); Laravel for Rust has no way to leave the token as
 /// it is, so the user's other remembered browsers are signed out too.
 ///
 /// `P` is the user provider, as for [`KeyringServiceProvider`](crate::KeyringServiceProvider)
@@ -162,7 +162,7 @@ where
 
         // The guard gives the session a new ID when its remember cookie
         // signs the user in, and only then: a user it finds in the session
-        // keeps the ID. laravel-rust doesn't say how the user was loaded any
+        // keeps the ID. Laravel for Rust doesn't say how the user was loaded any
         // other way. This only sees it while nothing ahead of it in the
         // request has loaded the user, which is why the provider puts it at
         // the end of the `web` group and the README says to keep it there.
@@ -211,7 +211,7 @@ where
             }
 
             // A session Keyring recorded whose user the guard let go of:
-            // laravel-rust's guard signs out every session made before the
+            // Laravel for Rust's guard signs out every session made before the
             // password changed, by a fingerprint of its hash, without
             // Keyring. The browser is told it was signed out, as the PHP
             // package tells one whose record ended, and the record ends.
@@ -376,7 +376,7 @@ where
 /// signed the browser out itself, with `Auth::logout()`, as the PHP package
 /// listens for Laravel's `Logout` event (`Sessions::signedOut()`). The
 /// guard only forgets who is signed in: left at that, the record would stay
-/// good until it timed out, and stay listed. laravel-rust announces no
+/// good until it timed out, and stay listed. Laravel for Rust announces no
 /// sign-out, so this looks at the request's `Auth`, which the handler
 /// shares, once the handler is done.
 ///
@@ -647,7 +647,7 @@ where
 }
 
 /// Let "remember me" carry on the session it was ticked for, and nothing
-/// else, as the PHP package's `AuthenticateSession::resume()`. laravel-rust's
+/// else, as the PHP package's `AuthenticateSession::resume()`. Laravel for Rust's
 /// remember cookie works for as long as the browser sends it, so on its own
 /// a copy kept after a timeout would start a new session with a whole new
 /// window. Keyring's cookie names the record it goes with, and the record

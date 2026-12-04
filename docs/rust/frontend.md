@@ -38,7 +38,7 @@ What differs is the server side: how pages are rendered, and how props are share
 
 ## Building the Pages
 
-With the crate's `inertia` feature, and laravel-rust's Inertia middleware in the `web` group, Keyring renders the components `auth/login`, `auth/challenge` and so on, with the PHP package's props:
+With the crate's `inertia` feature, and Laravel for Rust's Inertia middleware in the `web` group, Keyring renders the components `auth/login`, `auth/challenge` and so on, with the PHP package's props:
 
 ```rust
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider};
@@ -53,7 +53,7 @@ laravel::Application::configure()
 
 `HandleInertiaRequests` is your Inertia middleware, which shares props with every page (see [Flash Messages and Alerts](#flash-messages-and-alerts)). Keyring only renders through Inertia for a request that ran it, where the PHP package uses Inertia whenever it's installed, and a component that doesn't exist isn't checked for. Without the feature, Keyring renders the views `auth.login`, `auth.challenge` and so on, given the props as their data. `pages.page()` renames a page, and `pages.render_using()` answers it your own way (see [Pages](sign-in-flow.md#pages)).
 
-The starter kit's `resources/js/pages/auth` has every page Keyring renders, and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address.
+The starter kit's `resources/js/pages/auth` has every page Keyring renders, and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address, and an appearance page that is the starter kit's own, not Keyring's.
 
 ## The Pages Emailed Links Open
 
