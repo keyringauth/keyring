@@ -786,7 +786,7 @@ async fn press_report(app: &Application, browser: &mut Browser<'_>, link: &str) 
     let request = app
         .post(props["url"].as_str().unwrap())
         .header("x-inertia", "true")
-        .header("referer", &laravel::url::to(link))
+        .header("referer", laravel::url::to(link))
         // As Inertia's client asks.
         .header("accept", "text/html, application/xhtml+xml")
         .json(json!({ "expires": props["expires"], "signature": props["signature"] }));
@@ -839,7 +839,7 @@ async fn reporting_from_a_browser_still_signed_in_takes_the_status_home(
     phone
         .get("/login")
         .await
-        .assert_redirect_to(&laravel::url::to("/dashboard"))
+        .assert_redirect_to(laravel::url::to("/dashboard"))
         .assert_session_has("status", "device-reported");
     assert!(phone.signed_in().await);
 
@@ -875,7 +875,7 @@ async fn an_inertia_visit_refused_loads_the_page_in_full(app: Application) -> la
 
     // Its form, so refused, loads the page it's on.
     let request = inertia(app.post(path))
-        .header("referer", &laravel::url::to(&link))
+        .header("referer", laravel::url::to(&link))
         .json(json!({ "expires": "1", "signature": "nope" }));
     stranger
         .send_for_page(request)

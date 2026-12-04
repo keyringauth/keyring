@@ -290,7 +290,7 @@ async fn someone_elses_link_followed_by_an_inertia_visit_loads_in_full(
 
     // Its button, the same, back to the page it's on.
     let request = inertia(app.post(&path))
-        .header("referer", &laravel::url::to(&link))
+        .header("referer", laravel::url::to(&link))
         .json(json!({ "expires": expires, "signature": signature }));
     browser
         .send_for_page(request)
