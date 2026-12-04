@@ -183,7 +183,7 @@ The value is read as the app boots, so a mistake in it, such as `county=GB`, sto
 `fromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. With one location, every request is there. With several, `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. Without it, the locator takes them in turn, which only moves on within one instance, as in a test. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`. `env()` returns `null` once the config is cached, so a cached config leaves the fake out.
 
 > [!WARNING]
-> Never bind `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it places nothing in the `production` environment, whoever binds it, so every location there is unknown.
+> Never bind `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, in the `production` environment it asks the locator `devices.locator` names instead, whoever binds it, so the location signals keep working on real locations. If that's a `FakeLocator` too, it throws, and the exception is [reported](#locations).
 
 For tests, see [Locations](testing.md#locations) in Testing.
 

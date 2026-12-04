@@ -69,13 +69,33 @@ it('says what is wrong with a fake locator\'s locations', function (Closure $mak
     'a coordinate that isn\'t a number' => [fn () => FakeLocator::fromString('country=GB,latitude=north'), 'latitude must be a number, not [north]'],
 ]);
 
-it('places nothing in production, whoever binds a fake locator', function () {
+it('asks the configured locator in production, whoever binds a fake one', function () {
     $locator = new FakeLocator(['country' => 'GB']);
+    $request = Request::create('/', server: ['HTTP_CF_IPCOUNTRY' => 'BR']);
     app()->detectEnvironment(fn () => 'production');
 
-    expect($locator->locate(Request::create('/')))->toBeNull();
+    expect($locator->locate($request))->toBeNull();
+
+    config(['keyring.devices.locator' => HeaderLocator::class]);
+
+    expect($locator->locate($request))->toBe(['country' => 'BR']);
 
     app()->detectEnvironment(fn () => 'testing');
 
-    expect($locator->locate(Request::create('/')))->toBe(['country' => 'GB']);
+    expect($locator->locate($request))->toBe(['country' => 'GB']);
 });
+
+it('refuses, to be reported, when the configured locator in production is a fake one too', function () {
+    app()->detectEnvironment(fn () => 'production');
+    config(['keyring.devices.locator' => DefaultFakeLocator::class]);
+
+    new FakeLocator(['country' => 'GB'])->locate(Request::create('/'));
+})->throws(LogicException::class, 'A FakeLocator is bound in production');
+
+class DefaultFakeLocator extends FakeLocator
+{
+    public function __construct()
+    {
+        parent::__construct(['country' => 'GB']);
+    }
+}

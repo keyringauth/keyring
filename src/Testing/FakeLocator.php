@@ -7,6 +7,7 @@ namespace Keyring\Testing;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Keyring\Contracts\LocatesIps;
+use LogicException;
 
 /**
  * Places every request where you say, for tests and local development,
@@ -20,8 +21,9 @@ use Keyring\Contracts\LocatesIps;
  *     FakeLocator::fromString('city=Leeds,country=GB;country=BR')->randomly();
  *
  * Never bind it in production: anyone would be wherever it says, and the
- * location risk signals would mean nothing. In production it places
- * nothing, whoever bound it, as FakeVerifyFactor checks for real there.
+ * location risk signals would mean nothing. In production it asks the
+ * locator "devices.locator" names instead, whoever bound it, as
+ * FakeVerifyFactor checks for real there.
  */
 class FakeLocator implements LocatesIps
 {
@@ -101,7 +103,7 @@ class FakeLocator implements LocatesIps
     public function locate(Request $request): ?array
     {
         if (app()->isProduction()) {
-            return null;
+            return $this->realLocator()->locate($request);
         }
 
         if ($this->random) {
@@ -109,5 +111,22 @@ class FakeLocator implements LocatesIps
         }
 
         return $this->locations[$this->next++ % count($this->locations)];
+    }
+
+    /**
+     * The locator "devices.locator" names, which production uses in place
+     * of this one, so the location signals keep working. A FakeLocator
+     * there would only stand in for itself, so that throws, and
+     * Location::of() reports it.
+     */
+    protected function realLocator(): LocatesIps
+    {
+        $locator = app(config()->string('keyring.devices.locator'));
+
+        if (! $locator instanceof LocatesIps || $locator instanceof self) {
+            throw new LogicException('A FakeLocator is bound in production, where it asks the locator "devices.locator" names, and that is no real locator. Set devices.locator to one, and don\'t bind FakeLocator in production.');
+        }
+
+        return $locator;
     }
 }
