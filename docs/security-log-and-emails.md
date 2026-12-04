@@ -16,6 +16,7 @@
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
     - [A Support Contact](#a-support-contact)
+    - [Greeting the Reader by Name](#greeting-the-reader-by-name)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
     - [Slack, SMS and Other Channels](#slack-sms-and-other-channels)
@@ -363,7 +364,39 @@ public function routeNotificationForMail(): array
 }
 ```
 
-This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app. See [Known Limitations](security.md#known-limitations). The [OWASP ASVS](owasp-asvs.md) page lists what each level expects.
+This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app.
+
+To show the user's name beside the address in the To header, as `Taylor Smith <taylor@example.com>`, key each address by the name. That's Laravel's own feature, and it works with any number of addresses:
+
+```php
+// app/Models/User.php
+public function routeNotificationForMail(): array
+{
+    return array_filter([$this->email => $this->name, $this->backup_email => $this->name], filled(...), ARRAY_FILTER_USE_KEY);
+}
+```
+
+To greet the user by name in the email itself, see the next section. See [Known Limitations](security.md#known-limitations). The [OWASP ASVS](owasp-asvs.md) page lists what each level expects.
+
+### Greeting the Reader by Name
+
+Every email opens with Laravel's greeting, "Hello!". To open with "Hello Taylor," instead, tell Keyring what to call the reader, usually from your `KeyringServiceProvider`. Laravel's users table only has `name`, the full name, so Keyring can't know the first name by itself:
+
+```php
+use App\Models\User;
+use Illuminate\Support\Str;
+use Keyring\Facades\Keyring;
+
+Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User ? Str::before($notifiable->name, ' ') : null);
+```
+
+The callback receives who the email is for, and returns the name, or `null` for Laravel's "Hello!". An empty string counts as `null`. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](recipes.md#first-names-with-hosmelqname-of-person) does this with a package, and names a parser for names a first space doesn't split well, such as "Dr. Taylor Smith".
+
+The emails sent to a bare address, such as the email change emails, give the callback an `AnonymousNotifiable`, not your user, so the check above gives them the plain greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
+
+The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of at most 500 characters and keeps it plain text, as it does a key's name. A callback that throws is reported, and the email goes out with the plain greeting.
+
+Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as [Your Own Templates](#your-own-templates) shows. Escape it like any other value a user typed, as Blade's `{{ }}` does. For a `MailMessage` of your own, start from `Keyring\Support\MailText::message($notifiable)` in place of `new MailMessage`: it opens with the same greeting, kept plain text, as Keyring's emails do.
 
 ### Emails a Flow Needs
 
@@ -391,11 +424,13 @@ Keyring builds each notice with the arguments above, then sends it. To write eve
 
 ```php
 use Illuminate\Notifications\Messages\MailMessage;
+use Keyring\Facades\Keyring;
 use Keyring\Notifications\SecurityNotice;
 
 SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (new MailMessage)
     ->subject($notice->subject())
     ->view('emails.keyring.notice', [
+        'greeting' => Keyring::greeting($notifiable) ?? __('Hello!'),
         'intro' => $notice->intro(),
         'when' => $notice->when,
         'device' => $notice->device,
