@@ -234,7 +234,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Pages and Responses
 
-- **Pages are Inertia pages**, `auth/{name}`, or the page's name and props for a JSON request. There are no views, and no `renderUsing()`. With `Config.Pages` off, anything but JSON is a `404`.
+- **Pages are Inertia pages**, `auth/{name}` or the component `Config.Page` names, or the page's name and props for a JSON request. There are no views. `Config.RenderPage` is `Keyring::page()` with a closure, given the request beside the props. With `Config.Pages` off, anything but JSON or a page `RenderPage` answers is a `404`.
 - **A lockout's `429`** is a validation error with its own status. A browser gets the `422`, which goes back to the form.
 - **Answer bodies.** Keyring's own JSON keeps the PHP package's key order. Page props and Laravel Go's own error bodies are maps, so their key order varies.
 - **A guest's redirect to log in** from a signed-in route carries Keyring's security headers, which the PHP package's lacks.

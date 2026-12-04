@@ -98,7 +98,7 @@ The [contract app's actions](../../go/contract-app/actions/) are Keyring's PHP s
 
 ### Views and Pages
 
-The pages are the PHP package's, as its [table](../upgrading-from-fortify.md#views-and-pages) maps them: `login`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification`, `challenge` and `confirm`. They're always the Inertia components `auth/{page}`.
+The pages are the PHP package's, as its [table](../upgrading-from-fortify.md#views-and-pages) maps them: `login`, `register`, `forgot-password`, `reset-password`, `verify-email`, `email-verification`, `challenge` and `confirm`. They're the Inertia components `auth/{page}`, or another name with `Config.Page`, such as `cfg.Page("login", "Auth/Login")`. See [Pages](sign-in-flow.md#pages).
 
 ### Routes
 

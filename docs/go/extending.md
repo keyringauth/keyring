@@ -29,7 +29,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | The field users sign in with, and the one holding their address | `Config.Username` and `Config.Email` | [Guard and Users](configuration.md#guard-and-users) |
 | Creating users, resetting and changing passwords, changing the address | Your `CreatesNewUsers`, `ResetsUserPasswords`, `UpdatesUserPasswords` and `ValidatesEmailChanges`, given with `CreateUsersWith`, `ResetPasswordsWith`, `UpdatePasswordsWith` and `ValidateEmailChangesWith` | [Protected Changes](protected-changes.md) |
 | Every email: wording, template, or whether it's sent | `Config.Notifications`: `Off`, `Mail` and `AccountMail`, and `Factors.EmailCodes.Mail` | [Security Emails](security-log-and-emails.md#security-emails) |
-| What a page renders | Not available: your Inertia components, under `auth/` | [Pages](sign-in-flow.md#pages) |
+| What a page renders | `Config.Page` and `Config.RenderPage` | [Pages](sign-in-flow.md#pages) |
 | What Keyring answers with | Not available | [Responses](sign-in-flow.md#responses) |
 | Validation and status messages | Not available: English only | [Messages and Translations](configuration.md#messages-and-translations) |
 | The route prefix | `Config.Prefix` | [Routes](configuration.md#routes) |

@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 
@@ -9,17 +10,84 @@ import (
 	"go.laravel.com/web"
 )
 
+// pageNames are Keyring's pages, by the names [Keyring.render] is given.
+var pageNames = []string{
+	"login", "challenge", "confirm", "register", "forgot-password", "reset-password",
+	"verify-email", "email-verification", "email-change", "sign-in-link", "device-report",
+}
+
+// RenderPageFunc answers one of Keyring's pages with the application's
+// own response, given the request and the props Keyring would render the
+// page with ([Config.RenderPage]).
+type RenderPageFunc func(r *web.Request, props map[string]any) *web.Response
+
+// pageOverride is what the application gave for one of Keyring's pages:
+// another Inertia component to render it as, or, when own, an answer of
+// its own.
+type pageOverride struct {
+	component string
+	render    RenderPageFunc
+	own       bool
+}
+
+// Page renders one of Keyring's pages (login, challenge, confirm,
+// register, forgot-password, reset-password, verify-email,
+// email-verification, email-change, sign-in-link and device-report) as
+// another Inertia component than auth/{name}, as the PHP package's
+// Keyring::page('login', 'Auth/Login'). A JSON request still gets the
+// page's own name. Register refuses a name that isn't one of Keyring's
+// pages, and an empty component.
+//
+//	cfg.Page("login", "Auth/Login")
+func (c *Config) Page(name, component string) {
+	c.setPage(name, pageOverride{component: component})
+}
+
+// RenderPage answers one of Keyring's pages with the application's own
+// response, given the request and the props Keyring would render the page
+// with, as the PHP package's Keyring::page() with a closure. It answers
+// JSON requests too, and the page while [Config.Pages] is off. Register
+// refuses a name that isn't one of Keyring's pages, and a nil render.
+func (c *Config) RenderPage(name string, render RenderPageFunc) {
+	c.setPage(name, pageOverride{render: render, own: true})
+}
+
+// setPage notes what the application gave for a page in a map of the
+// settings' own, so a copy of the settings taken before never sees it.
+func (c *Config) setPage(name string, override pageOverride) {
+	pages := maps.Clone(c.pages)
+	if pages == nil {
+		pages = map[string]pageOverride{}
+	}
+	pages[name] = override
+	c.pages = pages
+}
+
 // render answers with one of Keyring's pages, as the PHP package's
-// RendersPages does: the page's name and props for a request that wants
-// JSON, else the Inertia page auth/{name}. With [Config.Pages] off, for an
-// application whose pages are all in a frontend of its own, anything but
-// JSON is a 404.
+// RendersPages does: the application's own answer for it
+// ([Config.RenderPage]), else the page's name and props for a request
+// that wants JSON, else the Inertia page auth/{name}, or the component
+// [Config.Page] gave for it. With [Config.Pages] off, for an application
+// whose pages are all in a frontend of its own, anything but JSON or the
+// application's own answer is a 404.
 func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *web.Response {
 	if props == nil {
 		props = map[string]any{}
 	}
+	json := wantsJSON(r)
+	override, overridden := k.config.pages[name]
 
-	if wantsJSON(r) {
+	// The application's own answer for the page, for JSON clients too: it
+	// may be how the application keeps a prop from being shown.
+	if overridden && override.own {
+		if !json {
+			rememberPage(r)
+		}
+
+		return override.render(r, props)
+	}
+
+	if json {
 		return web.JSON(map[string]any{"page": name, "props": props})
 	}
 
@@ -30,7 +98,12 @@ func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *
 
 	rememberPage(r)
 
-	return inertia.Render("auth/"+name, inertia.Props(props))
+	component := "auth/" + name
+	if overridden {
+		component = override.component
+	}
+
+	return inertia.Render(component, inertia.Props(props))
 }
 
 // rememberPage notes the page being rendered as the one a failed form goes

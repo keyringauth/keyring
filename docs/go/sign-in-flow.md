@@ -344,11 +344,27 @@ See [Flash Messages and Alerts](frontend.md#flash-messages-and-alerts) for shari
 
 Keyring renders the PHP package's pages, with the same props: `login`, `challenge`, `confirm`, `register`, `forgot-password`, `verify-email`, `reset-password`, `email-verification`, `email-change`, `device-report` and `sign-in-link`. The props are in the [PHP docs](../sign-in-flow.md#pages), and `sign-in-link`'s in [Signing In From the Email](factors.md#signing-in-from-the-email).
 
-Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel Go's `inertia.Render`. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
+Each page is the Inertia component `auth/{name}`, such as `auth/login`, rendered with Laravel Go's `inertia.Render`, unless you name another. Add `inertia.Middleware{}` to the web group, as the contract app does, so an Inertia visit gets a page object. There are no Blade-style views.
 
-A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`.
+A JSON request for a page gets `{"page": name, "props": {...}}` instead, as in the PHP package. With [`Config.Pages`](configuration.md#pages) off, anything but JSON gets a `404`. A page you answer with `RenderPage`, below, is the exception to both.
 
-A page's component can't be renamed, and there's no way to render a page your own way or to render one of Keyring's from a route of your own. Name your components `auth/{name}`, or turn `Config.Pages` off and serve the pages from your own frontend. See [Pages and Responses](differences.md#pages-and-responses).
+Change a page's component with `Page`, or answer it your own way with `RenderPage`, as the PHP package's `Keyring::page()` does with a component or a closure:
+
+```go
+keyring.New[models.User](func(cfg *keyring.Config) {
+	cfg.Page("login", "Auth/Login")
+	cfg.Page("challenge", "Auth/TwoFactor")
+	cfg.Page("confirm", "Auth/TwoFactor")
+
+	cfg.RenderPage("register", func(r *web.Request, props map[string]any) *web.Response {
+		return inertia.Render("Marketing/Register", inertia.Props(props))
+	})
+})
+```
+
+`challenge` and `confirm` are separate, so name `confirm` too. A JSON request for a renamed page still gets the page's own name, such as `"page": "login"`. `RenderPage` answers every request for the page, JSON included, and still answers with `Config.Pages` off. Names are the page names above, and `Register` refuses any other, an empty component or a nil function.
+
+There's no way to render one of Keyring's pages from a route of your own. See [Pages and Responses](differences.md#pages-and-responses).
 
 ## Routes
 

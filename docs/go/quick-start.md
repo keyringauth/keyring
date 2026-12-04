@@ -64,7 +64,7 @@ With `Features.EmailVerification` on, your user type needs an `EmailVerifiedAt` 
 
 ## Your Pages
 
-Keyring handles the requests, and you build the pages. It renders them as the Inertia components `auth/{page}`, so they live in `resources/js/pages/auth/`. For a frontend Laravel for Go doesn't serve, see [Headless Frontends](headless.md). The [starter kit](../../go/starter-kit/README.md) has every page in React. Build the pages for the features you turn on:
+Keyring handles the requests, and you build the pages. It renders them as the Inertia components `auth/{page}`, so they live in `resources/js/pages/auth/`. To name them otherwise, such as `Auth/Login`, see [Pages](sign-in-flow.md#pages). For a frontend Laravel for Go doesn't serve, see [Headless Frontends](headless.md). The [starter kit](../../go/starter-kit/README.md) has every page in React. Build the pages for the features you turn on:
 
 | Page | When It's Needed |
 |---|---|

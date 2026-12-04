@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -36,8 +37,9 @@ type Config struct {
 	Prefix string
 	// Pages is whether Keyring renders its pages. Turn it off when every
 	// page is in a frontend Laravel doesn't serve: a request for a page
-	// that doesn't ask for JSON is then a 404. A JSON request still gets
-	// the page's name and props.
+	// that doesn't ask for JSON is then a 404, unless the application
+	// answers that page itself ([Config.RenderPage]). A JSON request still
+	// gets the page's name and props.
 	Pages bool
 	// Home is where a sign in, a confirm or a verified address goes once
 	// it's done, unless the browser was on its way somewhere else.
@@ -206,6 +208,9 @@ type Config struct {
 	// primaryFactors are the settings of the application's own primary
 	// factors (Keyring.AddPrimaryFactor), as Register found them.
 	primaryFactors []primarySettings
+	// pages are what the application gave for Keyring's pages, by name
+	// ([Config.Page] and [Config.RenderPage]).
+	pages map[string]pageOverride
 }
 
 // EmailChanges are the settings of changing the address, as the PHP
@@ -1179,6 +1184,17 @@ func (c Config) check() error {
 	} {
 		if d < 0 {
 			refuse("%s is %s: set it to zero or longer", name, d)
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(c.pages)) {
+		switch override := c.pages[name]; {
+		case !slices.Contains(pageNames, name):
+			refuse("page %q isn't one of Keyring's pages, which are %s", name, strings.Join(pageNames, ", "))
+		case override.own && override.render == nil:
+			refuse("RenderPage(%q) is given no function: pass the one that answers the page, or use Page to render it as another component", name)
+		case !override.own && strings.TrimSpace(override.component) == "":
+			refuse("Page(%q) is given an empty component: name the Inertia component to render it as, such as \"Auth/Login\"", name)
 		}
 	}
 

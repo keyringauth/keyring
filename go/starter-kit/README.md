@@ -94,7 +94,7 @@ It's on because OWASP ASVS asks for a second factor from everyone at Level 2 (6.
 
 Inside this repository, the starter kit uses the Go module and the browser package from their directories here. Copied anywhere else, point both somewhere else.
 
-**The Go module.** Keyring for Go isn't released yet, so `go.mod` requires a placeholder version that only resolves through its `replace` line. Drop both, require the latest version instead, then run `go mod tidy`:
+**The Go module.** Inside this repository, `go.mod` requires a placeholder version that only resolves through its `replace` line, so the starter kit builds against `../keyring`. Drop both, require the latest release instead, then run `go mod tidy`:
 
 ```bash
 go mod edit -dropreplace=keyringauth.com/go -droprequire=keyringauth.com/go

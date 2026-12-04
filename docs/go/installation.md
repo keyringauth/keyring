@@ -14,7 +14,7 @@
 
 This page covers adding Keyring for Go to a Laravel for Go application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The package is early. It isn't tagged yet, so an application depends on this repository, pinned to a commit, and its API will change before 1.0. Releases will be tagged `go/keyring/vX.Y.Z`.
+The package is early, and its API may change before 1.0. Releases are tagged `go/keyring/vX.Y.Z`, so `go get keyringauth.com/go@latest` installs the latest one.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ The package is early. It isn't tagged yet, so an application depends on this rep
 - `go.laravel.com` v0.1.1. Laravel for Go is a beta, and makes no promises between 0.x releases.
 - A database driver for Laravel for Go, listed in `laravel.Options.Drivers`. Keyring's tables are checked against the PHP package's on SQLite and PostgreSQL. MySQL isn't checked yet, and its timestamp columns differ (see [Differences From PHP](differences.md#not-available-yet)).
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
-- Inertia. Keyring's pages are always Inertia components, so add Laravel for Go's `inertia.Middleware` to the `web` group. A frontend Laravel for Go doesn't serve can use JSON instead. See [Pages](sign-in-flow.md#pages) and [Headless Frontends](headless.md).
+- Inertia. Keyring's pages are Inertia components, unless you answer one yourself with `Config.RenderPage`, so add Laravel for Go's `inertia.Middleware` to the `web` group. A frontend Laravel for Go doesn't serve can use JSON instead. See [Pages](sign-in-flow.md#pages) and [Headless Frontends](headless.md).
 
 Passwords are bcrypt hashes, the only kind Laravel for Go checks. A PHP application that hashes with Argon2 can't share its users' passwords. There's no `sodium` requirement: Ed25519 passkeys are checked with Go's standard library. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
@@ -189,7 +189,7 @@ If you offer passkeys, install the browser package, `@keyringjs/keyring`. It als
 npm install @keyringjs/keyring
 ```
 
-Keyring's pages are the Inertia components `auth/login` and the rest. See [Frontend](frontend.md).
+Keyring's pages are the Inertia components `auth/login` and the rest, or the names you give them with `Config.Page`. See [Frontend](frontend.md).
 
 ## Routes Keyring Registers
 
