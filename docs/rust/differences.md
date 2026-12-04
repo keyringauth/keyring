@@ -205,8 +205,8 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - A page given with `render_using()` gets the request beside the props, and answers with a `Response`.
 - `KeyringResponse` covers the PHP package's response contracts but `FailedResponse` and `LockoutResponse`: a refusal is laravel-rust's `InvalidInput` error, which you render your own way with `Errors::render`.
 - A browser's refusal on fields is given a `422` so laravel-rust redirects it back. The redirect doesn't show it.
-- An Inertia visit to one of Keyring's pages refused with a `403` or a `404`, and the form on an emailed link's page refused that way, load the page in full (`409` with `X-Inertia-Location`), where the PHP package answers the error and Inertia shows it in its modal. See [Links and Headers](security.md#links-and-headers).
-- A signed-in browser sent to the login page, which sends it on to `home`, keeps the flashed `status` for `home` to show, so a "this wasn't me" link pressed in a browser that's still signed in shows `device-reported` there. The PHP package's `guest` middleware loses it.
+- An Inertia `GET` to one of Keyring's routes refused with a `403` or a `404` loads that URL in full (`409` with `X-Inertia-Location`), and so does the form on an emailed link's page refused that way, loading the link's page when that's the page it was sent from, where the PHP package answers the error and Inertia shows it in its modal. See [Links and Headers](security.md#links-and-headers) for when a form keeps its error.
+- A signed-in browser sent to the login, register or forgot-password page, which sends it on to `home`, keeps the flashed `status` for `home` to show, so a "this wasn't me" or undo link pressed in a browser that's still signed in shows its status there. The PHP package's `guest` middleware loses it.
 - laravel-rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so you call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`.
 
 ### Routes

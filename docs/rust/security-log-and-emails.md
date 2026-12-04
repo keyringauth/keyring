@@ -73,7 +73,7 @@ Refusals (`locked_out`, `rate_limited`, `access_refused`, and `factor_failed` fo
 
 ### Refused Links
 
-A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as laravel-rust's routes have no names.
+A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as laravel-rust's routes have no names. An Inertia visit that's refused loads the page in full, which is refused again, so it's on record twice, as `access_refused` is (see [Links and Headers](security.md#links-and-headers)).
 
 ### Showing Recent Activity
 
