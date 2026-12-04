@@ -126,9 +126,13 @@ trait ManagesNotifications
 
     /**
      * The greeting for who an email is for ("Hello Taylor,"), or null for
-     * Laravel's own. The name is the app's text, often typed by the user, so
-     * it's cut to one line: escape it wherever it's shown. A callback that
-     * throws is reported and gives no name, so the email still goes.
+     * Laravel's own, as plain text. The name is the app's text, often typed
+     * by the user, so it's cut to one line: escape it wherever it's shown.
+     * Blade's {{ }} is enough in an HTML view, but Laravel's mail template
+     * reads the greeting as Markdown, where a name could be a link: for
+     * ->greeting() or a Markdown view, pass it through MailText::plain(), or
+     * start from MailText::message(). A callback that throws is reported and
+     * gives no name, so the email still goes.
      */
     public function greeting(object $notifiable): ?string
     {

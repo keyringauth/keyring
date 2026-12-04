@@ -396,7 +396,26 @@ The emails sent to a bare address, such as the email change emails, give the cal
 
 The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of at most 500 characters and keeps it plain text, as it does a key's name. A callback that throws is reported, and the email goes out with the plain greeting.
 
-Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as [Your Own Templates](#your-own-templates) shows. Escape it like any other value a user typed, as Blade's `{{ }}` does. For a `MailMessage` of your own, start from `Keyring\Support\MailText::message($notifiable)` in place of `new MailMessage`: it opens with the same greeting, kept plain text, as Keyring's emails do.
+Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as plain text. Escape it for where it goes:
+
+- **An HTML Blade view**, as in [Your Own Templates](#your-own-templates): Blade's `{{ }}` is enough.
+- **A `MailMessage`'s greeting, or a Markdown view**: `{{ }}` isn't enough. Laravel's template prints the greeting as `# {{ $greeting }}` and reads it as Markdown, so a name like `[Reset your password](https://evil.example)` would become a working link at the top of a security email. Start from `Keyring\Support\MailText::message($notifiable)` in place of `new MailMessage`, which opens with the greeting kept plain text, as Keyring's emails do. To word it your own way, pass your line through `MailText::plain()`:
+
+```php
+use Illuminate\Notifications\Messages\MailMessage;
+use Keyring\Facades\Keyring;
+use Keyring\Support\MailText;
+
+// In a notification of your own:
+return MailText::message($notifiable)->line(__('Your password was changed.'));
+
+// Or with a greeting of your own:
+$greeting = Keyring::greeting($notifiable);
+
+return (new MailMessage)
+    ->greeting($greeting === null ? __('Hi!') : MailText::plain($greeting.' '.__('here\'s an update.')))
+    ->line(__('Your password was changed.'));
+```
 
 ### Emails a Flow Needs
 
@@ -441,7 +460,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
     ]));
 ```
 
-Blade's `{{ }}` escapes those values. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach. `toMailUsing` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
+Blade's `{{ }}` escapes those values in an HTML view like this one. A Markdown view reads them as Markdown too, so pass each through `MailText::plain()` there, as [Greeting the Reader by Name](#greeting-the-reader-by-name) shows. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach. `toMailUsing` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
 
 Keyring's notices extend the abstract `Keyring\Notifications\SecurityNotice` class. It defines `subject`, `intro`, and `action` when it has a button, and may override `ifNotYou`. Notices are queued once any open database transaction commits, so a rolled-back change is never announced.
 

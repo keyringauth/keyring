@@ -540,7 +540,7 @@ These answer questions about your setup, and are useful in your own controllers,
 | `Keyring::render($name, $props)` | Renders one of Keyring's [pages](sign-in-flow.md#pages) from a route of your own. |
 | `Keyring::result($key = null, $default = null)` | What the last status response flashed, such as new recovery codes, or one key of it in dot notation. |
 | `Keyring::hasNotification($type)` | Whether a notification is sent for a [type](security-log-and-emails.md#email-types). |
-| `Keyring::greeting($notifiable)` | The greeting for who an email is for, such as "Hello Taylor,", or `null` for Laravel's own. For templates of your own. |
+| `Keyring::greeting($notifiable)` | The greeting for who an email is for, such as "Hello Taylor,", or `null` for Laravel's own, as plain text for templates of your own. Pass it through `MailText::plain()` for a `MailMessage` or a Markdown view. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::protectedAttributes($user = null)` | The attributes that only change through Keyring's flows. See [Protected Attributes](protected-changes.md#protected-attributes). |
 | `Keyring::response($contract, ...$with)` | Builds one of Keyring's [responses](sign-in-flow.md#responses), or yours when you swapped it. |
 | `Keyring::describeDevice($userAgent)` | A user agent as a name people recognise, or `null`. |

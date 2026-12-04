@@ -6,10 +6,12 @@ use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\HtmlString;
 use Keyring\Facades\Keyring;
 use Keyring\KeyringManager;
 use Keyring\Notifications\PasswordChanged;
 use Keyring\Notifications\SecurityNotice;
+use Keyring\Support\MailText;
 use Keyring\Tests\Fixtures\User;
 
 // "Greeting the Reader by Name" in docs/security-log-and-emails.md.
@@ -88,17 +90,28 @@ it('keeps laravel\'s greeting for a bare address, unless the app has a name for 
     expect(greetedMail($type, $address)['text'])->toContain('Hello there,');
 })->with(['email_changed', 'email_change_reverted', 'confirm_email_change', 'email_change_notice', 'email_address_in_use', 'already_registered']);
 
-it('keeps the name to one plain line, so it can\'t add a link or markup to the email', function () {
+/**
+ * A name that would be a link, markup and an image if the greeting reached
+ * Laravel's Markdown template as it is.
+ */
+function greetWithMarkup(): void
+{
     Keyring::greetUsing(fn (object $notifiable) => "Taylor\n  [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)");
+}
 
-    $mail = greetedMail('password_changed', $this->user);
+// Laravel's template prints the greeting as "# {{ $greeting }}" and renders
+// it as Markdown, so Blade's escaping alone would leave the link working.
+it('keeps the name to one plain line in every email, so it can\'t add a link or markup', function (string $type) {
+    greetWithMarkup();
+
+    $mail = greetedMail($type, $this->user);
     $line = 'Taylor [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)';
 
     expect(Keyring::greeting($this->user))->toBe("Hello {$line},")
         ->and($mail['html'])->not->toContain('href="https://evil.example"')->not->toContain('src="https://evil.example/x.png"')->not->toContain('<b>now')
         ->toContain('Hello Taylor [Reset your password](https://evil.example) &lt;b&gt;now&lt;/b&gt;')
         ->and($mail['text'])->toContain("Hello {$line},");
-});
+})->with(KeyringManager::NOTIFICATIONS);
 
 it('cuts a long name short', function () {
     Keyring::greetUsing(fn (object $notifiable) => str_repeat('a', 600));
@@ -139,12 +152,23 @@ it('gives an email of the app\'s own the same greeting', function () {
         SecurityNotice::toMailUsing(null);
     }
 
-    // A class of the app's own, through Keyring::notifications(), reads it the same way.
+    // A class of the app's own, through Keyring::notifications(), reads it the
+    // same way, and keeps it plain text with MailText for Laravel's Markdown.
     Keyring::notifications(['password_changed' => GreetsInItsOwnWay::class]);
 
-    expect(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail($this->user)->greeting)->toBe('Hello Taylor, here\'s some news')
+    expect(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail($this->user)->greeting)->toEqual(new HtmlString('Hello Taylor&#44; here&#39;s some news'))
         ->and(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail(Notification::route('mail', 'taylor@example.com'))->greeting)->toBe('Hi!');
 });
+
+it('keeps the greeting plain text in an email of the app\'s own that uses mail text', function (string $class) {
+    greetWithMarkup();
+    Keyring::notifications(['password_changed' => $class]);
+
+    $mail = renderedMail(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail($this->user));
+
+    expect($mail['html'])->toContain('Hello Taylor [Reset your password](https://evil.example)')
+        ->not->toContain('href="https://evil.example"')->not->toContain('src="https://evil.example/x.png"')->not->toContain('<b>now');
+})->with([GreetsInItsOwnWay::class, StartsFromKeyringsMessage::class]);
 
 class GreetsInItsOwnWay extends PasswordChanged
 {
@@ -152,6 +176,14 @@ class GreetsInItsOwnWay extends PasswordChanged
     {
         $greeting = Keyring::greeting($notifiable);
 
-        return new MailMessage()->greeting($greeting === null ? 'Hi!' : "{$greeting} here's some news")->line($this->intro());
+        return new MailMessage()->greeting($greeting === null ? 'Hi!' : MailText::plain("{$greeting} here's some news"))->line($this->intro());
+    }
+}
+
+class StartsFromKeyringsMessage extends PasswordChanged
+{
+    public function toMail(object $notifiable): MailMessage
+    {
+        return MailText::message($notifiable)->line($this->intro());
     }
 }
