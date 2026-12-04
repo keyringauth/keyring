@@ -2,7 +2,7 @@
 //! AddSecurityHeaders sets them.
 
 use laravel::http::header::{self, HeaderValue};
-use laravel::http::{Method, Middleware, Next, Request, Response};
+use laravel::http::{Method, Middleware, Next, Request, Response, StatusCode};
 
 /// The routes of the pages emailed links open, and of the forms on them,
 /// which Keyring's routes are registered with, so the two can't drift.
@@ -47,6 +47,19 @@ const EMAILED_LINKS: &[(Route, Route)] = &[
 /// link opened, and swapping the next page in would leave it sending no
 /// Referer from every page after.
 ///
+/// An Inertia `GET` to one of Keyring's routes (the ones registered with
+/// this middleware) that's refused with a `403` or a `404`, such as someone
+/// else's verification link followed once signed in, or a link whose
+/// signature ran out, loads that URL in full as well, so the browser shows
+/// the error page rather than Inertia showing it in its debug modal. An
+/// emailed link's form refused that way loads the link's page in full,
+/// when the page it was sent from is that page, for the same link: the page
+/// checks the link as the form does, so it shows the error too, unless the
+/// form was refused for something the page doesn't check, such as the
+/// verification button while impersonating, which keeps its `403`. Anything
+/// else, an Inertia form elsewhere included, and JSON clients and page
+/// loads, gets the error as it is.
+///
 /// An answer that already says how it may be framed keeps its say. Global
 /// middleware runs outside this one, so only a handler's own headers count:
 /// Laravel for Rust's global `SecurityHeaders` adds `SAMEORIGIN` only where this
@@ -81,6 +94,22 @@ impl Middleware for SecurityHeaders {
         let emailed_link = EMAILED_LINKS.iter().any(|(page, _)| is(page));
         let leaving =
             request.header("x-inertia").is_some() && EMAILED_LINKS.iter().any(|(_, form)| is(form));
+        // Where an Inertia visit refused here loads in full: a page visit,
+        // itself, and an emailed link's form, its link's page.
+        let reload = if request.header("x-inertia").is_some()
+            && request.method() == Method::GET
+            && !request.expects_json()
+        {
+            Some(request.full_url())
+        } else if leaving {
+            route.as_ref().and_then(|(_, uri, _)| {
+                let (page, form) = EMAILED_LINKS.iter().find(|(_, form)| is(form))?;
+
+                link_page(&request, uri, page.1, form.1)
+            })
+        } else {
+            None
+        };
         let previous = leaving
             .then(|| {
                 request
@@ -107,9 +136,15 @@ impl Middleware for SecurityHeaders {
             {
                 response.headers_mut().remove(header::LOCATION);
                 response = response
-                    .with_status(laravel::http::StatusCode::CONFLICT)
+                    .with_status(StatusCode::CONFLICT)
                     .with_header("x-inertia-location", location);
             }
+        }
+
+        if let Some(url) = reload
+            && refused(&response)
+        {
+            response = super::respond::load_in_full(&url);
         }
 
         let headers = response.headers_mut();
@@ -141,6 +176,66 @@ impl Middleware for SecurityHeaders {
 
         Ok(response)
     }
+}
+
+/// The link's page an emailed link's form was sent from, to load in full
+/// when the form is refused: the page it came from ([`previous_url`](super::previous_url)),
+/// on this site, when that's the form's paired page (`page`) with the same
+/// route parameters the form has, such as an email change's ID. Not while
+/// impersonating: the verification button is refused then, and its page
+/// isn't, as in the PHP package.
+fn link_page(request: &Request, uri: &str, page: &str, form: &str) -> Option<String> {
+    let session = request.extension::<laravel::session::Session>()?;
+
+    if crate::impersonation::active(session) {
+        return None;
+    }
+
+    let previous = super::previous_url(request, session)?;
+
+    if !super::respond::is_own_origin(request, &previous) {
+        return None;
+    }
+
+    // The page's path under the prefix the form's route was registered
+    // with.
+    let prefix = uri.strip_suffix(crate::urls::path(form).as_str())?;
+    let pattern = format!("{prefix}{}", crate::urls::path(page));
+    let path = super::respond::path_of(&previous);
+    let (mut wanted, mut given) = (
+        pattern.trim_matches('/').split('/'),
+        path.trim_matches('/').split('/'),
+    );
+
+    loop {
+        match (wanted.next(), given.next()) {
+            (None, None) => return Some(previous),
+            (Some(wanted), Some(given)) if !given.is_empty() => {
+                let same = match wanted
+                    .strip_prefix('{')
+                    .and_then(|name| name.strip_suffix('}'))
+                {
+                    Some(name) => request
+                        .route(name.trim_end_matches('?'))
+                        .is_none_or(|value| value == given),
+                    None => wanted == given,
+                };
+
+                if !same {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// Whether the answer is a `403` or a `404` that isn't an Inertia page.
+fn refused(response: &Response) -> bool {
+    matches!(
+        response.status(),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+    ) && !response.headers().contains_key("x-inertia")
 }
 
 /// Whether the answer has an `X-Frame-Options` of its own, or a

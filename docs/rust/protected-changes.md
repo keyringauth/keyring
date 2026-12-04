@@ -171,7 +171,7 @@ When another account has the new address, or it's reserved, the new address is s
 
 ### Reverting
 
-Undoing puts the old address back (even when a later change moved it), closes every later change, removes each authenticator added since the session that asked signed in or within `established_after` before the change (the recovery codes too once nothing they recover is left), each with `AuthenticatorRemoved` and no freeze, and signs out every session (`email_change_undone`), as in the PHP package.
+Undoing puts the old address back (even when a later change moved it), closes every later change, removes each authenticator added since the session that asked signed in or within `established_after` before the change (the recovery codes too once nothing they recover is left), each with `AuthenticatorRemoved` and no freeze, and signs out every session (`email_change_undone`), as in the PHP package. A browser signed in as the owner is signed out there and then, so the page it goes on to shows `email-change-reverted`, where in the PHP package the next request finds its session ended and shows `signed-out`. A browser impersonating the owner isn't: its next request sends the impersonator back, as for any impersonation whose session ended.
 
 Two differences:
 
