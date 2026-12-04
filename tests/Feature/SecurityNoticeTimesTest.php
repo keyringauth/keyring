@@ -134,6 +134,15 @@ it('reports a timezone that isn\'t one, and still sends the email with the app\'
     Exceptions::assertReported(fn (InvalidTimeZoneException $e) => str_contains($e->getMessage(), 'Mars/Olympus_Mons'));
 });
 
+it('takes a blank timezone, such as an empty column, as none', function (string $blank) {
+    Exceptions::fake();
+    date_default_timezone_set('Europe/Amsterdam');
+    SecurityNotice::timezoneUsing(fn () => $blank);
+
+    expect(($this->makeNotice)()->whenFor($this->user))->toBe('Thu, Dec 3, 2026 8:41 PM');
+    Exceptions::assertNothingReported();
+})->with(['empty' => '', 'spaces' => '  ']);
+
 it('shows the text it was given when it has no moment', function () {
     expect(new NewDevice(when: 'Monday')->whenFor(new AnonymousNotifiable))->toBe('Monday');
 });

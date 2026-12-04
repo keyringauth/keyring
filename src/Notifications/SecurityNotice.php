@@ -78,8 +78,8 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
      * it's for, such as a user's own. It runs when the email is built, on
      * the queue, so read the timezone from the notifiable rather than from
      * what the request set. The notifiable is a bare address for the copies
-     * sent to an address the account no longer has. Null, from the callback
-     * or here, means the timezone $at was made in.
+     * sent to an address the account no longer has. Null or a blank string
+     * from the callback, or null here, means the timezone $at was made in.
      *
      * @param  (Closure(object): (DateTimeZone|string|null))|null  $callback
      */
@@ -108,11 +108,13 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         $at = CarbonImmutable::instance($this->at)->settings(['locale' => [app()->getLocale(), 'en']]);
 
         // A timezone the app gives that isn't one is reported, and the email
-        // still goes, in $at's own.
-        $at = rescue(
-            fn () => $at->setTimezone((self::$timezoneCallback === null ? null : (self::$timezoneCallback)($notifiable)) ?? $at->getTimezone()),
-            $at,
-        );
+        // still goes, in $at's own. A blank one, such as an empty column, is
+        // none at all.
+        $at = rescue(function () use ($at, $notifiable) {
+            $timezone = self::$timezoneCallback === null ? null : (self::$timezoneCallback)($notifiable);
+
+            return $at->setTimezone(blank($timezone) ? $at->getTimezone() : $timezone);
+        }, $at);
 
         // With a fallback locale other than English, a language Keyring has
         // no line for gives back the key, which isoFormat() would read as a

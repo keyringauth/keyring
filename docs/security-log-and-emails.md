@@ -354,7 +354,7 @@ The format is the `keyring::keyring.notice_time` translation. It's `llll` by def
 'notice_time' => 'D MMMM YYYY [om] HH:mm',   // 3 december 2026 om 20:41
 ```
 
-To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for the one `at` has:
+To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for the one `at` has. A blank string, such as an empty `timezone` column, counts as `null`:
 
 ```php
 use Keyring\Notifications\SecurityNotice;
