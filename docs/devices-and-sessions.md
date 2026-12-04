@@ -174,9 +174,11 @@ use Keyring\Testing\FakeLocator;
 
 // .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;country=BR"
 if ($this->app->environment('local') && filled($locations = env('KEYRING_FAKE_LOCATIONS'))) {
-    $this->app->bind(LocatesIps::class, fn () => FakeLocator::fromString($locations)->randomly());
+    $this->app->instance(LocatesIps::class, FakeLocator::fromString($locations)->randomly());
 }
 ```
+
+The value is read as the app boots, so a mistake in it, such as `county=GB`, stops the app with an exception that says what's wrong. Read inside a `bind` closure, it would only be read when Keyring asks for a location, which [catches and reports](#locations) whatever the locator throws, so the locations would quietly go missing.
 
 `fromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. With one location, every request is there. With several, `randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. Without it, the locator takes them in turn, which only moves on within one instance, as in a test. `env()` returns `null` once the config is cached, so a cached config leaves the fake out.
 
