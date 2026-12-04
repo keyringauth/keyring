@@ -8,6 +8,7 @@
     "types": "tsc --noEmit"
   },
   "dependencies": {
+    "@fontsource/instrument-sans": "^5.3.0",
     "@inertiajs/core": "^3.11.0",
     "@inertiajs/react": "^3.11.0",
     "@keyringjs/keyring": "file:../../js",

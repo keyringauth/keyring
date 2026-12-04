@@ -78,7 +78,7 @@ export default function Welcome({ canRegister }: { canRegister: boolean }) {
               </ul>
             </div>
             <div className="relative -mb-px flex aspect-[335/200] w-full shrink-0 items-center justify-center overflow-hidden rounded-t-lg bg-[#eef5f1] lg:mb-0 lg:-ml-px lg:aspect-auto lg:w-[438px] lg:rounded-t-none lg:rounded-r-lg dark:bg-[#0b1a13]">
-              <AppLogoIcon className="size-24 fill-current text-[#1f6b4a] opacity-100 transition-all duration-750 motion-safe:starting:translate-y-6 starting:opacity-0 dark:text-[#5fbf8f]" />
+              <AppLogoIcon className="size-24 text-[#1f6b4a] opacity-100 transition-all duration-750 motion-safe:starting:translate-y-6 starting:opacity-0 dark:text-[#5fbf8f]" />
               <div className="absolute inset-0 rounded-t-lg shadow-[inset_0px_0px_0px_1px_rgba(26,26,0,0.16)] lg:rounded-t-none lg:rounded-r-lg dark:shadow-[inset_0px_0px_0px_1px_#fffaed2d]" />
             </div>
           </main>

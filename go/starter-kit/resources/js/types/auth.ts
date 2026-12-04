@@ -3,6 +3,7 @@ export type User = {
   id: number
   name: string
   email: string
+  /** Optional: the starter kit does not share it by default, so the avatar shows initials. */
   avatar?: string
   emailVerified: boolean
   [key: string]: unknown

@@ -21,9 +21,9 @@ type Props = {
 /**
  * A one-time code, one box per digit, as the Laravel starter kit's
  * two-factor challenge. An emailed code comes as "2124 0585" and is pasted
- * that way, so spaces are dropped; a longer code is split in two groups,
- * with smaller boxes for seven or eight digits so they fit a 320px screen,
- * and a code longer than that is a plain field.
+ * that way, so spaces are dropped; a code of eight digits is split in two
+ * groups of four, with smaller boxes for seven or eight digits so they fit
+ * a 320px screen, and a code longer than eight is a plain field.
  */
 export default function CodeInput({ id, length, value, onChange, disabled, autoFocus, 'aria-label': label = 'Code' }: Props) {
   if (length > MAX_BOXES) {

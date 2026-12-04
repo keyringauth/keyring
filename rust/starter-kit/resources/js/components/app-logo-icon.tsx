@@ -1,9 +1,9 @@
 import type { SVGAttributes } from 'react'
 
 /**
- * Keyring's mark, from art/icon.svg: a key inside a ring. It's drawn in
- * the current text color, the ring fainter than the key, so it follows the
- * theme. Its paths set their own fill, so a `fill-current` class on the
+ * Keyring's mark, from art/icon.svg: a keyhole inside a split ring. It's
+ * drawn in the current text color, the ring fainter than the keyhole, so it
+ * follows the theme. Its paths set their own fill, so a `fill-current` class on the
  * icon doesn't fill them in. Put your own app's mark here.
  */
 export default function AppLogoIcon(props: SVGAttributes<SVGElement>) {

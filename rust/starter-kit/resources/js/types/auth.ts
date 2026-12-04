@@ -3,6 +3,7 @@ export type User = {
   id: number
   name: string
   email: string
+  /** Optional: `User::shared()` leaves it out, so the avatar shows initials. */
   avatar?: string
   emailVerified: boolean
   [key: string]: unknown

@@ -94,7 +94,7 @@ The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()
 
 The appearance page keeps its choice in the browser, in local storage and the `appearance` cookie. `HandleAppearance` in `bootstrap/inertia.go` reads the cookie for the root view, which marks the page dark before it draws, so it doesn't flash light first. The browser writes that cookie and the sidebar's `sidebar_state` itself, so `bootstrap/app.go` leaves both out of `EncryptCookies`.
 
-The font is Instrument Sans from Bunny Fonts, loaded by the two `<link>` tags in `resources/views/app.html`, so the first page load reaches `fonts.bunny.net`; it's the one thing here that isn't served by the app. To drop it, remove those tags, and the font stack in `resources/css/app.css` falls back to the system's own font.
+The font is Instrument Sans, bundled with the app from `@fontsource/instrument-sans` (the regular, medium and semibold weights, latin only), so Vite builds the font files into `public/build` and the pages load nothing from third parties. To use another font, change the imports at the top of `resources/css/app.css` and the font stack beside them.
 
 ### Requiring a Second Factor
 

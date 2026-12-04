@@ -1,6 +1,7 @@
 //! The application's own pages: the home page, the dashboard and the
-//! settings pages, appearance among them. Keyring registers everything under `/login`, `/register`,
-//! `/confirm`, `/user/...` and the emailed links itself.
+//! settings pages, appearance among them. Keyring registers everything
+//! under `/login`, `/register`, `/confirm`, `/user/...` and the emailed
+//! links itself.
 //!
 //! The settings pages show what's there and post to Keyring's routes:
 //! `POST /user/email` for a new address, `PUT /user/password`, and

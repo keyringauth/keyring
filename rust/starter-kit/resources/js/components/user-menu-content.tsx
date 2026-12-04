@@ -46,7 +46,6 @@ export function UserMenuContent({ user }: Props) {
           method="post"
           as="button"
           onClick={handleLogout}
-          data-test="logout-button"
         >
           <LogOut className="mr-2" />
           Sign out

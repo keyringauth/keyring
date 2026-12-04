@@ -1,6 +1,6 @@
 import { beginEnrollment, confirmEnrollment, isWebAuthn, type Authenticator } from '@keyringjs/keyring/react'
 import { Check, Copy, Plus, ScanLine, type LucideIcon } from 'lucide-react'
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import CodeInput, { TOTP_LENGTH } from '@/components/code-input'
 import InputError from '@/components/input-error'
 import PasswordInput from '@/components/password-input'
@@ -66,7 +66,10 @@ export default function AddSignInMethod({ enrollable, passwordToAdd, onAdded }: 
                     <p className="text-sm text-muted-foreground">{descriptions[key]}</p>
                   </div>
                 </div>
-                <Button variant="outline" size="sm" aria-label={key === 'recovery' ? 'New recovery codes' : `Add ${(factorNames[key] ?? key).toLowerCase()}`} onClick={() => setFactor(key)}>
+                <Button variant="outline" size="sm" aria-label={key === 'recovery' ? undefined : `Add ${(factorNames[key] ?? key).toLowerCase()}`} onClick={() => {
+                  setLocked(false)
+                  setFactor(key)
+                }}>
                   <Plus />
                   {key === 'recovery' ? 'New codes' : 'Add'}
                 </Button>
@@ -144,6 +147,16 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
   const [errors, setErrors] = useState<Errors>({})
   const [busy, setBusy] = useState(false)
   const named = factor !== 'recovery'
+  // Beginning can finish after the dialog has closed, and must not lock the next one.
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   async function begin(event: FormEvent) {
     event.preventDefault()
@@ -166,7 +179,9 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
     } else {
       setEnrollment(result.enrollment)
       // Until the new recovery codes are confirmed they don't replace the old ones.
-      onLock(factor === 'recovery')
+      if (mounted.current) {
+        onLock(factor === 'recovery')
+      }
     }
 
     setBusy(false)
@@ -235,7 +250,7 @@ function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: s
   if (factor === 'recovery') {
     return (
       <>
-        <Header icon={factorIcon(factor)} title="Save your recovery codes" description="Save these somewhere safe. Each one works once, and they replace any you had." />
+        <Header icon={factorIcon(factor)} title="Save your recovery codes" description="Save these somewhere safe. Each one works once." />
 
         <div className="space-y-6">
           <RecoveryCodeList codes={enrollment.codes ?? []} />

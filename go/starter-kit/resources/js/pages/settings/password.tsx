@@ -12,7 +12,7 @@ import { Spinner } from '@/components/ui/spinner'
 /**
  * Changing the password, through Keyring's `PUT /user/password`. It's also
  * where Keyring sends a user it holds until they choose a new password
- * (`password_change_url`), with the `change-password` status.
+ * (`PasswordChangeURL`), with the `change-password` status.
  */
 export default function Password({ hasPassword }: { hasPassword: boolean }) {
   const { status } = usePage().props
