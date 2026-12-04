@@ -1,0 +1,157 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Notification;
+use Keyring\Facades\Keyring;
+use Keyring\KeyringManager;
+use Keyring\Notifications\PasswordChanged;
+use Keyring\Notifications\SecurityNotice;
+use Keyring\Tests\Fixtures\User;
+
+// "Greeting the Reader by Name" in docs/security-log-and-emails.md.
+beforeEach(function () {
+    $this->user = taylor(['name' => 'Taylor Smith']);
+    sendNotifications();
+});
+
+/**
+ * Keyring's own email of a type, built from what Keyring passes, for who
+ * it's for, as the mail channel renders it.
+ *
+ * @return array{html: string, text: string}
+ */
+function greetedMail(string $type, object $notifiable): array
+{
+    $notification = Keyring::requiredNotification($type, [
+        'when' => 'Monday', 'device' => 'Firefox on Windows', 'ip' => '127.0.0.1',
+        'name' => 'YubiKey', 'remaining' => 7, 'reasons' => 'A new country.',
+        'url' => 'https://example.com/link', 'expiresAt' => now()->addDay(),
+        'code' => '12345678', 'minutes' => 10,
+        'email' => 'n•••@example.com', 'revertUrl' => 'https://example.com/revert',
+        'loginUrl' => 'https://example.com/login',
+    ]);
+
+    return renderedMail($notification->toMail($notifiable));
+}
+
+/**
+ * The first name, as an app might take it from the full one.
+ */
+function greetByFirstName(): void
+{
+    Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User ? strtok($notifiable->name, ' ') : null);
+}
+
+it('keeps laravel\'s greeting until the app gives a name', function (string $type) {
+    $mail = greetedMail($type, $this->user);
+
+    expect(Keyring::greeting($this->user))->toBeNull()
+        ->and($mail['text'])->toContain('Hello!')->not->toContain('Hello Taylor')
+        ->and($mail['html'])->toContain('Hello!');
+})->with(KeyringManager::NOTIFICATIONS);
+
+it('greets the reader of every email keyring builds by the name the app gives', function (string $type) {
+    greetByFirstName();
+
+    $mail = greetedMail($type, $this->user);
+
+    expect(Keyring::greeting($this->user))->toBe('Hello Taylor,')
+        ->and($mail['text'])->toContain('Hello Taylor,')->not->toContain('Hello!')
+        ->and($mail['html'])->toContain('Hello Taylor,')->not->toContain('Hello!');
+})->with(KeyringManager::NOTIFICATIONS);
+
+it('keeps laravel\'s greeting when the app has no name for the reader', function (mixed $name) {
+    Keyring::greetUsing(fn (object $notifiable) => $name);
+
+    expect(Keyring::greeting($this->user))->toBeNull()
+        ->and(greetedMail('password_changed', $this->user)['text'])->toContain('Hello!');
+})->with([
+    'null' => [null],
+    'an empty string' => [''],
+    'only whitespace' => [" \n\t "],
+    'something other than a string' => [42],
+]);
+
+it('keeps laravel\'s greeting for a bare address, unless the app has a name for it', function (string $type) {
+    greetByFirstName();
+    $address = Notification::route('mail', 'taylor@example.com');
+
+    expect(greetedMail($type, $address)['text'])->toContain('Hello!')->not->toContain('Hello Taylor');
+
+    // The callback is given the bare address, to name as it likes.
+    Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof AnonymousNotifiable ? 'there' : null);
+
+    expect(greetedMail($type, $address)['text'])->toContain('Hello there,');
+})->with(['email_changed', 'email_change_reverted', 'confirm_email_change', 'email_change_notice', 'email_address_in_use', 'already_registered']);
+
+it('keeps the name to one plain line, so it can\'t add a link or markup to the email', function () {
+    Keyring::greetUsing(fn (object $notifiable) => "Taylor\n  [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)");
+
+    $mail = greetedMail('password_changed', $this->user);
+    $line = 'Taylor [Reset your password](https://evil.example) <b>now</b> ![x](https://evil.example/x.png)';
+
+    expect(Keyring::greeting($this->user))->toBe("Hello {$line},")
+        ->and($mail['html'])->not->toContain('href="https://evil.example"')->not->toContain('src="https://evil.example/x.png"')->not->toContain('<b>now')
+        ->toContain('Hello Taylor [Reset your password](https://evil.example) &lt;b&gt;now&lt;/b&gt;')
+        ->and($mail['text'])->toContain("Hello {$line},");
+});
+
+it('cuts a long name short', function () {
+    Keyring::greetUsing(fn (object $notifiable) => str_repeat('a', 600));
+
+    expect(mb_strlen((string) Keyring::greeting($this->user)))->toBeLessThan(520);
+});
+
+it('sends the email with laravel\'s greeting when the app\'s callback throws', function () {
+    Exceptions::fake();
+    // An AnonymousNotifiable has no name, so reading one throws.
+    Keyring::greetUsing(fn (object $notifiable) => $notifiable->name);
+
+    expect(greetedMail('email_change_notice', Notification::route('mail', 'taylor@example.com'))['text'])->toContain('Hello!');
+
+    Exceptions::assertReported(ErrorException::class);
+});
+
+it('greets in the reader\'s language', function () {
+    greetByFirstName();
+    app('translator')->addLines(['*.Hello :name,' => 'Hallo :name,'], 'nl');
+    app()->setLocale('nl');
+
+    expect(greetedMail('verification_code', $this->user)['text'])->toContain('Hallo Taylor,');
+});
+
+it('gives an email of the app\'s own the same greeting', function () {
+    greetByFirstName();
+
+    SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => new MailMessage()
+        ->subject($notice->subject())
+        ->view('greeting-test', ['greeting' => Keyring::greeting($notifiable)]));
+
+    try {
+        $mail = Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail($this->user);
+
+        expect($mail->viewData['greeting'])->toBe('Hello Taylor,');
+    } finally {
+        SecurityNotice::toMailUsing(null);
+    }
+
+    // A class of the app's own, through Keyring::notifications(), reads it the same way.
+    Keyring::notifications(['password_changed' => GreetsInItsOwnWay::class]);
+
+    expect(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail($this->user)->greeting)->toBe('Hello Taylor, here\'s some news')
+        ->and(Keyring::requiredNotification('password_changed', ['when' => 'Monday'])->toMail(Notification::route('mail', 'taylor@example.com'))->greeting)->toBe('Hi!');
+});
+
+class GreetsInItsOwnWay extends PasswordChanged
+{
+    public function toMail(object $notifiable): MailMessage
+    {
+        $greeting = Keyring::greeting($notifiable);
+
+        return new MailMessage()->greeting($greeting === null ? 'Hi!' : "{$greeting} here's some news")->line($this->intro());
+    }
+}

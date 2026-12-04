@@ -42,7 +42,7 @@ class VerificationCode extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        $message = new MailMessage()
+        $message = MailText::message($notifiable)
             ->subject(__('Your verification code'))
             ->line(__('Your verification code is :code', ['code' => $this->code]))
             ->line(__('It expires in :minutes minutes.', ['minutes' => $this->minutes]));

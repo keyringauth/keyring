@@ -8,6 +8,7 @@ use DateTimeInterface;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Carbon;
+use Keyring\Support\MailText;
 
 /**
  * Sent to the new address during an email change: confirm it's yours. The
@@ -30,7 +31,7 @@ class ConfirmEmailChange extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        return new MailMessage()
+        return MailText::message($notifiable)
             ->subject(__('Confirm your new email address'))
             ->line(__('Please confirm this is the new email address for your account.'))
             ->action(__('Confirm email address'), $this->url)

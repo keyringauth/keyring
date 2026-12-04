@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Keyring\Concerns;
 
+use Closure;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Keyring\Exceptions\MissingNotification;
 use Keyring\Notifications;
@@ -52,6 +54,9 @@ trait ManagesNotifications
 
     /** @var array<string, class-string<Notification>|null> What the app changed: its own notification for a type, or null for one it turned off. */
     protected array $notifications = [];
+
+    /** @var (Closure(object): (string|null))|null */
+    protected ?Closure $greeter = null;
 
     /**
      * Change the notification Keyring sends for a type: the app's own class,
@@ -102,6 +107,39 @@ trait ManagesNotifications
     public function requiredNotification(string $type, array $arguments = []): Notification
     {
         return $this->notification($type, $arguments) ?? throw MissingNotification::for($type);
+    }
+
+    /**
+     * Greet the reader of every email Keyring builds by name: "Hello Taylor,"
+     * in place of Laravel's "Hello!". The callback gets who the email is for
+     * and returns the name, or null for the usual greeting. The emails sent
+     * to a bare address give it an AnonymousNotifiable, not your user.
+     *
+     * @param  Closure(object): (string|null)  $callback
+     */
+    public function greetUsing(Closure $callback): static
+    {
+        $this->greeter = $callback;
+
+        return $this;
+    }
+
+    /**
+     * The greeting for who an email is for ("Hello Taylor,"), or null for
+     * Laravel's own. The name is the app's text, often typed by the user, so
+     * it's cut to one line: escape it wherever it's shown. A callback that
+     * throws is reported and gives no name, so the email still goes.
+     */
+    public function greeting(object $notifiable): ?string
+    {
+        $name = $this->greeter === null ? null : rescue(fn () => ($this->greeter)($notifiable));
+        $name = is_string($name) ? Str::squish(Str::limit(mb_scrub($name), 500)) : '';
+
+        if ($name === '') {
+            return null;
+        }
+
+        return __('Hello :name,', ['name' => $name]);
     }
 
     /**

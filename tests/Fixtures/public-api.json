@@ -286,6 +286,8 @@
         "findUser(Illuminate\\Http\\Request $request): (Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model)|null",
         "findUsersUsing(Closure $callback): static",
         "for(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): Keyring\\UserKeyring",
+        "greetUsing(Closure $callback): static",
+        "greeting(object $notifiable): ?string",
         "guard(): Illuminate\\Contracts\\Auth\\StatefulGuard",
         "hasFactor(string $key): bool",
         "hasNotification(string $type): bool",
