@@ -223,7 +223,7 @@ use HosmelQ\NameOfPerson\PersonName;
 use Keyring\Facades\Keyring;
 
 Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User
-    ? PersonName::fromFull($notifiable->name)?->first
+    ? PersonName::fromFull($notifiable->name ?? '')?->first
     : null);
 ```
 
@@ -231,8 +231,8 @@ Every email Keyring builds now opens with "Hello Taylor," for Taylor Smith, and 
 
 Three things to know:
 
-- **It splits at the first space.** `PersonName::fromFull()` takes everything before the first space as the first name. "Mary Ann Smith" is greeted as "Mary", and "Dr. Taylor Smith" as "Dr.". For names like that, [`theiconic/name-parser`](https://github.com/theiconic/name-parser) parses titles, middle names and "Smith, Taylor": return `(new \TheIconic\NameParser\Parser)->parse($notifiable->name)->getFirstname()`. It returns an empty string when it finds no first name, which Keyring treats as no name. Its last release was in 2019, and on PHP 8.4 and later it raises deprecation notices, which Laravel writes to its deprecations log channel.
-- **A blank name gives the plain greeting.** `fromFull()` returns `null` for an empty or blank name, and the `?->` passes that on.
+- **It splits at the first space.** `PersonName::fromFull()` takes everything before the first space as the first name. "Mary Ann Smith" is greeted as "Mary", and "Dr. Taylor Smith" as "Dr.". For names like that, [`theiconic/name-parser`](https://github.com/theiconic/name-parser) parses titles, middle names and "Smith, Taylor": return `(new \TheIconic\NameParser\Parser)->parse($notifiable->name ?? '')->getFirstname()`. It returns an empty string when it finds no first name, which Keyring treats as no name. Its last release was in 2019, and on PHP 8.4 and later it raises deprecation notices, which Laravel writes to its deprecations log channel.
+- **A blank name gives the plain greeting.** `fromFull()` returns `null` for an empty or blank name, and the `?->` passes that on. It only takes a string, so `?? ''` covers a `name` column that can be `null`: without it, each email to such a user would report a `TypeError`.
 - **Bare addresses get the plain greeting.** The email change emails, and the copies sent to an address the account no longer has, go to an `AnonymousNotifiable`, so the `instanceof` check returns `null` for them.
 
 If your users table already has a column for the first name, return that instead and skip the package.
