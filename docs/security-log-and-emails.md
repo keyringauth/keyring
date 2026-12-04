@@ -15,6 +15,7 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Where a Sign In Came From](#where-a-sign-in-came-from)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -336,11 +337,30 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip`, `location` ([where the request came from](#where-a-sign-in-came-from)) and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device`, `ip` and `location`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
 Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
+
+### Where a Sign In Came From
+
+An IP address alone doesn't tell most people whether a sign in was theirs. With a [locator](devices-and-sessions.md#locations), Keyring's emails also say roughly where the request came from, after the device:
+
+```text
+When: Fri, Dec 4, 2026 9:12 AM
+Device: Firefox on Windows
+Location: near Leeds, United Kingdom
+IP address: 203.0.113.7
+```
+
+When the locator knows only the country, the line is `Location: United Kingdom`. An IP address only places someone roughly, so a town is "near". Without a location, the line is left out. That's the case with the default `NullLocator`, with a locator that can't place the request, and with one that throws, which is reported while the email still goes.
+
+The location is the request's, as [`Location::of($request)`](devices-and-sessions.md#locations) gives it, so the locator is still asked at most once per request. A sign in that records a device asks it nothing more. Each notice gets it as `location`, an array that can hold `country`, `region`, `city`, `latitude` and `longitude`, or `null`. Text in it is cut to one line, like `device`, since a [header locator](devices-and-sessions.md#locations)'s comes from the request. `$notice->place()` gives the line's wording, or `null`.
+
+A two-letter country code, such as `GB`, is named in the email's language, so a Dutch email says `Verenigd Koninkrijk`. That needs PHP's `intl` extension, which Keyring doesn't require. Without it, the email shows the code as the locator gave it. A country the locator gives as a name is shown as it is. To reword the line, translate `Location`, and `near :place, :country` (`near :place` when there's a town but no country) in `keyring::keyring.near_in` and `keyring::keyring.near`.
+
+The IP address line follows [`Keyring::recordIpsUsing()`](recipes.md#storing-less-about-requests), as the security log, devices and sessions do: when it returns `null`, the emails show no address. The location is looked up from the real address, as a device's is, so to keep it out of emails and devices alike, leave `devices.locator` unset.
 
 ### A Support Contact
 
@@ -399,6 +419,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
         'intro' => $notice->intro(),
         'when' => $notice->when,
         'device' => $notice->device,
+        'location' => $notice->place(),
         'ip' => $notice->ip,
         'actionText' => $notice->action(),
         'actionUrl' => $notice->action() === null ? null : $notice->url,

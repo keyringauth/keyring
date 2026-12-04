@@ -150,6 +150,8 @@ The array can hold `country`, `region`, `city`, `latitude` and `longitude`. Impo
 
 If the locator throws, the location is treated as unknown for that request, the exception goes to `report()`, and the sign-in carries on.
 
+The security emails say where a sign in came from, such as "Location: near Leeds, United Kingdom". See [Where a Sign In Came From](security-log-and-emails.md#where-a-sign-in-came-from).
+
 `Keyring\Devices\HeaderLocator` reads location headers that a proxy or CDN adds. By default it reads Cloudflare's: `CF-IPCountry`, `CF-Region`, `CF-IPCity`, `CF-IPLatitude` and `CF-IPLongitude`. For another proxy, set `devices.locator` to `HeaderLocator::class` and bind it with your own map of location fields to header names:
 
 ```php

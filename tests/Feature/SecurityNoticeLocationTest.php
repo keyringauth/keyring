@@ -1,0 +1,196 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Http\Request;
+use Illuminate\Notifications\Messages\MailMessage;
+use Illuminate\Notifications\Notification as BaseNotification;
+use Illuminate\Support\Facades\Exceptions;
+use Illuminate\Support\Facades\Notification;
+use Keyring\Contracts\LocatesIps;
+use Keyring\Facades\Keyring;
+use Keyring\KeyringManager;
+use Keyring\Notifications\NewDevice;
+use Keyring\Notifications\SecurityNotice;
+use Keyring\Testing\FakeLocator;
+
+beforeEach(function () {
+    Notification::fake();
+    $this->user = taylor();
+});
+
+/**
+ * Sign in from a browser the account hasn't used, and give back the new
+ * device notice that sends.
+ */
+function noticeOfNewSignIn(): NewDevice
+{
+    test()->withHeader('User-Agent', FIREFOX)
+        ->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+        ->assertRedirect('/dashboard');
+
+    return Notification::sent(test()->user, NewDevice::class)->sole();
+}
+
+it('says where a sign in came from, as near the town the locator gave', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'region' => 'England', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55]));
+
+    $notice = noticeOfNewSignIn();
+    $mail = renderedMail($notice->toMail($this->user));
+
+    expect($notice->location)->toBe(['city' => 'Leeds', 'region' => 'England', 'country' => 'GB', 'latitude' => 53.8, 'longitude' => -1.55])
+        ->and($notice->place())->toBe('near Leeds, United Kingdom')
+        ->and($mail['text'])->toContain("Device: Firefox on Windows\n\nLocation: near Leeds, United Kingdom\n\nIP address: 127.0.0.1")
+        ->and($mail['html'])->toContain('Location: near Leeds, United Kingdom');
+});
+
+it('says only the country when that is all the locator knows', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['country' => 'GB']));
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->place())->toBe('United Kingdom')
+        ->and(renderedMail($notice->toMail($this->user))['text'])->toContain('Location: United Kingdom');
+});
+
+it('says nothing of where a sign in came from when nothing placed it', function (?Closure $locator) {
+    if ($locator !== null) {
+        app()->instance(LocatesIps::class, $locator());
+    }
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBeNull()
+        ->and($notice->place())->toBeNull()
+        ->and(renderedMail($notice->toMail($this->user))['text'])->not->toContain('Location')->toContain('IP address: 127.0.0.1');
+})->with([
+    'no locator' => [null],
+    'a locator that can\'t place it' => [fn () => new class implements LocatesIps
+    {
+        public function locate(Request $request): ?array
+        {
+            return null;
+        }
+    }],
+]);
+
+it('still sends the email, without a location, when the locator throws, and reports it once', function () {
+    Exceptions::fake();
+    app()->instance(LocatesIps::class, new class implements LocatesIps
+    {
+        public function locate(Request $request): ?array
+        {
+            throw new RuntimeException('GeoIP database missing');
+        }
+    });
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBeNull()
+        ->and(renderedMail($notice->toMail($this->user))['text'])->not->toContain('Location');
+    Exceptions::assertReportedCount(1);
+    Exceptions::assertReported(fn (RuntimeException $e) => $e->getMessage() === 'GeoIP database missing');
+});
+
+it('leaves out the IP address the app keeps none of, as it does everywhere else', function () {
+    Keyring::recordIpsUsing(fn (Request $request) => null);
+    app()->instance(LocatesIps::class, new FakeLocator(['country' => 'GB']));
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->ip)->toBeNull()
+        ->and(renderedMail($notice->toMail($this->user))['text'])->not->toContain('IP address')->toContain('Location: United Kingdom');
+});
+
+it('names the country in the language the email is in', function () {
+    app()->setLocale('nl');
+
+    expect(new NewDevice(when: 'now', location: ['city' => 'Leeds', 'country' => 'gb'])->place())->toBe('near Leeds, Verenigd Koninkrijk');
+});
+
+it('says the place as the locator gave it when it is no country code', function (array $location, ?string $place) {
+    expect(new NewDevice(when: 'now', location: $location)->place())->toBe($place);
+})->with([
+    'a country name' => [['country' => 'England'], 'England'],
+    'a region and no country' => [['region' => 'Yorkshire', 'country' => ' '], 'near Yorkshire'],
+    'a code nobody knows' => [['country' => 'T1'], 'T1'],
+    'only coordinates' => [['latitude' => 53.8, 'longitude' => -1.55], null],
+]);
+
+it('shows a place from the locator as plain text, cut to one line', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['city' => "[Leeds](https://evil.example/l)\n\nnext", 'country' => '<https://evil.example/c>']));
+
+    $notice = noticeOfNewSignIn();
+    $mail = renderedMail($notice->toMail($this->user));
+
+    expect($notice->location['city'])->toBe('[Leeds](https://evil.example/l) next')
+        ->and($mail['html'])->not->toMatch('/<[^>]*(href|src)="[^"]*evil\.example/')
+        ->toContain('Location: near [Leeds](https://evil.example/l) next, &lt;https://evil.example/c&gt;')
+        ->and($mail['text'])->toContain('Location: near [Leeds](https://evil.example/l) next, <https://evil.example/c>');
+});
+
+it('gives the location to the app\'s own templates', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['city' => 'Leeds', 'country' => 'GB']));
+    SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => new MailMessage()
+        ->line("Seen {$notice->place()} ({$notice->location['country']})."));
+
+    try {
+        $mail = noticeOfNewSignIn()->toMail($this->user);
+    } finally {
+        SecurityNotice::toMailUsing(null);
+    }
+
+    expect(renderedMail($mail)['text'])->toContain('Seen near Leeds, United Kingdom (GB).');
+});
+
+it('gives the location to the app\'s own notification when it takes one, and builds one that doesn\'t as before', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['country' => 'GB']));
+    Keyring::notifications(['new_device' => NewDeviceWithLocation::class, 'password_changed' => PasswordChangedWithoutLocation::class]);
+
+    $this->withHeader('User-Agent', FIREFOX)->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+
+    Notification::assertSentTo($this->user, NewDeviceWithLocation::class, fn (NewDeviceWithLocation $notice) => $notice->location === ['country' => 'GB']);
+    expect(Keyring::requiredNotification('password_changed', ['when' => 'now', 'location' => ['country' => 'GB']]))->toBeInstanceOf(PasswordChangedWithoutLocation::class);
+});
+
+it('still renders every security email, with a location and without', function (string $type, ?array $location) {
+    sendNotifications();
+    $notice = Keyring::requiredNotification($type, ['when' => 'Monday', 'device' => 'Firefox on Windows', 'ip' => '127.0.0.1', 'location' => $location, 'name' => 'YubiKey', 'remaining' => 3, 'reasons' => 'Testing.', 'url' => 'https://example.com/x']);
+
+    $text = renderedMail($notice->toMail($this->user))['text'];
+
+    expect($text)->toContain($notice->intro())->toContain('When: Monday')->toContain('Device: Firefox on Windows')->toContain('IP address: 127.0.0.1');
+
+    $location === null
+        ? expect($text)->not->toContain('Location')
+        : expect($text)->toContain("Device: Firefox on Windows\n\nLocation: United Kingdom\n\nIP address: 127.0.0.1");
+})->with(array_slice(KeyringManager::NOTIFICATIONS, 0, 12))->with([
+    'located' => [['country' => 'GB']],
+    'not located' => [null],
+]);
+
+/**
+ * An app's own notification that shows where the sign in was.
+ */
+class NewDeviceWithLocation extends BaseNotification
+{
+    public function __construct(public string $url, public ?array $location = null) {}
+
+    public function via(object $notifiable): array
+    {
+        return ['database'];
+    }
+}
+
+/**
+ * One written before notices had a location.
+ */
+class PasswordChangedWithoutLocation extends BaseNotification
+{
+    public function __construct(public string $when, public ?string $ip = null) {}
+
+    public function via(object $notifiable): array
+    {
+        return ['database'];
+    }
+}

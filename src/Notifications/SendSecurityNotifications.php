@@ -8,10 +8,12 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Keyring\Devices\Location;
 use Keyring\Events;
 use Keyring\KeyringManager;
 use Keyring\Login\Verification;
@@ -169,7 +171,7 @@ class SendSecurityNotifications
     /**
      * Only a change that applied ever gave the new address the account, so
      * there's nothing to tell it otherwise. That address may be whoever took
-     * the account, so its copy leaves out the owner's device and IP.
+     * the account, so its copy leaves out the owner's device, IP and location.
      */
     public function emailChangeReverted(Events\EmailChangeReverted $event): void
     {
@@ -181,7 +183,7 @@ class SendSecurityNotifications
     }
 
     /**
-     * @param  array<string, string|int>  $with  what this notice has beyond when, device and IP
+     * @param  array<string, string|int>  $with  what this notice has beyond when, device, IP and location
      */
     protected function send(Authenticatable|AnonymousNotifiable $user, string $type, array $with = [], bool $describeRequest = true, bool $addressProven = false): void
     {
@@ -212,13 +214,33 @@ class SendSecurityNotifications
         $notification = $this->keyring->notification($type, [
             'when' => now()->toDayDateTimeString(),
             'at' => now(),
-            ...$describeRequest ? ['device' => $this->clean($this->keyring->describeDevice($request->userAgent())), 'ip' => $this->keyring->recordedIp($request)] : [],
+            ...$describeRequest ? [
+                'device' => $this->clean($this->keyring->describeDevice($request->userAgent())),
+                'ip' => $this->keyring->recordedIp($request),
+                'location' => $this->locationOf($request),
+            ] : [],
             ...array_map(fn (mixed $value) => is_string($value) ? $this->clean($value) : $value, $with),
         ]);
 
         if ($notification !== null) {
             Notification::send($user, $notification);
         }
+    }
+
+    /**
+     * Where the locator placed the request, looked up once per request as
+     * for its device, so a sign in asks no more than it did. With no
+     * locator, or one that failed (and was reported), it's unknown. Its
+     * text is capped like the rest, since a header locator's comes from the
+     * request.
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function locationOf(Request $request): ?array
+    {
+        $location = Location::of($request);
+
+        return $location === null ? null : array_map(fn (mixed $value) => is_string($value) ? $this->clean($value) : $value, $location);
     }
 
     /**

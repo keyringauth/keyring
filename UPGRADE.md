@@ -4,6 +4,16 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## Unreleased
+
+### Locations in Security Emails
+
+If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
+
+Your own templates and notification classes are left alone. A class of yours that Keyring builds receives `location` only if its constructor takes it. To show the line in a template written with `SecurityNotice::toMailUsing()`, use `$notice->place()`. A class that extends `SecurityNotice` and declares its own `$location` property or `place()` method needs to rename it, or match the new one: `public ?array $location`, and `place(): ?string`.
+
+If you published Keyring's translations, you don't need to add `near_in`: a line your copy leaves out comes from Keyring's.
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1

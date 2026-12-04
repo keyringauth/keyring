@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Security Emails
+
+- The security emails say where a request came from when a [locator](docs/devices-and-sessions.md#locations) can place it: `Location: near Leeds, United Kingdom`, or `Location: United Kingdom` when the country is all it knows, after the device. Before, they gave only the time, the device and the IP address, which doesn't tell most people whether a sign in was theirs. A town is "near", since an IP address only places someone roughly. A two-letter country code is named in the email's language with PHP's `intl` extension, which Keyring doesn't require, and shown as the code without it. The location is the request's `Location::of()`, so the locator is still asked at most once per request, and a locator that throws is reported while the email goes without the line. With no locator there's no line. Each notice gets the location as `location`, its text cut to one line, and `SecurityNotice::place()` gives the line's wording, for templates of your own. The copy of `email_change_reverted` sent to the new address leaves it out, as it does the device and IP address. The new translation is `keyring::keyring.near_in`, `near :place, :country`. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
+
 ### Testing
 
 - `Keyring\Testing\FakeLocator` places requests wherever a test or a local app says: given one location, every request is there, and given several, it takes them in turn, one for each request Keyring locates, or at random after `randomly()`. Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. `FakeLocator::fromString('city=Leeds,country=GB;country=BR')` reads them from an env value. Before, an app behind a proxy that adds location headers had no locations in local development, and each test that needed one wrote its own `LocatesIps`. Never bind it in production: as a safeguard, in the `production` environment it asks the locator `devices.locator` names instead, whoever binds it. See [Locations](docs/testing.md#locations) in Testing and [Locations in Local Development](docs/devices-and-sessions.md#locations-in-local-development).
