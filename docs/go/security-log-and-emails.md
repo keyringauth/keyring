@@ -133,7 +133,7 @@ m.Web.Append(inertia.Middleware{
 
 ## Security Emails
 
-Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel for Go's mailer once any open transaction commits, with the PHP package's subjects and wording. Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
+Keyring's emails are a `keyring.SecurityNotice`, a `mail.Mailable`, queued to the user with Laravel for Go's mailer once any open transaction commits, with the PHP package's subjects and wording. They don't have its `Location` line yet, even with `Devices.Locator` set (see [Differences From PHP](differences.md#emails)). Your user type implements `mail.Recipient`, whose `MailAddress()` says where they go. Without it, Keyring sends to the user's `Email` field. Laravel for Go uses the `database` queue whenever `DATABASE_URL` is set, so run a queue worker, or set `QUEUE_CONNECTION=sync`, or nothing is sent.
 
 Each type can be turned off with `Notifications.Off`, or every type replaced with an email of your own with `Notifications.Mail`:
 

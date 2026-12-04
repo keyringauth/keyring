@@ -54,6 +54,7 @@ These have nothing in the way, and aren't done yet:
 - Dangerously replacing or removing `EnsureNotThrottled`, `VerifyFactor` or `CompleteAttempt`. They're fixed places in the crate's code rather than steps.
 - A second passkey factor that signs in alone (`WebAuthn::passkeys()->as(...)`). `webauthn.keys` factors only ever come second.
 - Reserved lookalikes in scripts beyond Latin, Greek and Cyrillic. See [Email Changes and Reserved Addresses](#email-changes-and-reserved-addresses).
+- The `Location` line in security emails. `devices.locator` places devices and feeds the risk signals, but a `SecurityNotice` has no location. See [Emails](#emails).
 - A fake locator (the PHP package's `Keyring\Testing\FakeLocator`). A test or a local application that needs locations puts a `LocatesIps` of its own in `devices.locator`.
 
 And these have no counterpart, because there are no Eloquent models:
@@ -245,6 +246,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 
 ### Emails
 
+- **No `Location` line yet.** The security emails show the time, the device and the IP address, without the PHP package's `Location` line.
 - **Security emails.** Your user implements Laravel for Rust's `ReceivesMail`, which says where they go. Laravel for Rust builds an email as it queues it, where Laravel builds it in the worker, so one that can't be built (an address the mailer won't take) is reported and the request carries on. Each is Keyring's own plain-text and HTML email rather than Laravel's mail template.
 - **Replacing one.** One kind's email is replaced with a closure given the notice (`notifications.mail(kind, ...)`) rather than a notification class built through the container, so it's always an email, on the mail channel. `mail_using` replaces every other kind's at once.
 - **Emails a flow needs** (`verification_code`, `confirm_email_change`, `email_change_notice`, `email_address_in_use` and `already_registered`) aren't kinds: each has a method of its own on `notifications`, given a value with what the email says, as do the reset and verification links. A replacement is always an email on the mail channel. There's no `createUrlUsing()`: the closure gets Keyring's link, and the reset token for a page of your own. None can be turned off: a PHP app that sets one to `null` gets a `MissingNotification` refusal, and a Rust app turns the flow off instead. Only the reset and verification links carry the user.

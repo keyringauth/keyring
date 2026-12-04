@@ -8,10 +8,13 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Events\Dispatcher;
+use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Keyring\Devices\Location;
 use Keyring\Events;
 use Keyring\KeyringManager;
 use Keyring\Login\Verification;
@@ -169,7 +172,7 @@ class SendSecurityNotifications
     /**
      * Only a change that applied ever gave the new address the account, so
      * there's nothing to tell it otherwise. That address may be whoever took
-     * the account, so its copy leaves out the owner's device and IP.
+     * the account, so its copy leaves out the owner's device, IP and location.
      */
     public function emailChangeReverted(Events\EmailChangeReverted $event): void
     {
@@ -181,10 +184,16 @@ class SendSecurityNotifications
     }
 
     /**
-     * @param  array<string, string|int>  $with  what this notice has beyond when, device and IP
+     * @param  array<string, string|int>  $with  what this notice has beyond when, device, IP and location
      */
     protected function send(Authenticatable|AnonymousNotifiable $user, string $type, array $with = [], bool $describeRequest = true, bool $addressProven = false): void
     {
+        // One the app turned off asks nothing of the request, so it can't
+        // cost a locator's lookup.
+        if (! $this->keyring->hasNotification($type)) {
+            return;
+        }
+
         // A model without Notifiable (say, staff that sign in through
         // another guard) has nowhere to send it, so it's skipped rather than
         // failing the request or the queued job.
@@ -212,13 +221,44 @@ class SendSecurityNotifications
         $notification = $this->keyring->notification($type, [
             'when' => now()->toDayDateTimeString(),
             'at' => now(),
-            ...$describeRequest ? ['device' => $this->clean($this->keyring->describeDevice($request->userAgent())), 'ip' => $this->keyring->recordedIp($request)] : [],
+            ...$describeRequest ? [
+                'device' => $this->clean($this->keyring->describeDevice($request->userAgent())),
+                'ip' => $this->keyring->recordedIp($request),
+                'location' => $this->locationOf($request),
+            ] : [],
             ...array_map(fn (mixed $value) => is_string($value) ? $this->clean($value) : $value, $with),
         ]);
 
         if ($notification !== null) {
             Notification::send($user, $notification);
         }
+    }
+
+    /**
+     * Where the locator placed the request, looked up once per request as
+     * for its device, so a sign in asks no more than it did. A request
+     * that wasn't located before, such as a password change, now is, for
+     * a notice that's on. With no
+     * locator, or one that failed (and was reported), it's unknown.
+     *
+     * Only the town, region and country the email names, and only those
+     * that aren't blank: coordinates, and
+     * whatever else a locator returns, would otherwise sit in the queue
+     * and in failed jobs. Each is capped like the rest, since a header
+     * locator's comes from the request.
+     *
+     * @return array<string, string>|null
+     */
+    protected function locationOf(Request $request): ?array
+    {
+        // A blank part is an unknown one, and a location with none known is
+        // no location, so a template can check each for null.
+        $location = array_filter(
+            array_map($this->clean(...), array_filter(Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']), is_string(...))),
+            fn (string $value) => $value !== '',
+        );
+
+        return $location === [] ? null : $location;
     }
 
     /**
@@ -246,6 +286,8 @@ class SendSecurityNotifications
     /**
      * One capped line, whatever the app does with it: a key's name and a
      * user agent are whatever was sent.
+     *
+     * @return ($value is null ? null : string)
      */
     protected function clean(?string $value): ?string
     {

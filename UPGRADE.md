@@ -4,6 +4,23 @@ This guide lists anything you need to change when updating from one release to t
 
 What counts as a change you'd need to act on is in the README's [What's Stable](README.md#whats-stable). A test (`tests/Feature/PublicApiTest.php`) fails when a config default changes, or a route, middleware alias, facade method, contract, event or email type is renamed or removed, so one can't change without an entry here.
 
+## From 0.5 to 0.6
+
+### Locations in Security Emails
+
+If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
+
+Your own templates and notification classes are left alone. A class of yours that Keyring builds receives `location` only if its constructor takes it. To show the line in a template written with `SecurityNotice::toMailUsing()`, use `$notice->place()`. A class that extends `SecurityNotice` and declares its own `$location` property or `place()` method needs to rename it, or match the new one: `public ?array $location`, and `place(): ?string`.
+
+Keyring now asks the locator on more requests: each one that sends a security notice, such as a password change, a failed second factor or a new sign-in method, where it only asked on sign ins before. It's still asked at most once per request, and a sign in asks no more than it did. A notice you've turned off asks nothing. If your locator calls a paid or rate-limited API, expect a lookup for each notice sent, or use a local database such as MaxMind's (see [Locations With stevebauman/location](docs/recipes.md#locations-with-stevebaumanlocation)).
+
+Keyring ships its translations in English only. If your app sends email in another language, translate both new lines, or the emails mix English in, such as `Location: near Leeds, Verenigd Koninkrijk`:
+
+- `Location`, a new string for your `lang/{locale}.json`, as `When`, `Device` and `IP address` are.
+- `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
+
+An English app needs neither: a line a published copy leaves out comes from Keyring's.
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1
