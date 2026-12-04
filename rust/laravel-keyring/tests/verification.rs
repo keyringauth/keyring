@@ -610,3 +610,75 @@ async fn an_address_registered_again_gets_the_applications_own_email(
 
     Ok(())
 }
+
+/// Members, where `admin@` may impersonate anyone with a password alone.
+fn impersonating_members() -> Application {
+    let app = Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .allow_impersonation_when(|admin: &Member, _: &Member| {
+                        admin.email.starts_with("admin@")
+                    }),
+            );
+        })
+        .with_config(move |config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.impersonation = true;
+            keyring.impersonation.requires_aal2 = false;
+            keyring.impersonation.fresh_for = None;
+            keyring.registration.verified_before_sign_in = false;
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(db::migrations!("tests/support/migrations"))
+        .refresh_database()
+        .create();
+    app.freeze_second();
+    app
+}
+
+// The button is refused while impersonating, and the link's page isn't, as
+// in the PHP package, so loading the page again would show nothing wrong.
+#[laravel::test(app = impersonating_members)]
+async fn the_button_refused_while_impersonating_keeps_its_403_for_inertia(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    user("admin@example.test").await?;
+    let (path, expires, signature) = laravel_link(id);
+    let link = format!("{path}?expires={expires}&signature={signature}");
+    let mut browser = Browser::new(&app, "Admin's browser");
+    browser
+        .sign_in("admin@example.test", PASSWORD)
+        .await
+        .assert_ok();
+    browser
+        .post(&format!("/impersonate/{id}"), json!({}))
+        .await
+        .assert_ok();
+
+    let request = app
+        .post(&path)
+        .header("x-inertia", "true")
+        .header("accept", "text/html, application/xhtml+xml")
+        .header("referer", laravel::url::to(&link))
+        .json(json!({ "expires": expires, "signature": signature }));
+    let answer = browser.send_for_page(request).await;
+
+    answer.assert_forbidden();
+    assert!(answer.headers().get("x-inertia-location").is_none());
+    assert!(!verified().await?);
+
+    Ok(())
+}
