@@ -68,3 +68,14 @@ it('says what is wrong with a fake locator\'s locations', function (Closure $mak
     'an unknown field' => [fn () => FakeLocator::fromString('country=GB,town=Leeds'), 'can\'t have town. It takes: city, region, country, latitude, longitude.'],
     'a coordinate that isn\'t a number' => [fn () => FakeLocator::fromString('country=GB,latitude=north'), 'latitude must be a number, not [north]'],
 ]);
+
+it('places nothing in production, whoever binds a fake locator', function () {
+    $locator = new FakeLocator(['country' => 'GB']);
+    app()->detectEnvironment(fn () => 'production');
+
+    expect($locator->locate(Request::create('/')))->toBeNull();
+
+    app()->detectEnvironment(fn () => 'testing');
+
+    expect($locator->locate(Request::create('/')))->toBe(['country' => 'GB']);
+});

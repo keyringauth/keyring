@@ -18,7 +18,8 @@ use Keyring\Contracts\LocatesIps;
  *     FakeLocator::fromString('city=Leeds,country=GB;country=BR')->randomly();
  *
  * Never bind it in production: anyone would be wherever it says, and the
- * location risk signals would mean nothing.
+ * location risk signals would mean nothing. In production it places
+ * nothing, whoever bound it, as FakeVerifyFactor checks for real there.
  */
 class FakeLocator implements LocatesIps
 {
@@ -93,10 +94,14 @@ class FakeLocator implements LocatesIps
     }
 
     /**
-     * @return array<string, string|float>
+     * @return array<string, string|float>|null
      */
-    public function locate(Request $request): array
+    public function locate(Request $request): ?array
     {
+        if (app()->isProduction()) {
+            return null;
+        }
+
         if ($this->random) {
             return $this->locations[array_rand($this->locations)];
         }
