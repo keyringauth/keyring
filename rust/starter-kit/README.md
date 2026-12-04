@@ -141,4 +141,4 @@ cargo clippy --all-targets -- -D warnings
 cargo test             # tests/: guests, unverified users, the second factor, trusted devices, fresh verification and appearance on the app's routes
 ```
 
-In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.
+In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust rust-lint` tests and lints the workspace, the starter kit with it.
