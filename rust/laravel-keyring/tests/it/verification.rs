@@ -641,7 +641,7 @@ fn impersonating_members() -> Application {
             auth.session::<Members>();
             laravel_keyring::http::verification_page::<Member>(auth);
         })
-        .with_migrations(db::migrations!("tests/support/migrations"))
+        .with_migrations(db::migrations!("tests/it/support/migrations"))
         .refresh_database()
         .create();
     app.freeze_second();
