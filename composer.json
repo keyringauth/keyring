@@ -22,7 +22,7 @@
     "require": {
         "php": "^8.5",
         "bacon/bacon-qr-code": "^3.0",
-        "laravel/framework": "^13.43",
+        "laravel/framework": "^13.44.1",
         "paragonie/constant_time_encoding": "^3.0",
         "pragmarx/google2fa": "^9.0",
         "spomky-labs/cbor-php": "^3.4",

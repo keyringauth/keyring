@@ -42,7 +42,7 @@ It runs on [Laravel for Go](docs/go/README.md) too: the early `keyringauth.com/g
 
 ## Installation
 
-The PHP package requires PHP 8.5+ and Laravel 13.43+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
+The PHP package requires PHP 8.5+ and Laravel 13.44.1+. Inertia v3 is optional. Without it, Keyring renders Blade views that you provide.
 
 To get started, install Keyring using the Composer package manager, then run the `keyring:install` Artisan command and your migrations:
 
