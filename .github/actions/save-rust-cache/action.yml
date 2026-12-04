@@ -1,0 +1,36 @@
+name: Save the Rust cache
+description: >-
+  Saves what setup-rust restored, under the key it gives, less the
+  workspace's own builds. The job only runs this on main, and only when
+  setup-rust found no cache under that exact key.
+
+inputs:
+  key:
+    description: The cache-key output of setup-rust.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The workspace's own crates change with every commit, so what they
+    # built is left out of the cache, which keeps only the dependencies:
+    # it grows by what a new Cargo.lock adds, and starts again with each
+    # toolchain. The packaged crate's build and the incremental state go too.
+    - name: Leave the workspace's own builds out of the cache
+      shell: bash
+      working-directory: rust
+      run: |
+        rm -rf target/package target/tmp target/debug/incremental target/debug/examples
+        find target/debug -maxdepth 1 -type f -delete
+        for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
+          crate=${name//-/_}
+          rm -rf target/debug/.fingerprint/"$name"-* target/debug/build/"$name"-* target/debug/deps/"$crate"-* target/debug/deps/lib"$crate"-*
+        done
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          rust/target
+        key: ${{ inputs.key }}

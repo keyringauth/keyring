@@ -5,7 +5,7 @@
 #
 #   bin/ci              every job
 #   bin/ci tests js     only the jobs named: tests, lowest, pgsql, mysql, js, contract, rust,
-#                       rust-databases, go, go-databases
+#                       rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases
 #
 # PostgreSQL is whichever server these point at (the workflow's own values
 # unless set): PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE. The database
@@ -20,7 +20,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 
 jobs=("$@")
-[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-databases go go-databases)
+[ ${#jobs[@]} -eq 0 ] && jobs=(tests lowest pgsql mysql js contract rust rust-lint rust-checks rust-contract rust-databases go go-databases)
 
 failed=()
 
@@ -135,18 +135,32 @@ contract() {
     step contract/bin/run-php --randomize
 }
 
-# The Rust crate in rust/, and the contract files it passes (the list is in
-# contract/bin/run-rust).
+# The Rust crate in rust/: its tests, then formatting and Clippy, the builds
+# an application and crates.io get, and the contract files it passes (the
+# list is in contract/bin/run-rust).
 rust() {
+    (cd rust && step cargo test --locked)
+}
+
+rust-lint() {
     (
         cd rust &&
         step cargo fmt --check &&
-        step cargo clippy --all-targets --locked -- -D warnings &&
-        step cargo test --locked &&
+        step cargo clippy --all-targets --locked -- -D warnings
+    )
+}
+
+rust-checks() {
+    (
+        cd rust &&
         step cargo check -p laravel-keyring --all-targets --locked &&
         step cargo check -p laravel-keyring --all-targets --features inertia --locked &&
+        step cargo check -p keyring-starter-kit --locked &&
         step cargo publish -p laravel-keyring --features sqlite --locked --dry-run
-    ) &&
+    )
+}
+
+rust-contract() {
     (cd contract && step bun install --frozen-lockfile) &&
     step contract/bin/run-rust --randomize
 }
@@ -174,12 +188,12 @@ rust-databases() {
     local pgsql="postgres://${PGUSER:-postgres}:$(urlencode "${PGPASSWORD-password}")@${PGHOST:-127.0.0.1}:${PGPORT:-5432}/keyring_rust_test"
     local status=0
 
-    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked) || status=1
+    (cd rust && KEYRING_TEST_DATABASE_URL=$pgsql step cargo test --locked --lib --bins --tests) || status=1
 
     # MySQL runs even when PostgreSQL failed, as CI's matrix does, and both
     # results are reported.
     if start_mysql keyring_rust_test; then
-        (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:$(urlencode password)@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked) || status=1
+        (cd rust && KEYRING_TEST_DATABASE_URL="mysql://root:$(urlencode password)@127.0.0.1:$mysql_port/keyring_rust_test" step cargo test --locked --lib --bins --tests) || status=1
 
         stop_mysql
     else
@@ -222,12 +236,12 @@ go-databases() {
 
 for job in "${jobs[@]}"; do
     case $job in
-        tests | lowest | pgsql | mysql | js | contract | rust | rust-databases | go | go-databases)
+        tests | lowest | pgsql | mysql | js | contract | rust | rust-lint | rust-checks | rust-contract | rust-databases | go | go-databases)
             printf '\n\033[1;34m━━ %s ━━\033[0m\n' "$job"
             $job || failed+=("$job")
             ;;
         *)
-            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-databases, go, go-databases." >&2
+            echo "Unknown job: $job. Pick from: tests, lowest, pgsql, mysql, js, contract, rust, rust-lint, rust-checks, rust-contract, rust-databases, go, go-databases." >&2
             exit 2
             ;;
     esac

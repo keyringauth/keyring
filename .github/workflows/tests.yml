@@ -167,7 +167,8 @@ jobs:
       - run: bun run typecheck
       - run: bun test --randomize --coverage
       # The Rust starter kit's frontend, against this package as built here.
-      # The Rust job builds its backend with the rest of the workspace.
+      # The rust job builds its backend with the rest of the workspace, and
+      # rust-checks builds it as a real application is built.
       - run: bun run build
       - run: bun install --frozen-lockfile
         working-directory: rust/starter-kit
@@ -217,97 +218,110 @@ jobs:
       # Starts the contract app on a free port, runs the suite, stops it.
       - run: contract/bin/run-php --randomize
 
-  # The Rust implementation in rust/: formatted, lint-free and tested, then
-  # held to the files of the HTTP contract it passes so far, served by its
-  # own contract app.
+  # The Rust implementation in rust/, in four jobs that run side by side:
+  # tested here, formatted and lint-free in rust-lint, built as applications
+  # and crates.io get it in rust-checks, and held to the files of the HTTP
+  # contract it passes so far, served by its own contract app, in
+  # rust-contract. This one keeps the name "rust": main requires a check by
+  # that name.
+  #
+  # Each job keeps a cache of its own, of what its builds share, except
+  # where two jobs build the same thing: this job and rust-databases both
+  # run `cargo test` on the workspace, so they share one cache, which this
+  # job saves.
   rust:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # A build in CI is thrown away after the run: no incremental state to
-    # keep, and no debug info, which is most of what linking the test
-    # binaries costs.
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # rustup comes with the runner, so no third-party action is needed for
-      # the toolchain. Stable is at least the crates' rust-version.
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      # The toolchain's version, which the cache's key names: a new one
-      # builds everything again, so it starts a cache of its own.
-      - id: rustc
-        run: |
-          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      # The registry and what the dependencies built, from the last cache
-      # main saved: a pull request reads main's caches, and only main saves
-      # one, once per Cargo.lock and toolchain.
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: cache
+      - uses: ./.github/actions/setup-rust
+        id: rust
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
-          restore-keys: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-
-      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+          cache: rust
+      - run: cargo test --locked
+        working-directory: rust
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
         with:
-          node-version: 24
-      - run: npm install -g bun@1
+          key: ${{ steps.rust.outputs.cache-key }}
+
+  # Formatting and Clippy. Clippy only checks, so what this job caches is the
+  # dependencies' metadata, not their code.
+  rust-lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        id: rust
+        with:
+          components: rustfmt,clippy
       - run: cargo fmt --check
         working-directory: rust
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: rust
-      - run: cargo test --locked
-        working-directory: rust
-      # The starter kit builds `laravel-rust` with its `minijinja` feature, which the
-      # workspace's builds above then share. The crate on its own, as an
-      # application without it gets it, with and without Inertia.
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.cache-key }}
+
+  # The crate as the workspace's builds don't see it. They build it with
+  # the `testing` feature, which its own tests turn on, and with
+  # `laravel-rust`'s `minijinja` feature, which the starter kit turns on.
+  rust-checks:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        id: rust
+      # The crate on its own, as an application gets it, with and without
+      # Inertia.
       - run: cargo check -p laravel-keyring --all-targets --locked && cargo check -p laravel-keyring --all-targets --features inertia --locked
         working-directory: rust
-      # Every build above has the `testing` feature, which the crate's own
-      # tests turn on. The starter kit's app alone is built as a real
-      # application is, without it, so the test helpers stay out of it.
+      # The starter kit's app built as a real application is, without
+      # `testing`, so the test helpers stay out of it.
       - run: cargo check -p keyring-starter-kit --locked
         working-directory: rust
       # The crate packaged as crates.io gets it, built with a driver as docs.rs does.
       - run: cargo publish -p laravel-keyring --features sqlite --locked --dry-run
         working-directory: rust
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.rust.outputs.cache-key }}
+
+  # The contract files the crate passes, against its contract app. The only
+  # Rust job that needs bun.
+  rust-contract:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        id: rust
+      # Bun from npm: setup-bun downloads from GitHub releases, which has been flaky.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - run: npm install -g bun@1
       - run: bun install --frozen-lockfile
         working-directory: contract
       # With no arguments it runs the contract files the crate passes, listed
       # in the script. It needs python3 and curl, which the runner has.
       - run: contract/bin/run-rust --randomize
-      # The workspace's own crates change with every commit, so what they
-      # built is left out of the cache, which keeps only the dependencies:
-      # it grows by what a new Cargo.lock adds, and starts again with each
-      # toolchain. The packaged crate's build and the incremental state go too.
-      - name: Leave the workspace's own builds out of the cache
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-        working-directory: rust
-        run: |
-          rm -rf target/package target/tmp target/debug/incremental target/debug/examples
-          find target/debug -maxdepth 1 -type f -delete
-          for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
-            crate=${name//-/_}
-            rm -rf target/debug/.fingerprint/"$name"-* target/debug/build/"$name"-* target/debug/deps/"$crate"-* target/debug/deps/lib"$crate"-*
-          done
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      - uses: ./.github/actions/save-rust-cache
+        if: github.ref == 'refs/heads/main' && steps.rust.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: ${{ steps.rust.outputs.cache-key }}
 
   # The crate's tests again on PostgreSQL and MySQL, as the databases job
   # runs the package's. Requests race there on connections of their own,
@@ -340,59 +354,23 @@ jobs:
         ports: ['3306:3306']
         options: --health-cmd="mysqladmin ping" --health-interval=5s --health-retries=10
     # The tests make numbered copies of this database for themselves, and
-    # race on the database itself, which has to exist. The build settings
-    # are the rust job's, for the same reasons.
+    # race on the database itself, which has to exist.
     env:
       KEYRING_TEST_DATABASE_URL: ${{ matrix.url }}
-      CARGO_INCREMENTAL: 0
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_TERM_COLOR: always
     name: rust (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-      # A cache as the rust job keeps, of this job's own: both servers build
-      # the same, so they share it, and the pgsql one saves it.
-      - id: rustc
-        run: |
-          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        id: cache
+      # The rust job's cache: the database is only read when the tests run,
+      # so the build is the same. That job saves it.
+      - uses: ./.github/actions/setup-rust
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
-          restore-keys: v1-${{ github.job }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-
-      - run: cargo test --locked
+          cache: rust
+      # The doc tests don't touch the database and the rust job runs them,
+      # so they're left out here: each compiles on its own, about a minute.
+      - run: cargo test --locked --lib --bins --tests
         working-directory: rust
-      # Left out of the cache as the rust job leaves them out.
-      - name: Leave the workspace's own builds out of the cache
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-          && matrix.connection == 'pgsql'
-        working-directory: rust
-        run: |
-          rm -rf target/package target/tmp target/debug/incremental target/debug/examples
-          find target/debug -maxdepth 1 -type f -delete
-          for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
-            crate=${name//-/_}
-            rm -rf target/debug/.fingerprint/"$name"-* target/debug/build/"$name"-* target/debug/deps/"$crate"-* target/debug/deps/lib"$crate"-*
-          done
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
-          && matrix.connection == 'pgsql'
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            rust/target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
   # module under the race detector), then held to the files of the HTTP
