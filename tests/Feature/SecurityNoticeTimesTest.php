@@ -140,11 +140,15 @@ it('keeps the timezone the request had on the queue, where the worker has anothe
     expect($queued->whenFor($this->user))->toBe('Thu, Dec 3, 2026 2:41 PM');
 });
 
-it('reports a timezone that isn\'t one, and still sends the email with the app\'s', function () {
+it('reports a timezone that isn\'t one, and still sends the email in the one the notice was made in', function () {
     Exceptions::fake();
+    // Made in Amsterdam, built on a worker in UTC.
+    date_default_timezone_set('Europe/Amsterdam');
+    $notice = ($this->makeNotice)();
+    date_default_timezone_set('UTC');
     SecurityNotice::timezoneUsing(fn () => 'Mars/Olympus_Mons');
 
-    expect(renderedMail($this->notice->toMail($this->user))['text'])->toContain('When: Thu, Dec 3, 2026 7:41 PM');
+    expect(renderedMail($notice->toMail($this->user))['text'])->toContain('When: Thu, Dec 3, 2026 8:41 PM');
     Exceptions::assertReported(fn (InvalidTimeZoneException $e) => str_contains($e->getMessage(), 'Mars/Olympus_Mons'));
 });
 
