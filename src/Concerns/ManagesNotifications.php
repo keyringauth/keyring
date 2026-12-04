@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Keyring\Exceptions\MissingNotification;
 use Keyring\Notifications;
+use Stringable;
 
 /**
  * The notification for each email Keyring sends: its own, or the app's.
@@ -55,7 +56,7 @@ trait ManagesNotifications
     /** @var array<string, class-string<Notification>|null> What the app changed: its own notification for a type, or null for one it turned off. */
     protected array $notifications = [];
 
-    /** @var (Closure(object): (string|null))|null */
+    /** @var (Closure(object): (string|Stringable|null))|null */
     protected ?Closure $greeter = null;
 
     /**
@@ -115,7 +116,7 @@ trait ManagesNotifications
      * and returns the name, or null for the usual greeting. The emails sent
      * to a bare address give it an AnonymousNotifiable, not your user.
      *
-     * @param  Closure(object): (string|null)  $callback
+     * @param  Closure(object): (string|Stringable|null)  $callback
      */
     public function greetUsing(Closure $callback): static
     {
@@ -127,7 +128,9 @@ trait ManagesNotifications
     /**
      * The greeting for who an email is for ("Hello Taylor,"), or null for
      * Laravel's own, as plain text. The name is the app's text, often typed
-     * by the user, so it's cut to one line: escape it wherever it's shown.
+     * by the user, so it's cut to one line of 100 characters, which any real
+     * name fits, leaving little room for text dressed up as a name: escape
+     * it wherever it's shown.
      * Blade's {{ }} is enough in an HTML view, but Laravel's mail template
      * reads the greeting as Markdown, where a name could be a link: for
      * ->greeting() or a Markdown view, pass it through MailText::plain(), or
@@ -137,7 +140,7 @@ trait ManagesNotifications
     public function greeting(object $notifiable): ?string
     {
         $name = $this->greeter === null ? null : rescue(fn () => ($this->greeter)($notifiable));
-        $name = is_string($name) ? Str::squish(Str::limit(mb_scrub($name), 500)) : '';
+        $name = is_string($name) || $name instanceof Stringable ? Str::squish(Str::limit(mb_scrub((string) $name), 100)) : '';
 
         if ($name === '') {
             return null;

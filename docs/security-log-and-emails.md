@@ -390,7 +390,7 @@ use Keyring\Facades\Keyring;
 Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User ? Str::before($notifiable->name, ' ') : null);
 ```
 
-The callback receives who the email is for, and returns the name, or `null` for Laravel's "Hello!". An empty string counts as `null`. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](recipes.md#first-names-with-hosmelqname-of-person) does this with a package, and names a parser for names a first space doesn't split well, such as "Dr. Taylor Smith".
+The callback receives who the email is for, and returns the name, as a string or a `Stringable` such as `str($name)->before(' ')`, or `null` for Laravel's "Hello!". An empty string counts as `null`. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](recipes.md#first-names-with-hosmelqname-of-person) does this with a package, and names a parser for names a first space doesn't split well, such as "Dr. Taylor Smith".
 
 The emails sent to a bare address, such as the email change emails, give the callback an `AnonymousNotifiable`, not your user, so the check above gives them the plain greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
 
@@ -419,7 +419,7 @@ VerifyEmail::toMailUsing(fn (object $notifiable, string $url) => MailText::messa
 
 `ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. `VerifyEmail` hands its callback the link itself.
 
-The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of at most 500 characters and keeps it plain text, as it does a key's name. A callback that throws is reported, and the email goes out with the plain greeting.
+The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of 100 characters, which any real name fits, and keeps it plain text, as it does a key's name. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A callback that throws is reported, and the email goes out with the plain greeting.
 
 Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as plain text. Escape it for where it goes:
 

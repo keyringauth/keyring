@@ -115,10 +115,26 @@ it('keeps the name to one plain line in every email, so it can\'t add a link or 
         ->and($mail['text'])->toContain("Hello {$line},");
 })->with(KeyringManager::NOTIFICATIONS);
 
-it('cuts a long name short', function () {
-    Keyring::greetUsing(fn (object $notifiable) => str_repeat('a', 600));
+it('cuts a name to 100 characters', function () {
+    Keyring::greetUsing(fn (object $notifiable) => str_repeat('a', 99).'bcdef');
 
-    expect(mb_strlen((string) Keyring::greeting($this->user)))->toBeLessThan(520);
+    expect(Keyring::greeting($this->user))->toBe('Hello '.str_repeat('a', 99).'b...,');
+
+    Keyring::greetUsing(fn (object $notifiable) => str_repeat('a', 100));
+
+    expect(Keyring::greeting($this->user))->toBe('Hello '.str_repeat('a', 100).',');
+});
+
+it('takes a name the callback gives as a stringable', function () {
+    Keyring::greetUsing(fn (object $notifiable) => str($notifiable->name)->before(' '));
+
+    expect(Keyring::greeting($this->user))->toBe('Hello Taylor,')
+        ->and(greetedMail('password_changed', $this->user)['text'])->toContain('Hello Taylor,');
+
+    // An empty one is no name.
+    Keyring::greetUsing(fn (object $notifiable) => str(''));
+
+    expect(Keyring::greeting($this->user))->toBeNull();
 });
 
 it('sends the email with laravel\'s greeting when the app\'s callback throws', function () {
