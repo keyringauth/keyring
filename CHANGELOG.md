@@ -1,5 +1,12 @@
 # Release Notes
 
+## Unreleased
+
+### HTTP Contract, Rust and Go
+
+- The Rust port answers an Inertia visit to one of Keyring's pages that it refuses with a `403` or a `404`, such as someone else's verification link followed once signed in, or a link that ran out, with a full page load (`409` with `X-Inertia-Location`), and the form on an emailed link's page refused that way loads that page again. Before, Inertia showed the raw error page in its modal. JSON answers and page loads are unchanged. See [Links and Headers](docs/rust/security.md#links-and-headers).
+- The Rust port's "this wasn't me" button now shows its `device-reported` status on the login page when it's pressed in a browser on the device it signs out, which it now signs out at once, and on `home` when the browser is still signed in, which the login page sends on there with the status kept. Before, the first showed `signed-out` and the second nothing. See [The "This Wasn't Me" Link](docs/rust/devices-and-sessions.md#the-this-wasnt-me-link).
+
 ## v0.5.1 - 2026-12-04
 
 ### Security

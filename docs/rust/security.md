@@ -96,7 +96,7 @@ As in the PHP package, except that laravel-rust has no model events: `password` 
 
 ### Links and Headers
 
-As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from `http::SecurityHeaders`. Signing out sends `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
+As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from `http::SecurityHeaders`. Signing out sends `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full. Unlike the PHP package, an Inertia visit to one of Keyring's pages that's refused with a `403` or a `404`, such as someone else's verification link followed once signed in, or a link that ran out, loads that page in full too (`409` with `X-Inertia-Location`), so the browser shows the error page rather than Inertia's modal. So does the form on an emailed link's page, refused that way: it loads that page again, which refuses it the same way. JSON clients and page loads still get the `403` or `404`.
 
 #### Emailed Links
 

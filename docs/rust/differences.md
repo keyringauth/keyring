@@ -152,6 +152,7 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - The describer is a closure in `devices.describe_using()`, where a panic stands in for the PHP package's exception.
 - The locator is an `Arc` in `devices.locator`, not a class the container builds, and two lookups that start at once within one request may both call it.
 - The PHP package's `Location::of()` isn't public: a signal reads the location with `Assessment::location()`.
+- A "this wasn't me" link pressed in a browser on the device it signs out signs that browser out there and then, as signing out this browser's device does, so the login page shows `device-reported`. In the PHP package the next request finds the session ended and shows `signed-out`.
 - The device a sign in comes from is kept in the pending login by its ID, and loaded again each time the policy is asked, the owner's alone and only while it isn't signed out, so trust taken away meanwhile counts at once.
 
 ### Sessions and the Registry
@@ -204,6 +205,8 @@ laravel-rust has no way to destroy another browser's session by its ID, so endin
 - A page given with `render_using()` gets the request beside the props, and answers with a `Response`.
 - `KeyringResponse` covers the PHP package's response contracts but `FailedResponse` and `LockoutResponse`: a refusal is laravel-rust's `InvalidInput` error, which you render your own way with `Errors::render`.
 - A browser's refusal on fields is given a `422` so laravel-rust redirects it back. The redirect doesn't show it.
+- An Inertia visit to one of Keyring's pages refused with a `403` or a `404`, and the form on an emailed link's page refused that way, load the page in full (`409` with `X-Inertia-Location`), where the PHP package answers the error and Inertia shows it in its modal. See [Links and Headers](security.md#links-and-headers).
+- A signed-in browser sent to the login page, which sends it on to `home`, keeps the flashed `status` for `home` to show, so a "this wasn't me" link pressed in a browser that's still signed in shows `device-reported` there. The PHP package's `guest` middleware loses it.
 - laravel-rust asks an application whose user type derives `MustVerifyEmail` to mark its verification page, which a provider can't do, so you call `laravel_keyring::http::verification_page::<User>(auth)` in `with_auth`.
 
 ### Routes
