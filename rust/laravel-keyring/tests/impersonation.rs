@@ -806,3 +806,97 @@ async fn a_refused_start_from_a_page_is_a_403_page(app: Application) -> laravel:
 
     Ok(())
 }
+
+fn with_email_changes() -> Application {
+    configured(|keyring| {
+        keyring.features.email_changes = true;
+        keyring.features.reset_passwords = true;
+    })
+}
+
+/// An email change of the user's from `taylor@old.test`, applied a minute
+/// ago, as the PHP package stores one, whose undo token is `revert-1`.
+async fn applied_change(owner: i64) -> laravel::Result<String> {
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::Digest;
+
+    let at = |ago: i64| {
+        laravel::time::tz::Offset::UTC.to_datetime(
+            laravel::time::Timestamp::from_second(laravel::now().timestamp().as_second() - ago)
+                .unwrap(),
+        )
+    };
+    let encrypter = laravel::crypt::Encrypter::from_config(&laravel::config().app)?;
+    let mut derived = [0_u8; 32];
+    hkdf::Hkdf::<sha2::Sha256>::new(None, encrypter.keys().next().unwrap())
+        .expand(b"keyring:reserved-addresses", &mut derived)
+        .unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&derived).unwrap();
+    mac.update(b"taylor@old.test");
+    let hash = hex::encode(mac.finalize().into_bytes());
+
+    let id = laravel::str::Ulid::from_parts(1_800_000_000_001, 1)
+        .to_string()
+        .to_lowercase();
+    let value = laravel::crypt::encrypt_string(TAYLOR)?;
+    let previous = laravel::crypt::encrypt_string("taylor@old.test")?;
+    let confirm = hex::encode(sha2::Sha256::digest(b"confirm-1"));
+    let revert = hex::encode(sha2::Sha256::digest(b"revert-1"));
+    let (applied, created, signed_in) = (at(60), at(120), at(600));
+    let (expires, until) = (at(120 - 24 * 60 * 60), at(60 - 7 * 24 * 60 * 60));
+
+    db::query!(
+        "INSERT INTO keyring_pending_changes
+            (id, authenticatable_type, authenticatable_id, attribute, value, previous_value,
+                previous_value_hash, confirm_token, current_token, revert_token,
+                confirmed_at, applied_at, signed_in_at, expires_at, revertable_until,
+                created_at, updated_at)
+        VALUES ({id}, {MORPH_CLASS}, {owner}, 'email', {value}, {previous}, {hash},
+            {confirm}, NULL, {revert}, {applied}, {applied}, {signed_in}, {expires},
+            {until}, {created}, {created})"
+    )
+    .insert()
+    .await?;
+
+    Ok(id)
+}
+
+// The undo signs out every session of the user's, the impersonated one
+// included. That's the session middleware's to end, as any impersonation
+// whose record ended: signing the browser out on the spot would drop the
+// admin's parked session with it.
+#[laravel::test(app = with_email_changes)]
+async fn the_users_undo_pressed_while_impersonating_sends_the_admin_back(
+    app: Application,
+) -> laravel::Result<()> {
+    let (mut browser, taylor) = remembered_impersonating(&app).await?;
+    let change = applied_change(taylor).await?;
+
+    browser
+        .post(
+            &format!("/email-changes/{change}/revert"),
+            json!({ "token": "revert-1" }),
+        )
+        .await
+        .assert_ok()
+        .assert_json_path("status", "email-change-reverted");
+
+    assert_back(browser.get("/user/sessions").await);
+
+    let sessions = browser.get("/user/sessions").await.json()["sessions"].clone();
+    assert_eq!(sessions[0]["impersonated"], false);
+    assert_eq!(sessions[0]["remembered"], true);
+    assert_eq!(
+        logged(taylor, "impersonation_ended").await?[0],
+        json!({
+            "impersonator": id_of(ADMIN).await?.to_string(),
+            "user": taylor.to_string(),
+            "reason": "revoked",
+            "returned": true,
+            "role": "impersonated",
+        })
+    );
+    assert!(browser.cookie("remembered_session").is_some());
+
+    Ok(())
+}

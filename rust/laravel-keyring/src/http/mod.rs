@@ -602,11 +602,20 @@ fn home_keeping_status(config: &KeyringConfig, session: &Session) -> Response {
 /// out: the status that follows then goes on the session the browser is
 /// left with, rather than the next request finding the session ended and
 /// answering `signed-out` on a new one.
+///
+/// Not while impersonating: the session middleware ends an impersonation
+/// whose record ended and sends the impersonator back, with
+/// `ImpersonationEnded`, where signing out here would empty the session
+/// with the impersonator's parked one in it.
 async fn sign_out_if_ended<U: Authenticatable>(
     auth: &Auth<U>,
     session: &Session,
     reason: EndReason,
 ) -> laravel::Result<()> {
+    if crate::impersonation::active(session) {
+        return Ok(());
+    }
+
     let Some(id) = session.get::<String>(crate::sessions::KEY) else {
         return Ok(());
     };
