@@ -134,6 +134,26 @@ it('names the country in the language the email is in', function () {
     expect(new NewDevice(when: 'now', location: ['city' => 'Leeds', 'country' => 'gb'])->place())->toBe('near Leeds, Verenigd Koninkrijk');
 });
 
+it('says the place in Keyring\'s English when the app\'s language has no line for it, whatever handles missing keys', function (?Closure $missing) {
+    app()->setLocale('nl');
+    app('translator')->setFallback('de');
+    app('translator')->handleMissingKeysUsing($missing);
+
+    try {
+        expect(new NewDevice(when: 'now', location: ['city' => 'Leeds', 'country' => 'GB'])->place())->toBe('near Leeds, Verenigd Koninkrijk')
+            ->and(new NewDevice(when: 'now', location: ['city' => 'Leeds'])->place())->toBe('near Leeds');
+
+        app('translator')->addLines(['keyring.near_in' => 'bij :place, :country'], 'nl', 'keyring');
+
+        expect(new NewDevice(when: 'now', location: ['city' => 'Leeds', 'country' => 'GB'])->place())->toBe('bij Leeds, Verenigd Koninkrijk');
+    } finally {
+        app('translator')->handleMissingKeysUsing(null);
+    }
+})->with([
+    'missing keys left alone' => [null],
+    'missing keys handled' => [fn () => fn (string $key) => "[missing {$key}]"],
+]);
+
 it('says the place as the locator gave it when it is no country code', function (array $location, ?string $place) {
     expect(new NewDevice(when: 'now', location: $location)->place())->toBe($place);
 })->with([

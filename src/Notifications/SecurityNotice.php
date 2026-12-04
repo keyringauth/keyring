@@ -11,6 +11,7 @@ use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Facades\Lang;
 use Keyring\Support\MailText;
 use Locale;
 
@@ -89,8 +90,22 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
         }
 
         return $country === null
-            ? __('keyring::keyring.near', ['place' => $town])
-            : __('keyring::keyring.near_in', ['place' => $town, 'country' => $country]);
+            ? $this->keyringLine('keyring::keyring.near', ['place' => $town])
+            : $this->keyringLine('keyring::keyring.near_in', ['place' => $town, 'country' => $country]);
+    }
+
+    /**
+     * A line of Keyring's own translations. Keyring ships English alone, so
+     * an app in another language, with a fallback that isn't English, would
+     * get the key back for a line its copy leaves out: Keyring's English
+     * stands in. Lang::has() decides, rather than comparing the line to its
+     * key, which a handleMissingKeysUsing() callback may have changed.
+     *
+     * @param  array<string, string>  $replace
+     */
+    protected function keyringLine(string $key, array $replace): string
+    {
+        return __($key, $replace, Lang::has($key) ? null : 'en');
     }
 
     /**
