@@ -8,7 +8,7 @@ export default defineConfig({
     // Writes public/hot while the dev server runs, and the build to
     // public/build with its manifest, which Laravel for Go's `vite` reads.
     laravel({
-      input: ['resources/js/app.tsx'],
+      input: ['resources/css/app.css', 'resources/js/app.tsx'],
       refresh: ['resources/views/**'],
     }),
     react(),

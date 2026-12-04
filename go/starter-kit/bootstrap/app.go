@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/db/sqlite"
 	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
 
 	keyring "keyringauth.com/go"
 
@@ -52,9 +53,14 @@ func Options() laravel.Options {
 			settings = Settings(env)
 		},
 		Middleware: func(m *laravel.Middleware, _ *config.Config) {
+			// The appearance and sidebar cookies are written by the
+			// browser, so they're left unencrypted, as in the Laravel
+			// starter kit.
+			m.Web.Replace(middleware.EncryptCookies{Except: PlainCookies})
+
 			// Keyring adds the session guard itself (AuthenticateSession),
 			// before these.
-			m.Web.Append(inertia.Middleware{Share: share})
+			m.Web.Append(HandleAppearance{}, inertia.Middleware{Share: share})
 
 			// A second factor for everyone (OWASP ASVS 5.0.0, 6.3.3): a
 			// user without one is sent to EnrollmentURL, the sign-in
