@@ -28,7 +28,7 @@ bun run build
 cargo run
 ```
 
-To add Keyring to an application of your own, add the crate from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on Laravel for Rust's matching `database-*` feature, so your application doesn't name the driver twice.
+To add Keyring to an application of your own, add the crate from crates.io. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on `laravel-rust`'s matching `database-*` feature, so your application doesn't name the driver twice.
 
 
 ```toml

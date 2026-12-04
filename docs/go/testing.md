@@ -16,7 +16,7 @@
 
 ## Introduction
 
-Keyring for Go's test helpers, in the `keyringtest` package, are the PHP package's `Keyring\Testing`, shaped for Laravel for Go's own test tooling: `laraveltest`'s client, its `RefreshDatabase`, and its fakes for events and the HTTP client. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
+Keyring for Go's test helpers, in the `keyringtest` package, are the PHP package's `Keyring\Testing`, built on Laravel for Go's own test tooling: `laraveltest`'s client, its `RefreshDatabase`, and its fakes for events and the HTTP client. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
 
 None of it works in production: `keyringtest.New` fails the test where `APP_ENV` is `production`, and Keyring never asks a fake installed in an application that runs there.
 

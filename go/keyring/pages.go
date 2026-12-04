@@ -109,8 +109,8 @@ func (k *Keyring[U]) render(r *web.Request, name string, props map[string]any) *
 // rememberPage notes the page being rendered as the one a failed form goes
 // back to, as the PHP package's RendersPages::rememberPage(). The pages
 // emailed links open send no Referer (their URLs carry a token), and
-// neither Laravel nor Laravel for Go notes an Inertia visit, an XMLHttpRequest,
-// as the last page seen, so "back" would otherwise be whichever page was
+// Laravel doesn't note an Inertia visit or an XMLHttpRequest as the last page
+// seen, and nor does Laravel for Go, so "back" would otherwise be whichever page was
 // last loaded in full. A JSON client keeps its own place, and a prefetch
 // isn't a page the browser is on.
 func rememberPage(r *web.Request) {

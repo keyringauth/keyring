@@ -20,7 +20,7 @@ The crate is version 0.1.0 and early. It's on crates.io, and its API will change
 
 - Rust 1.99 or later.
 - `laravel-rust` `=0.1.6` exactly, since Laravel for Rust makes no promises between 0.x releases.
-- A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs Laravel for Rust's `database` feature, and Laravel for Rust refuses that without a driver, so each of them turns on Laravel for Rust's matching `database-*` feature. None is on by default, and the crate doesn't build without one.
+- A database driver, chosen with one of the crate's `sqlite`, `postgres` or `mysql` features. Keyring needs `laravel-rust`'s `database` feature, which it refuses without a driver, so each of them turns on `laravel-rust`'s matching `database-*` feature. None is on by default, and the crate doesn't build without one.
 - A cache store with locks. For more than one server, a store every server shares (see [Running on More Than One Server](security.md#a-shared-lock-store)).
 - Inertia, optional, through the crate's `inertia` feature. Without it, Keyring renders views. See [Pages](sign-in-flow.md#pages).
 
@@ -28,7 +28,7 @@ There's no `sodium` requirement: the crate can't verify Ed25519 keys, so it only
 
 ## Installing Keyring
 
-Depend on the crate from crates.io, along with Laravel for Rust and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on Laravel for Rust's matching `database-*` feature, so your application doesn't name the driver twice.
+Depend on the crate from crates.io, along with `laravel-rust` and a database driver. Pick `sqlite`, `postgres` or `mysql` to match your application's database. That feature on `laravel-keyring` turns on `laravel-rust`'s matching `database-*` feature, so your application doesn't name the driver twice.
 
 
 ```toml
@@ -234,7 +234,7 @@ If you offer passkeys or security keys, install the browser package, `@keyringjs
 npm install @keyringjs/keyring
 ```
 
-For an Inertia frontend, turn on the crate's `inertia` feature, which turns on Laravel for Rust's, and add Laravel for Rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. See [Frontend](frontend.md).
+For an Inertia frontend, turn on the crate's `inertia` feature, which turns on `laravel-rust`'s, and add Laravel for Rust's Inertia middleware to the `web` group. Keyring's pages are then the components `auth/login` and the rest. See [Frontend](frontend.md).
 
 ## Routes Keyring Registers
 

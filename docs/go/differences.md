@@ -347,7 +347,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ## What Laravel for Go Would Need
 
-What the Go port works around, and the Laravel for Go API that would let it match the PHP package. "As Laravel for Rust" means Laravel for Rust lacked it too.
+What the Go port works around, and the Laravel for Go API that would let it match the PHP package. "As Laravel for Rust" means it's missing there too.
 
 | Missing in Laravel for Go | What It Would Give | What the Go Port Does Instead |
 |---|---|---|

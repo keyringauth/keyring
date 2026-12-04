@@ -427,7 +427,7 @@ func (s replacedDown) CompareAndSwap(ctx context.Context, key string, old, value
 	return s.MemoryStore.CompareAndSwap(ctx, key, old, value, ttl)
 }
 
-func TestSessionsAreSavedAsLaravelGoSavesThemWhileTheCacheIsDown(t *testing.T) {
+func TestSessionsAreSavedAsLaravelForGoSavesThemWhileTheCacheIsDown(t *testing.T) {
 	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
 		options.Cache = replacedDown{cache.NewMemoryStore()}
 	}))

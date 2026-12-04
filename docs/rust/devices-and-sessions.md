@@ -149,7 +149,7 @@ Under a minute is a minute, over 12 hours is 12 hours, and zero is off. It runs 
 
 `"remember": true` with the password (or a passkey) signs in with Laravel for Rust's remember cookie, records the session as `remembered`, and gives the browser `remembered_session`, naming the session's record for as long as it lasts. When Laravel for Rust's cookie signs the browser back in, Keyring's says which session it carries on: one still good moves to a new record, at no level, and `SessionResumed` says so. A session that ended, timed out (`sessions.remember_idle`, 14 days) or ends with its level isn't brought back, nor is one with no cookie of Keyring's.
 
-Two differences from the PHP package, from Laravel for Rust:
+Two differences from the PHP package, both down to Laravel for Rust:
 
 - A session your application signs in itself with `Auth::login(..).remember(true)` is recorded, but not as remembered, since Laravel for Rust doesn't say its remember cookie was set. Its remember cookie brings nobody back.
 - Every sign-out uses `Auth::logout`, which gives the user a new remember token, so any sign-out also stops "remember me" in the user's other browsers.

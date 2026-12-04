@@ -63,9 +63,9 @@ testing = ["dep:getrandom_sys", "dep:bcrypt"]
 # Keyring's pages as Inertia components, for an application that runs
 # Laravel for Rust's Inertia middleware. Without it they're views.
 inertia = ["laravel-rust/inertia"]
-# The database drivers, Laravel for Rust's own, for an application that picks one
+# The database drivers, `laravel-rust`'s own, for an application that picks one
 # here rather than on its `laravel-rust` dependency. None is on by default, as
-# Laravel for Rust turns none on: the crate on its own doesn't build without one.
+# `laravel-rust` turns none on: the crate on its own doesn't build without one.
 sqlite = ["laravel-rust/database-sqlite"]
 postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]

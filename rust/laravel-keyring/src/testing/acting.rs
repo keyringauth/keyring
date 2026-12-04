@@ -121,7 +121,7 @@ impl Proofs {
 }
 
 /// Test request methods for a signed-in user who proved something, as the
-/// PHP package's `InteractsWithKeyring`, for Laravel for Rust's
+/// PHP package's `InteractsWithKeyring`, on Laravel for Rust's
 /// [`TestRequest`]. Chain them after `acting_as`:
 ///
 /// ```no_run

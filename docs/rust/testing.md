@@ -14,7 +14,7 @@
 
 ## Introduction
 
-The crate's test helpers, in `laravel_keyring::testing`, are the PHP package's `Keyring\Testing`, shaped for Laravel for Rust's own test tooling: `#[laravel::test]`, its `TestRequest` and `TestResponse`, and its HTTP client's fake. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
+The crate's test helpers, in `laravel_keyring::testing`, are the PHP package's `Keyring\Testing`, built on Laravel for Rust's own test tooling: `#[laravel::test]`, its `TestRequest` and `TestResponse`, and its HTTP client's fake. They let your tests exercise your application's rules, such as who needs which factors and which routes need step-up, without real codes, signatures or waiting.
 
 ## Setting Up
 

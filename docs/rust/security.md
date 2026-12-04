@@ -67,7 +67,7 @@ laravel_keyring::clear_account(&user).await?;
 
 #### Octane's Cache Store
 
-There's no Octane here, but the same holds for Laravel for Rust's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
+There's no Octane here, but the same goes for Laravel for Rust's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
 
 ### Single-Use Codes
 
@@ -83,7 +83,7 @@ The gates (`RequireFreshVerification`, `RequireAssurance`, `StepUp::unless_met()
 
 ### Sessions and Devices
 
-As in the PHP package, with these differences, each from Laravel for Rust:
+As in the PHP package, with these differences, each down to Laravel for Rust:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires, and a request it has in flight still finishes.
 - Every sign-out gives the user a new remember token, so it also stops "remember me" in their other browsers.

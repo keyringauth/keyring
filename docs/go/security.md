@@ -67,7 +67,7 @@ if err := keyring.From[models.User](ctx).ClearAccount(ctx, user); err != nil {
 
 #### Octane's Cache Store
 
-There's no Octane here, but the same holds for Laravel for Go's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Keyring warns once per process when the cache store is `memory`, outside `APP_ENV=testing`. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
+There's no Octane here, but the same goes for Laravel for Go's `memory` store: it's one process's alone, so with more than one process or server each keeps counts, locks and spent challenges of its own. Keyring warns once per process when the cache store is `memory`, outside `APP_ENV=testing`. Use a store every process shares. See [A Shared Lock Store](#a-shared-lock-store).
 
 ### Single-Use Codes
 
@@ -87,7 +87,7 @@ Nothing reaches AAL3 yet, as there are no attested keys. See [Differences From P
 
 ### Sessions and Devices
 
-As in the PHP package, with these differences, each from Laravel for Go:
+As in the PHP package, with these differences, each down to Laravel for Go:
 
 - Ending another session ends its record, and `AuthenticateSession` signs that browser out on its next request. Its session data stays in the store until it expires.
 - A new password signs out every other session, whatever `sign_out_others` says, as Laravel for Go's guard signs a fingerprint of the password hash into every session.
