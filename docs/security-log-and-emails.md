@@ -372,7 +372,7 @@ To show the user's name beside the address in the To header, as `Taylor Smith <t
 // app/Models/User.php
 public function routeNotificationForMail(): array
 {
-    return array_filter([$this->email => $this->name, $this->backup_email => $this->name], filled(...), ARRAY_FILTER_USE_KEY);
+    return array_fill_keys(array_filter([$this->email, $this->backup_email]), $this->name);
 }
 ```
 
