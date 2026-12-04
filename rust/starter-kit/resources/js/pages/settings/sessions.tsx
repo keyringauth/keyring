@@ -1,12 +1,14 @@
-import { router } from '@inertiajs/react'
+import { Head, router } from '@inertiajs/react'
 import { endOtherSessions, endSession, json, listSessions, type Session } from '@keyringjs/keyring/react'
-import { useCallback, useEffect, useState } from 'react'
+import { LogOut, Monitor, UserCog } from 'lucide-react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import AlertError from '@/components/alert-error'
 import Heading from '@/components/heading'
 import StatusMessage from '@/components/status-message'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { InputError } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import { attempt } from '@/keyring/requests'
-import SettingsLayout from '@/layouts/settings-layout'
 import { formatDate } from '@/lib/utils'
 
 interface Device {
@@ -29,6 +31,7 @@ export default function Sessions() {
   const [sessions, setSessions] = useState<Session[] | null>(null)
   const [devices, setDevices] = useState<Device[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
     const [listed, found] = await Promise.all([
@@ -52,7 +55,9 @@ export default function Sessions() {
   }
 
   async function change(request: () => Promise<unknown>, signsOut = false) {
+    setBusy(true)
     const { result, errors } = await attempt(request)
+    setBusy(false)
     setError(errors?.message ?? null)
 
     if (result !== undefined) {
@@ -65,62 +70,121 @@ export default function Sessions() {
   }
 
   return (
-    <SettingsLayout title="Sessions and devices">
-      <StatusMessage />
-      <InputError message={error} />
+    <>
+      <Head title="Sessions and devices" />
 
-      <section className="space-y-4">
-        <Heading title="Sessions" description="Everywhere you're signed in right now." />
-        {sessions === null ? <p className="text-sm text-muted">Loading…</p> : (
-          <ul className="divide-y rounded-md border bg-card">
-            {sessions.map(session => (
-              <li key={session.id} className="flex flex-wrap items-center gap-3 p-4">
-                <div className="min-w-0 flex-1 text-sm">
-                  <p className="font-medium">
-                    {session.impersonated ? `Support (${session.impersonator?.name ?? 'someone'})` : describe(session)}
-                    {session.current && <span className="ml-2 text-xs text-success">This browser</span>}
-                  </p>
-                  <p className="text-xs text-muted">
-                    {session.ip && `${session.ip} · `}signed in {formatDate(session.signedInAt)} · last active {formatDate(session.lastActiveAt)}
-                    {session.remembered && ' · remembered'}
-                  </p>
-                </div>
-                <Button variant="ghost" className="text-danger" onClick={() => void change(() => endSession(session.id), session.current)}>
+      <h1 className="sr-only">Sessions and devices</h1>
+
+      <StatusMessage />
+
+      {error && <AlertError errors={[error]} />}
+
+      <div className="space-y-6">
+        <Heading variant="small" title="Sessions" description="Everywhere you're signed in right now" />
+
+        <div className="overflow-hidden rounded-lg border border-border">
+          {sessions === null ? <Loading /> : sessions.length === 0 ? (
+            <p className="p-8 text-center text-sm text-muted-foreground">No sessions to show.</p>
+          ) : sessions.map(session => (
+            <Row
+              key={session.id}
+              icon={session.impersonated ? UserCog : Monitor}
+              title={session.impersonated ? `Support (${session.impersonator?.name ?? 'someone'})` : describe(session)}
+              badges={<>
+                {session.current && <Badge variant="secondary">This browser</Badge>}
+                {session.remembered && <Badge variant="outline">Remembered</Badge>}
+              </>}
+              details={`${session.ip ? `${session.ip} / ` : ''}Signed in ${formatDate(session.signedInAt)} / Last active ${formatDate(session.lastActiveAt)}`}
+              action={(
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busy}
+                  onClick={() => void change(() => endSession(session.id), session.current)}
+                >
                   {session.current ? 'Sign out' : 'End'}
                 </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        <Button variant="secondary" onClick={() => void change(() => endOtherSessions())}>Sign out everywhere else</Button>
-      </section>
+              )}
+            />
+          ))}
+        </div>
 
-      <section className="space-y-4">
-        <Heading title="Devices" description="Browsers you've signed in from. A trusted one isn't asked for your second factor." />
-        {devices === null ? <p className="text-sm text-muted">Loading…</p> : devices.length === 0 ? (
-          <p className="text-sm text-muted">No devices yet.</p>
-        ) : (
-          <ul className="divide-y rounded-md border bg-card">
-            {devices.map(device => (
-              <li key={device.id} className="flex flex-wrap items-center gap-3 p-4">
-                <div className="min-w-0 flex-1 text-sm">
-                  <p className="font-medium">
-                    {device.description}
-                    {device.current && <span className="ml-2 text-xs text-success">This browser</span>}
-                    {device.trusted && <span className="ml-2 text-xs text-muted">Trusted</span>}
-                  </p>
-                  <p className="text-xs text-muted">
-                    {device.ip && `${device.ip} · `}last active {formatDate(device.lastActiveAt)} · {device.sessions} {device.sessions === 1 ? 'session' : 'sessions'}
-                  </p>
-                </div>
-                <Button variant="ghost" className="text-danger" onClick={() => void change(() => json('DELETE', `/user/devices/${encodeURIComponent(device.id)}`), device.current)}>
+        <Button variant="outline" disabled={busy} onClick={() => void change(() => endOtherSessions())}>
+          <LogOut />
+          Sign out everywhere else
+        </Button>
+      </div>
+
+      <div className="space-y-6">
+        <Heading variant="small" title="Devices" description="Browsers you've signed in from. A trusted one isn't asked for your second factor." />
+
+        <div className="overflow-hidden rounded-lg border border-border">
+          {devices === null ? <Loading /> : devices.length === 0 ? (
+            <p className="p-8 text-center text-sm text-muted-foreground">No devices yet.</p>
+          ) : devices.map(device => (
+            <Row
+              key={device.id}
+              icon={Monitor}
+              title={device.description}
+              badges={<>
+                {device.current && <Badge variant="secondary">This browser</Badge>}
+                {device.trusted && <Badge variant="outline">Trusted</Badge>}
+              </>}
+              details={`${device.ip ? `${device.ip} / ` : ''}Last active ${formatDate(device.lastActiveAt)} / ${device.sessions} ${device.sessions === 1 ? 'session' : 'sessions'}`}
+              action={(
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  disabled={busy}
+                  onClick={() => void change(() => json('DELETE', `/user/devices/${encodeURIComponent(device.id)}`), device.current)}
+                >
                   Revoke
                 </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-    </SettingsLayout>
+              )}
+            />
+          ))}
+        </div>
+      </div>
+    </>
+  )
+}
+
+Sessions.layout = {
+  breadcrumbs: [
+    {
+      title: 'Sessions and devices',
+      href: '/settings/sessions',
+    },
+  ],
+}
+
+function Row({ icon: Icon, title, badges, details, action }: { icon: typeof Monitor, title: string, badges: ReactNode, details: string, action: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 border-b p-4 last:border-b-0">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
+          <Icon className="h-5 w-5 text-muted-foreground" />
+        </div>
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <p className="font-medium tracking-tight">{title}</p>
+            {badges}
+          </div>
+          <p className="text-sm text-muted-foreground">{details}</p>
+        </div>
+      </div>
+      {action}
+    </div>
+  )
+}
+
+function Loading() {
+  return (
+    <div className="space-y-3 p-4" role="status" aria-label="Loading">
+      <Skeleton className="h-4 w-1/2" />
+      <Skeleton className="h-4 w-3/4" />
+    </div>
   )
 }

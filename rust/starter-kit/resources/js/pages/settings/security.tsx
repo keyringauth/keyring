@@ -1,11 +1,14 @@
-import { Link, usePage } from '@inertiajs/react'
+import { Head, Link, usePage } from '@inertiajs/react'
+import { ArrowRight, LockKeyhole, ShieldAlert, Snowflake } from 'lucide-react'
 import { useState } from 'react'
-import AddSignInMethod, { RecoveryCodeList, type Added } from '@/components/add-sign-in-method'
+import AddSignInMethod, { type Added } from '@/components/add-sign-in-method'
 import Heading from '@/components/heading'
+import RecoveryCodeList from '@/components/recovery-codes'
 import SignInMethods, { type ManagedAuthenticator } from '@/components/sign-in-methods'
 import StatusMessage from '@/components/status-message'
-import { buttonClasses } from '@/components/ui/button'
-import SettingsLayout from '@/layouts/settings-layout'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { formatDate } from '@/lib/utils'
 
 interface Props {
@@ -32,50 +35,87 @@ export default function Security({ methods }: Props) {
   // factor: emailed codes aren't one, and once the only one is removed the
   // page it leads to sends the user back here.
   const carryOn = added?.continue && methods.hasSecondFactor && (
-    <Link href={added.continue} className={buttonClasses('primary', 'justify-self-start')}>Continue</Link>
+    <Button asChild className="w-fit">
+      <Link href={added.continue}>
+        Continue
+        <ArrowRight />
+      </Link>
+    </Button>
   )
 
   return (
-    <SettingsLayout title="Sign-in methods">
+    <>
+      <Head title="Security settings" />
+
+      <h1 className="sr-only">Security settings</h1>
+
       {/* Once they've a second factor, why they were sent here is out of
           date. Emailed codes don't count. */}
       {status === 'enroll-first' ? !methods.hasSecondFactor && (
-        <div role="alert" className="rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-sm">
-          Add a second way to sign in, such as a passkey or an authenticator app, before you carry on. An emailed code doesn't count.
-        </div>
+        <Alert variant="destructive">
+          <ShieldAlert />
+          <AlertTitle>Add a second factor to carry on</AlertTitle>
+          <AlertDescription>
+            Add a second way to sign in, such as a passkey or an authenticator app, before you carry on. An emailed code doesn't count.
+          </AlertDescription>
+        </Alert>
       ) : (
         <StatusMessage />
       )}
 
       {added?.recoveryCodes && (
-        <section className="grid max-w-md gap-4 rounded-md border bg-card p-4">
-          <Heading title="Your recovery codes" description="Save these somewhere safe: they get you back in if you lose your other methods. Each works once." />
-          <RecoveryCodeList codes={added.recoveryCodes} />
-          <button type="button" className={buttonClasses('secondary', 'justify-self-start')} onClick={() => setAdded({ ...added, recoveryCodes: undefined })}>
-            I've saved them
-          </button>
-        </section>
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex gap-3">
+              <LockKeyhole className="size-4" aria-hidden="true" />
+              Your recovery codes
+            </CardTitle>
+            <CardDescription>
+              Save these somewhere safe, such as a password manager: they get you back in if you lose your other methods. Each works once.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <RecoveryCodeList
+              codes={added.recoveryCodes}
+              actions={<Button onClick={() => setAdded({ ...added, recoveryCodes: undefined })}>I've saved them</Button>}
+            />
+          </CardContent>
+        </Card>
       )}
 
       {added && !added.recoveryCodes && carryOn}
 
-      <section className="space-y-4">
+      <div className="space-y-6">
         <Heading
+          variant="small"
           title="Sign-in methods"
-          description={methods.hasSecondFactor ? 'Your account asks for a second factor when you sign in with your password.' : 'Add a passkey or a second factor to keep your account safe.'}
+          description={methods.hasSecondFactor ? 'Your account asks for a second factor when you sign in with your password' : 'Add a passkey or a second factor to keep your account safe'}
         />
         {/* Only while the freeze holds one of their methods: a brand-new
             account can be frozen with nothing to freeze. */}
         {methods.frozen && methods.authenticators.some(a => a.frozen) && (
-          <p className="text-sm text-muted">{methods.frozen.message} (until {formatDate(methods.frozen.until)})</p>
+          <Alert>
+            <Snowflake />
+            <AlertTitle>Changes are paused</AlertTitle>
+            <AlertDescription>{methods.frozen.message} (until {formatDate(methods.frozen.until)})</AlertDescription>
+          </Alert>
         )}
         <SignInMethods authenticators={methods.authenticators} />
-      </section>
+      </div>
 
-      <section className="space-y-4">
-        <Heading title="Add a sign-in method" />
+      <div className="space-y-6">
+        <Heading variant="small" title="Add a sign-in method" description="Passkeys, security keys, authenticator apps and more" />
         <AddSignInMethod enrollable={methods.enrollable} passwordToAdd={methods.passwordToAdd} onAdded={setAdded} />
-      </section>
-    </SettingsLayout>
+      </div>
+    </>
   )
+}
+
+Security.layout = {
+  breadcrumbs: [
+    {
+      title: 'Security settings',
+      href: '/settings/security',
+    },
+  ],
 }

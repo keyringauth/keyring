@@ -1,5 +1,5 @@
 //! The application's own pages: the home page, the dashboard and the
-//! settings pages. Keyring registers everything under `/login`, `/register`,
+//! settings pages, appearance among them. Keyring registers everything under `/login`, `/register`,
 //! `/confirm`, `/user/...` and the emailed links itself.
 //!
 //! The settings pages show what's there and post to Keyring's routes:
@@ -28,6 +28,7 @@ pub fn web(route: &mut laravel::routing::Router) {
         route.redirect("/settings", "/settings/profile");
         route.get("/settings/profile", profile);
         route.patch("/settings/profile", update_profile);
+        route.get("/settings/appearance", appearance);
 
         // Pages that change how the user signs in ask for a recent
         // verification as they load, so the requests they make to
@@ -128,6 +129,12 @@ async fn update_profile(user: Authenticated<User>, request: Request) -> laravel:
     request.session()?.flash("status", "profile-updated");
 
     Ok(Redirect::back())
+}
+
+/// Light, dark or the system's: the page saves the choice in the browser
+/// itself, and `HandleAppearance` reads it back for the root view.
+async fn appearance() -> Page {
+    inertia::render("settings/appearance", props! {})
 }
 
 async fn password(user: Authenticated<User>) -> Page {

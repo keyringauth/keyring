@@ -1,8 +1,17 @@
 import { beginEnrollment, confirmEnrollment, isWebAuthn, type Authenticator } from '@keyringjs/keyring/react'
+import { Check, Copy, Plus, ScanLine, type LucideIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import CodeInput, { TOTP_LENGTH } from '@/components/code-input'
+import InputError from '@/components/input-error'
+import PasswordInput from '@/components/password-input'
+import RecoveryCodeList from '@/components/recovery-codes'
 import { Button } from '@/components/ui/button'
-import { Field, InputError } from '@/components/ui/input'
-import { attempt, factorNames, refresh, type Errors } from '@/keyring/requests'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
+import { useClipboard } from '@/hooks/use-clipboard'
+import { attempt, factorIcon, factorNames, refresh, type Errors } from '@/keyring/requests'
 
 /** What adding one gives back: recovery codes made with it, and the page to carry on to. */
 export interface Added {
@@ -19,52 +28,119 @@ const descriptions: Record<string, string> = {
   recovery: 'Codes to get back in if you lose your other methods.',
 }
 
+function title(factor: string): string {
+  return factor === 'recovery' ? 'New recovery codes' : `Add ${(factorNames[factor] ?? factor).toLowerCase()}`
+}
+
 /**
- * Adding a sign-in method, through Keyring's enrollment routes: one step
- * for a passkey or a security key, two for an authenticator app or emailed
- * codes (scan, then type a code), and recovery codes shown before they're
- * saved. `passwordToAdd` names the factors that take the current password.
+ * Adding a sign-in method, through Keyring's enrollment routes, in a dialog
+ * as the Laravel starter kit's two-factor setup: one step for a passkey or
+ * a security key, two for an authenticator app or emailed codes (scan,
+ * then type a code), and recovery codes shown before they're saved.
+ * `passwordToAdd` names the factors that take the current password.
  */
 export default function AddSignInMethod({ enrollable, passwordToAdd, onAdded }: { enrollable: string[], passwordToAdd: string[], onAdded: (added: Added) => void }) {
   const [factor, setFactor] = useState<string | null>(null)
+  // New recovery codes are on screen, so the dialog stays until they're confirmed or cancelled.
+  const [locked, setLocked] = useState(false)
+
+  const factors = enrollable.filter(key => key !== 'sso')
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        {enrollable.filter(key => key !== 'sso').map(key => (
-          <button
-            key={key}
-            type="button"
-            className={`rounded-md border bg-card p-4 text-left hover:border-primary ${factor === key ? 'border-primary' : ''}`}
-            onClick={() => setFactor(factor === key ? null : key)}
-          >
-            <span className="block font-medium">{key === 'recovery' ? 'New recovery codes' : `Add ${(factorNames[key] ?? key).toLowerCase()}`}</span>
-            <span className="block text-sm text-muted">{descriptions[key]}</span>
-          </button>
-        ))}
-      </div>
+    <>
+      {factors.length === 0 ? (
+        <p className="text-sm text-muted-foreground">Nothing else to add.</p>
+      ) : (
+        <div className="overflow-hidden rounded-lg border border-border">
+          {factors.map(key => {
+            const Icon = factorIcon(key)
 
-      {factor && (
-        <Enroll
-          key={factor}
-          factor={factor}
-          needsPassword={passwordToAdd.includes(factor)}
-          onDone={(added) => {
-            setFactor(null)
-            onAdded(added)
-            refresh(['methods'])
-          }}
-        />
+            return (
+              <div key={key} className="flex items-center justify-between gap-4 border-b p-4 last:border-b-0">
+                <div className="flex min-w-0 items-center gap-4">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted">
+                    <Icon className="h-5 w-5 text-muted-foreground" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-medium tracking-tight">{factorNames[key] ?? key}</p>
+                    <p className="text-sm text-muted-foreground">{descriptions[key]}</p>
+                  </div>
+                </div>
+                <Button variant="outline" size="sm" aria-label={key === 'recovery' ? 'New recovery codes' : `Add ${(factorNames[key] ?? key).toLowerCase()}`} onClick={() => setFactor(key)}>
+                  <Plus />
+                  {key === 'recovery' ? 'New codes' : 'Add'}
+                </Button>
+              </div>
+            )
+          })}
+        </div>
       )}
+
+      <Dialog open={factor !== null} onOpenChange={isOpen => !isOpen && !locked && setFactor(null)}>
+        <DialogContent
+          className="sm:max-w-md"
+          showCloseButton={!locked}
+          onInteractOutside={event => locked && event.preventDefault()}
+          onEscapeKeyDown={event => locked && event.preventDefault()}
+        >
+          {factor && (
+            <Enroll
+              key={factor}
+              factor={factor}
+              needsPassword={passwordToAdd.includes(factor)}
+              onLock={setLocked}
+              onCancel={() => {
+                setLocked(false)
+                setFactor(null)
+              }}
+              onDone={(added) => {
+                setLocked(false)
+                setFactor(null)
+                onAdded(added)
+                refresh(['methods'])
+              }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+/** The dialog's icon, as the Laravel starter kit's two-factor setup has it. */
+function DialogIcon({ icon: Icon }: { icon: LucideIcon }) {
+  return (
+    <div className="mb-3 rounded-full border border-border bg-card p-0.5 shadow-sm">
+      <div className="relative overflow-hidden rounded-full border border-border bg-muted p-2.5">
+        <div className="absolute inset-0 grid grid-cols-5 opacity-50">
+          {Array.from({ length: 5 }, (_, i) => <div key={`col-${i + 1}`} className="border-r border-border last:border-r-0" />)}
+        </div>
+        <div className="absolute inset-0 grid grid-rows-5 opacity-50">
+          {Array.from({ length: 5 }, (_, i) => <div key={`row-${i + 1}`} className="border-b border-border last:border-b-0" />)}
+        </div>
+        <Icon className="relative z-20 size-6 text-foreground" />
+      </div>
     </div>
   )
 }
 
-function Enroll({ factor, needsPassword, onDone }: { factor: string, needsPassword: boolean, onDone: (added: Added) => void }) {
+function Header({ icon, title, description }: { icon: LucideIcon, title: string, description: string }) {
+  return (
+    <DialogHeader className="flex items-center justify-center">
+      <DialogIcon icon={icon} />
+      <DialogTitle>{title}</DialogTitle>
+      <DialogDescription className="text-center">{description}</DialogDescription>
+    </DialogHeader>
+  )
+}
+
+function Enroll({ factor, needsPassword, onLock, onCancel, onDone }: { factor: string, needsPassword: boolean, onLock: (locked: boolean) => void, onCancel: () => void, onDone: (added: Added) => void }) {
   const [password, setPassword] = useState('')
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const [enrollment, setEnrollment] = useState<Record<string, any> | null>(null)
+  // An authenticator app's QR code first, then its code.
+  const [scanned, setScanned] = useState(false)
   const [errors, setErrors] = useState<Errors>({})
   const [busy, setBusy] = useState(false)
   const named = factor !== 'recovery'
@@ -89,6 +165,8 @@ function Enroll({ factor, needsPassword, onDone }: { factor: string, needsPasswo
       await confirm(result.enrollment)
     } else {
       setEnrollment(result.enrollment)
+      // Until the new recovery codes are confirmed they don't replace the old ones.
+      onLock(factor === 'recovery')
     }
 
     setBusy(false)
@@ -118,49 +196,141 @@ function Enroll({ factor, needsPassword, onDone }: { factor: string, needsPasswo
 
   if (enrollment === null) {
     return (
-      <form onSubmit={begin} className="grid max-w-md gap-4 rounded-md border bg-card p-4">
-        {named && <Field id="method-name" label="Name (optional)" maxLength={64} placeholder={factorNames[factor]} value={name} onChange={e => setName(e.target.value)} error={errors.name} />}
-        {needsPassword && <Field id="method-password" label="Your current password" type="password" required autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} error={errors.password} />}
-        <InputError message={errors.credential ?? errors.authenticator ?? errors.code ?? (errors.password || errors.name ? null : errors.message)} />
-        <Button type="submit" className="justify-self-start" disabled={busy}>{factor === 'recovery' ? 'Make new codes' : 'Continue'}</Button>
-      </form>
+      <>
+        <Header icon={factorIcon(factor)} title={title(factor)} description={descriptions[factor] ?? 'Add another way to sign in.'} />
+
+        <form onSubmit={begin} className="space-y-6">
+          {named && (
+            <div className="grid gap-2">
+              <Label htmlFor="method-name">Name (optional)</Label>
+              <Input id="method-name" maxLength={64} autoFocus placeholder={factorNames[factor]} value={name} onChange={e => setName(e.target.value)} />
+              <InputError message={errors.name} />
+            </div>
+          )}
+          {needsPassword && (
+            <div className="grid gap-2">
+              <Label htmlFor="method-password">Your current password</Label>
+              <PasswordInput
+                id="method-password"
+                required
+                autoFocus={!named}
+                autoComplete="current-password"
+                placeholder="Password"
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+              />
+              <InputError message={errors.password} />
+            </div>
+          )}
+          <InputError message={errors.credential ?? errors.authenticator ?? errors.code ?? (errors.password || errors.name ? null : errors.message)} />
+          <Button type="submit" className="w-full" disabled={busy}>
+            {busy && <Spinner />}
+            {factor === 'recovery' ? 'Make new codes' : 'Continue'}
+          </Button>
+        </form>
+      </>
     )
   }
 
   if (factor === 'recovery') {
     return (
-      <div className="grid max-w-md gap-4 rounded-md border bg-card p-4">
-        <p className="text-sm">Save these somewhere safe. Each one works once, and they replace any you had.</p>
-        <RecoveryCodeList codes={enrollment.codes ?? []} />
-        <InputError message={errors.authenticator ?? errors.message} />
-        <Button className="justify-self-start" disabled={busy} onClick={() => void confirm(enrollment)}>I've saved them</Button>
-      </div>
+      <>
+        <Header icon={factorIcon(factor)} title="Save your recovery codes" description="Save these somewhere safe. Each one works once, and they replace any you had." />
+
+        <div className="space-y-6">
+          <RecoveryCodeList codes={enrollment.codes ?? []} />
+          <p className="text-center text-sm text-muted-foreground">Your old codes keep working, and these don't replace them, until you click "I've saved them".</p>
+          <InputError message={errors.authenticator ?? errors.message} />
+          <div className="flex w-full space-x-5">
+            <Button type="button" variant="outline" className="flex-1" disabled={busy} onClick={onCancel}>
+              Cancel
+            </Button>
+            <Button className="flex-1" disabled={busy} onClick={() => void confirm(enrollment)}>
+              {busy && <Spinner />}
+              I've saved them
+            </Button>
+          </div>
+        </div>
+      </>
     )
   }
 
+  if (enrollment.qr && !scanned) {
+    return (
+      <>
+        <Header icon={ScanLine} title="Set up your authenticator app" description="Scan the QR code or enter the setup key in your authenticator app" />
+        <ScanStep qr={enrollment.qr} secret={enrollment.secret} onNext={() => setScanned(true)} />
+      </>
+    )
+  }
+
+  const length = enrollment.qr ? TOTP_LENGTH : Number(enrollment.length) || 0
+
   return (
-    <form onSubmit={submitCode} className="grid max-w-md gap-4 rounded-md border bg-card p-4">
-      {enrollment.qr ? (
-        <>
-          <p className="text-sm">Scan this with your authenticator app, then type the code it shows.</p>
-          {/* An SVG Keyring made on the server. */}
-          <div className="size-48 rounded bg-white p-2 [&>svg]:size-full" dangerouslySetInnerHTML={{ __html: enrollment.qr }} />
-          <p className="text-xs break-all text-muted">Or enter the key: <code>{enrollment.secret}</code></p>
-        </>
-      ) : (
-        <p className="text-sm">We've emailed you a code. Type it here.</p>
-      )}
-      <Field id="method-code" label="Code" required autoFocus autoComplete="one-time-code" inputMode="numeric" value={code} onChange={e => setCode(e.target.value)} error={errors.code} />
-      <InputError message={errors.authenticator ?? errors.password ?? (errors.code ? null : errors.message)} />
-      <Button type="submit" className="justify-self-start" disabled={busy}>Confirm</Button>
-    </form>
+    <>
+      <Header
+        icon={enrollment.qr ? ScanLine : factorIcon(factor)}
+        title={enrollment.qr ? 'Verify authentication code' : 'Check your email'}
+        description={enrollment.qr ? `Enter the ${TOTP_LENGTH}-digit code from your authenticator app` : "We've emailed you a code. Type it here."}
+      />
+
+      <form onSubmit={submitCode} className="space-y-6">
+        <div className="flex w-full flex-col items-center space-y-3 py-2">
+          {length ? (
+            <CodeInput id="method-code" length={length} value={code} onChange={setCode} disabled={busy} autoFocus aria-label={enrollment.qr ? 'Authenticator app code' : 'Emailed code'} />
+          ) : (
+            <Input id="method-code" required autoFocus autoComplete="one-time-code" inputMode="numeric" placeholder="Code" value={code} onChange={e => setCode(e.target.value)} />
+          )}
+          <InputError message={errors.code} />
+        </div>
+        <InputError message={errors.authenticator ?? errors.password ?? (errors.code ? null : errors.message)} />
+        <div className="flex w-full space-x-5">
+          {enrollment.qr && (
+            <Button type="button" variant="outline" className="flex-1" disabled={busy} onClick={() => setScanned(false)}>
+              Back
+            </Button>
+          )}
+          <Button type="submit" className="flex-1" disabled={busy || (length > 0 && code.length < length)}>
+            {busy && <Spinner />}
+            Confirm
+          </Button>
+        </div>
+      </form>
+    </>
   )
 }
 
-export function RecoveryCodeList({ codes }: { codes: string[] }) {
+/** An authenticator app's QR code, an SVG Keyring made on the server, and its key to type instead. */
+function ScanStep({ qr, secret, onNext }: { qr: string, secret: string, onNext: () => void }) {
+  const [copied, copy] = useClipboard()
+  const Icon = copied === secret ? Check : Copy
+
   return (
-    <ul className="grid grid-cols-2 gap-1 rounded bg-background p-3 font-mono text-sm">
-      {codes.map(code => <li key={code}>{code}</li>)}
-    </ul>
+    <div className="flex flex-col items-center space-y-5">
+      <div className="mx-auto flex max-w-md overflow-hidden">
+        <div className="mx-auto aspect-square w-64 rounded-lg border border-border">
+          <div className="z-10 flex h-full w-full items-center justify-center p-5">
+            <div
+              className="aspect-square w-full rounded-lg bg-white p-2 [&_svg]:size-full"
+              dangerouslySetInnerHTML={{ __html: qr }}
+            />
+          </div>
+        </div>
+      </div>
+
+      <Button className="w-full" onClick={onNext}>Continue</Button>
+
+      <div className="relative flex w-full items-center justify-center">
+        <div className="absolute inset-0 top-1/2 h-px w-full bg-border" />
+        <span className="relative bg-background px-2 py-1 text-sm text-muted-foreground">or, enter the code manually</span>
+      </div>
+
+      <div className="flex w-full items-stretch overflow-hidden rounded-xl border border-border">
+        <input type="text" readOnly value={secret} aria-label="Setup key" className="h-full w-full bg-background p-3 font-mono text-sm text-foreground outline-none" />
+        <button type="button" onClick={() => void copy(secret)} className="border-l border-border px-3 hover:bg-muted" aria-label="Copy the setup key">
+          <Icon className="w-4" />
+        </button>
+      </div>
+    </div>
   )
 }

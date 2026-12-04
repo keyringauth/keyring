@@ -1,7 +1,13 @@
 import type { Challenge, FactorComponent } from '@keyringjs/keyring/react'
+import { KeyRound } from 'lucide-react'
 import { useEffect, useRef, type FormEvent } from 'react'
+import CodeInput, { TOTP_LENGTH } from '@/components/code-input'
+import InputError from '@/components/input-error'
+import PasswordInput from '@/components/password-input'
 import { Button } from '@/components/ui/button'
-import { Field, InputError } from '@/components/ui/input'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 import { useFieldErrors } from '@/lib/errors'
 
 /**
@@ -38,52 +44,100 @@ function Password({ challenge }: { challenge: Challenge }) {
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <Field id="password" label="Password" type="password" required autoFocus autoComplete="current-password" value={form.data.password} onChange={e => form.setData('password', e.target.value)} error={error('password')} />
-      <Button type="submit" disabled={form.processing}>Continue</Button>
+    <form onSubmit={submit} className="space-y-6">
+      <div className="grid gap-2">
+        <Label htmlFor="password">Password</Label>
+        <PasswordInput
+          id="password"
+          name="password"
+          required
+          autoFocus
+          autoComplete="current-password"
+          placeholder="Password"
+          value={form.data.password}
+          onChange={e => form.setData('password', e.target.value)}
+        />
+        <InputError message={error('password')} />
+      </div>
+
+      <Button type="submit" className="w-full" disabled={form.processing}>
+        {form.processing && <Spinner />}
+        Continue
+      </Button>
     </form>
   )
 }
 
-/** An authenticator app's code, a recovery code, an emailed code, or a code factor of your own. */
+/**
+ * An authenticator app's code, a recovery code, an emailed code, or a code
+ * factor of your own. A code factor's challenge says how many digits its
+ * codes have (`length`), and whether one was sent.
+ */
 function Code({ challenge }: { challenge: Challenge }) {
   const { form, props } = challenge
   const error = useFieldErrors(form.errors)
   const sends = !Array.isArray(props.challenge) && 'sent' in props.challenge
   const recovery = props.factor === 'recovery'
+  const length = Number(props.challenge?.length) || (props.factor === 'totp' ? TOTP_LENGTH : 0)
+  const code = String(form.data.code ?? '')
 
   function submit(event: FormEvent) {
     event.preventDefault()
     // A pasted code keeps its spaces ("0369 2387"), so they're dropped
     // here rather than cut off by a length limit.
-    challenge.submit({ code: String(form.data.code).replace(/\s+/g, '') })
+    challenge.submit({ code: code.replace(/\s+/g, '') })
   }
 
   if (sends && !props.challenge.sent) {
     return (
       <div className="grid gap-2">
-        <Button onClick={() => challenge.send()}>Send me a code</Button>
-        <InputError message={error('code')} />
+        <Button className="w-full" disabled={form.processing} onClick={() => challenge.send()}>Send me a code</Button>
+        <InputError message={error('code')} className="text-center" />
       </div>
     )
   }
 
   return (
-    <form onSubmit={submit} className="grid gap-4">
-      <Field
-        id="code"
-        label={recovery ? 'Recovery code' : 'Code'}
-        required
-        autoFocus
-        autoComplete="one-time-code"
-        inputMode={recovery ? 'text' : 'numeric'}
-        value={form.data.code}
-        onChange={e => form.setData('code', e.target.value)}
-        error={error('code')}
-      />
-      <Button type="submit" disabled={form.processing}>Continue</Button>
+    <form onSubmit={submit} className="space-y-4">
+      {recovery || !length ? (
+        <div className="grid gap-2">
+          <Label htmlFor="code" className="sr-only">{recovery ? 'Recovery code' : 'Code'}</Label>
+          <Input
+            id="code"
+            name="code"
+            required
+            autoFocus
+            autoComplete="one-time-code"
+            inputMode={recovery ? 'text' : 'numeric'}
+            placeholder={recovery ? 'Enter recovery code' : 'Enter code'}
+            value={code}
+            onChange={e => form.setData('code', e.target.value)}
+          />
+          <InputError message={error('code')} />
+        </div>
+      ) : (
+        <div className="flex flex-col items-center justify-center space-y-3 text-center">
+          <CodeInput length={length} value={code} onChange={value => form.setData('code', value)} disabled={form.processing} autoFocus aria-label={props.factor === 'totp' ? 'Authenticator app code' : 'Verification code'} />
+          <InputError message={error('code')} />
+        </div>
+      )}
+
+      <Button type="submit" className="w-full" disabled={form.processing || (!recovery && length > 0 && code.length < length)}>
+        {form.processing && <Spinner />}
+        Continue
+      </Button>
+
       {sends && (
-        <button type="button" className="text-sm text-muted underline" onClick={() => challenge.send()}>Send a new code</button>
+        <div className="text-center text-sm text-muted-foreground">
+          <span>Didn’t get it? </span>
+          <button
+            type="button"
+            className="cursor-pointer text-foreground underline decoration-neutral-300 underline-offset-4 transition-colors duration-300 ease-out hover:decoration-current! dark:decoration-neutral-500"
+            onClick={() => challenge.send()}
+          >
+            Send a new code
+          </button>
+        </div>
       )}
     </form>
   )
@@ -104,10 +158,11 @@ function SecurityKey({ challenge }: { challenge: Challenge }) {
 
   return (
     <div className="grid gap-2">
-      <Button onClick={() => challenge.verifyKey()} disabled={challenge.form.processing}>
+      <Button variant="outline" className="w-full" onClick={() => challenge.verifyKey()} disabled={challenge.form.processing}>
+        {challenge.form.processing ? <Spinner /> : <KeyRound />}
         {challenge.props.factor === 'passkey' ? 'Use my passkey' : 'Use my security key'}
       </Button>
-      <InputError message={error('credential')} />
+      <InputError message={error('credential')} className="text-center" />
     </div>
   )
 }
@@ -119,8 +174,10 @@ function IdentityProvider({ challenge }: { challenge: Challenge }) {
 
   return (
     <div className="grid gap-2">
-      <a href={url} className="rounded-md border px-4 py-2 text-center text-sm hover:bg-background">Continue with {label}</a>
-      <InputError message={error('sso') ?? error('provider')} />
+      <Button variant="outline" className="w-full" asChild>
+        <a href={url}>Continue with {label}</a>
+      </Button>
+      <InputError message={error('sso') ?? error('provider')} className="text-center" />
     </div>
   )
 }

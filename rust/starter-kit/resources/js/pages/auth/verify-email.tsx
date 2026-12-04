@@ -1,29 +1,36 @@
-import { Link, useForm } from '@inertiajs/react'
-import type { FormEvent } from 'react'
+import { Form, Head } from '@inertiajs/react'
 import StatusMessage from '@/components/status-message'
+import TextLink from '@/components/text-link'
 import { Button } from '@/components/ui/button'
-import AuthLayout from '@/layouts/auth-layout'
+import { Spinner } from '@/components/ui/spinner'
 
 /** Keyring's `verify-email` page, for a signed-in user whose address isn't verified yet. */
 export default function VerifyEmail({ status }: { status: string | null }) {
-  const form = useForm({})
-
-  function submit(event: FormEvent) {
-    event.preventDefault()
-    form.post('/email/verification-notification')
-  }
-
   return (
-    <AuthLayout title="Verify your email" description="Follow the link we just emailed you to verify your address.">
-      <div className="grid gap-4">
-        <StatusMessage status={status} />
+    <>
+      <Head title="Email verification" />
 
-        <form onSubmit={submit}>
-          <Button type="submit" variant="secondary" className="w-full" disabled={form.processing}>Send the link again</Button>
-        </form>
+      <StatusMessage status={status} className="mb-4 text-center" />
 
-        <Link href="/logout" method="post" as="button" className="text-center text-sm underline">Sign out</Link>
-      </div>
-    </AuthLayout>
+      <Form action="/email/verification-notification" method="post" className="space-y-6 text-center">
+        {({ processing }) => (
+          <>
+            <Button disabled={processing} variant="secondary">
+              {processing && <Spinner />}
+              Resend verification email
+            </Button>
+
+            <TextLink href="/logout" method="post" as="button" className="mx-auto block text-sm">
+              Sign out
+            </TextLink>
+          </>
+        )}
+      </Form>
+    </>
   )
+}
+
+VerifyEmail.layout = {
+  title: 'Email verification',
+  description: 'Please verify your email address by clicking on the link we just emailed to you.',
 }

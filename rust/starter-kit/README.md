@@ -1,10 +1,10 @@
 # Keyring Starter Kit for Laravel for Rust
 
-A [Laravel for Rust](https://crates.io/crates/laravel-rust) application with Inertia, React 19, TypeScript and Tailwind CSS v4, signing users in with [Keyring](../laravel-keyring/README.md). Copy this directory out and you have an app with every page Keyring renders, and settings pages for the rest:
+A [Laravel for Rust](https://crates.io/crates/laravel-rust) application with Inertia, React 19, TypeScript, Tailwind CSS v4 and shadcn/ui, signing users in with [Keyring](../laravel-keyring/README.md). It's laid out like [Laravel's React starter kit](https://github.com/laravel/react-starter-kit): the same sidebar, layouts, components and light and dark themes, with Keyring's pages in place of Fortify's. Copy this directory out and you have an app with every page Keyring renders, and settings pages for the rest:
 
 - Signing in with a password or a passkey (from a button or the email field's autofill), registering, forgotten and reset passwords, and verifying the email address.
 - The challenge page for the next step of a sign in, and the confirm page for a step-up: an authenticator app, a recovery code, an emailed code, a passkey or a security key.
-- Settings for the name and email address (changing it confirms the new address first), the password, sign-in methods (passkeys, security keys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), and sessions and devices.
+- Settings for the name and email address (changing it confirms the new address first), the password, security (the sign-in methods: passkeys, security keys, an authenticator app with its QR code, emailed codes and recovery codes, each renamed, made the default or removed), sessions and devices, and appearance (light, dark or the system's).
 - The pages emailed links open: resetting the password, verifying the address, confirming or undoing an email change, "this wasn't me" for a new device, and the sign-in link beside an emailed code, which it sends once `email_codes` has `with_link()`.
 
 It uses SQLite, sends email to the log, and queues nothing, so it runs with no other services.
@@ -37,7 +37,7 @@ Email goes to the log: to the terminal `cargo run` is in, and to `storage/logs`.
 
 Registration never says whether an address already has an account, as OWASP ASVS asks: everyone goes back to the login page, and the new account's verification link arrives by email. Open the link, sign in from the same browser, and the address is verified. Keyring's [sign in flow docs](../../docs/rust/sign-in-flow.md#registration) explain why.
 
-Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Sign-in methods**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page, unless you tick "Don't ask again on this device" there: `policy` in `src/lib.rs` lets that browser sign in with the password alone for 30 days (Keyring's `devices.trust_for`), and the sessions page marks it trusted. Trust does nothing without a policy that reads it, as [Trusted Devices](../../docs/rust/devices-and-sessions.md#trusted-devices) says. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
+Once you're in, the app asks you to add a second factor, a passkey, a security key or an authenticator app, in **Settings → Security**, and takes you back where you were going once you have. The next sign in asks for it on the challenge page, unless you tick "Don't ask again on this device" there: `policy` in `src/lib.rs` lets that browser sign in with the password alone for 30 days (Keyring's `devices.trust_for`), and the sessions page marks it trusted. Trust does nothing without a policy that reads it, as [Trusted Devices](../../docs/rust/devices-and-sessions.md#trusted-devices) says. Changing your password, your sign-in methods or your sessions needs a recent verification: the pages ask for one as they load, on the confirm page, when the last one is more than 15 minutes old.
 
 ## How It's Structured
 
@@ -46,20 +46,27 @@ src/
     lib.rs           The application: Keyring's provider, features and settings
     main.rs          Runs it
     routes.rs        The home page, the dashboard and the settings pages
-    inertia.rs       The props every page gets (HandleInertiaRequests)
+    inertia.rs       The props every page gets (HandleInertiaRequests), and the root view's appearance (HandleAppearance)
     users.rs         The users table and the user provider
     actions.rs       The account actions Keyring calls: registering, passwords (with PasswordRules), email changes
 database/migrations/ The users, sessions, cache and password reset tables
 resources/
-    views/app.html   The root view, which loads Vite's entry point and the page
-    css/app.css      Tailwind
+    views/app.html   The root view, which loads Vite's entry points and the page, and sets dark mode before it draws
+    css/app.css      Tailwind, with shadcn/ui's theme for light and dark
     js/
-        app.tsx      Inertia's entry point
+        app.tsx      Inertia's entry point, which picks each page's layout
         pages/       One component per page: auth/ for Keyring's, settings/ for the app's
-        layouts/     The auth card, the signed-in header and the settings navigation
-        components/  Buttons, inputs, and the sign-in method list and forms
+        layouts/     app-layout.tsx (the sidebar, or app/app-header-layout.tsx for a header),
+                     auth-layout.tsx (auth/auth-simple-layout.tsx, or the card or split one),
+                     and settings/layout.tsx with the settings navigation
+        components/  The app shell (sidebar, header, user menu, breadcrumbs), shared pieces
+                     (heading, text-link, input-error, password-input, code-input), and the
+                     sign-in method list and dialogs
+        components/ui/  shadcn/ui components, from components.json
+        hooks/       use-appearance, use-clipboard, use-initials, use-mobile and the rest
         keyring/     The challenge page's factor components, and the JSON requests' errors
-tests/               The app's own routes: who reaches the dashboard and settings
+        types/       auth.ts, navigation.ts and ui.ts, and the shared props in global.d.ts
+tests/               The app's own routes: who reaches the dashboard and settings, and the appearance
 ```
 
 Keyring registers its own routes (`/login`, `/register`, `/confirm`, `/user/...` and the emailed links) and renders its pages as the Inertia components `auth/login`, `auth/challenge` and so on, which `resources/js/pages/auth` holds. The [frontend docs](../../docs/rust/frontend.md) and [Pages](../../docs/rust/sign-in-flow.md#pages) cover each page and its props, and [Configuration](../../docs/rust/configuration.md) the crate's settings.
@@ -74,8 +81,17 @@ The app's own routes are in `src/routes.rs`:
 | `/settings/password` | `settings/password`, posting to Keyring's `PUT /user/password` |
 | `/settings/security` | `settings/security`, the sign-in methods from `laravel_keyring::sign_in_methods()` |
 | `/settings/sessions` | `settings/sessions`, which loads `GET /user/sessions` and `GET /user/devices` |
+| `/settings/appearance` | `settings/appearance`, light, dark or the system's |
 
 The sign-in methods page uses `@keyringjs/keyring`'s helpers (`beginEnrollment()`, `confirmEnrollment()`, `renameAuthenticator()` and the rest), which make JSON requests. When one needs a fresh verification, Keyring answers `423` and the page goes to the confirm page, which comes back once it's done.
+
+### Layouts and Appearance
+
+`app.tsx` picks each page's layout from its name, as Laravel's kit does: Keyring's `auth/` pages get `layouts/auth-layout.tsx`, the `settings/` pages the sidebar with the settings navigation, `welcome` none, and the rest the sidebar. A page sets its breadcrumbs, or its auth title and description, with `Page.layout`. For a header instead of a sidebar, have `layouts/app-layout.tsx` use `layouts/app/app-header-layout.tsx`, and for a card or a split screen around Keyring's pages, have `layouts/auth-layout.tsx` use `auth/auth-card-layout.tsx` or `auth/auth-split-layout.tsx`.
+
+The appearance page keeps its choice in the browser, in local storage and the `appearance` cookie. `HandleAppearance` reads the cookie for the root view, which marks the page dark before it draws, so it doesn't flash light first. The browser writes that cookie and the sidebar's `sidebar_state` itself, so `src/lib.rs` leaves both out of `EncryptCookies`.
+
+The font is Instrument Sans from Bunny Fonts, loaded by the two `<link>` tags in `resources/views/app.html`, so the first page load reaches `fonts.bunny.net`; it's the one thing here that isn't served by the app. To drop it, remove those tags, and the font stack in `resources/css/app.css` falls back to the system's own font.
 
 ### Requiring a Second Factor
 
@@ -122,7 +138,7 @@ The `dedupe` list in `vite.config.ts` only matters for the local copy, which bri
 bun run types          # tsc --noEmit
 bun run build          # the production bundle in public/build
 cargo clippy --all-targets -- -D warnings
-cargo test             # tests/: guests, unverified users, the second factor, trusted devices and fresh verification on the app's routes
+cargo test             # tests/: guests, unverified users, the second factor, trusted devices, fresh verification and appearance on the app's routes
 ```
 
 In this repository, `bin/ci js` builds, audits and typechecks the frontend, and `bin/ci rust` lints and tests the workspace, the starter kit with it.
