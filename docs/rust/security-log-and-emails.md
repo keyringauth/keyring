@@ -138,7 +138,7 @@ Ok(props! {
 
 ## Security Emails
 
-Keyring's emails are a `notifications::SecurityNotice` queued to the user through Laravel for Rust's notifications, with the PHP package's subjects and wording. Your user implements Laravel for Rust's `ReceivesMail`, which says where they go. Run a queue worker, or use the `sync` queue connection.
+Keyring's emails are a `notifications::SecurityNotice` queued to the user through Laravel for Rust's notifications, with the PHP package's subjects and wording. They don't have its `Location` line yet, even with `devices.locator` set (see [Differences From PHP](differences.md#emails)). Your user implements Laravel for Rust's `ReceivesMail`, which says where they go. Run a queue worker, or use the `sync` queue connection.
 
 Each kind can be turned off, or replaced with an email of your own, on `notifications`:
 
