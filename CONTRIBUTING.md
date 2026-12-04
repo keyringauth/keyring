@@ -19,6 +19,8 @@ CI also requires every line of `src/` and `js/src/` to be covered by a test. Tha
 
 The `bin/ci` script runs every CI job on your own machine. That covers the checks above, the oldest dependencies Keyring allows, PostgreSQL, MySQL (in Docker), the browser package, and the HTTP contract suite. To run only some of the jobs, name them, as in `bin/ci tests js`. Only run one `bin/ci` at a time. The installer's tests publish into a test application that every run shares, so two runs at once fail each other.
 
+On a pull request, CI runs only the jobs its changes can affect, and skips the rest. A change to the PHP package runs the PHP jobs and the contract suite against it, a change to `rust/` or `go/` runs that port's jobs, and a change to a shared file runs every job that reads it: `contract/` runs the suite against all three, and `resources/passwords/common.txt` and `database/migrations/` run the ports whose tests compare their copies with them. The comment at the top of `.github/workflows/tests.yml` lists which paths run which jobs, so update it when a job starts reading a file from another part of the repository. A push to `main` runs everything.
+
 The race tests run operations in separate processes against a real database. That means they need PostgreSQL or MySQL, and they run as their own suite. CI runs them on both databases:
 
 ```bash

@@ -1,5 +1,36 @@
 name: tests
 
+# A pull request runs only the jobs its changes can affect. The changes job
+# lists the files it changes, and the case statement there maps each one to
+# the jobs that read it:
+#
+#   tests, lowest, databases   the PHP package: every path not named below,
+#                              and docs/ (tests run its examples), every .php
+#                              file (Pint checks them all), common.txt and
+#                              database/migrations/
+#   contract                   the PHP package, which the contract app
+#                              serves, but for docs/ and .php files outside
+#                              it; and contract/
+#   js                         js/, rust/starter-kit/ and go/starter-kit/,
+#                              whose frontends it builds
+#   rust, rust (pgsql/mysql)   rust/, and resources/passwords/common.txt,
+#                              which the crate's tests compare its copy with;
+#                              for the rust job, contract/ too
+#   go, go (pgsql)             go/ (only go/keyring/ for go (pgsql)),
+#                              common.txt as for Rust, and
+#                              database/migrations/, which the Go migrations
+#                              are compared with; for the go job, contract/ too
+#   none                       the Markdown files at the root, art/, bin/
+#                              (scripts CI doesn't run), renovate.json and
+#                              .gitignore
+#
+# A change to .github/, a push to main, and a pull request whose files
+# can't be listed run everything. A job is skipped, never the workflow: a
+# skipped job passes a required check, a workflow that never ran leaves it
+# waiting. The matrix jobs start anyway and skip their steps, because a
+# matrix job skipped whole reports under its unexpanded name, which would
+# leave the checks named after its entries, such as "tests", waiting.
+
 on:
   push:
     branches: [main]
@@ -18,8 +49,79 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  tests:
+  # Which jobs below the change can affect, as "true" or "false" for each.
+  # The jobs run unless an output is "false", so they also run when this
+  # job fails.
+  changes:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      php: ${{ steps.changes.outputs.php }}
+      contract: ${{ steps.changes.outputs.contract }}
+      js: ${{ steps.changes.outputs.js }}
+      rust: ${{ steps.changes.outputs.rust }}
+      rust-databases: ${{ steps.changes.outputs.rust-databases }}
+      go: ${{ steps.changes.outputs.go }}
+      go-databases: ${{ steps.changes.outputs.go-databases }}
+    steps:
+      # The pull request's merge commit, which the jobs below test, and its
+      # parents: the base branch, and the pull request's last commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        run: |
+          everything() {
+            php=true contract=true js=true rust=true rust_databases=true go=true go_databases=true
+          }
+          php=false contract=false js=false rust=false rust_databases=false go=false go_databases=false
+
+          # What merging changes on the base branch. --no-renames lists a
+          # moved file at both paths, so the jobs it moved away from run too.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            everything
+          elif ! git rev-parse --quiet --verify 'HEAD^2' >/dev/null || ! changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD); then
+            echo "::warning::Couldn't list the files this pull request changes, so every job runs."
+            everything
+          else
+            while IFS= read -r file; do
+              case $file in
+                '') ;;
+                .github/*) everything ;;
+                contract/*) contract=true rust=true go=true ;;
+                rust/starter-kit/*) rust=true rust_databases=true js=true ;;
+                rust/*) rust=true rust_databases=true ;;
+                go/starter-kit/*) go=true js=true ;;
+                go/keyring/*) go=true go_databases=true ;;
+                go/*) go=true ;;
+                js/*) js=true ;;
+                resources/passwords/common.txt) php=true contract=true rust=true rust_databases=true go=true go_databases=true ;;
+                database/migrations/*) php=true contract=true go=true go_databases=true ;;
+                docs/*) php=true ;;
+                README.md | CHANGELOG.md | UPGRADE.md | SECURITY.md | CONTRIBUTING.md | LICENSE.md | art/* | bin/* | renovate.json | .gitignore) ;;
+                *) php=true contract=true ;;
+              esac
+              case $file in
+                *.php) php=true ;;
+              esac
+            done <<< "$changed"
+          fi
+
+          {
+            echo "php=$php"
+            echo "contract=$contract"
+            echo "js=$js"
+            echo "rust=$rust"
+            echo "rust-databases=$rust_databases"
+            echo "go=$go"
+            echo "go-databases=$go_databases"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  tests:
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -42,14 +144,16 @@ jobs:
       KEYRING_REQUIRE_REDIS: 1
     services:
       redis:
-        image: valkey/valkey:8
+        image: ${{ needs.changes.outputs.php != 'false' && 'valkey/valkey:8' || '' }}
         ports: ['6379:6379']
         options: --health-cmd="valkey-cli ping" --health-interval=5s --health-retries=10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.php != 'false'
         with:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: needs.changes.outputs.php != 'false'
         with:
           php-version: ${{ matrix.php }}
           extensions: sqlite3, pdo_sqlite, sodium, bcmath, intl, redis
@@ -57,23 +161,27 @@ jobs:
           # Assertions on, so the checks they make run too.
           ini-values: zend.assertions=1
       - run: composer install --no-interaction --prefer-dist
+        if: needs.changes.outputs.php != 'false'
       # Fails on a known vulnerability in anything installed. An abandoned
       # package is listed without failing: that's not a vulnerability.
       - run: composer audit --abandoned=report
+        if: needs.changes.outputs.php != 'false'
       - run: vendor/bin/rector --dry-run
-        if: matrix.lint
+        if: matrix.lint && needs.changes.outputs.php != 'false'
       - run: vendor/bin/pint --test --parallel
-        if: matrix.lint
+        if: matrix.lint && needs.changes.outputs.php != 'false'
       - run: vendor/bin/phpstan analyse --no-progress
-        if: matrix.lint
+        if: matrix.lint && needs.changes.outputs.php != 'false'
       - run: vendor/bin/phpstan analyse -c phpstan.stubs.neon --no-progress
-        if: matrix.lint
+        if: matrix.lint && needs.changes.outputs.php != 'false'
       # Every line of src/ is run by a test, or says why it can't be.
       - run: vendor/bin/pest --parallel --coverage --min=100
+        if: needs.changes.outputs.php != 'false'
 
   # The oldest versions composer.json allows, so its floors stay true.
   lowest:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.php != 'false' }}
     runs-on: ubuntu-latest
     name: tests (lowest dependencies)
     steps:
@@ -101,7 +209,8 @@ jobs:
           KEYRING_TEST_LOWEST: 1
 
   databases:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -113,14 +222,14 @@ jobs:
             port: 3306
     services:
       pgsql:
-        image: postgres:18
+        image: ${{ needs.changes.outputs.php != 'false' && 'postgres:18' || '' }}
         env:
           POSTGRES_DB: keyring
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
       mysql:
-        image: mysql:8.4
+        image: ${{ needs.changes.outputs.php != 'false' && 'mysql:8.4' || '' }}
         env:
           MYSQL_DATABASE: keyring
           MYSQL_ROOT_PASSWORD: password
@@ -136,19 +245,25 @@ jobs:
     name: tests (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.php != 'false'
         with:
           persist-credentials: false
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: needs.changes.outputs.php != 'false'
         with:
           php-version: '8.5'
           extensions: pdo_pgsql, pdo_mysql, sodium, bcmath, intl
           coverage: none
       - run: composer install --no-interaction --prefer-dist
+        if: needs.changes.outputs.php != 'false'
       - run: vendor/bin/pest --parallel
+        if: needs.changes.outputs.php != 'false'
       - run: vendor/bin/pest --testsuite=Concurrency
+        if: needs.changes.outputs.php != 'false'
 
   js:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.js != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -191,7 +306,8 @@ jobs:
   # contract app in workbench/, and checked from outside, as a frontend
   # sees it. Any other implementation of Keyring has to pass the same suite.
   contract:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.contract != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -221,7 +337,8 @@ jobs:
   # held to the files of the HTTP contract it passes so far, served by its
   # own contract app.
   rust:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.rust != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,7 +382,8 @@ jobs:
   # where SQLite runs one writer at a time, so the locks Keyring takes for
   # those races only show here.
   rust-databases:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -277,14 +395,14 @@ jobs:
             url: mysql://root:password@127.0.0.1:3306/keyring_rust_test
     services:
       pgsql:
-        image: postgres:18
+        image: ${{ needs.changes.outputs.rust-databases != 'false' && 'postgres:18' || '' }}
         env:
           POSTGRES_DB: keyring_rust_test
           POSTGRES_PASSWORD: password
         ports: ['5432:5432']
         options: --health-cmd=pg_isready --health-interval=5s --health-retries=10
       mysql:
-        image: mysql:8.4
+        image: ${{ needs.changes.outputs.rust-databases != 'false' && 'mysql:8.4' || '' }}
         env:
           MYSQL_DATABASE: keyring_rust_test
           MYSQL_ROOT_PASSWORD: password
@@ -297,17 +415,21 @@ jobs:
     name: rust (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.rust-databases != 'false'
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable
+        if: needs.changes.outputs.rust-databases != 'false'
       - run: cargo test --locked
+        if: needs.changes.outputs.rust-databases != 'false'
         working-directory: rust
 
   # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
   # module under the race detector), then held to the files of the HTTP
   # contract it passes so far, served by its own contract app.
   go:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.go != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -354,7 +476,8 @@ jobs:
   # The Go port's tests again on PostgreSQL, as rust-databases runs the
   # crate's. MySQL isn't checked for the Go port yet.
   go-databases:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.go-databases != 'false' }}
     runs-on: ubuntu-latest
     services:
       pgsql:

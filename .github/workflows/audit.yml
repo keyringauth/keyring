@@ -1,8 +1,9 @@
 name: audit
 
 # Advisories come out between pushes, so the dependencies are checked every
-# week as well as on every pull request (see tests.yml). SECURITY.md says how
-# soon a finding is acted on.
+# week as well as on every push to main and every pull request that can
+# change them (see tests.yml). SECURITY.md says how soon a finding is acted
+# on.
 on:
   schedule:
     - cron: '17 6 * * 1'
