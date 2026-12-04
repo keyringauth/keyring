@@ -291,7 +291,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         working-directory: rust
         run: |
-          rm -rf target/package target/debug/incremental target/debug/examples
+          rm -rf target/package target/tmp target/debug/incremental target/debug/examples
           find target/debug -maxdepth 1 -type f -delete
           for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
             crate=${name//-/_}
@@ -373,7 +373,7 @@ jobs:
           && matrix.connection == 'pgsql'
         working-directory: rust
         run: |
-          rm -rf target/package target/debug/incremental target/debug/examples
+          rm -rf target/package target/tmp target/debug/incremental target/debug/examples
           find target/debug -maxdepth 1 -type f -delete
           for name in $(cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[] | .name, .targets[].name' | sort -u); do
             crate=${name//-/_}
