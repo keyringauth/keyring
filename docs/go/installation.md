@@ -14,7 +14,7 @@
 
 This page covers adding Keyring for Go to a Laravel for Go application. The [Quick Start](quick-start.md) has the short version, which starts from the starter kit.
 
-The package is early. It isn't tagged yet, so an application depends on this repository, pinned to a commit, and its API will change before 1.0. Releases will be tagged `go/keyring/vX.Y.Z`.
+The package is early, and its API may change before 1.0. Releases are tagged `go/keyring/vX.Y.Z`, so `go get keyringauth.com/go@latest` installs the latest one.
 
 ## Requirements
 
