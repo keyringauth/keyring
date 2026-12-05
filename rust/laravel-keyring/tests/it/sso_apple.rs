@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use self::support::{Browser, PASSWORD, user};
 
-const EMAIL: &str = "taylor@example.test";
+pub(crate) const EMAIL: &str = "taylor@example.test";
 
 thread_local! {
     /// The fake Apple whose key the test's application signs with: each
@@ -41,7 +41,7 @@ async fn accepted(
     Ok(())
 }
 
-fn accepted_as(subject: &str) -> Vec<Identity> {
+pub(crate) fn accepted_as(subject: &str) -> Vec<Identity> {
     ACCEPTED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -52,24 +52,39 @@ fn accepted_as(subject: &str) -> Vec<Identity> {
 }
 
 fn with_apple(change: impl FnOnce(&mut SsoProvider) + 'static) -> Application {
+    built(change, |_| {}, |builder| builder)
+}
+
+/// The application with the fake Apple as `apple`, changed, with Keyring's
+/// config changed, and built further.
+pub(crate) fn built(
+    change: impl FnOnce(&mut SsoProvider) + 'static,
+    keyring: impl FnOnce(&mut KeyringConfig) + 'static,
+    build: impl FnOnce(
+        laravel::foundation::ApplicationBuilder,
+    ) -> laravel::foundation::ApplicationBuilder,
+) -> Application {
     let apple = FakeIdentityProvider::apple();
     let mut provider = apple.provider("apple");
     change(&mut provider);
     APPLE.with(|held| *held.borrow_mut() = Some(apple));
 
-    let app = support::configure(move |keyring: &mut KeyringConfig| {
-        keyring.features.sso = true;
-        keyring.sso.providers.push(provider);
-    })
-    .with_events(|events, _| {
-        events.listen(accepted);
-    })
+    let app = build(
+        support::configure(move |config: &mut KeyringConfig| {
+            config.features.sso = true;
+            config.sso.providers.push(provider);
+            keyring(config);
+        })
+        .with_events(|events, _| {
+            events.listen(accepted);
+        }),
+    )
     .create();
     app.freeze_second();
     app
 }
 
-fn apple_app() -> Application {
+pub(crate) fn apple_app() -> Application {
     with_apple(|_| {})
 }
 
@@ -89,19 +104,24 @@ fn only_email() -> Application {
 }
 
 /// The fake Apple, serving.
-fn apple() -> FakeIdentityProvider {
+pub(crate) fn apple() -> FakeIdentityProvider {
     let apple = APPLE.with(|held| held.borrow().clone().expect("the app was made with Apple"));
     apple.serve();
 
     apple
 }
 
-fn cookie_name() -> String {
-    bindings::cookie_name("apple")
+/// The binding cookie the browser was given last: its name, which ends in
+/// part of the sign in's state, and value.
+pub(crate) fn binding(browser: &Browser<'_>) -> Option<(String, String)> {
+    browser
+        .cookies()
+        .into_iter()
+        .rfind(|(name, _)| name.contains(&format!("{}_", bindings::COOKIE)))
 }
 
 /// A subject of the test's own, linked to a user of its own.
-async fn linked(apple: &FakeIdentityProvider, subject: &str) -> laravel::Result<()> {
+pub(crate) async fn linked(apple: &FakeIdentityProvider, subject: &str) -> laravel::Result<()> {
     let id = user(&format!("{subject}@example.test")).await?;
     AuthenticatorFactory::sso("apple", subject, Apple::ISSUER, None)
         .create_for(id)
@@ -113,7 +133,7 @@ async fn linked(apple: &FakeIdentityProvider, subject: &str) -> laravel::Result<
 
 /// Click "Sign in with Apple": where the browser is sent. It holds the
 /// binding cookie after.
-async fn start(browser: &mut Browser<'_>) -> String {
+pub(crate) async fn start(browser: &mut Browser<'_>) -> String {
     browser.get("/auth/apple/redirect").await.assert_ok().json()["url"]
         .as_str()
         .unwrap_or_default()
@@ -123,7 +143,11 @@ async fn start(browser: &mut Browser<'_>) -> String {
 /// Apple posting back what `approve()` or `deny()` gave, from a browser
 /// that holds this binding cookie, and nothing else: the session cookie
 /// isn't sent with a cross-site `POST`.
-async fn post(app: &Application, callback: &str, cookie: Option<&str>) -> TestResponse {
+pub(crate) async fn post(
+    app: &Application,
+    callback: &str,
+    cookie: Option<&(String, String)>,
+) -> TestResponse {
     let url = url::Url::parse(callback).expect("a URL");
     let fields: Map<String, Value> = url
         .query_pairs()
@@ -137,15 +161,15 @@ async fn post(app: &Application, callback: &str, cookie: Option<&str>) -> TestRe
         .header("sec-fetch-site", "cross-site")
         .form(fields);
 
-    if let Some(cookie) = cookie {
-        request = request.cookie(&cookie_name(), cookie);
+    if let Some((name, value)) = cookie {
+        request = request.cookie(name, value);
     }
 
     request.await
 }
 
 /// Where the `POST` sends the browser on to, as a path.
-fn location(response: &TestResponse) -> String {
+pub(crate) fn location(response: &TestResponse) -> String {
     response.assert_status(303);
     let location = response.header("location").expect("a Location");
     let url = url::Url::parse(location).expect("a URL");
@@ -158,14 +182,14 @@ fn location(response: &TestResponse) -> String {
 
 /// Sign in at Apple and come back through the `POST`, as the browser that
 /// started it: what the callback answers.
-async fn signed_in_at_apple<'b>(
+pub(crate) async fn signed_in_at_apple<'b>(
     browser: &'b mut Browser<'_>,
     app: &Application,
     apple: &FakeIdentityProvider,
 ) -> &'b TestResponse {
     let url = start(browser).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
-    let posted = post(app, &apple.approve(&url), cookie.as_deref()).await;
+    let cookie = binding(browser);
+    let posted = post(app, &apple.approve(&url), cookie.as_ref()).await;
     let to = location(&posted);
 
     browser.get(&to).await
@@ -220,19 +244,20 @@ async fn the_browser_gets_a_cookie_only_the_callback_is_sent_from_any_site(
     let mut browser = Browser::new(&app, "Browser");
     browser.get("/auth/apple/redirect").await.assert_ok();
 
+    let (name, value) = binding(&browser).expect("the binding cookie");
     let header = browser
         .last()
         .headers()
         .get_all("set-cookie")
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .find(|value| value.starts_with(&format!("{}=", cookie_name())))
+        .find(|value| value.starts_with(&format!("{name}=")))
         .expect("the binding cookie")
         .to_owned();
     let cookie = cookie::Cookie::parse(header).expect("a cookie");
 
-    assert_eq!(cookie_name(), "keyring_sso_apple");
-    assert_eq!(browser.cookie(&cookie_name()).map(str::len), Some(43));
+    assert!(name.starts_with("sso_binding_") && name.len() == "sso_binding_".len() + 16);
+    assert_eq!(value.len(), 43);
     assert_eq!(cookie.same_site(), Some(cookie::SameSite::None));
     assert_eq!(cookie.secure(), Some(true));
     assert_eq!(cookie.http_only(), Some(true));
@@ -264,7 +289,16 @@ fn https() -> Application {
 async fn the_cookie_has_the_prefix_a_page_over_plain_http_cant_set_on_https(
     _app: Application,
 ) -> laravel::Result<()> {
-    assert_eq!(cookie_name(), "__Secure-keyring_sso_apple");
+    let hash = {
+        use sha2::Digest;
+
+        hex::encode(sha2::Sha256::digest(b"state"))
+    };
+
+    assert_eq!(
+        bindings::cookie_name("state"),
+        format!("__Secure-sso_binding_{}", &hash[..16])
+    );
 
     Ok(())
 }
@@ -293,9 +327,9 @@ async fn the_post_sends_the_browser_on_with_a_one_time_key_and_nothing_it_posted
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
     let callback = apple.approve(&url);
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
+    let cookie = binding(&browser);
 
-    let posted = post(&app, &callback, cookie.as_deref()).await;
+    let posted = post(&app, &callback, cookie.as_ref()).await;
     let to = location(&posted);
     let code = url::Url::parse(&callback)
         .expect("a URL")
@@ -334,7 +368,7 @@ async fn the_cookie_is_taken_back_once_the_browser_comes_back(
         .await
         .assert_ok();
 
-    assert_eq!(browser.cookie(&cookie_name()), None);
+    assert_eq!(binding(&browser), None);
 
     Ok(())
 }
@@ -373,9 +407,9 @@ async fn a_post_with_another_browsers_cookie_is_refused(app: Application) -> lar
     let mut theirs = Browser::new(&app, "Theirs");
     let url = start(&mut browser).await;
     start(&mut theirs).await;
-    let their_cookie = theirs.cookie(&cookie_name()).map(str::to_owned);
+    let their_cookie = binding(&theirs);
 
-    let posted = post(&app, &apple.approve(&url), their_cookie.as_deref()).await;
+    let posted = post(&app, &apple.approve(&url), their_cookie.as_ref()).await;
     let to = location(&posted);
 
     assert_eq!(to, "/auth/apple/callback");
@@ -395,12 +429,13 @@ async fn a_key_brought_back_with_another_browsers_cookie_is_refused(
     let mut theirs = Browser::new(&app, "Theirs");
     let url = start(&mut browser).await;
     start(&mut theirs).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
-    let their_cookie = theirs.cookie(&cookie_name()).unwrap_or_default().to_owned();
+    let cookie = binding(&browser);
+    let their_cookie = binding(&theirs).unwrap_or_default();
 
-    let posted = post(&app, &apple.approve(&url), cookie.as_deref()).await;
+    let posted = post(&app, &apple.approve(&url), cookie.as_ref()).await;
     let to = location(&posted);
-    browser.hold(&cookie_name(), &their_cookie);
+    browser.drop_cookie(&cookie.unwrap_or_default().0);
+    browser.hold(&their_cookie.0, &their_cookie.1);
 
     browser.get(&to).await.assert_unprocessable();
     assert!(!browser.signed_in().await);
@@ -414,10 +449,7 @@ async fn a_key_works_once(app: Application) -> laravel::Result<()> {
     linked(&apple, "apple.once").await?;
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
-    let cookie = browser
-        .cookie(&cookie_name())
-        .unwrap_or_default()
-        .to_owned();
+    let cookie = binding(&browser).unwrap_or_default();
     let posted = post(&app, &apple.approve(&url), Some(&cookie)).await;
     let to = location(&posted);
 
@@ -438,13 +470,13 @@ async fn a_states_post_is_held_once(app: Application) -> laravel::Result<()> {
     let apple = apple();
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
+    let cookie = binding(&browser);
     let callback = apple.approve(&url);
 
-    let first = post(&app, &callback, cookie.as_deref()).await;
+    let first = post(&app, &callback, cookie.as_ref()).await;
     assert!(location(&first).contains("resume="));
 
-    let again = post(&app, &callback, cookie.as_deref()).await;
+    let again = post(&app, &callback, cookie.as_ref()).await;
     assert_eq!(location(&again), "/auth/apple/callback");
 
     Ok(())
@@ -456,8 +488,8 @@ async fn a_key_that_has_expired_is_refused(app: Application) -> laravel::Result<
     linked(&apple, "apple.expired-key").await?;
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
-    let posted = post(&app, &apple.approve(&url), cookie.as_deref()).await;
+    let cookie = binding(&browser);
+    let posted = post(&app, &apple.approve(&url), cookie.as_ref()).await;
     let to = location(&posted);
 
     app.travel(bindings::HOLD_FOR + Duration::from_secs(1));
@@ -520,17 +552,14 @@ async fn an_attackers_own_sign_in_cant_finish_in_another_browser_with_their_cook
     linked(&apple, "apple.attacker").await?;
     let mut attacker = Browser::new(&app, "Attacker");
     let url = start(&mut attacker).await;
-    let theirs = attacker
-        .cookie(&cookie_name())
-        .unwrap_or_default()
-        .to_owned();
+    let theirs = binding(&attacker).unwrap_or_default();
     let callback = apple.approve(&url);
 
     // The victim's browser posts it, holding the attacker's cookie, and
     // comes back with its own session, which has no such state.
     let mut victim = Browser::new(&app, "Victim");
     victim.get("/login").await;
-    victim.hold(&cookie_name(), &theirs);
+    victim.hold(&theirs.0, &theirs.1);
     let posted = post(&app, &callback, Some(&theirs)).await;
     let to = location(&posted);
 
@@ -548,7 +577,7 @@ async fn a_code_from_another_sign_in_cant_finish_one_even_with_its_state_and_coo
     linked(&apple, "apple.swapped").await?;
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
+    let cookie = binding(&browser);
     let mut other = Browser::new(&app, "Other");
     let other_url = start(&mut other).await;
     let field = |callback: &str, name: &str| {
@@ -563,7 +592,7 @@ async fn a_code_from_another_sign_in_cant_finish_one_even_with_its_state_and_coo
     let callback = apple.approve(&url);
     let swapped = callback.replace(&field(&callback, "code"), &other_code);
 
-    let posted = post(&app, &swapped, cookie.as_deref()).await;
+    let posted = post(&app, &swapped, cookie.as_ref()).await;
     let to = location(&posted);
 
     browser.get(&to).await.assert_unprocessable();
@@ -577,12 +606,12 @@ async fn a_user_who_cancelled_at_apple_goes_back_quietly(app: Application) -> la
     let apple = apple();
     let mut browser = Browser::new(&app, "Browser");
     let url = start(&mut browser).await;
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
+    let cookie = binding(&browser);
 
     let posted = post(
         &app,
         &apple.deny(&url, "user_cancelled_authorize"),
-        cookie.as_deref(),
+        cookie.as_ref(),
     )
     .await;
     let to = location(&posted);
@@ -597,13 +626,19 @@ async fn a_user_who_cancelled_at_apple_goes_back_quietly(app: Application) -> la
 }
 
 #[laravel::test(app = apple_app)]
-async fn the_post_answers_404_for_a_provider_that_isnt_configured(
+async fn the_post_isnt_there_for_a_provider_that_isnt_configured(
     app: Application,
 ) -> laravel::Result<()> {
     let _apple = apple();
 
+    // Only the GET callback matches the path, as the PHP package's route
+    // pattern only takes the configured names.
     app.post("/auth/nobody/callback")
         .form(json!({}))
+        .await
+        .assert_status(405);
+    app.post("/auth/nobody/notifications")
+        .json(json!({}))
         .await
         .assert_not_found();
 
@@ -631,8 +666,8 @@ async fn an_account_at_apple_links_through_the_post_and_back(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let cookie = browser.cookie(&cookie_name()).map(str::to_owned);
-    let posted = post(&app, &apple.approve(&url), cookie.as_deref()).await;
+    let cookie = binding(&browser);
+    let posted = post(&app, &apple.approve(&url), cookie.as_ref()).await;
     let to = location(&posted);
 
     browser
