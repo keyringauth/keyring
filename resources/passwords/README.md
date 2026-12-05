@@ -31,7 +31,7 @@ Passwords of 15 characters or more are rare in the source: the 3,000th is its 75
 
 `PasswordRules` reads the file once per process into an array keyed by password, so a lookup is one hash lookup. A new password is trimmed and lowercased before it's looked up, which is why every entry is stored that way: `Sunshine1 ` is refused because `sunshine1` is listed.
 
-`tests/Feature/PasswordRulesTest.php` pins the counts above and the file's shape. Rebuild the list by the steps above and update both together.
+`tests/Feature/PasswordRulesTest.php` pins the counts above and the file's shape. Rebuild the list by the steps above and update both together. The Go and Rust ports keep copies of the file, in `go/keyring/resources/passwords` and `rust/laravel-keyring/resources/passwords`, and `tests/Unit/PortsTest.php` fails until they're copied over too.
 
 ## Licence
 

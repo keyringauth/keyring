@@ -23,7 +23,7 @@ use crate::user::IntegerId;
 /// The most common passwords long enough to pass the length rules, the PHP
 /// package's own list: the top 10,000 of 8 characters or more and the top
 /// 3,000 of 15 or more, trimmed and lowercased. The crate keeps a copy, so
-/// it builds on its own; a test holds it to the PHP package's file. The
+/// it builds on its own; the PHP package's suite holds it to its file. The
 /// README beside it has the licence (SecLists, MIT).
 const COMMON: &str = include_str!("../../resources/passwords/common.txt");
 
@@ -783,17 +783,7 @@ mod tests {
         assert_eq!(COMMON_PASSWORDS.len(), 13_052);
         assert_eq!(COMMON.lines().count(), 13_052);
 
-        // The PHP package's file, when the crate is built in its
-        // repository: the copy has to match it.
-        let php = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../resources/passwords/common.txt");
-
-        if let Ok(theirs) = std::fs::read_to_string(&php) {
-            assert!(
-                theirs == COMMON,
-                "resources/passwords/common.txt has changed: copy it to the crate's resources"
-            );
-        }
+        // The PHP package's suite checks the copy matches its file.
     }
 
     #[tokio::test]
