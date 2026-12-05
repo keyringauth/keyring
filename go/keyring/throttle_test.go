@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
@@ -658,4 +659,20 @@ func TestAClientIPThatIsntAnAddressFallsBackToTheRequests(t *testing.T) {
 			t.Errorf("the %s entry kept %q, want the request's address", row.Type, text(row.IP))
 		}
 	}
+}
+
+func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
+	client := newApp(t, quick(), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+		options.Errors.Render = func(r *web.Request, err error) *web.Response {
+			if _, ok := errors.AsType[*web.InputError](err); !ok {
+				return nil
+			}
+
+			return web.JSON(map[string]any{"why": keyring.RefusalReason(err)}).WithStatus(http.StatusUnprocessableEntity)
+		}
+	}))
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1"), "taylor@example.test", wrong).AssertStatus(422).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+	browser(client, "Browser 1").PostJSON("/login", map[string]any{}).AssertStatus(422).AssertExactJSON(map[string]any{"why": ""})
 }

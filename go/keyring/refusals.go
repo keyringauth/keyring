@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"errors"
 	"net/http"
 
 	"go.laravel.com/validation"
@@ -93,4 +94,19 @@ func (e *refusedError) Respond(r *web.Request) *web.Response {
 	}
 
 	return web.JSON(map[string]any{"message": e.Error(), "errors": e.Fields, "reason": e.reason}).WithStatus(e.status)
+}
+
+// RefusalReason is why Keyring refused with err, as its JSON says it, such
+// as "throttled", for an Errors.Render of your own, which comes ahead of
+// Keyring's answer and so leaves the reason out unless it adds it. It's ""
+// for an error Keyring didn't refuse with, such as ordinary validation.
+func RefusalReason(err error) string {
+	if refused, ok := errors.AsType[*refusedError](err); ok {
+		return refused.reason
+	}
+	if _, ok := errors.AsType[*tooManyChanges](err); ok {
+		return becauseThrottled
+	}
+
+	return ""
 }
