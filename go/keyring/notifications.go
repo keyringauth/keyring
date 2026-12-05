@@ -84,6 +84,10 @@ type SecurityNotice struct {
 	// Reasons are what the risk signals found, each finding's reason one
 	// after another, for suspicious_activity, or "".
 	Reasons string
+	// Greeting is the greeting for who it's to, such as "Hello Taylor,",
+	// from [Keyring.GreetUsing], or "" for none. It's plain text, so escape
+	// it in HTML.
+	Greeting string
 	// addressProven is whether what it's about proves the address is the
 	// user's, so it goes to an address that isn't verified too: a password
 	// changed from a reset link, say.
@@ -187,16 +191,18 @@ func (n SecurityNotice) WhenShown() string {
 const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
 
 // Build returns Keyring's own email for the notice, as the PHP package's
-// SecurityNotice::toMail() builds its lines: the intro, when, the device
-// and the IP address (those it has), the button when it has one, what to
-// do if it wasn't the user, and who to contact. A plain-text body, its
-// lines a blank line apart, and an HTML one with everything escaped. The
-// PHP package's email wraps the same lines in Laravel's notification
-// layout (a greeting, a sign-off and the button's URL again), which is
-// Laravel's and not Keyring's.
+// SecurityNotice::toMail() builds its lines: the Greeting when it has one,
+// the intro, when, the device and the IP address (those it has), the
+// button when it has one, what to do if it wasn't the user, and who to
+// contact. A plain-text body, its lines a blank line apart, and an HTML
+// one with everything escaped. The PHP package's email wraps the same
+// lines in Laravel's notification layout (Laravel's "Hello!" when there's
+// no name, a sign-off and the button's URL again), which is Laravel's and
+// not Keyring's.
 func (n SecurityNotice) Build() mail.Message {
-	text := []string{n.Intro()}
-	htmlLines := []string{paragraph(n.Intro())}
+	text, htmlLines := opening(n.Greeting)
+	text = append(text, n.Intro())
+	htmlLines = append(htmlLines, paragraph(n.Intro()))
 
 	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"IP address", n.IP}} {
 		if detail[1] == "" {
@@ -235,6 +241,114 @@ func (n SecurityNotice) Build() mail.Message {
 // paragraph is text as an HTML paragraph that shows it as it is.
 func paragraph(text string) string {
 	return "<p>" + html.EscapeString(text) + "</p>"
+}
+
+// opening is the start of an email's plain-text and HTML lines: the
+// greeting, when there's one, as the PHP package's MailText::message()
+// opens with it. It's the application's text, so it's escaped like any
+// other line.
+func opening(greeting string) (text, htmlLines []string) {
+	if greeting == "" {
+		return nil, nil
+	}
+
+	return []string{greeting}, []string{paragraph(greeting)}
+}
+
+// GreetUsing greets the reader of every email Keyring builds by name:
+// "Hello Taylor," where the email had no greeting, as the PHP package's
+// Keyring::greetUsing(). greet gets who the email is for, the user, or nil
+// and the bare address for the emails sent to one (the PHP package's
+// AnonymousNotifiable), and returns the name, or "" for no greeting, which
+// is also what every email has until it's given one. A later one replaces
+// it. Give no name until the user's address is verified: anyone can
+// register with someone else's address, and a name of their own.
+//
+// It covers the security notices and the emails a flow needs alike:
+// verification_code, confirm_email_change, email_change_notice,
+// email_address_in_use and already_registered. The reset and verification
+// links have Laravel's wording, which Keyring's own emails for them keep,
+// so they're greeted only by an [Notifications.AccountMail] of the
+// application's own, with [AccountEmail.Greeting]. Don't look a name up
+// from a bare address: the copy of email_change_reverted sent to the new
+// address may be read by whoever took over the account.
+func (k *Keyring[U]) GreetUsing(greet func(ctx context.Context, user *U, address string) string) *Keyring[U] {
+	k.greeter = greet
+
+	return k
+}
+
+// Greeting is the greeting for who an email is for ("Hello Taylor,"), or
+// "" without a name, as the PHP package's Keyring::greeting(): user is nil
+// for a bare address. The name is the application's text, often typed by
+// the user, so it's cut to one line of 100 characters, which any real name
+// fits, without control or format characters: plain text, to escape
+// wherever it's shown. A greet that panics is
+// reported and gives no greeting, so the email still goes.
+func (k *Keyring[U]) Greeting(ctx context.Context, user *U, address string) string {
+	if k.greeter == nil {
+		return ""
+	}
+
+	name := func() (name string) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				laravel.Report(ctx, fmt.Errorf("%w: %v", errGreetingPanicked, recovered))
+				name = ""
+			}
+		}()
+
+		return k.greeter(ctx, user, address)
+	}()
+
+	if name = greetingName(name); name == "" {
+		return ""
+	}
+
+	return "Hello " + name + ","
+}
+
+// errGreetingPanicked is reported when GreetUsing's function panics.
+var errGreetingPanicked = errors.New("keyring: the GreetUsing function panicked, so the email has no greeting")
+
+// greetingName is a name as the PHP package's greeting() takes it:
+// Str::limit(Str::squish(mb_scrub($name)), 100), so its spaces are
+// squished before it's counted, and a name cut short ends in "...".
+func greetingName(name string) string {
+	name = squished(withoutControls(scrubbed(name)))
+	if cut := limited(name, 100); cut != name {
+		return cut + "..."
+	}
+
+	return name
+}
+
+// withoutControls is a name without control or format characters, such
+// as a bidi override that would make the greeting read backwards, or an
+// invisible space: whitespace becomes a space first, and the zero-width
+// joiner and non-joiner stay, as Persian and Indic names and emoji need
+// them.
+func withoutControls(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '\u200C' || r == '\u200D':
+			return r
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			return -1
+		}
+
+		return r
+	}, name)
+}
+
+// squished is text as Laravel's Str::squish() leaves it: trimmed as
+// Str::trim() trims it, and each run of whitespace within it one space.
+func squished(text string) string {
+	return strings.Join(strings.FieldsFunc(laravelTrimmed(text), func(r rune) bool {
+		return unicode.IsSpace(r) || r == 'ㅤ' || r == 'ᅠ'
+	}), " ")
 }
 
 // contactHref is where the support contact links to, as the PHP package's
@@ -291,6 +405,7 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 	if to.Email == "" {
 		return
 	}
+	notice.Greeting = k.Greeting(ctx, user, to.Email)
 
 	notice.Timezone = k.timezoneOf(ctx, user)
 	k.sendNotice(ctx, to, noticeKey(notice.Type, accountOf(k.config, user)), notice, true)
@@ -364,6 +479,7 @@ func (k *Keyring[U]) notifyAddress(ctx context.Context, address string, notice S
 		return
 	}
 
+	notice.Greeting = k.Greeting(ctx, nil, address)
 	sum := sha1.Sum([]byte(notice.Type + "|mail:" + strings.ToLower(address)))
 	k.sendNotice(ctx, mail.Address{Email: address}, "keyring-notice:"+hex.EncodeToString(sum[:]), notice, describeRequest)
 }

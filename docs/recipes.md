@@ -4,6 +4,7 @@
 - [Locations With stevebauman/location](#locations-with-stevebaumanlocation)
 - [Locations From Cloudflare](#locations-from-cloudflare)
 - [Emails With Maizzle](#emails-with-maizzle)
+- [First Names With hosmelq/name-of-person](#first-names-with-hosmelqname-of-person)
 - [SMS Codes](#sms-codes)
 - [Social Login](#social-login)
 - [Usernames Instead of Email Addresses](#usernames-instead-of-email-addresses)
@@ -14,7 +15,7 @@
 
 ## Introduction
 
-These are worked examples of the hooks in [Extending Keyring](extending.md), using packages people often reach for. The examples that use another package were written against `stevebauman/location` 7.8, `laravel/vonage-notification-channel` 3.3 and `@maizzle/framework` 6.3, on Laravel 13. If you use a newer version, check that package's documentation.
+These are worked examples of the hooks in [Extending Keyring](extending.md), using packages people often reach for. The examples that use another package were written against `stevebauman/location` 7.8, `laravel/vonage-notification-channel` 3.3, `@maizzle/framework` 6.3 and `hosmelq/name-of-person` 1.0, on Laravel 13. If you use a newer version, check that package's documentation.
 
 ## Locations With stevebauman/location
 
@@ -204,6 +205,37 @@ Two things often catch people out:
 - **Blade's `{{ }}` keeps the HTML safe.** A key's name is whatever the user typed, and escaping stops it adding a link to a genuine security email. Don't swap it for `{!! !!}` in the HTML views.
 
 The [example application](https://github.com/keyringauth/example#emails) has the whole setup, including a preview page for each email.
+
+## First Names With hosmelq/name-of-person
+
+Keyring can [greet the reader by name](security-log-and-emails.md#greeting-the-reader-by-name) in its emails, as "Hello Taylor,", once your app says what to call them. Laravel's users table keeps the full name in `name`, and [`hosmelq/name-of-person`](https://github.com/hosmelq/name-of-person) can take the first name from it.
+
+```bash
+composer require hosmelq/name-of-person
+```
+
+Give Keyring a callback that returns the first name:
+
+```php
+// app/Providers/KeyringServiceProvider.php
+use App\Models\User;
+use HosmelQ\NameOfPerson\PersonName;
+use Keyring\Facades\Keyring;
+
+Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User && $notifiable->hasVerifiedEmail()
+    ? PersonName::fromFull($notifiable->name ?? '')?->first
+    : null);
+```
+
+Every email Keyring builds now opens with "Hello Taylor," for Taylor Smith, and with Laravel's "Hello!" for anyone else, and for an account whose address isn't verified yet: anyone can register with someone else's address, and the name they typed shouldn't greet its owner.
+
+Three things to know:
+
+- **It splits at the first space.** `PersonName::fromFull()` takes everything before the first space as the first name. "Mary Ann Smith" is greeted as "Mary", and "Dr. Taylor Smith" as "Dr.". For names like that, [`theiconic/name-parser`](https://github.com/theiconic/name-parser) parses titles, middle names and "Smith, Taylor": return `(new \TheIconic\NameParser\Parser)->parse($notifiable->name ?? '')->getFirstname()`. It returns an empty string when it finds no first name, which Keyring treats as no name. Its last release was in 2019, and on PHP 8.4 and later it raises deprecation notices, which Laravel writes to its deprecations log channel.
+- **A blank name gives the plain greeting.** `fromFull()` returns `null` for an empty or blank name, and the `?->` passes that on. It only takes a string, so `?? ''` covers a `name` column that can be `null`: without it, each email to such a user would report a `TypeError`.
+- **Bare addresses get the plain greeting.** The email change emails, and the copies sent to an address the account no longer has, go to an `AnonymousNotifiable`, so the `instanceof` check returns `null` for them.
+
+If your users table already has a column for the first name, return that instead and skip the package.
 
 ## SMS Codes
 

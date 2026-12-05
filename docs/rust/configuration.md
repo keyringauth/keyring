@@ -350,6 +350,7 @@ There's no facade. What you set in code goes on the provider or in the config, a
 | `Keyring::page($name, $component)` | `pages.page()` and `pages.render_using()` in the config. |
 | `Keyring::risk()->signals([...])->respond(...)` | `risk.signals` and `risk.respond` in the config. See [Risk](risk.md). |
 | `Keyring::notifications([...])` | `notifications` in the config: `turn_on()`, `turn_off()`, `mail()`, `mail_using` and the flow emails' methods. |
+| `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `notifications.greet_using()` in the config, and `notifications::greeting(notifiable)`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | The provider's `create_users_using()`, `reset_user_passwords_using()`, `update_user_passwords_using()` and `change_emails_using()`. |
 | `Keyring::routes()` | `http::routes::<Users>(route, &config)`. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |

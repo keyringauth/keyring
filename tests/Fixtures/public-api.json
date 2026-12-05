@@ -294,6 +294,8 @@
         "findUsersUsing(Closure $callback): static",
         "for(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): Keyring\\UserKeyring",
         "forgetLastLoginMethod(?Illuminate\\Http\\Request $request = null): void",
+        "greetUsing(Closure $callback): static",
+        "greeting(object $notifiable): ?string",
         "guard(): Illuminate\\Contracts\\Auth\\StatefulGuard",
         "hasFactor(string $key): bool",
         "hasNotification(string $type): bool",
