@@ -37,7 +37,7 @@ The package has seven entry points:
 | `@keyringjs/keyring/vue-headless` | The main entry point and the headless helpers, plus `useForm()`, `useChallenge()` and `usePasskeyLogin()` for Vue without Inertia. |
 | `@keyringjs/keyring/react-headless` | The same for React without Inertia. |
 
-A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`, and uses the headless entry points, which take a `navigate` callback for the app's own router. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringauth/keyring/blob/main/docs/frontend.md).
+A frontend that Laravel doesn't serve, such as a Nuxt application on another subdomain, points the package at Laravel with `configureRequests({ baseUrl })`, and uses the headless entry points, which take a `navigate` callback for the app's own router. One on another site, or a mobile app, holds its session in a bearer token with `configureRequests({ bearerToken: { get, set } })`. The package needs the Keyring Composer package on the server. For the full details, see the [frontend documentation](https://github.com/keyringauth/keyring/blob/main/docs/frontend.md).
 
 ## License
 

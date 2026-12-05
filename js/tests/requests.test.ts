@@ -39,7 +39,7 @@ beforeEach(() => {
 
 // The settings are one object for the whole process, like the routes.
 afterEach(() => {
-  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined })
+  configureRequests({ baseUrl: null, credentials: undefined, csrfCookie: null, fetch: undefined, bearerToken: null })
   configureRoutes({ prefix: '' })
   restore()
 })
@@ -347,5 +347,80 @@ describe('a fetch of its own', () => {
 
     expect(own).toEqual(['/a'])
     expect(requests.map(request => request.url)).toEqual(['/b'])
+  })
+})
+
+describe('a bearer token', () => {
+  function store(initial: string | null = null) {
+    const kept = { token: initial, stored: [] as string[] }
+
+    return {
+      kept,
+      store: {
+        get: async () => kept.token,
+        set: (token: string) => {
+          kept.token = token
+          kept.stored.push(token)
+        },
+      },
+    }
+  }
+
+  test('asks for a token, keeps the one it\'s given, and sends it after', async () => {
+    const { kept, store: bearerToken } = store()
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'first' } })
+
+    await json('GET', '/login')
+    answer = () => new Response('{}', { status: 200 })
+    await json('POST', '/login', { email: 'taylor@example.com' })
+
+    expect(requests[0].headers['Keyring-Session']).toBe('bearer')
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[1].headers.Authorization).toBe('Bearer first')
+    expect(kept.stored).toEqual(['first'])
+  })
+
+  test('sends no xsrf token, fetches no csrf cookie, and no cookies across origins', async () => {
+    configureRequests({ baseUrl: 'https://api.example.net', csrfCookie: '/sanctum/csrf-cookie', bearerToken: store('held').store })
+
+    await json('POST', '/user/password', { password: 'secret' })
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].credentials).toBe('same-origin')
+    expect(requests[0].headers['X-XSRF-TOKEN']).toBeUndefined()
+    expect(requests[0].headers.Authorization).toBe('Bearer held')
+  })
+
+  test('takes a rotated token from an error answer too', async () => {
+    const { kept, store: bearerToken } = store('old')
+    configureRequests({ bearerToken })
+    answer = () => new Response('{"message":"Signed out."}', { status: 401, headers: { 'Keyring-Session-Token': 'new' } })
+
+    await expect(json('GET', '/user/sessions')).rejects.toThrow('Signed out.')
+
+    expect(kept.token).toBe('new')
+  })
+
+  test('never sends the token to another origin', async () => {
+    const { kept, store: bearerToken } = store('held')
+    configureRequests({ baseUrl: 'https://api.example.net', bearerToken })
+    answer = () => new Response('{}', { status: 200, headers: { 'Keyring-Session-Token': 'planted' } })
+
+    await json('POST', 'https://elsewhere.example/hook')
+
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[0].headers['Keyring-Session']).toBeUndefined()
+    expect(kept.token).toBe('held')
+  })
+
+  test('goes back to cookies with null', async () => {
+    configureRequests({ bearerToken: store('held').store })
+    configureRequests({ bearerToken: null })
+
+    await json('POST', '/user/password')
+
+    expect(requests[0].headers.Authorization).toBeUndefined()
+    expect(requests[0].headers['X-XSRF-TOKEN']).toBe('abc=')
   })
 })

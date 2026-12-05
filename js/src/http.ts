@@ -26,14 +26,36 @@ export interface RequestOptions {
   csrfCookie?: string | null
   /** Used in place of the global fetch(), for SSR or extra headers. */
   fetch?: Fetcher
+  /**
+   * Hold the session in a bearer token rather than Laravel's cookies, for a
+   * frontend on another site or a mobile app (the server's bearer tokens
+   * feature). Your app keeps the token: get() reads it and set() stores
+   * each new one Keyring sends. Requests then ask for a token, send it as
+   * "Authorization: Bearer", and send no XSRF token. The token only goes to
+   * the page's own origin and the baseUrl. null goes back to cookies.
+   */
+  bearerToken?: BearerTokenStore | null
 }
 
-const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie: string | null, fetch?: Fetcher } = {
+/**
+ * Where your app keeps a bearer token: memory, a mobile app's secure
+ * storage, or wherever the docs' security page allows. Either may be async.
+ */
+export interface BearerTokenStore {
+  get(): string | null | Promise<string | null>
+  set(token: string): void | Promise<void>
+}
+
+/** The response header a new bearer token comes back in. */
+export const BEARER_TOKEN_HEADER = 'Keyring-Session-Token'
+
+const settings: { baseUrl: string, credentials?: RequestCredentials, csrfCookie: string | null, fetch?: Fetcher, bearerToken: BearerTokenStore | null } = {
   baseUrl: '',
   csrfCookie: null,
+  bearerToken: null,
 }
 
-const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch']
+const options = ['baseUrl', 'credentials', 'csrfCookie', 'fetch', 'bearerToken']
 
 let fetchingCsrfCookie: Promise<void> | null = null
 
@@ -64,6 +86,10 @@ export function configureRequests(given: RequestOptions): void {
   if ('fetch' in given) {
     settings.fetch = given.fetch
   }
+
+  if ('bearerToken' in given) {
+    settings.bearerToken = given.bearerToken ?? null
+  }
 }
 
 /**
@@ -77,9 +103,10 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   }
 
   const target = locate(url)
-  let token = target.trusted ? xsrf() : null
+  // A bearer request proves its session with the token, not the XSRF one.
+  let token = target.trusted && settings.bearerToken === null ? xsrf() : null
 
-  if (token === null && method !== 'GET' && settings.csrfCookie !== null && target.trusted && typeof document !== 'undefined') {
+  if (token === null && method !== 'GET' && settings.csrfCookie !== null && settings.bearerToken === null && target.trusted && typeof document !== 'undefined') {
     await csrfCookie()
     token = xsrf()
 
@@ -168,20 +195,33 @@ function csrfCookie(): Promise<void> {
   return fetchingCsrfCookie
 }
 
-function send(target: Target, { headers, ...init }: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }): Promise<Response> {
+async function send(target: Target, { headers, ...init }: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> }): Promise<Response> {
   // Called on its own, not as settings.fetch(), since a browser's fetch
   // refuses to run with anything but the window as `this`.
   const request = settings.fetch ?? fetch
+  // Read once, so the answer is stored in the same store it was asked from.
+  const store = target.trusted ? settings.bearerToken : null
+  const bearer = store === null ? null : await store.get()
 
-  return request(target.url, {
+  const response = await request(target.url, {
     ...init,
-    credentials: settings.credentials ?? (target.toBase && origin(settings.baseUrl) !== pageOrigin() ? 'include' : 'same-origin'),
+    credentials: settings.credentials ?? (store === null && target.toBase && origin(settings.baseUrl) !== pageOrigin() ? 'include' : 'same-origin'),
     headers: {
       'Accept': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
+      ...(store !== null && { 'Keyring-Session': 'bearer' }),
+      ...(bearer && { Authorization: `Bearer ${bearer}` }),
       ...headers,
     },
   })
+
+  const issued = store === null ? null : response.headers.get(BEARER_TOKEN_HEADER)
+
+  if (store !== null && issued) {
+    await store.set(issued)
+  }
+
+  return response
 }
 
 /**
