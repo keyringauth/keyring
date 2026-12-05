@@ -17,12 +17,14 @@ use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enums\Category;
 use Keyring\Enums\FreezeReason;
 use Keyring\Enums\Purpose;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\AuthenticatorAdded;
 use Keyring\Events\AuthenticatorRemovalRefused;
 use Keyring\Events\AuthenticatorRemoved;
 use Keyring\Events\EnrollmentRefused;
 use Keyring\Events\RecoveryCodesGenerated;
 use Keyring\Exceptions\PasswordRequired;
+use Keyring\Exceptions\Refused;
 use Keyring\Exceptions\SignInChangesFrozen;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -259,7 +261,7 @@ class AuthenticatorChanges
         if ($checked === null) {
             EnrollmentRefused::dispatch($user, $factor->key(), 'password');
 
-            throw ValidationException::withMessages(['password' => __('validation.current_password')]);
+            throw Refused::because(RefusalReason::InvalidProof, ['password' => __('validation.current_password')]);
         }
     }
 
@@ -632,7 +634,7 @@ class AuthenticatorChanges
         );
 
         if ($checked === null) {
-            throw $this->passwordToRemove();
+            throw Refused::because(RefusalReason::InvalidProof, ['password' => __('keyring::keyring.password_to_remove_last_factor')]);
         }
 
         $min = PasswordRules::min();
