@@ -27,6 +27,10 @@ use laravel_keyring::{
 };
 use serde_json::{Value, json};
 
+// The application's own tables the tests need, such as `users`, shared with
+// the test applications that have a user type of their own.
+laravel::db::migrations!(pub fn migrations = "tests/it/support/migrations");
+
 pub const PASSWORD: &str = "correct horse battery staple";
 
 /// The morph class the tests' authenticators are stored under.
@@ -359,7 +363,7 @@ fn unrefreshed(
         .with_auth(|auth, _| {
             auth.session::<Users>();
         })
-        .with_migrations(db::migrations!("tests/it/support/migrations"))
+        .with_migrations(migrations())
         .with_routing(|routing, _| {
             routing.web(|route| {
                 route.post("/own-login", own_login);
