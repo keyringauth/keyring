@@ -33,6 +33,12 @@ $guard = config('keyring.guard');
 // an app without one keeps any /auth/... routes of its own.
 $sso = is_array(config('keyring.sso.providers')) && config('keyring.sso.providers') !== [];
 
+// The POST routes only take the providers configured, by name, so a POST
+// route of the app's own under /auth/{name}/, such as one for a provider it
+// signs in with some other way, isn't caught by Keyring's first.
+$configured = $sso ? implode('|', array_filter(array_map(strval(...), array_keys(array_filter(config('keyring.sso.providers'), is_array(...)))), fn (string $name) => preg_match('/^[A-Za-z0-9_-]+$/D', $name) === 1)) : '';
+$configured = $configured === '' ? '(?!)' : $configured;
+
 // Routes that read and then write Keyring's session state (pending logins,
 // code guesses, WebAuthn challenges, and the challenge pages and passkey
 // options that save them) call block() to take the session lock, so
@@ -213,7 +219,7 @@ if ($sso) {
     // only a page of the app's own could send. The cookie the sign in was
     // started with ties the POST to the browser instead (CallbackBindings).
     Route::post('/auth/{provider}/callback', [SingleSignOnController::class, 'hold'])
-        ->where('provider', '[A-Za-z0-9_-]+')
+        ->where('provider', $configured)
         ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
         ->middleware('throttle:keyring-login-options')
         ->name('keyring.sso.hold');
@@ -224,7 +230,7 @@ if ($sso) {
     // servers, so without the session or the CSRF token, and each is a
     // JWT the provider signed.
     Route::post('/auth/{provider}/notifications', [SingleSignOnController::class, 'notify'])
-        ->where('provider', '[A-Za-z0-9_-]+')
+        ->where('provider', $configured)
         ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, PreventRequestForgery::class, AuthenticateSession::class, KeyringAuthenticateSession::class, RequirePasswordChange::class])
         ->middleware('throttle:keyring-provider-notifications')
         ->name('keyring.sso.notifications');

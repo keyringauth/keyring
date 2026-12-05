@@ -324,6 +324,7 @@ describe('the form post', function () {
 
     it('answers 404 for a provider that sends the user back with a get', function () {
         new FakeIdentityProvider()->register('fake');
+        reloadRoutes();
 
         $this->post(route('keyring.sso.callback', 'fake'))->assertNotFound();
 
@@ -340,8 +341,18 @@ describe('the form post', function () {
         expect($refused->headers->getCookies())->toBe([]);
     });
 
-    it('answers 404 for a provider that is not configured', function () {
-        $this->post(route('keyring.sso.callback', 'nobody'))->assertNotFound();
+    it('leaves a POST route of the app\'s own under /auth/ for a provider it doesn\'t configure', function () {
+        config(['keyring.sso.providers' => ['fake' => config('keyring.sso.providers.apple')]]);
+        reloadRoutes();
+        Route::post('/auth/apple/callback', fn () => 'the app\'s own')->middleware('web')->withoutMiddleware(PreventRequestForgery::class);
+        Route::post('/auth/apple/notifications', fn () => 'the app\'s own too')->middleware('web')->withoutMiddleware(PreventRequestForgery::class);
+
+        expect($this->post('/auth/apple/callback')->assertOk()->getContent())->toBe('the app\'s own')
+            ->and($this->post('/auth/apple/notifications')->assertOk()->getContent())->toBe('the app\'s own too');
+    });
+
+    it('has no POST route for a provider that is not configured', function () {
+        $this->post(route('keyring.sso.callback', 'nobody'))->assertMethodNotAllowed();
     });
 
     it('links an account at Apple, through the post and back', function () {

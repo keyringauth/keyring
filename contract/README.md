@@ -514,7 +514,7 @@ Read through the [mail hook](#post-_keyring-testmail): the new address gets "Con
 
 Against the [fake identity provider](#the-fake-identity-provider), as `contract`.
 
-- `GET /login` lists it in `providers`, with the [posting one](#the-fake-identity-provider): `[{ "name": "contract", "label": "Contract", "url" }, { "name": "contract-post", "label": "Contract (post)", "url" }]`, each `url` being `/auth/{name}/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`. A provider that sends the user back with a `GET`, as `contract` does, takes no `POST` at its callback: `POST /auth/contract/callback` is a `404`, as it is for a provider that isn't configured. That route is where a provider that posts back sends the user: see below.
+- `GET /login` lists it in `providers`, with the [posting one](#the-fake-identity-provider): `[{ "name": "contract", "label": "Contract", "url" }, { "name": "contract-post", "label": "Contract (post)", "url" }]`, each `url` being `/auth/{name}/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`. A provider that sends the user back with a `GET`, as `contract` does, takes no `POST` at its callback: `POST /auth/contract/callback` is a `404`. A provider that isn't configured has no `POST` route there at all, so `POST /auth/nobody/callback` is a `405`, and an app's own `POST` route under `/auth/{name}/` for a name that isn't configured is left to answer. That route is where a provider that posts back sends the user: see below.
 
 ### A provider that posts the user back (`sso-form-post.test.ts`)
 

@@ -122,7 +122,8 @@ describe('signing in with an identity provider', () => {
     const browser = new Browser()
 
     expect((await browser.post(`/auth/${PROVIDER}/callback`, { state: 'x', code: 'y' })).status).toBe(404)
-    expect((await browser.post('/auth/nobody/callback', { state: 'x', code: 'y' })).status).toBe(404)
+    // There's no POST route for a provider that isn't configured, only the GET.
+    expect((await browser.post('/auth/nobody/callback', { state: 'x', code: 'y' })).status).toBe(405)
   })
 
   test('a linked account signs its user in', async () => {
