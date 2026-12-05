@@ -364,6 +364,9 @@ where
         if let Err(also) = failures.into_result() {
             laravel::report(also);
         }
+        if error.is::<sessions::OutOfTime>() {
+            outcome_unknown(user, unsettled::Via::Change).await;
+        }
 
         return Err(error);
     }
@@ -649,6 +652,9 @@ where
                     laravel::report(also);
                 }
             }
+            if may_have_saved.is_some() {
+                outcome_unknown(user, unsettled::Via::Reset).await;
+            }
 
             return Err(error);
         }
@@ -685,6 +691,22 @@ where
     .await?;
 
     Ok(Reset::Done(saved))
+}
+
+/// Say a reset's or change's action was stopped early, so the password may
+/// have changed ([`PasswordOutcomeUnknown`](events::PasswordOutcomeUnknown)).
+/// Reported, not returned: the action's failure is the one the request
+/// answers with.
+async fn outcome_unknown<U: Clone + Send + Sync + 'static>(user: &U, via: unsettled::Via) {
+    let said = events::dispatch(events::PasswordOutcomeUnknown {
+        user: user.clone(),
+        via: via.as_str().to_owned(),
+    })
+    .await;
+
+    if let Err(error) = said {
+        laravel::report(error);
+    }
 }
 
 /// The action's failure, or else the step's after it, reporting the step's

@@ -636,6 +636,19 @@ pub struct PasswordReset<U> {
     pub user: U,
 }
 
+/// A password reset's or change's action was stopped early, at its deadline
+/// or because the client went away, so it may still save the new password:
+/// Keyring has taken away what a saved password would, and the reset or
+/// change failed. `via` is `reset` or `change`. If the password turns out to
+/// have changed, [`PasswordReset`] or [`PasswordChanged`] follows once
+/// Keyring next loads the user and sees it. The PHP package has no deadline,
+/// and no such event.
+#[derive(Clone)]
+pub struct PasswordOutcomeUnknown<U> {
+    pub user: U,
+    pub via: String,
+}
+
 /// A user was held until they choose a new password, with
 /// [`require_password_change`](crate::require_password_change), or a lifted
 /// hold was put back in force by a reset to the password it was placed over.

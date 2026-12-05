@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 
 use super::{Failures, hash_of};
 use crate::account::Account;
+use crate::events;
 use crate::sessions::{self, EndReason};
 use crate::user::IntegerId;
 
@@ -38,6 +39,15 @@ pub(crate) enum Via {
 }
 
 impl Via {
+    /// Its name, as [`PasswordOutcomeUnknown`](crate::events::PasswordOutcomeUnknown)
+    /// gives it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Reset => "reset",
+            Self::Change => "change",
+        }
+    }
+
     /// Why the sessions a settled mark ends end.
     pub(crate) fn reason(self) -> EndReason {
         match self {
@@ -94,7 +104,7 @@ where
         return Ok(None);
     }
 
-    sessions::holding(account, || async {
+    let settled = sessions::holding(account, || async {
         let Some(mark) = cache::get::<Mark>(&key(account)).await? else {
             return Ok(None);
         };
@@ -129,9 +139,21 @@ where
             laravel::report(error);
         }
 
-        laravel::Result::Ok(Some(mark.via))
+        laravel::Result::Ok(Some((mark.via, stored)))
     })
-    .await
+    .await?;
+    let Some((via, saved)) = settled else {
+        return Ok(None);
+    };
+
+    // The password did change: said as the flow that changed it would have,
+    // so its email, log entry and the application's listeners run, once.
+    match via {
+        Via::Reset => events::dispatch(events::PasswordReset { user: saved }).await?,
+        Via::Change => events::dispatch(events::PasswordChanged { user: saved }).await?,
+    }
+
+    Ok(Some(via))
 }
 
 /// The record's user, for a session whose user the guard let go of, as it

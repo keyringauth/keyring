@@ -722,6 +722,10 @@ pub struct SecurityLog {
 pub struct Notifications {
     pub new_device: bool,
     pub password_changed: bool,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed: the ports' own notice, as the PHP package has no
+    /// deadline.
+    pub password_outcome_unknown: bool,
     pub authenticator_added: bool,
     pub authenticator_removed: bool,
     pub second_factor_failed: bool,
@@ -760,6 +764,7 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => self.new_device,
             NoticeKind::PasswordChanged => self.password_changed,
+            NoticeKind::PasswordOutcomeUnknown => self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => self.authenticator_removed,
             NoticeKind::SecondFactorFailed => self.second_factor_failed,
@@ -779,6 +784,7 @@ impl Notifications {
         match kind {
             NoticeKind::NewDevice => &mut self.new_device,
             NoticeKind::PasswordChanged => &mut self.password_changed,
+            NoticeKind::PasswordOutcomeUnknown => &mut self.password_outcome_unknown,
             NoticeKind::AuthenticatorAdded => &mut self.authenticator_added,
             NoticeKind::AuthenticatorRemoved => &mut self.authenticator_removed,
             NoticeKind::SecondFactorFailed => &mut self.second_factor_failed,
@@ -853,6 +859,7 @@ impl std::fmt::Debug for Notifications {
         f.debug_struct("Notifications")
             .field("new_device", &self.new_device)
             .field("password_changed", &self.password_changed)
+            .field("password_outcome_unknown", &self.password_outcome_unknown)
             .field("authenticator_added", &self.authenticator_added)
             .field("authenticator_removed", &self.authenticator_removed)
             .field("second_factor_failed", &self.second_factor_failed)
@@ -1628,6 +1635,9 @@ pub struct Sessions {
     /// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
     /// #     fn remember_token(&self) -> Option<&str> { None }
     /// # }
+    /// # impl laravel::notification::ReceivesMail for User {
+    /// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+    /// # }
     /// # struct Users;
     /// # impl laravel::auth::UserProvider for Users {
     /// #     type User = User;
@@ -1852,6 +1862,7 @@ impl KeyringConfig {
             notifications: Notifications {
                 new_device: true,
                 password_changed: true,
+                password_outcome_unknown: true,
                 authenticator_added: true,
                 authenticator_removed: true,
                 second_factor_failed: true,

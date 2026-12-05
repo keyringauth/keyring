@@ -930,3 +930,95 @@ async fn what_the_old_password_starts_after_a_reset_stopped_early_goes_once_the_
 
     Ok(())
 }
+
+static ANNOUNCE_LANDS: Notify = Notify::const_new();
+
+fn saving_late_to_announce() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.reset_passwords = true,
+        |provider| provider.reset_user_passwords_using(SavesLate(&ANNOUNCE_LANDS)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// The types of the security log's entries, oldest first.
+async fn logged() -> laravel::Result<Vec<String>> {
+    db::query!("SELECT type FROM keyring_events ORDER BY id")
+        .select()
+        .await?
+        .iter()
+        .map(|row| row.try_get::<String>("type"))
+        .collect()
+}
+
+/// The kinds of the security notices sent, in order, but for the new
+/// devices the test's browsers sign in from.
+fn noticed(
+    notifications: &laravel::notification::NotificationFake,
+) -> Vec<laravel_keyring::notifications::NoticeKind> {
+    notifications
+        .sent::<laravel_keyring::notifications::SecurityNotice>()
+        .iter()
+        .map(|sent| sent.notification().kind)
+        .filter(|kind| *kind != laravel_keyring::notifications::NoticeKind::NewDevice)
+        .collect()
+}
+
+// A reset stopped early is said as one whose outcome is unknown: logged as
+// `password_outcome_unknown` and emailed. Once the password turns out to
+// have changed, it's said as a reset, once.
+#[laravel::test(app = saving_late_to_announce)]
+async fn a_reset_stopped_early_is_said_as_unknown_and_then_as_a_reset_once_it_lands(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::NoticeKind;
+
+    let id = user(EMAIL).await?;
+    let notifications = laravel::notification::fake();
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    assert!(
+        logged()
+            .await?
+            .contains(&"password_outcome_unknown".to_owned())
+    );
+    assert!(!logged().await?.contains(&"password_reset".to_owned()));
+    let via = db::query!("SELECT meta FROM keyring_events WHERE type = 'password_outcome_unknown'")
+        .scalar::<serde_json::Value>()
+        .await?;
+    assert_eq!(via, Some(json!({ "via": "reset" })));
+    assert_eq!(
+        noticed(&notifications),
+        [NoticeKind::PasswordOutcomeUnknown]
+    );
+
+    let mut late = Browser::new(&app, "Browser 2");
+    late.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    land(&ANNOUNCE_LANDS, id).await?;
+    assert!(!late.signed_in().await);
+    let mut after = Browser::new(&app, "Browser 3");
+    after.sign_in(EMAIL, NEW_PASSWORD).await.assert_ok();
+    assert!(after.signed_in().await);
+
+    let resets = logged()
+        .await?
+        .into_iter()
+        .filter(|kind| kind == "password_reset")
+        .count();
+    assert_eq!(resets, 1);
+    assert_eq!(
+        noticed(&notifications),
+        [
+            NoticeKind::PasswordOutcomeUnknown,
+            NoticeKind::PasswordChanged
+        ]
+    );
+
+    Ok(())
+}

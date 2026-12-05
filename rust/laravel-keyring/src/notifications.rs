@@ -44,6 +44,9 @@ pub use self::flow::{
 pub enum NoticeKind {
     NewDevice,
     PasswordChanged,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed. The ports' own: the PHP package has no deadline.
+    PasswordOutcomeUnknown,
     AuthenticatorAdded,
     AuthenticatorRemoved,
     SecondFactorFailed,
@@ -62,6 +65,7 @@ impl NoticeKind {
         match self {
             Self::NewDevice => "new_device",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordOutcomeUnknown => "password_outcome_unknown",
             Self::AuthenticatorAdded => "authenticator_added",
             Self::AuthenticatorRemoved => "authenticator_removed",
             Self::SecondFactorFailed => "second_factor_failed",
@@ -107,6 +111,7 @@ impl SecurityNotice {
         match self.kind {
             NoticeKind::NewDevice => "New sign-in to your account".into(),
             NoticeKind::PasswordChanged => "Your password was changed".into(),
+            NoticeKind::PasswordOutcomeUnknown => "Your password may have been changed".into(),
             NoticeKind::AuthenticatorAdded => "A sign-in method was added".into(),
             NoticeKind::AuthenticatorRemoved => "A sign-in method was removed".into(),
             NoticeKind::SecondFactorFailed if self.name.is_none() => {
@@ -134,6 +139,11 @@ impl SecurityNotice {
                 "Your account was just signed in to from a device we haven't seen before.".into()
             }
             NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
+            NoticeKind::PasswordOutcomeUnknown => {
+                "A change to the password for your account may have gone through, so your other \
+                sessions were signed out."
+                    .into()
+            }
             NoticeKind::AuthenticatorAdded => {
                 format!("\"{name}\" was added as a way to sign in to your account.")
             }
@@ -204,6 +214,10 @@ impl SecurityNotice {
             NoticeKind::AuthenticatorAdded => {
                 "If you didn't add it, someone else may be signed in to your account. Remove it, \
                 sign out of your account everywhere, and change your password straight away."
+            }
+            NoticeKind::PasswordOutcomeUnknown => {
+                "If this wasn't you, reset your password and check your sign-in methods straight \
+                away."
             }
             NoticeKind::RecoveryCodesGenerated => {
                 "If you didn't make them, someone else may be signed in to your account. Sign out \
@@ -628,6 +642,7 @@ where
         .listen(unrecorded_device::<U>)
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(authenticator_added::<U>)
         .listen(authenticator_removed::<U>)
         .listen(factor_failed::<U>)
@@ -737,6 +752,24 @@ where
         NoticeKind::PasswordChanged,
         With::default(),
         true,
+    )
+    .await
+}
+
+/// One from a reset goes to an address that isn't verified too, as the
+/// reset's own notice does: the link went there.
+async fn password_outcome_unknown<U>(
+    event: Event<events::PasswordOutcomeUnknown<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordOutcomeUnknown,
+        With::default(),
+        event.via == "reset",
     )
     .await
 }
