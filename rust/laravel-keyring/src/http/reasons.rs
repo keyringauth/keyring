@@ -85,7 +85,7 @@ impl RefusalReason {
 /// `InvalidInput` or `TooManyAttempts`, which comes ahead of Keyring's and
 /// so leaves the reason out unless it adds it. `None` for an error Keyring
 /// didn't refuse with in this request, such as ordinary validation.
-pub fn refusal_reason(error: &(dyn std::error::Error + 'static)) -> Option<RefusalReason> {
+pub fn refusal_reason(error: &dyn std::error::Error) -> Option<RefusalReason> {
     noted(&error.to_string())
 }
 

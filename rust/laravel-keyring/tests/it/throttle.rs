@@ -722,11 +722,10 @@ async fn unlocking_the_password_lets_it_in_again_after_the_cap(
 fn rendering_its_own_way() -> Application {
     let app = support::configure(|_| {})
         .with_errors(|errors, _| {
+            // As the docs show it.
             errors.render(
-                |invalid: &laravel::validation::InvalidInput,
-                 _: &laravel::http::Request,
-                 status| {
-                    let reason = laravel_keyring::http::refusal_reason(invalid)
+                |error: &laravel::validation::InvalidInput, _request, status| {
+                    let reason = laravel_keyring::http::refusal_reason(&error)
                         .map(laravel_keyring::http::RefusalReason::as_str);
 
                     Some((
