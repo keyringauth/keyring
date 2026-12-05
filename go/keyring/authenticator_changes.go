@@ -981,11 +981,14 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 			return nil
 		}
 
-		// Ignoring the freeze, it only says whether this starts it over.
+		// Ignoring the freeze, it only says whether this starts it over. One
+		// of a factor Keyring for Go can't check can't say whether it was
+		// counted on, so it's taken to be, as the freeze fails closed.
 		destructive, err := k.ensureMayLose(ctx, owner, all, []authenticator{found}, true)
 		if err != nil {
 			return err
 		}
+		destructive = destructive || found.unknown
 		_, cascade := leftAfter(all, found)
 		gone = append([]authenticator{found}, cascade...)
 

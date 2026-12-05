@@ -124,3 +124,26 @@ func subjectsTo(fake *mailtest.Fake, address string) []string {
 
 	return subjects
 }
+
+func TestForcingOffOneOfAFactorKeyringForGoCantCheckCountsAsOneItCountsOn(t *testing.T) {
+	client := newApp(t, quick())
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	unknown := addAuthenticator(t, client, id, db.Values{"factor": "made-up", "name": "Unknown", "credential_id": "unknown"})
+	addTotp(t, client, id, 0)
+
+	removed, err := keyring.From[user](client.Context()).ForceRemoveAuthenticator(client.Context(), taylor(t, client), unknown)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(removed) != 1 || removed[0].Factor != "made-up" {
+		t.Errorf("it removed %+v, want the unknown one", removed)
+	}
+	if left := factorsOf(t, client, id); !slices.Equal(left, []string{"totp"}) {
+		t.Errorf("the user has %v left", left)
+	}
+	if changed, _ := db.Table("keyring_sign_in_changes").Count(client.Context()); changed != 1 {
+		t.Error("taking one Keyring can't check didn't start the freeze over")
+	}
+}
