@@ -177,6 +177,7 @@ A model list without attestation, an AAGUID that isn't a UUID, a root that can't
 | `sso.providers` | Empty | The identity providers, as `SsoProvider` values, in the order the login page lists them. |
 | `sso.request_for` | 10 minutes | How long a user sent to a provider has to come back. |
 | `sso.cache_for`, `sso.store` | One hour, the default store | How long providers' discovery documents and keys are cached, and where. |
+| `sso.cookie` | `None` | The name, before part of the state's hash, of the cookie a provider that posts back, such as Apple, has a browser hold for each sign-in. `None` gives `sso_binding`. |
 | `sso.extend(driver, resolver)` | | Adds a driver of your own. |
 
 See [Single Sign-On](sso.md).
@@ -310,6 +311,7 @@ There's no `security_log.channel`. See [Security Log & Emails](security-log-and-
 | `limits.lock_after` | `None` | Failures after which an account is locked until a reset. |
 | `limits.remember_names_for` | 30 days | How long the names typed at a lock are remembered. |
 | `limits.login_options` | 60 | The `keyring-login-options` limiter: passkey options and single sign-on redirects a minute from an address. |
+| `limits.provider_notifications` | 600 | The `keyring-provider-notifications` limiter: a provider's server-to-server notifications a minute from an address. |
 | `limits.session_changes`, `session_changes_per_user` | 6, 30 | The `keyring-session-changes` limiter: a minute from one session, and from all the user's together. |
 | `limits.codes`, `codes_per` | 3, ten minutes | How many codes an account is sent for one factor in each of three buckets. |
 | `limits.notices`, `notices_per` | 5, one hour | How many security emails of one kind an account gets. |

@@ -80,6 +80,7 @@ Every provider sends the user back to the same URL, whether they're signing in, 
 | `GET` | `/auth/{provider}/redirect` | Sends a guest to the provider, under the `keyring-login-options` limiter. |
 | `GET` | `/auth/{provider}/callback` | Where the provider sends the user back, to sign in, link or confirm. |
 | `POST` | `/auth/{provider}/callback` | Where a provider that posts back, such as Apple, sends the user. It runs without the session, its lock or the CSRF check, under the `keyring-login-options` limiter, and sends the browser on to the `GET` callback. See [Sign in with Apple](sso-providers.md#sign-in-with-apple). |
+| `POST` | `/auth/{provider}/notifications` | Where a provider sends its server-to-server notifications, such as Apple's, without the session or the CSRF check, under the `keyring-provider-notifications` limiter. A `404` for one that sends none. See [Apple's Notifications](sso-providers.md#apples-notifications). |
 | `GET` | `/confirm/sso/redirect` | Sends a signed-in user to the provider of a link on the confirm page. See [Step-Up](#step-up). |
 | `POST` | `/user/authenticators/sso` | Begins a link, with `provider`. See [Linking and Unlinking](#linking-and-unlinking). |
 
@@ -419,7 +420,7 @@ The callback's checks, the authorization parameters, the exchange and the privat
 
 ## Testing
 
-`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
+`laravel_keyring::testing::FakeIdentityProvider`, behind the crate's `testing` feature, stands in for a provider. It answers Keyring's requests through Laravel for Rust's HTTP client fake: discovery, signing keys, the token endpoint and GitHub's API. `FakeIdentityProvider::apple()` is Apple: its token endpoint only takes a client secret signed with its `private_key()`, `named()` sets the name it posts on a user's first sign-in, it hands out refresh tokens (`refresh_tokens()`), records the ones it's asked to revoke (`revoked()`, or `fail_revocation()` to refuse), and `notification(kind, event, claims)` gives the body of a server-to-server notification it signed. Its ID tokens are really signed, so every check Keyring makes runs in your tests:
 
 ```rust
 use laravel_keyring::testing::{AuthenticatorFactory, FakeIdentityProvider};

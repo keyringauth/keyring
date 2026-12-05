@@ -19,6 +19,8 @@
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
 - [Sign in with Apple](#sign-in-with-apple)
+    - [Revoking Tokens](#revoking-tokens)
+    - [Apple's Notifications](#apples-notifications)
 
 ## Introduction
 
@@ -238,25 +240,44 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 `SsoProvider::apple()` signs users in with their Apple Account, as the PHP package's `apple` driver does. Set it up at Apple as the [PHP docs](../sso-providers.md#setting-up-at-apple) describe: a Services ID with the callback URL as a return URL, a key with Sign in with Apple turned on, and your Team ID. Then add the provider:
 
 ```rust
-use laravel_keyring::sso::SsoProvider;
+use laravel_keyring::sso::{AppleKey, SsoProvider};
 
 SsoProvider::apple(
     "apple",
     env.get::<String>("APPLE_CLIENT_ID").unwrap_or_default(),
-    env.get::<String>("APPLE_TEAM_ID").unwrap_or_default(),
-    env.get::<String>("APPLE_KEY_ID").unwrap_or_default(),
-    env.get::<String>("APPLE_PRIVATE_KEY").unwrap_or_default(),
+    AppleKey {
+        team_id: env.get::<String>("APPLE_TEAM_ID").unwrap_or_default(),
+        key_id: env.get::<String>("APPLE_KEY_ID").unwrap_or_default(),
+        private_key: env.get::<String>("APPLE_PRIVATE_KEY").unwrap_or_default(),
+    },
 )
 ```
 
-The arguments are the Services ID, your Team ID, the key's ID, and the `.p8` file's path or contents, its line breaks written as `\n` if you like. They're kept in the provider's `options` under `team_id`, `key_id` and `private_key`. There's no client secret: Keyring signs a new ES256 one with the key for each sign-in, valid for 5 minutes (`sso::Apple::SECRET_FOR`). The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and logged.
+The Services ID is the client ID. `AppleKey` names the team and the key by field, so the two IDs can't be swapped, and `private_key` is the `.p8` file's path or contents, its line breaks written as `\n` if you like. They're kept in the provider's `options` under `team_id`, `key_id` and `private_key`, and printing the key leaves it out. There's no client secret: Keyring signs a new ES256 one with the key for each request to Apple, valid for 5 minutes (`sso::Apple::SECRET_FOR`). The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and logged.
 
 Everything else is the PHP package's, as its docs describe:
 
-- Apple sends the user back with a `POST`, which `POST /auth/{provider}/callback` takes without the session or the CSRF check. It's tied to the browser by the cookie `keyring_sso_apple` (`__Secure-` on HTTPS), `SameSite=None`, `HttpOnly`, `Secure` and kept to the callback's path, and sends the browser on with a `303` and a one-time key (`?resume=`), which the same browser redeems once within 60 seconds (`sso::bindings::HOLD_FOR`). See [How the Callback Comes Back](../sso-providers.md#how-the-callback-comes-back).
+- Apple sends the user back with a `POST`, which `POST /auth/{provider}/callback` takes without the session, its lock or the CSRF check. It's tied to the browser by a cookie named `sso_binding_` and 16 hex digits of the state's hash (`sso.cookie` renames the first part, and `__Secure-` goes before it over HTTPS), `HttpOnly`, `Secure`, `SameSite=None` and kept to the callback's path and this host. The `POST` sends the browser on with a `303` and a one-time key (`?resume=`), which the same browser redeems once within 60 seconds (`sso::bindings::HOLD_FOR`), and which then waits in its session, so the same URL finishes the sign-in after a confirm, a sign-in or a `429`. See [How the Callback Comes Back](../sso-providers.md#how-the-callback-comes-back).
 - The `name` is Apple's on the user's first sign-in only, and `claims` gain its `user`. `email_verified` and `is_private_email` are booleans in `claims`, and a [private relay address](../sso-providers.md#private-relay-addresses) is verified and private. See [What Apple Sends](../sso-providers.md#what-apple-sends).
-- Keyring asks for `name` and `email`, without `openid`, and sends no PKCE.
+- Keyring asks for `name` and `email`, without `openid`, sends no PKCE, and takes no `login_hint`.
 - The freshness is `Never`, and can't be `Reauthenticate`.
-- Apple's server-to-server notifications and token revocation are your application's job, as the [PHP docs](../sso-providers.md#when-a-user-leaves) explain.
+- The refresh token Apple gives at each sign-in is kept on the link, encrypted, and revoked at Apple from the queue whenever the link goes. See [Revoking Tokens](#revoking-tokens).
+- Apple's server-to-server notifications go to `POST /auth/apple/notifications`, which you register at Apple. See [Apple's Notifications](#apples-notifications).
 
-To sign people up with Apple from your own routes, start the request with `sso::start_with_cookie()` rather than `sso::start()`, which refuses a provider that posts back, and send the cookie it gives back with your redirect: `Redirect::to(url).with_cookie(cookie)`. Laravel for Rust has no queue of cookies for the next response that Keyring can reach, so it can't give the browser the cookie itself. Then take Apple's `POST` at a route of the callback's path with `sso::hold(&request, "apple")`, answered with a `303` to the URL it gives, with `.without_middleware::<laravel::session::StartSession>()` and `.without_middleware::<laravel::http::middleware::PreventRequestForgery>()`, and the session lock's and any other middleware that reads the session left off too. `sso::complete()` in your `GET` route redeems the key itself. See [Single Sign-On](differences.md#single-sign-on).
+To sign people up with Apple from your own routes, start the request with `sso::start_with_cookie()` rather than `sso::start()`, which refuses a provider that posts back, and send the cookie it gives back with your redirect: `cookie.attach(response)`. Laravel for Rust has no queue of cookies for the next response that Keyring can reach, so it can't give the browser the cookie itself. Then take Apple's `POST` at a route of the callback's path with `sso::hold(&request, "apple")`, answered with a `303` to the URL it gives, with `.without_middleware::<laravel::session::StartSession>()` and `.without_middleware::<laravel::http::middleware::PreventRequestForgery>()`, and the session lock's and any other middleware that reads the session left off too. `sso::complete()` in your `GET` route redeems the key itself. See [Single Sign-On](differences.md#single-sign-on).
+
+### Revoking Tokens
+
+A provider that revokes tokens (`IdentityProvider::revokes()`), Apple's driver today, has the refresh token it gives at each sign-in kept as the link's `secret`, encrypted with your application's key as the PHP package keeps it, and never shown or logged. Whenever Keyring removes the link, unlinked or removed from the user's settings, unlinked by a password reset, or with the account in `user_deleted()`, it queues `sso::revocation::RevokeProviderToken`, which revokes it at the provider, with the token still encrypted in the queue. A failure never stops the removal: the job is tried five times, after a minute, 5 minutes, 30 minutes and 2 hours. Run a queue worker unless your queue connection is `sync`.
+
+A link your application deletes with a query of its own isn't revoked, so remove links through Keyring.
+
+### Apple's Notifications
+
+Set the App ID's **Server-to-Server Notification Endpoint** to `https://example.com/auth/apple/notifications`. Keyring takes Apple's notifications there without the session or the CSRF check, under `limits.provider_notifications` (600 a minute from an address), and only once each: one sent again is answered and acted on no more. Each is a JWT Apple signed, checked against Apple's keys, for your client ID, and issued in the last day. A refused one is a `400`.
+
+- `consent-revoked` and `account-delete` delete the link, without revoking anything, log `provider_unlinked` and dispatch `ProviderNotified<U>`.
+- `email-disabled` and `email-enabled` set the link's `email_forwarding` meta to `false` or `true`, and dispatch `ProviderNotified<U>`, so your application can ask for an address that reaches the user. Keyring's own emails go to the user's address as before: mail to a relay address with forwarding off goes nowhere.
+- A notification of another type, or for an account nobody linked, is answered and does nothing.
+
+`events::ProviderNotified<U>` has `user`, `authenticator` and `notification`, an `sso::ProviderNotification` with `provider`, `issuer`, `subject`, `kind`, `id`, `email` and `event`, and `unlinks()`.

@@ -50,6 +50,7 @@ No event carries a password, code or token, but for the registry ID in the `sess
 | `FactorChallenged<U>` | The challenge page showed a factor. | `user`, `attempt`, `authenticator` |
 | `FactorVerified<U>` | A factor's proof was right. | `user`, `attempt`, `authenticator`, `verification` |
 | `ProviderIdentityAccepted<U>` | An [identity provider](sso.md#hearing-about-accepted-identities) account was accepted as the user's link. | `user`, `authenticator`, `identity`, `purpose` |
+| `ProviderNotified<U>` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) unlinked the user, or said whether their relay address forwards mail. | `user`, `authenticator`, `notification` |
 | `FactorFailed<U>` | A factor's proof was wrong, or the user wasn't found. | `user` (when found), `attempt`, `authenticator`, `factor`, and `username`, what was typed |
 | `Lockout` | A rate limit refused a request. It fires for every refused request. | `factor`, `retry_after` |
 | `AccountLocked<U>` | Failed attempts got a sign-in factor refused until a reset or `unlock()`. | `user`, `factor` |
