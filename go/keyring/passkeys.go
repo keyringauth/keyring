@@ -99,13 +99,29 @@ func relyingPartyOf(cfg WebAuthn, appURL string) (webauthn.RelyingParty, error) 
 			rp.Origins = append(rp.Origins, normalized)
 		}
 	}
+	rp.Algorithms = passkeyAlgorithms(cfg)
+
+	return rp, nil
+}
+
+// mlDSAAvailable reports whether this build can check ML-DSA signatures,
+// which a build against the FIPS 140-3 Go Cryptographic Module v1.0.0
+// can't. The tests swap it.
+var mlDSAAvailable = webauthn.MLDSAAvailable
+
+// passkeyAlgorithms are the COSE numbers of the algorithms cfg lists, in
+// its order: the ones offered to a browser, and the only ones a key may
+// sign with. ML-DSA is left out where this build can't check it, as the
+// PHP package leaves it out on an OpenSSL older than 3.5.
+func passkeyAlgorithms(cfg WebAuthn) []int64 {
+	var algorithms []int64
 	for _, name := range cfg.Algorithms {
-		if algorithm, ok := webauthn.AlgorithmNamed(name); ok {
-			rp.Algorithms = append(rp.Algorithms, algorithm)
+		if algorithm, ok := webauthn.AlgorithmNamed(name); ok && (!webauthn.IsMLDSA(algorithm) || mlDSAAvailable()) {
+			algorithms = append(algorithms, algorithm)
 		}
 	}
 
-	return rp, nil
+	return algorithms
 }
 
 // hostToASCII turns a domain into its ASCII form as the WHATWG URL
@@ -287,7 +303,7 @@ func (k *Keyring[U]) signInWithPasskey(r *web.Request) (*web.Response, error) {
 	if result.refused != nil {
 		box.wait()
 
-		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, authFailed)
+		return nil, k.refusedOn(r, "passkey", "credential", *result.refused, ReasonInvalidCredentials, authFailed)
 	}
 
 	return k.finishSignIn(r, result, asked)
@@ -307,7 +323,7 @@ func (k *Keyring[U]) attemptPasskey(r *web.Request, input map[string]any, asked 
 	// Only the address's limit counts a passkey alone, as the PHP package's
 	// Throttle::limitsFor() for an attempt that doesn't know its account
 	// yet: nothing is ever refused for the account here.
-	limits := ipLimits(factor, r.IP(), k.config.Limits)
+	limits := ipLimits(factor, clientIP(r), k.config.Limits)
 
 	// Who the key is, once it names someone who can be loaded, and whether
 	// it answered with a count that didn't go up. A failure before then is

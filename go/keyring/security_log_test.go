@@ -975,7 +975,8 @@ func TestASessionKeyringEndsSaysWhyForEveryReason(t *testing.T) {
 			client.Travel(46 * time.Minute)
 		}},
 		{"other_user", func(t *testing.T, client *laraveltest.Client, record string) {
-			if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": "999"}); err != nil {
+			other := createUser(t, client, "other@example.test")
+			if _, err := db.Table("keyring_sessions").Where("id", "=", record).Update(client.Context(), db.Values{"user_id": fmt.Sprint(other)}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -1007,5 +1008,31 @@ func TestASessionKeyringEndsSaysWhyForEveryReason(t *testing.T) {
 				t.Errorf("the end is on %v, %s, with %s", rows[1].AuthenticatableID, rows[1].Severity, text(rows[1].Meta))
 			}
 		})
+	}
+}
+
+func TestTheAddressKeptIsTheClientIPTheApplicationWorksOut(t *testing.T) {
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.Devices = true
+		cfg.ClientIP = func(r *web.Request) string { return r.Header.Get("Fly-Client-IP") }
+	}))
+	client.FreezeSecond()
+	createUser(t, client, "taylor@example.test")
+
+	signIn(browser(client, "Browser 1").WithHeader("Fly-Client-IP", "198.51.100.7"), "taylor@example.test", password).AssertOK()
+
+	for _, row := range events(t, client) {
+		if text(row.IP) != "198.51.100.7" {
+			t.Errorf("the %s entry has the IP %s, want the client IP", row.Type, text(row.IP))
+		}
+	}
+	for _, table := range []string{"keyring_sessions", "keyring_devices"} {
+		ip, err := db.Table(table).Value[string](client.Context(), "ip")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ip != "198.51.100.7" {
+			t.Errorf("%s keeps the IP %s, want the client IP", table, ip)
+		}
 	}
 }

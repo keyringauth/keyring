@@ -104,12 +104,12 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if pending == nil {
-		return k.startAgainAtLogin(r, expiredMessage)
+		return k.startAgainAtLogin(r, ReasonExpired, expiredMessage)
 	}
 	if pending.Exhausted {
 		forgetPendingLogin(r)
 
-		return k.startAgainAtLogin(r, tooManyCodesMessage)
+		return k.startAgainAtLogin(r, ReasonTooManyCodes, tooManyCodesMessage)
 	}
 
 	authenticators, err := k.authenticatorsOf(r, user)
@@ -123,7 +123,7 @@ func (k *Keyring[U]) showChallenge(r *web.Request) *web.Response {
 	if len(options) == 0 {
 		forgetPendingLogin(r)
 
-		return k.startAgainAtLogin(r, unavailableMessage)
+		return k.startAgainAtLogin(r, ReasonUnavailable, unavailableMessage)
 	}
 
 	return k.showOption(r, user, pending, options, authenticators, k.challengeURL(r))
@@ -234,7 +234,7 @@ func (k *Keyring[U]) verifyChallengeOf(r *web.Request, factor string) *web.Respo
 		return web.Fail(err)
 	}
 	if pending == nil {
-		return k.startAgainAtLogin(r, expiredMessage)
+		return k.startAgainAtLogin(r, ReasonExpired, expiredMessage)
 	}
 
 	verify, ok := challengeVerifiers[U](k.config)[factor]
@@ -290,9 +290,9 @@ func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, 
 
 	switch {
 	case done.refused != nil:
-		message := invalidMessage
+		reason, message := ReasonInvalidProof, invalidMessage
 		if current.Exhausted {
-			message = tooManyCodesMessage
+			reason, message = ReasonTooManyCodes, tooManyCodesMessage
 			// Kept, as the PHP package keeps what a failure changed:
 			// out of guesses, the page and every answer after send the
 			// browser back to start again.
@@ -301,7 +301,7 @@ func (k *Keyring[U]) checkAnswerWith(r *web.Request, user *U, current *attempt, 
 			}
 		}
 
-		return false, failedTo(r, refusedTo, k.refusedOn(r, factor, k.errorKeyOf(factor), *done.refused, message))
+		return false, failedTo(r, refusedTo, k.refusedOn(r, factor, k.errorKeyOf(factor), *done.refused, reason, message))
 	case !done.complete:
 		// A factor was just proved, so whoever planted or copied the old
 		// session ID mustn't share the progress.
@@ -439,7 +439,7 @@ func (k *Keyring[U]) answerAttempt(r *web.Request, user *U, confirming *attempt,
 	if err != nil {
 		return answered{}, err
 	}
-	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, r.IP(), owner, shown, known, cleared)
+	limits := challengeLimits(k.config.Limits, k.config.Features.Devices, factor, clientIP(r), owner, shown, known, cleared)
 
 	// Whether a step of the pipeline refused a right answer: refused as a
 	// wrong one, without saying the factor failed.
@@ -671,8 +671,8 @@ func challengeLimits(settings Limits, devices bool, factor, ip string, owner acc
 // startAgainAtLogin sends the browser back to the login page to start its
 // sign in again, with why on the username, as the PHP package's
 // ChallengeController::expired() does at sign in.
-func (k *Keyring[U]) startAgainAtLogin(r *web.Request, message string) *web.Response {
-	return k.startAgain(r, "login", k.loginURL(r), k.config.Username, message)
+func (k *Keyring[U]) startAgainAtLogin(r *web.Request, reason RefusalReason, message string) *web.Response {
+	return k.startAgain(r, "login", k.loginURL(r), k.config.Username, reason, message)
 }
 
 // startAgain sends the browser back to a page with why on one of its
@@ -680,7 +680,7 @@ func (k *Keyring[U]) startAgainAtLogin(r *web.Request, message string) *web.Resp
 // request gets the error as a validation error would put it, with the page
 // to go to by name, since a redirect followed would answer with that page
 // as though it had gone through, and the error would be lost.
-func (k *Keyring[U]) startAgain(r *web.Request, page, url, field, message string) *web.Response {
+func (k *Keyring[U]) startAgain(r *web.Request, page, url, field string, reason RefusalReason, message string) *web.Response {
 	if !wantsJSON(r) {
 		r.Session().FlashErrors("default", validation.Errors{{Field: field, Messages: []string{message}}})
 
@@ -692,5 +692,6 @@ func (k *Keyring[U]) startAgain(r *web.Request, page, url, field, message string
 		Errors   map[string][]string `json:"errors"`
 		Page     string              `json:"page"`
 		Redirect string              `json:"redirect"`
-	}{message, map[string][]string{field: {message}}, page, url}).WithStatus(http.StatusUnprocessableEntity)
+		Reason   RefusalReason       `json:"reason,omitempty"`
+	}{message, map[string][]string{field: {message}}, page, url, reason}).WithStatus(http.StatusUnprocessableEntity)
 }

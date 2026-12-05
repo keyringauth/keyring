@@ -321,6 +321,7 @@ describe('changing the email address', () => {
     const refused = await browser.post('/user/email', { email: newAddress() })
     expect(refused.status).toBe(429)
     expect(refused.body.errors.email).toEqual([expect.any(String)])
+    expect(refused.body.reason).toBe('throttled')
   })
 
   test('someone impersonating the user can see the change, but not ask for or cancel one', async () => {

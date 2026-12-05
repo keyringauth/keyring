@@ -1,7 +1,7 @@
-import { Form, usePage } from '@inertiajs/react'
+import { Form, Head, usePage } from '@inertiajs/react'
+import InputError from '@/components/input-error'
 import { Button } from '@/components/ui/button'
-import { InputError } from '@/components/ui/input'
-import AuthLayout from '@/layouts/auth-layout'
+import { Spinner } from '@/components/ui/spinner'
 
 interface Props {
   code: string | null
@@ -17,41 +17,50 @@ interface Props {
  * code to `url`. Anywhere else it asks for the code to be typed there, and
  * once the link has ended it says so.
  */
-export default function SignInLink({ code, sameBrowser, url, expiresAt }: Props) {
+export default function SignInLink(props: Props) {
+  const { code, url } = props
   // A failed post usually ends the link, so its error shows in every branch.
   const error = usePage().props.errors?.code
+  const { title } = SignInLink.layout(props)
 
-  if (sameBrowser && url !== null) {
-    return (
-      <AuthLayout title="Sign in" description="Finish signing in with the code from your email.">
-        <Form action={url} method="post" transform={data => ({ ...data, code })} className="grid gap-4">
+  return (
+    <>
+      <Head title={title} />
+
+      {url !== null && props.sameBrowser ? (
+        <Form action={url} method="post" transform={data => ({ ...data, code })} className="space-y-4">
           {({ processing, errors }) => (
             <>
-              <InputError message={errors.code} />
-              <Button type="submit" disabled={processing}>Sign in</Button>
+              <InputError message={errors.code} className="text-center" />
+              <Button type="submit" className="w-full" disabled={processing}>
+                {processing && <Spinner />}
+                Sign in
+              </Button>
             </>
           )}
         </Form>
-      </AuthLayout>
-    )
+      ) : props.expiresAt !== null ? (
+        <div className="space-y-4 text-center text-sm">
+          <InputError message={error} />
+          <p>Type the code from the email in that browser instead.</p>
+          <p className="text-muted-foreground">If you didn’t start signing in, don’t type it anywhere, and change your password.</p>
+        </div>
+      ) : (
+        <div className="space-y-4 text-center text-sm">
+          <InputError message={error} />
+          <p>Go back to where you started signing in, and send a new code from there.</p>
+        </div>
+      )}
+    </>
+  )
+}
+
+SignInLink.layout = ({ sameBrowser, url, expiresAt }: Props) => {
+  if (sameBrowser && url !== null) {
+    return { title: 'Sign in', description: 'Finish signing in with the code from your email.' }
   }
 
   return expiresAt !== null
-    ? (
-        <AuthLayout title="Use the browser you started in" description="This button only works in the browser where you started signing in.">
-          <div className="grid gap-4">
-            <InputError message={error} />
-            <p className="text-sm">Type the code from the email in that browser instead.</p>
-            <p className="text-sm text-muted">If you didn’t start signing in, don’t type it anywhere, and change your password.</p>
-          </div>
-        </AuthLayout>
-      )
-    : (
-        <AuthLayout title="This link has ended" description="It has expired or has been used.">
-          <div className="grid gap-4">
-            <InputError message={error} />
-            <p className="text-sm">Go back to where you started signing in, and send a new code from there.</p>
-          </div>
-        </AuthLayout>
-      )
+    ? { title: 'Use the browser you started in', description: 'This button only works in the browser where you started signing in.' }
+    : { title: 'This link has ended', description: 'It has expired or has been used.' }
 }

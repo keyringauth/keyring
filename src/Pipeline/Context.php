@@ -31,6 +31,14 @@ final class Context
     /** Whether a rate limit refused this request without saying so. */
     public bool $refused = false;
 
+    /**
+     * Whether the sign in was refused as it completed, though the proof was
+     * right: the app keeps the account out, or a change meanwhile ended it.
+     * A FailedResponse of your own should answer it as it answers a wrong
+     * proof, or it tells whoever sent it that the proof was right.
+     */
+    public bool $keptOut = false;
+
     /** Whether the risk lock was checked for this request. */
     public bool $riskLockChecked = false;
 

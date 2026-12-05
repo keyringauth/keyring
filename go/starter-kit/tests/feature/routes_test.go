@@ -35,7 +35,7 @@ func TestAGuestIsSentToTheLoginPage(t *testing.T) {
 	client := tests.New(t)
 	page := client.WithoutRedirects()
 
-	for _, path := range []string{"/dashboard", "/settings/profile", "/settings/password", "/settings/security", "/settings/sessions"} {
+	for _, path := range []string{"/dashboard", "/settings/profile", "/settings/password", "/settings/security", "/settings/sessions", "/settings/appearance"} {
 		page.Get(path).AssertRedirect("/login")
 	}
 
@@ -63,17 +63,55 @@ func TestAUserWhoHasntVerifiedTheirAddressIsSentToVerifyIt(t *testing.T) {
 	client.ActingAs(user).GetJSON("/dashboard").AssertForbidden()
 }
 
-func TestAVerifiedUserReachesTheDashboardAndProfile(t *testing.T) {
+func TestAVerifiedUserReachesTheDashboardProfileAndAppearance(t *testing.T) {
 	client := tests.New(t)
 	user := tests.User(t, client, "verified@example.com", true)
 	tests.Enroll(t, client, user)
 
-	for path, component := range map[string]string{"/dashboard": "dashboard", "/settings/profile": "settings/profile"} {
+	for path, component := range map[string]string{
+		"/dashboard":           "dashboard",
+		"/settings/profile":    "settings/profile",
+		"/settings/appearance": "settings/appearance",
+	} {
 		client.ActingAs(user).Get(path).
 			AssertOK().
 			AssertInertia(component).
 			AssertProp("auth.user.email", "verified@example.com").
 			AssertProp("auth.user.emailVerified", true)
+	}
+}
+
+func TestThePageIsDarkFromItsFirstPaintWhenTheUserChoseDark(t *testing.T) {
+	// The appearance settings page keeps the choice in a cookie the
+	// browser writes, unencrypted, which the root view reads. SetCookie
+	// sends it as a browser would, through EncryptCookies.
+	client := tests.New(t)
+
+	client.SetCookie("appearance", "dark")
+	client.Get("/").AssertOK().AssertSee(`<html lang="en" class="dark">`)
+
+	// Light, the system's, or anything else: the inline script follows the
+	// system's preference for "system".
+	for _, appearance := range []string{"light", "system", "'</script>"} {
+		client.SetCookie("appearance", appearance)
+		client.Get("/").
+			AssertOK().
+			AssertSee(`<html lang="en">`).
+			AssertDontSee(`</script>'`)
+	}
+}
+
+func TestTheSidebarStaysAsTheUserLeftIt(t *testing.T) {
+	client := tests.New(t)
+	user := tests.User(t, client, "verified@example.com", true)
+	tests.Enroll(t, client, user)
+
+	client.ActingAs(user).Get("/dashboard").AssertOK().AssertProp("sidebarOpen", true)
+
+	// As the sidebar writes it, unencrypted.
+	for state, open := range map[string]bool{"true": true, "false": false} {
+		client.SetCookie("sidebar_state", state)
+		client.ActingAs(user).Get("/dashboard").AssertOK().AssertProp("sidebarOpen", open)
 	}
 }
 

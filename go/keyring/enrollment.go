@@ -335,10 +335,8 @@ func (k *Keyring[U]) beginPasskey(r *web.Request, user *U, authenticators []auth
 		Attestation:            "none",
 		ExcludeCredentials:     []webauthn.Descriptor{},
 	}
-	for _, named := range k.config.WebAuthn.Algorithms {
-		if algorithm, ok := webauthn.AlgorithmNamed(named); ok {
-			options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
-		}
+	for _, algorithm := range passkeyAlgorithms(k.config.WebAuthn) {
+		options.PubKeyCredParams = append(options.PubKeyCredParams, credentialParameter{Type: "public-key", Alg: algorithm})
 	}
 
 	// Every key the user has, of any factor, confirmed or not, as the PHP
@@ -479,7 +477,7 @@ func (k *Keyring[U]) confirmPasskey(r *web.Request, kept enrollment, input map[s
 	// Answered before, in another copy of the session. With the session
 	// kept on the server the enrollment would be gone, so say the same.
 	if spent == "" {
-		return nil, invalidOn("credential", enrollmentExpiredMessage)
+		return nil, refusedBecause(ReasonExpired, "credential", enrollmentExpiredMessage)
 	}
 
 	var issued creationOptions

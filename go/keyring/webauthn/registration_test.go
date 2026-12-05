@@ -141,6 +141,30 @@ func TestARegistrationWithAKeyTheSiteDoesntTakeIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnMLDSAKeyRegistersAtEachLevelOnlyWhereItsAsked(t *testing.T) {
+	rp := testParty()
+	rp.Algorithms = append(rp.Algorithms, MLDSA44, MLDSA65, MLDSA87)
+
+	for _, algorithm := range []int64{MLDSA44, MLDSA65, MLDSA87} {
+		key := newKey(t, algorithm)
+		creation := testCreation()
+		if _, err := rp.VerifyRegistration(key.attest(t, creation, nil, nil), creation); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s registered where the options didn't ask for it: %v", AlgorithmName(algorithm), err)
+		}
+
+		creation.Algorithms = []int64{algorithm, ES256}
+		registered, err := rp.VerifyRegistration(key.attest(t, creation, nil, nil), creation)
+		if err != nil || !slices.Equal(registered.PublicKey, key.cose(t)) {
+			t.Errorf("%s: %v", AlgorithmName(algorithm), err)
+		}
+
+		// Asked for, but not among the site's algorithms.
+		if _, err := testParty().VerifyRegistration(key.attest(t, creation, nil, nil), creation); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s registered where the site doesn't take it: %v", AlgorithmName(algorithm), err)
+		}
+	}
+}
+
 func TestARegistrationWithAnEmptyCredentialIDIsRefused(t *testing.T) {
 	key := newKey(t, ES256)
 	key.id = []byte{}

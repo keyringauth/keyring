@@ -70,7 +70,7 @@ type importRun struct {
 	skipped, failed                          []string
 	// refused are the passkeys that came across but the application
 	// refuses at sign in: the user each belongs to, by the algorithm it
-	// signs with, in the order they were met.
+	// signs with (or refusedU2F), in the order they were met.
 	refused []refusedPasskeys
 	// inKeyring is whether each user already had sign-in methods in
 	// Keyring when this run first came to them.
@@ -655,9 +655,11 @@ func (i *importCommand[U]) importPasskey(ctx context.Context, run *importRun, ta
 	// Imported all the same. It may be all the user has, it works again
 	// the moment the application takes its algorithm, and left behind it
 	// would be gone for good once the passkeys table is dropped.
-	if key, err := webauthn.ParsePublicKey(record.publicKey); err != nil || !i.k.relying.Takes(key) {
+	if key, err := webauthn.ParsePublicKey(record.publicKey); err != nil || key.U2F() || !i.k.relying.Takes(key) {
 		algorithm := "a key that can't be read"
-		if err == nil {
+		if err == nil && key.U2F() {
+			algorithm = refusedU2F
+		} else if err == nil {
 			algorithm = webauthn.AlgorithmName(key.Algorithm)
 		}
 		at := slices.IndexFunc(run.refused, func(one refusedPasskeys) bool { return one.algorithm == algorithm })
@@ -723,24 +725,38 @@ func isCredentialID(id string) bool {
 	return id != "" && ok && webauthn.Encode(decoded) == id
 }
 
+// refusedU2F is where run.refused files a passkey stored as a bare FIDO U2F
+// key, which no algorithm in the list would let sign in.
+const refusedU2F = "FIDO U2F"
+
 // passkeyRefusal is what to tell whoever runs the application about
 // passkeys that were imported but won't be taken, and whose they are, in
 // the PHP package's words, naming the settings where it names
 // config/keyring.php: laravel/passkeys offers RS256, which Keyring only
-// takes when the application lists it.
+// takes when the application lists it. Nothing in the list would help a
+// FIDO U2F key, which needs the appid extension.
 func passkeyRefusal(cfg Config, algorithm string, users []int64) string {
 	noun := "passkeys"
 	if len(users) == 1 {
 		noun = "passkey"
 	}
 	passkeys := fmt.Sprintf("%d imported %s signing with %s will be refused at sign in", len(users), noun, algorithm)
+	if algorithm == refusedU2F {
+		passkeys = fmt.Sprintf("%d imported %s stored as a FIDO U2F key will be refused at sign in", len(users), noun)
+	}
 	listed := slices.Contains(cfg.WebAuthn.Algorithms, algorithm)
+	// Known, and one this build can check: listing ML-DSA does nothing in a
+	// build against the FIPS 140-3 Go Cryptographic Module v1.0.0.
+	number, known := webauthn.AlgorithmNamed(algorithm)
+	known = known && (!webauthn.IsMLDSA(number) || mlDSAAvailable())
 
 	var why string
 	switch {
+	case algorithm == refusedU2F:
+		why = "a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey"
 	case listed && algorithm == "RS256":
 		why = "the RSA key is shorter than WebAuthn.MinimumRSABits allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey"
-	case !listed && slices.Contains([]string{"ES256", "EdDSA", "RS256"}, algorithm):
+	case !listed && known:
 		why = fmt.Sprintf("%s isn't in WebAuthn.Algorithms. Add %q to that list to keep them working, or their users will need to add a new passkey", algorithm, algorithm)
 	default:
 		why = "this server can't check those signatures, so their users will need to add a new passkey"

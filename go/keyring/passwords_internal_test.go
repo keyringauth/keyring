@@ -2,7 +2,6 @@ package keyring
 
 import (
 	"context"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -102,15 +101,10 @@ func TestTheMinimumIsOnlyEverRaised(t *testing.T) {
 	}
 }
 
+// The package's suite checks the copy matches its resources/passwords.
 func TestTheCommonPasswordsAreThePHPPackagesOwn(t *testing.T) {
 	if got := len(commonPasswords()); got != 13_052 {
 		t.Errorf("the list has %d passwords, want 13,052", got)
-	}
-
-	// The PHP package's file, when the module is built in its repository:
-	// the copy has to match it.
-	if theirs, err := os.ReadFile("../../resources/passwords/common.txt"); err == nil && string(theirs) != commonList {
-		t.Error("resources/passwords/common.txt has changed: copy it to go/keyring/resources/passwords")
 	}
 }
 

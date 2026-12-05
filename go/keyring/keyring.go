@@ -190,7 +190,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 		// First of all, so whatever runs on any route, the web group's, the
 		// API group's or a bare one, writes the security log with the
 		// request's address, browser and ID.
-		m.Global.Prepend(noteRequest{})
+		m.Global.Prepend(noteRequest{clientIP: cfg.ClientIP})
 		// The session lock for routes that list BlockSession, taken before
 		// the session is read, and around StartSession what keeps a request
 		// sent before its session got a new ID from undoing it.

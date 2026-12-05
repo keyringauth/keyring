@@ -18,6 +18,7 @@ pub mod users;
 
 use laravel::Application;
 use laravel::config::Section;
+use laravel::cookie::EncryptCookies;
 use laravel::foundation::ApplicationBuilder;
 use laravel_keyring::config::{EmailCodes, KeyProfile};
 use laravel_keyring::http::RequireEnrollment;
@@ -25,7 +26,7 @@ use laravel_keyring::policy::{Attempt, Device};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
-use crate::inertia::HandleInertiaRequests;
+use crate::inertia::{HandleAppearance, HandleInertiaRequests, PLAIN_COOKIES};
 use crate::users::{User, Users};
 
 /// The starter kit's own settings, read from the environment.
@@ -53,6 +54,8 @@ pub fn policy(_user: &User, attempt: &Attempt) -> Requirement {
 
     Requirement::aal2().if_enrolled()
 }
+
+laravel::db::migrations!(fn migrations = "database/migrations");
 
 /// The application, configured.
 pub fn app() -> ApplicationBuilder {
@@ -112,11 +115,16 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
             // for a user type that derives `MustVerifyEmail`.
             laravel_keyring::http::verification_page::<User>(auth);
         })
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_middleware(|middleware, config| {
             let require_second_factor = config.section::<StarterKit>().require_second_factor;
 
+            // The appearance and sidebar cookies are written by the browser,
+            // so they're left unencrypted, as in the Laravel starter kit.
+            middleware.replace(EncryptCookies::except(PLAIN_COOKIES));
+
             middleware.web(|web| {
+                web.append(HandleAppearance);
                 web.append(laravel::inertia::middleware(HandleInertiaRequests));
 
                 // A second factor for everyone (OWASP ASVS 5.0.0, 6.3.3): a

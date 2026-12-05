@@ -1,10 +1,14 @@
-import { router, useForm, usePage } from '@inertiajs/react'
+import { Form, Head, router, useForm, usePage } from '@inertiajs/react'
+import { MailCheck } from 'lucide-react'
 import type { FormEvent } from 'react'
 import Heading from '@/components/heading'
+import InputError from '@/components/input-error'
 import StatusMessage from '@/components/status-message'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Field } from '@/components/ui/input'
-import SettingsLayout from '@/layouts/settings-layout'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Spinner } from '@/components/ui/spinner'
 import { formatDate } from '@/lib/utils'
 
 interface PendingEmail {
@@ -22,13 +26,7 @@ interface PendingEmail {
  */
 export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail | null }) {
   const { auth } = usePage().props
-  const profile = useForm({ name: auth.user?.name ?? '' })
   const email = useForm({ email: '' })
-
-  function saveProfile(event: FormEvent) {
-    event.preventDefault()
-    profile.patch('/settings/profile', { preserveScroll: true })
-  }
 
   function changeEmail(event: FormEvent) {
     event.preventDefault()
@@ -44,45 +42,110 @@ export default function Profile({ pendingEmail }: { pendingEmail: PendingEmail |
   }
 
   return (
-    <SettingsLayout title="Profile">
+    <>
+      <Head title="Profile settings" />
+
+      <h1 className="sr-only">Profile settings</h1>
+
       <StatusMessage />
 
-      <section className="space-y-6">
-        <Heading title="Profile" description="Your name, as the app shows it." />
-        <form onSubmit={saveProfile} className="grid max-w-md gap-4">
-          <Field id="name" label="Name" required autoComplete="name" value={profile.data.name} onChange={e => profile.setData('name', e.target.value)} error={profile.errors.name} />
-          <Button type="submit" className="justify-self-start" disabled={profile.processing}>Save</Button>
-        </form>
-      </section>
+      <div className="space-y-6">
+        <Heading variant="small" title="Profile" description="Update your name" />
 
-      <section className="space-y-6">
-        <Heading title="Email address" description={`You sign in with ${auth.user?.email}. A new address is only used once you've confirmed it from the email we send there.`} />
+        <Form action="/settings/profile" method="patch" options={{ preserveScroll: true }} className="space-y-6">
+          {({ processing, errors }) => (
+            <>
+              <div className="grid gap-2">
+                <Label htmlFor="name">Name</Label>
+                <Input
+                  id="name"
+                  className="mt-1 block w-full"
+                  defaultValue={auth.user?.name}
+                  name="name"
+                  required
+                  autoComplete="name"
+                  placeholder="Full name"
+                />
+                <InputError className="mt-2" message={errors.name} />
+              </div>
+
+              <div className="flex items-center gap-4">
+                <Button disabled={processing}>
+                  {processing && <Spinner />}
+                  Save
+                </Button>
+              </div>
+            </>
+          )}
+        </Form>
+      </div>
+
+      <div className="space-y-6">
+        <Heading
+          variant="small"
+          title="Email address"
+          description={`You sign in with ${auth.user?.email}. A new address is only used once you've confirmed it from the email we send there.`}
+        />
 
         {pendingEmail && (
-          <div className="max-w-md space-y-3 rounded-md border bg-card p-4 text-sm">
-            <p>
-              {pendingEmail.confirmed ? (
-                <>
-                  <strong>{pendingEmail.email}</strong> is confirmed. Waiting for your current address to confirm the
-                  change too
-                </>
-              ) : (
-                <>
-                  Waiting for <strong>{pendingEmail.email}</strong> to be confirmed
-                  {pendingEmail.needsCurrentConfirmation && ', and for your current address to confirm the change'}
-                </>
-              )}
-              , until {formatDate(pendingEmail.expiresAt)}. The links are in your email.
-            </p>
-            <Button variant="secondary" onClick={() => router.delete('/user/email', { preserveScroll: true })}>Cancel the change</Button>
-          </div>
+          <Alert>
+            <MailCheck />
+            <AlertTitle>Waiting for confirmation</AlertTitle>
+            <AlertDescription>
+              <p>
+                {pendingEmail.confirmed ? (
+                  <>
+                    <strong>{pendingEmail.email}</strong> is confirmed. Waiting for your current address to confirm the change too
+                  </>
+                ) : (
+                  <>
+                    Waiting for <strong>{pendingEmail.email}</strong> to be confirmed
+                    {pendingEmail.needsCurrentConfirmation && ', and for your current address to confirm the change'}
+                  </>
+                )}
+                , until {formatDate(pendingEmail.expiresAt)}. The links are in your email.
+              </p>
+              <Button variant="outline" size="sm" className="mt-1" onClick={() => router.delete('/user/email', { preserveScroll: true })}>
+                Cancel the change
+              </Button>
+            </AlertDescription>
+          </Alert>
         )}
 
-        <form onSubmit={changeEmail} className="grid max-w-md gap-4">
-          <Field id="email" label="New email address" type="email" required autoComplete="email" value={email.data.email} onChange={e => email.setData('email', e.target.value)} error={email.errors.email} />
-          <Button type="submit" className="justify-self-start" disabled={email.processing}>Change email</Button>
+        <form onSubmit={changeEmail} className="space-y-6">
+          <div className="grid gap-2">
+            <Label htmlFor="email">New email address</Label>
+            <Input
+              id="email"
+              type="email"
+              className="mt-1 block w-full"
+              name="email"
+              required
+              autoComplete="email"
+              placeholder="Email address"
+              value={email.data.email}
+              onChange={e => email.setData('email', e.target.value)}
+            />
+            <InputError className="mt-2" message={email.errors.email} />
+          </div>
+
+          <div className="flex items-center gap-4">
+            <Button type="submit" disabled={email.processing}>
+              {email.processing && <Spinner />}
+              Change email
+            </Button>
+          </div>
         </form>
-      </section>
-    </SettingsLayout>
+      </div>
+    </>
   )
+}
+
+Profile.layout = {
+  breadcrumbs: [
+    {
+      title: 'Profile settings',
+      href: '/settings/profile',
+    },
+  ],
 }

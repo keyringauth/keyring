@@ -156,6 +156,14 @@ type Config struct {
 	// wherever it's put. Nil is APP_URL. Never the request's Host header,
 	// which whoever sent the request chose.
 	LinkRoot func(ctx context.Context) string
+	// ClientIP is the visitor's IP address, for an application that works
+	// it out itself, such as from a header its host sets that Laravel for
+	// Go's trusted proxies can't read. Keyring goes by it everywhere it
+	// reads an address: the rate limits keyed by address, the sessions
+	// list, the devices, the security log and the security emails. Nil
+	// takes r.IP(), as does an answer that isn't an IP address, "" among
+	// them, and an IPv6 address with a zone.
+	ClientIP func(r *web.Request) string
 	// SupportContact is where users can reach the application about their
 	// account, a page's URL or an email address, as the PHP package's
 	// support_contact. Keyring's security emails end with "if this wasn't
@@ -356,10 +364,15 @@ type WebAuthn struct {
 	// another. Signing in with a passkey alone always asks for it.
 	RequireUserVerification bool
 	// Algorithms are the signatures keys may use, in order of preference,
-	// as the PHP package names them: ES256, EdDSA and RS256. A key that
-	// signs with any other is refused. RS256 is off unless listed: OWASP
-	// ASVS doesn't approve its padding, and its keys fall short of 128 bits
-	// of strength.
+	// as the PHP package names them: ES256, EdDSA, RS256, ML-DSA-44,
+	// ML-DSA-65 and ML-DSA-87. A key that signs with any other is refused.
+	// RS256 is off unless listed: OWASP ASVS doesn't approve its padding,
+	// and its keys fall short of 128 bits of strength. ML-DSA (FIPS 204),
+	// post-quantum, is off unless listed too, as few authenticators make
+	// such keys yet: list it first to prefer it. A build against the FIPS
+	// 140-3 Go Cryptographic Module v1.0.0, as GOFIPS140=v1.0.0 selects
+	// (and certified, as of Go 1.27), has no ML-DSA, so there it's left
+	// out, and a list of nothing else stops the application booting.
 	Algorithms []string
 	// MinimumRSABits is the shortest RSA key RS256 takes, in bits: never
 	// under 2048, whatever it says.
@@ -1131,10 +1144,17 @@ func (c Config) check() error {
 		if len(c.WebAuthn.Algorithms) == 0 {
 			refuse("WebAuthn.Algorithms is empty, which would refuse every passkey: list the signatures keys may use, such as ES256 and EdDSA, or turn Factors.Passkeys off")
 		}
+		known := true
 		for _, name := range c.WebAuthn.Algorithms {
 			if _, ok := webauthn.AlgorithmNamed(name); !ok {
-				refuse("WebAuthn.Algorithms has %q, but Keyring only knows the WebAuthn algorithms ES256, EdDSA and RS256", name)
+				known = false
+				refuse("WebAuthn.Algorithms has %q, but Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87", name)
 			}
+		}
+		// As the PHP package throws when OpenSSL is older than 3.5 and
+		// nothing but ML-DSA is listed.
+		if known && len(c.WebAuthn.Algorithms) > 0 && len(passkeyAlgorithms(c.WebAuthn)) == 0 {
+			refuse("WebAuthn.Algorithms lists only ML-DSA, which this build can't check: the FIPS 140-3 Go Cryptographic Module v1.0.0 doesn't have it. List ES256 or EdDSA too, or build with another GOFIPS140 setting")
 		}
 		if c.WebAuthn.Timeout < 0 || c.WebAuthn.LoginOptionsFor < 0 {
 			refuse("WebAuthn.Timeout is %s and WebAuthn.LoginOptionsFor %s: set them to zero or longer", c.WebAuthn.Timeout, c.WebAuthn.LoginOptionsFor)

@@ -420,6 +420,11 @@ it('turns users away when the policy needs factors they do not have', function (
     $this->get(route('keyring.login.challenge'))
         ->assertRedirect('/login')
         ->assertSessionHasErrors(['email' => __('keyring::keyring.unavailable')]);
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password']);
+    $this->getJson(route('keyring.login.challenge'))
+        ->assertUnprocessable()
+        ->assertJsonPath('page', 'login')
+        ->assertJsonPath('reason', 'unavailable');
 });
 
 it('asks for the enrolled second factor when the policy wants more than the user can give', function (Requirement $policy) {
@@ -715,5 +720,15 @@ describe('authenticators for a factor that isn\'t registered', function () {
 
         $this->post(route('keyring.confirm.verify', 'password'), ['password' => 'password'])
             ->assertSessionHasErrors(['password' => __('keyring::keyring.unavailable')]);
+    });
+
+    it('says why to a json client', function () {
+        $this->postJson('/login', ['email' => 'taylor@example.com', 'password' => 'password'])
+            ->assertUnprocessable()
+            ->assertExactJson([
+                'message' => __('keyring::keyring.unavailable'),
+                'errors' => ['email' => [__('keyring::keyring.unavailable')]],
+                'reason' => 'unavailable',
+            ]);
     });
 });

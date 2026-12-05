@@ -230,13 +230,13 @@ The constructor accepts these options:
 | `origin` | The first origin Keyring accepts | The origin the key claims to be on. Unless you set `webauthn.origins`, that's your `APP_URL`'s origin. |
 | `userVerification` | `true` | Whether the key reports that it verified the user. Use `false` for a basic security key. |
 | `aaguid` | 16 zero bytes | The AAGUID the key reports, as raw bytes. |
-| `algorithm` | `ES256` | `ES256`, `EdDSA` or `RS256`. |
+| `algorithm` | `ES256` | `ES256`, `EdDSA`, `RS256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`. |
 | `bits` | `2048` | How long an `RS256` key is. |
 | `backedUp` | `null` | Whether a `synced` key reports that it has been backed up. `null` means it has. |
 | `synced` | `false` | Whether the key reports that it is a passkey that syncs between devices. |
 | `counts` | `true` | Whether the key counts its signatures. Pass `false` for a synced passkey, whose counter stays at zero. Then only the challenge tells an answer from the same answer sent again. |
 
-`VirtualAuthenticator::eddsa()` makes a key that signs with Ed25519 instead of P-256. It needs PHP's `sodium` extension, as Keyring's Ed25519 support does. `VirtualAuthenticator::rsa()` makes an RS256 key. Keyring only accepts that algorithm once [`webauthn.algorithms`](passkeys.md#signature-algorithms) lists it. `rsa(1024)` makes a key too short to be accepted.
+`VirtualAuthenticator::eddsa()` makes a key that signs with Ed25519 instead of P-256. It needs PHP's `sodium` extension, as Keyring's Ed25519 support does. `VirtualAuthenticator::rsa()` makes an RS256 key. Keyring only accepts that algorithm once [`webauthn.algorithms`](passkeys.md#signature-algorithms) lists it. `rsa(1024)` makes a key too short to be accepted. `VirtualAuthenticator::mldsa()` makes an ML-DSA-65 key, and `mldsa(44)` or `mldsa(87)` the other sizes; any other level throws an `InvalidArgumentException`. Keyring only accepts those once `webauthn.algorithms` lists them, and making one needs PHP's OpenSSL 3.5 or later.
 
 Call `$key->assert($options, $origin)` to answer from another origin, to test that Keyring rejects it. `$key->rewindCounter()` makes the next response reuse an old counter, as a cloned key would.
 

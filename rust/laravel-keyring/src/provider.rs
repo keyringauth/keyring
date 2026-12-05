@@ -18,6 +18,9 @@ use crate::primary::{PrimaryFactor, PrimaryFactors};
 use crate::second::{SecondFactor, SecondFactors};
 use crate::user::IntegerId;
 
+// Keyring's tables, which the crate's unit tests load as the provider adds them.
+laravel::db::migrations!(pub(crate) fn migrations = "database/migrations");
+
 /// Keyring's entry point: its config defaults, its migrations, its routes
 /// and its middleware, for the users that `P` finds.
 ///
@@ -455,8 +458,7 @@ where
     }
 
     fn register(&self, app: &mut Registrar) {
-        app.migrations()
-            .add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
         app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
@@ -469,6 +471,8 @@ where
                 crate::http::refuse_while_impersonating(request).ok()
             },
         );
+        // Why Keyring refused, in the JSON of its refusals.
+        crate::http::render_reasons(app.errors());
         // Known by their keys from here on, wherever a factor is read. One
         // that's refused stops the application booting, with the reason.
         for factor in &self.codes {

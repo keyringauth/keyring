@@ -13,6 +13,8 @@ use Keyring\Contracts\Enrollable;
 use Keyring\Contracts\SendsCodes;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enums\Category;
+use Keyring\Enums\RefusalReason;
+use Keyring\Exceptions\Refused;
 use Keyring\Login\Attempt;
 use Keyring\Login\Verification;
 use Keyring\Models\Authenticator;
@@ -310,7 +312,7 @@ abstract class CodeFactor extends Factor implements Enrollable, SendsCodes
 
     protected function tooManyEnrollmentGuesses(): ValidationException
     {
-        return ValidationException::withMessages([$this->errorKey() => __('keyring::keyring.enrollment_too_many_codes')]);
+        return Refused::because(RefusalReason::TooManyCodes, [$this->errorKey() => __('keyring::keyring.enrollment_too_many_codes')]);
     }
 
     protected function hash(#[\SensitiveParameter] string $code): string
