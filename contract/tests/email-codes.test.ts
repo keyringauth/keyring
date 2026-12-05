@@ -102,7 +102,7 @@ describe('signing in with an emailed code', () => {
     const wrong = await browser.post('/login/challenge/email-code', { code: code === '00000000' ? '11111111' : '00000000' })
 
     expect(wrong.status).toBe(422)
-    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_proof' })
     expect(await signedIn(browser)).toBe(false)
 
     const right = await browser.post('/login/challenge/email-code', { code: `${code.slice(0, 4)} - ${code.slice(4)}` })
@@ -145,6 +145,7 @@ describe('signing in with an emailed code', () => {
 
     expect(last.status).toBe(422)
     expect(last.body.errors.code).toEqual(['Too many wrong codes. Please start again.'])
+    expect(last.body.reason).toBe('too_many_codes')
 
     // Not even the right code finishes it now: out of guesses, a minute on
     // so the account's five answers a minute don't refuse it first.
@@ -153,12 +154,13 @@ describe('signing in with an emailed code', () => {
 
     expect(right.status).toBe(422)
     expect(right.body.errors.code).toEqual(['Too many wrong codes. Please start again.'])
+    expect(right.body.reason).toBe('too_many_codes')
     expect(await signedIn(browser)).toBe(false)
 
     const page = await browser.get('/login/challenge')
 
     expect(page.status).toBe(422)
-    expect(page.body).toMatchObject({ page: 'login', errors: { email: [expect.any(String)] } })
+    expect(page.body).toMatchObject({ page: 'login', errors: { email: [expect.any(String)] }, reason: 'too_many_codes' })
   })
 
   test('an account is sent three codes every ten minutes, however many times it starts again', async () => {
@@ -177,7 +179,7 @@ describe('signing in with an emailed code', () => {
     const refused = await second.post('/login/challenge/email-code/send')
 
     expect(refused.status).toBe(429)
-    expect(refused.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+    expect(refused.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'throttled' })
     expect(await codesTo(user.email, 3)).toHaveLength(3)
 
     // Ten minutes on, a new sign in can be sent another.
@@ -334,6 +336,7 @@ describe('adding and removing an emailed code', () => {
 
     expect(last.status).toBe(422)
     expect(last.body.errors.code).toEqual(['Too many wrong codes. Please try again in 15 minutes.'])
+    expect(last.body.reason).toBe('too_many_codes')
 
     // Starting again keeps the count, so no code is sent for it. A minute
     // on: the form routes take six requests a minute.
@@ -342,6 +345,7 @@ describe('adding and removing an emailed code', () => {
 
     expect(again.status).toBe(422)
     expect(again.body.errors.code).toEqual(['Too many wrong codes. Please try again in 15 minutes.'])
+    expect(again.body.reason).toBe('too_many_codes')
     expect(await codesTo(user.email, 2)).toHaveLength(1)
 
     const types = (await securityLog(user)).map(event => event.type)

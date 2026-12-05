@@ -108,7 +108,7 @@ describe('an emailed code\'s sign-in link', () => {
     const wrong = await browser.post(PAGE, { code: code === '00000000' ? '11111111' : '00000000' })
 
     expect(wrong.status).toBe(422)
-    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] } })
+    expect(wrong.body).toEqual({ message: expect.any(String), errors: { code: [expect.any(String)] }, reason: 'invalid_proof' })
     expect(await signedIn(browser)).toBe(false)
   })
 

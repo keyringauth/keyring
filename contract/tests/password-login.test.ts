@@ -48,7 +48,7 @@ describe('signing in with a password', () => {
     const answer = await browser.post('/login', { email: user.email, password: 'not the password' })
 
     expect(answer.status).toBe(422)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, reason: 'invalid_credentials' })
     expect(await signedIn(browser)).toBe(false)
   })
 
@@ -84,7 +84,7 @@ describe('signing in with a password', () => {
     const answer = await browser.post('/login', { email: user.email, password: user.password })
 
     expect(answer.status).toBe(429)
-    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] } })
+    expect(answer.body).toEqual({ message: expect.any(String), errors: { email: [expect.any(String)] }, reason: 'throttled' })
     expect(await signedIn(browser)).toBe(false)
   })
 
