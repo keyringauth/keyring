@@ -17,7 +17,8 @@ import (
 
 // ForceRemoveAuthenticator, ForceRemoveAuthenticators and
 // ForceRemoveAllAuthenticators, the PHP package's
-// AuthenticatorChanges::forceRemove() and forceRemoveAll(): the
+// AuthenticatorChanges::forceRemove(), forceRemoveFactor() and
+// forceRemoveAll(): the
 // application's own code removing sign-in methods as Keyring's own removal
 // does, whatever the policy, the freeze or the password would say.
 

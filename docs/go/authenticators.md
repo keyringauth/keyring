@@ -98,7 +98,7 @@ Making the default the default again keeps it. The PHP package unsets it there, 
 
 ### Removing From Your Own Code
 
-`ForceRemoveAuthenticator`, `ForceRemoveAllAuthenticators` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`ForceRemoveAuthenticator`, `ForceRemoveAuthenticators` and `ForceRemoveAllAuthenticators` are the PHP package's [`forceRemove()`, `forceRemoveFactor()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one of a factor, or every one, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```go
 k := keyring.From[models.User](r)

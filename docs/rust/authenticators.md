@@ -84,17 +84,19 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 
 ### Removing From Your Own Code
 
-`force_remove_authenticator()` and `force_remove_authenticators()` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+`force_remove_authenticator()`, `force_remove_authenticators()` and `force_remove_all_authenticators()` are the PHP package's [`forceRemove()`, `forceRemoveFactor()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one of a factor, or every one, whatever the policy, the freeze and the password would say, and do everything else a removal does:
 
 ```rust
-use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+use laravel_keyring::{
+    force_remove_all_authenticators, force_remove_authenticator, force_remove_authenticators,
+};
 
 force_remove_authenticator(&user, &authenticator_id).await?;
-force_remove_authenticators(&user, Some("sso")).await?; // every account linked at an identity provider
-force_remove_authenticators(&user, None).await?; // every sign-in method but the password
+force_remove_authenticators(&user, "sso").await?; // every account linked at an identity provider
+force_remove_all_authenticators(&user).await?; // every sign-in method but the password
 ```
 
-Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
+Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. `force_remove_authenticators()` refuses an empty factor with an error rather than removing every one. Never call them for a user's say-so.
 
 To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Await each call in the action itself, one after another: removals run at once, as with `join!`, aren't kept apart from each other, and one in a task the action spawns waits for the lock the action holds. A removal inside the action dispatches `AuthenticatorRemoved`, and so emails the user, while the reset or change still holds the lock, before it's done.
 

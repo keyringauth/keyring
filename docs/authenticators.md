@@ -198,7 +198,7 @@ Removing an [established](#established-authenticators) authenticator is refused 
 
 ### Removing From Your Own Code
 
-Your own code may need to take sign-in methods away once it knows who it's dealing with, such as after a password reset that should take away every other way in, or from a support tool. `forceRemove()` removes one of the user's authenticators, and `forceRemoveAll()` every one, or every one of a factor:
+Your own code may need to take sign-in methods away once it knows who it's dealing with, such as after a password reset that should take away every other way in, or from a support tool. `forceRemove()` removes one of the user's authenticators, `forceRemoveFactor()` every one of a factor, and `forceRemoveAll()` every one:
 
 ```php
 use Keyring\Changes\AuthenticatorChanges;
@@ -206,15 +206,15 @@ use Keyring\Changes\AuthenticatorChanges;
 $changes = app(AuthenticatorChanges::class);
 
 $changes->forceRemove($user, $authenticatorId);
-$changes->forceRemoveAll($user, 'sso');   // every account linked at an identity provider
-$changes->forceRemoveAll($user);          // every sign-in method but the password
+$changes->forceRemoveFactor($user, 'sso'); // every account linked at an identity provider
+$changes->forceRemoveAll($user);           // every sign-in method but the password
 ```
 
-They skip the policy, the [freeze](#frozen-sign-in-methods) and the password, and do everything else a removal does: the failures in a row counted against each go with it, recovery codes go once there's no factor left for them, the user's devices stop being trusted, and removing an established one starts the freeze over. One of a factor your app doesn't register goes too, and always starts the freeze over, since Keyring can't tell whether it was counted on. Each removal dispatches `AuthenticatorRemoved` once, as the user's own does, so it goes in the [security log](security-log-and-emails.md) and the user is emailed, and recovery codes that went with it aren't announced on their own. `forceRemoveAll()` removes one at a time, each under the user's lock on its own, so the user gets an email for each sign-in method it removes, up to [`limits.notices`](configuration.md) an hour.
+They skip the policy, the [freeze](#frozen-sign-in-methods) and the password, and do everything else a removal does: the failures in a row counted against each go with it, recovery codes go once there's no factor left for them, the user's devices stop being trusted, and removing an established one starts the freeze over. One of a factor your app doesn't register goes too, and always starts the freeze over, since Keyring can't tell whether it was counted on. Each removal dispatches `AuthenticatorRemoved` once, as the user's own does, so it goes in the [security log](security-log-and-emails.md) and the user is emailed, and recovery codes that went with it aren't announced on their own. `forceRemoveFactor()` and `forceRemoveAll()` remove one at a time, each under the user's lock on its own, so the user gets an email for each sign-in method they remove, up to [`limits.notices`](configuration.md) an hour.
 
 To lock someone out, sign the user out everywhere first. A session still signed in could add a sign-in method while `forceRemoveAll()` works through the list, and it would be left.
 
-Both return the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
+Each returns the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. `forceRemoveFactor()` throws an `InvalidArgumentException` for an empty factor rather than removing every one. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
 
 > [!WARNING]
 > Never call these for a user's say-so. They let anything go, the last way to sign in included. `DELETE /user/authenticators/{authenticator}` is the user's way to remove one.
