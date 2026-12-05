@@ -241,31 +241,48 @@ class SendSecurityNotifications
      * a notice that's on. With no
      * locator, or one that failed (and was reported), it's unknown.
      *
-     * Only the town, region and country the email names, and only those
-     * that aren't blank: coordinates, and
-     * whatever else a locator returns, would otherwise sit in the queue
-     * and in failed jobs. Each is capped like the rest, since a header
-     * locator's comes from the request.
+     * Only the town, region and country the email names, as placePart()
+     * keeps them: coordinates, and whatever else a locator returns, would
+     * otherwise sit in the queue and in failed jobs.
      *
      * @return array<string, string>|null
      */
     protected function locationOf(Request $request): ?array
     {
-        // A blank part is an unknown one, and a location with none known is
-        // no location, so a template can check each for null.
-        $location = array_filter(
-            array_map($this->clean(...), array_filter(Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']), is_string(...))),
-            fn (string $value) => $value !== '',
-        );
+        $location = [];
 
-        // Cloudflare gives Tor's exits the country "T1", which names no place
-        // a reader would know, so the email leaves it out. The risk signals,
-        // which read the locator themselves, still see it.
-        if (($location['country'] ?? null) === 'T1') {
-            unset($location['country']);
+        foreach (Arr::only(Location::of($request) ?? [], ['city', 'region', 'country']) as $field => $value) {
+            if (is_string($value) && ($value = $this->placePart($field, $value)) !== null) {
+                $location[$field] = $value;
+            }
         }
 
+        // A location with no part known is no location, so a template can
+        // check each part for null.
         return $location === [] ? null : $location;
+    }
+
+    /**
+     * A part of a location as the email may show it, or null to leave it
+     * out. A header locator's parts come from the request, so they're held
+     * to what a place name looks like, the same in every port: one line,
+     * without control or formatting characters (bar the zero-width joiners
+     * some scripts need), and not blank. A country is a two-letter code, so
+     * Cloudflare's "T1" for Tor, which names no place a reader would know,
+     * is left out; the risk signals, which read the locator themselves,
+     * still see it. A town or region is at most 64 characters, and nothing
+     * a mail app might show as a link or an address: no "/", ":" or "@",
+     * and no dot between letters or digits, as in a domain.
+     */
+    protected function placePart(string $field, string $value): ?string
+    {
+        $value = $this->clean((string) preg_replace('/[^\P{Cc}\t\n\x0B\f\r]|[^\P{Cf}\x{200C}\x{200D}]/u', '', mb_scrub($value)));
+
+        $fits = $field === 'country'
+            ? preg_match('/^[A-Za-z]{2}$/', $value) === 1
+            : $value !== '' && mb_strlen($value) <= 64 && preg_match('#[/:@]|[\p{L}\p{N}_]\.[\p{L}\p{N}_]#u', $value) !== 1;
+
+        return $fits ? $value : null;
     }
 
     /**

@@ -198,15 +198,49 @@ it('says the place as the locator gave it when it is no country code', function 
 ]);
 
 it('shows a place from the locator as plain text, cut to one line', function () {
-    app()->instance(LocatesIps::class, new FakeLocator(['city' => "[Leeds](https://evil.example/l)\n\nnext", 'country' => '<https://evil.example/c>']));
+    app()->instance(LocatesIps::class, new FakeLocator(['city' => "<b>Leeds\n\nnext", 'country' => 'GB']));
 
     $notice = noticeOfNewSignIn();
     $mail = renderedMail($notice->toMail($this->user));
 
-    expect($notice->location['city'])->toBe('[Leeds](https://evil.example/l) next')
-        ->and($mail['html'])->not->toMatch('/<[^>]*(href|src)="[^"]*evil\.example/')
-        ->toContain('Location: near [Leeds](https://evil.example/l) next, &lt;https://evil.example/c&gt;')
-        ->and($mail['text'])->toContain('Location: near [Leeds](https://evil.example/l) next, <https://evil.example/c>');
+    expect($notice->location['city'])->toBe('<b>Leeds next')
+        ->and($mail['html'])->not->toContain('<b>Leeds')->toContain('Location: near &lt;b&gt;Leeds next, United Kingdom')
+        ->and($mail['text'])->toContain('Location: near <b>Leeds next, United Kingdom');
+});
+
+it('leaves out a part of a location that doesn\'t look like a place', function (array $located, ?array $kept) {
+    app()->instance(LocatesIps::class, new class($located) implements LocatesIps
+    {
+        public function __construct(protected array $location) {}
+
+        public function locate(Request $request): array
+        {
+            return $this->location;
+        }
+    });
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBe($kept);
+})->with([
+    'a city past 64 characters' => [['city' => str_repeat('a', 600), 'country' => 'GB'], ['country' => 'GB']],
+    'a city of exactly 64' => [['city' => str_repeat('a', 64)], ['city' => str_repeat('a', 64)]],
+    'a link' => [['city' => '[Leeds](https://evil.example/l)', 'country' => 'GB'], ['country' => 'GB']],
+    'a domain' => [['city' => 'evil.example', 'region' => 'Leeds'], ['region' => 'Leeds']],
+    'an address' => [['region' => 'me@evil', 'country' => 'GB'], ['country' => 'GB']],
+    'a colon' => [['city' => 'call:me', 'country' => 'GB'], ['country' => 'GB']],
+    'a dot that ends a word' => [['city' => 'St. Albans'], ['city' => 'St. Albans']],
+    'a country that isn\'t a two-letter code' => [['city' => 'Leeds', 'country' => 'England'], ['city' => 'Leeds']],
+    'a three-letter country' => [['country' => 'GBR'], null],
+]);
+
+it('leaves control and formatting characters out of a place, but the zero-width joiners', function () {
+    app()->instance(LocatesIps::class, new FakeLocator(['city' => "Lee\u{202E}ds\u{0007}\u{200B}", 'region' => "Ab\u{200C}c\u{200D}d", 'country' => 'GB']));
+
+    $notice = noticeOfNewSignIn();
+
+    expect($notice->location)->toBe(['city' => 'Leeds', 'region' => "Ab\u{200C}c\u{200D}d", 'country' => 'GB'])
+        ->and(renderedMail($notice->toMail($this->user))['text'])->not->toContain("\u{202E}");
 });
 
 it('gives the location to the app\'s own templates', function () {
