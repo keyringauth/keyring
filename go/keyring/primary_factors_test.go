@@ -502,7 +502,8 @@ func TestFailuresInARowLockAPrimaryFactorForTheAccountItFound(t *testing.T) {
 
 	// From then on the right code is refused too, whoever sends it.
 	browser(client, "Browser 2").PostJSON("/login/magic", map[string]any{"email": "taylor@example.test", "code": "magic"}).AssertStatus(429).
-		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.")
+		AssertJSONPath("errors.email.0", "Too many failed attempts. Reset your password to sign in again.").
+		AssertJSONPath("reason", "account_locked")
 	if signedIn(t, b) {
 		t.Fatal("a locked factor signed in")
 	}

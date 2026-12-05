@@ -397,7 +397,7 @@ func (k *Keyring[U]) requestEmailChange(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if wait != nil {
-		return web.Fail(throttledOn(r, k.config.Email, countdownMessage(*wait)))
+		return web.Fail(throttledOn(r, k.config.Email, becauseThrottled, countdownMessage(*wait)))
 	}
 
 	if _, err := k.requestChange(r, user, email); err != nil {

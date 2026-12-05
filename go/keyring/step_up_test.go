@@ -179,6 +179,7 @@ func TestConfirmingWithThePasswordLetsTheChangeThrough(t *testing.T) {
 	b.PostJSON("/confirm/password", map[string]any{"password": wrong}).
 		AssertUnprocessable().
 		AssertExactJSON(map[string]any{
+			"reason":  "invalid_proof",
 			"message": "That didn't work. Check it and try again.",
 			"errors":  map[string]any{"password": []any{"That didn't work. Check it and try again."}},
 		})
@@ -343,6 +344,7 @@ func TestAConfirmThatExpiredStartsOverOnTheConfirmPage(t *testing.T) {
 		"errors":   map[string]any{"password": []any{"Your sign in timed out. Please start again."}},
 		"page":     "confirm",
 		"redirect": site("/confirm"),
+		"reason":   "expired",
 	}
 
 	b.PostJSON("/confirm/password", map[string]any{"password": password}).AssertUnprocessable().AssertExactJSON(expired)

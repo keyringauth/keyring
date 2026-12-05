@@ -428,7 +428,7 @@ func TestSigningOutEveryOtherDeviceIsLimitedWithSigningOutEverywhereElse(t *test
 			AssertHeader("X-RateLimit-Remaining", itoa(int64(4-2*i)))
 	}
 
-	b.DeleteJSON("/user/devices").AssertStatus(429).AssertExactJSON(map[string]any{"message": "Too Many Attempts."})
+	b.DeleteJSON("/user/devices").AssertStatus(429).AssertExactJSON(map[string]any{"message": "Too Many Attempts.", "reason": "throttled"})
 	b.DeleteJSON("/user/sessions").AssertStatus(429)
 
 	// Logged once for each route, as the PHP package logs it.

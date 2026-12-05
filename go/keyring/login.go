@@ -364,7 +364,7 @@ func forVerifying(password, hashed string) string {
 // Go can't check yet, with a 422 on field, as the PHP package's
 // "unavailable" message.
 func unavailable(field string) error {
-	return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{"Your account needs a sign-in method that isn't set up. Please contact support."}}}}
+	return refusedOnField(field, unavailableMessage)
 }
 
 // refusedOn answers a refused sign in or confirm with its message on
@@ -373,46 +373,44 @@ func unavailable(field string) error {
 // the 422 whatever the refusal, which Laravel sends back to the form with
 // the message, as the PHP package's ValidationException goes back whatever
 // its status.
-func (k *Keyring[U]) refusedOn(r *web.Request, factor, field string, refusal signInRefusal, wrong string) error {
-	message := wrong
-	if refusal.throttled {
-		message = k.lockedOutMessage(factor, refusal.retryAfter)
+func (k *Keyring[U]) refusedOn(r *web.Request, factor, field string, refused signInRefusal, wrong string) error {
+	if !refused.throttled {
+		return refusedOnField(field, wrong)
 	}
 
-	if !refusal.throttled {
-		return &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
-	}
+	reason, message := k.lockedOut(factor, refused.retryAfter)
 
-	return throttledOn(r, field, message)
+	return throttledOn(r, field, reason, message)
 }
 
-// throttledOn is a refusal by the limits, its message on field: a 429 for
-// JSON, and for a page the errors a form shows, as Laravel answers a
-// ValidationException with status(429).
-func throttledOn(r *web.Request, field, message string) error {
+// throttledOn is a refusal by the limits, its message on field, for the
+// reason given: a 429 for JSON, and for a page the errors a form shows, as
+// Laravel answers a ValidationException with status(429).
+func throttledOn(r *web.Request, field, reason, message string) error {
 	invalid := &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
 	if !r.ExpectsJSON() {
 		return invalid
 	}
 
-	return &lockedOutError{InputError: invalid}
+	return &refusedError{InputError: invalid, reason: reason, status: http.StatusTooManyRequests}
 }
 
-// lockedOutMessage is a lockout's message for factor, as the PHP package's
-// Throttle::lockedOut() words it: a lock that lifts by itself says how long
-// it has left, and one past LongestLock says what ends it, which for a
-// factor that can't start a sign in, refused for good after its failures in
-// a row, is signing in another way and setting it up again.
-func (k *Keyring[U]) lockedOutMessage(factor string, retryAfter *int64) string {
+// lockedOut is a lockout's reason and message for factor, as the PHP
+// package's Throttle::lockedOut() words it: a lock that lifts by itself
+// says how long it has left, and one past LongestLock says what ends it,
+// which for a factor that can't start a sign in, refused for good after
+// its failures in a row, is signing in another way and setting it up
+// again.
+func (k *Keyring[U]) lockedOut(factor string, retryAfter *int64) (reason, message string) {
 	if retryAfter == nil || *retryAfter > seconds(k.config.Limits.LongestLock) {
 		if !startsSignIn(factor) {
-			return "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
+			return becauseFactorLocked, "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again."
 		}
 
-		return "Too many failed attempts. Reset your password to sign in again."
+		return becauseAccountLocked, "Too many failed attempts. Reset your password to sign in again."
 	}
 
-	return countdownMessage(*retryAfter)
+	return becauseThrottled, countdownMessage(*retryAfter)
 }
 
 // countdownMessage is the PHP package's Throttle::exception(): Laravel's
@@ -425,20 +423,6 @@ func countdownMessage(retryAfter int64) string {
 	}
 
 	return "Too many login attempts. Please try again in " + strconv.FormatInt(wait, 10) + " " + unit + "."
-}
-
-// lockedOutError is a lockout: its message on a field, with a 429.
-type lockedOutError struct {
-	*web.InputError
-}
-
-// StatusCode returns 429.
-func (e *lockedOutError) StatusCode() int {
-	return http.StatusTooManyRequests
-}
-
-func (e *lockedOutError) Unwrap() error {
-	return e.InputError
 }
 
 // completeSignIn signs the user in: the one place a browser becomes signed
@@ -464,7 +448,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 	// where that keeps them out, is refused as a wrong password is, as the
 	// PHP package's SignIn::complete() refuses them.
 	if !k.allowsSignIn(r, user) {
-		return nil, &web.InputError{Fields: validation.Errors{{Field: k.config.Username, Messages: []string{"These credentials do not match our records."}}}}
+		return nil, refusedOnField(k.config.Username, authFailed)
 	}
 
 	// Signing in on a session that still holds an impersonation, an
@@ -507,7 +491,7 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 			return nil, err
 		}
 
-		return nil, &web.InputError{Fields: validation.Errors{{Field: k.config.Username, Messages: []string{"These credentials do not match our records."}}}}
+		return nil, refusedOnField(k.config.Username, authFailed)
 	}
 
 	signedIn := Authenticated[U]{User: user}

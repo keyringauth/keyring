@@ -692,5 +692,6 @@ func (k *Keyring[U]) startAgain(r *web.Request, page, url, field, message string
 		Errors   map[string][]string `json:"errors"`
 		Page     string              `json:"page"`
 		Redirect string              `json:"redirect"`
-	}{message, map[string][]string{field: {message}}, page, url}).WithStatus(http.StatusUnprocessableEntity)
+		Reason   string              `json:"reason"`
+	}{message, map[string][]string{field: {message}}, page, url, reasonOf[message]}).WithStatus(http.StatusUnprocessableEntity)
 }

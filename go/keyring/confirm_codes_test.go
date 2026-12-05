@@ -262,7 +262,8 @@ func TestFailuresInARowAtTheConfirmCountOnTheAppAsSigningIns(t *testing.T) {
 	}
 
 	confirmWith(b, "totp", code(client, 0)).AssertStatus(429).
-		AssertJSONPath("errors.code.0", "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again.")
+		AssertJSONPath("errors.code.0", "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again.").
+		AssertJSONPath("reason", "factor_locked")
 
 	// The same app, refused at sign in too, and the account isn't locked.
 	later := browser(client, "Browser 2")

@@ -1076,7 +1076,9 @@ func (k *Keyring[U]) factorCheck(r *web.Request, user *U, checking *attempt, fac
 			return nil, err
 		}
 
-		return nil, throttledOn(r, field, k.lockedOutMessage(factor, throttled.retryAfter))
+		reason, message := k.lockedOut(factor, throttled.retryAfter)
+
+		return nil, throttledOn(r, field, reason, message)
 	}
 
 	return proof, nil

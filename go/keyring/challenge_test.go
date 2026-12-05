@@ -299,6 +299,7 @@ func TestAWrongCodeThenTheRightOneSignsIn(t *testing.T) {
 
 	answer(b, "totp", "000000").AssertUnprocessable().
 		AssertExactJSON(map[string]any{
+			"reason":  "invalid_proof",
 			"message": "That didn't work. Check it and try again.",
 			"errors":  map[string]any{"code": []any{"That didn't work. Check it and try again."}},
 		})
@@ -654,6 +655,7 @@ func TestAPendingLoginEndsAfterPendingLogins(t *testing.T) {
 			"errors":   map[string]any{"email": []any{"Your sign in timed out. Please start again."}},
 			"page":     "login",
 			"redirect": site("/login"),
+			"reason":   "expired",
 		})
 	answer(b, "totp", code(client, 0)).AssertUnprocessable().AssertJSONPath("page", "login")
 	if signedIn(t, b) {
@@ -859,7 +861,8 @@ func TestFailuresInARowOnTheAppRefuseItUntilItsSetUpAgain(t *testing.T) {
 	}
 
 	answer(b, "totp", code(client, 0)).AssertStatus(429).
-		AssertJSONPath("errors.code.0", "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again.")
+		AssertJSONPath("errors.code.0", "Too many failed attempts. Sign in another way, then remove this sign-in method and add it again.").
+		AssertJSONPath("reason", "factor_locked")
 
 	// However long they wait, and the account isn't told it's locked: the
 	// user signs in another way.
@@ -1049,7 +1052,8 @@ func TestASignInWhoseSecondFactorWentMeanwhileHasToStartAgain(t *testing.T) {
 
 	b.GetJSON("/login/challenge").AssertUnprocessable().
 		AssertJSONPath("page", "login").
-		AssertJSONPath("errors.email.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+		AssertJSONPath("errors.email.0", "Your account needs a sign-in method that isn't set up. Please contact support.").
+		AssertJSONPath("reason", "unavailable")
 
 	// Nothing is left of it: a code now finishes nothing.
 	answer(b, "totp", code(client, 0)).AssertUnprocessable().AssertJSONPath("page", "login")
@@ -1091,7 +1095,8 @@ func TestAnAuthenticatorKeyringCantCheckAddedMidSignInRefusesTheAnswer(t *testin
 	addSecurityKey(t, client, id)
 
 	answer(b, "totp", code(client, 0)).AssertUnprocessable().
-		AssertJSONPath("errors.code.0", "Your account needs a sign-in method that isn't set up. Please contact support.")
+		AssertJSONPath("errors.code.0", "Your account needs a sign-in method that isn't set up. Please contact support.").
+		AssertJSONPath("reason", "unavailable")
 	if signedIn(t, b) {
 		t.Error("a sign in skipped a factor Keyring can't check")
 	}

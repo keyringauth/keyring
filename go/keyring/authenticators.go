@@ -294,7 +294,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	// Only one this user began: what it remembers was given by them.
 	kept := currentEnrollment(r, factor, k.enrollmentOwner(user))
 	if kept == nil {
-		return web.Fail(invalidOn(k.errorKeyOf(factor), enrollmentExpiredMessage))
+		return web.Fail(refusedOnField(k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}
 
 	input, err := r.Bind[map[string]any]()
@@ -314,7 +314,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 	new, err := k.confirmEnrollment(r, factor, *kept, input, all)
 	if _, refused := errors.AsType[*web.InputError](err); refused || err == nil && new == nil {
 		if err == nil {
-			err = invalidOn(k.errorKeyOf(factor), invalidMessage)
+			err = refusedOnField(k.errorKeyOf(factor), invalidMessage)
 		}
 
 		return web.Fail(errors.Join(event.Dispatch(r, EnrollmentRefused[U]{User: user, Factor: factor, Reason: "invalid"}), err))
@@ -330,7 +330,7 @@ func (k *Keyring[U]) confirmAdding(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 	if !claimed {
-		return web.Fail(invalidOn(k.errorKeyOf(factor), enrollmentExpiredMessage))
+		return web.Fail(refusedOnField(k.errorKeyOf(factor), enrollmentExpiredMessage))
 	}
 
 	signOutOthers, _ := booleanRule(input["sign_out_others"])

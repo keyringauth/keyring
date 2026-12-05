@@ -237,6 +237,22 @@ func (e *tooManyChanges) StatusCode() int {
 	return http.StatusTooManyRequests
 }
 
+// Respond answers JSON as Laravel for Go answers the error, with the
+// reason, "throttled", as the PHP package's Throttled does, and leaves any
+// other request to it.
+func (e *tooManyChanges) Respond(r *web.Request) *web.Response {
+	if !r.ExpectsJSON() {
+		return nil
+	}
+
+	res := web.JSON(map[string]string{"message": e.Error(), "reason": becauseThrottled}).WithStatus(e.StatusCode())
+	for name, values := range e.Header() {
+		res.Header[name] = values
+	}
+
+	return res
+}
+
 // Header returns the headers Laravel's throttle middleware refuses with.
 func (e *tooManyChanges) Header() http.Header {
 	return http.Header{

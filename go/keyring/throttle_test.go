@@ -70,6 +70,7 @@ func TestTheSixthAttemptInAMinuteIsRefusedEvenWithTheRightPassword(t *testing.T)
 	signIn(b, "taylor@example.test", password).
 		AssertStatus(429).
 		AssertExactJSON(map[string]any{
+			"reason":  "throttled",
 			"message": "Too many login attempts. Please try again in 60 seconds.",
 			"errors":  map[string]any{"email": []any{"Too many login attempts. Please try again in 60 seconds."}},
 		})
