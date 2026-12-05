@@ -26,6 +26,7 @@ use Keyring\Tests\Fixtures\Staff;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\TestCase;
 use Keyring\WebAuthn\Ceremonies;
+use Keyring\WebAuthn\Cose\MLDSA65;
 use Keyring\WebAuthn\Profile;
 use Monolog\Handler\TestHandler;
 use Monolog\LogRecord;
@@ -105,6 +106,28 @@ function passkeyRow(User $user, ?VirtualAuthenticator $key = null): array
         'credential_id' => Base64UrlSafe::encodeUnpadded($record->publicKeyCredentialId),
         'credential' => $ceremonies->toJson($record),
     ];
+}
+
+/**
+ * Whether PHP's OpenSSL can check ML-DSA, which it can from 3.5, for the
+ * tests that skip without it.
+ */
+function mlDsaSupported(): bool
+{
+    return MLDSA65::isSupported();
+}
+
+/**
+ * An ML-DSA key at the level, for a dataset that has other keys too. The
+ * test is skipped where PHP's OpenSSL can't make one, as it can from 3.5.
+ */
+function mlDsaKey(int $level = 65): VirtualAuthenticator
+{
+    if (! mlDsaSupported()) {
+        test()->markTestSkipped('ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+    }
+
+    return VirtualAuthenticator::mldsa($level);
 }
 
 /**

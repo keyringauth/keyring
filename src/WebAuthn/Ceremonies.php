@@ -202,7 +202,9 @@ class Ceremonies
             $credential = $this->fromJson($credential, PublicKeyCredential::class);
             $options = $this->fromJson($options, PublicKeyCredentialRequestOptions::class);
 
-            if (! $credential->response instanceof AuthenticatorAssertionResponse) {
+            // A key Keyring can't read, the library might: an ML-DSA one
+            // with its numbers written as text, which it would take.
+            if (! $credential->response instanceof AuthenticatorAssertionResponse || $this->coseKey($record) === null) {
                 return null;
             }
 
@@ -449,7 +451,9 @@ class Ceremonies
     /**
      * A key's public half as the COSE key it's stored as, or null when it
      * can't be read as one that names its algorithm. An ML-DSA key whose
-     * public key isn't the length its algorithm's are can't be.
+     * public key isn't the length its algorithm's are can't be, nor one
+     * whose key type, algorithm or public key isn't written as the CBOR
+     * type COSE gives it (see AkpKey::fromCbor()).
      */
     protected function coseKey(CredentialRecord $record): ?Key
     {
@@ -463,7 +467,7 @@ class Ceremonies
             // later.
             return match ($key?->alg()) {
                 RS256::ID => RsaKey::create($key->getData()),
-                MLDSA44::ID, MLDSA65::ID, MLDSA87::ID => AkpKey::create($key->getData()),
+                MLDSA44::ID, MLDSA65::ID, MLDSA87::ID => AkpKey::fromCbor($decoded),
                 default => $key,
             };
         } catch (Throwable $e) {

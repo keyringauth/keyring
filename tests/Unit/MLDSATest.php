@@ -2,6 +2,12 @@
 
 declare(strict_types=1);
 
+use CBOR\ByteStringObject;
+use CBOR\MapItem;
+use CBOR\MapObject;
+use CBOR\NegativeIntegerObject;
+use CBOR\TextStringObject;
+use CBOR\UnsignedIntegerObject;
 use Cose\Key\Key;
 use Keyring\WebAuthn\Cose\AkpKey;
 use Keyring\WebAuthn\Cose\MLDSA;
@@ -43,7 +49,7 @@ it('checks a signature against the key that made it, over exactly what was signe
     'ML-DSA-44' => [MLDSA44::class, 2420],
     'ML-DSA-65' => [MLDSA65::class, 3309],
     'ML-DSA-87' => [MLDSA87::class, 4627],
-]);
+])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('has the cose numbers the registry gives ml-dsa', function () {
     expect([MLDSA44::identifier(), MLDSA65::identifier(), MLDSA87::identifier()])->toBe([-48, -49, -50]);
@@ -53,7 +59,7 @@ it('will not verify with a key made for another algorithm', function () {
     [, $key] = mlDsaKeyPair(MLDSA44::class);
 
     MLDSA65::create()->verify('data', $key, str_repeat("\0", MLDSA65::SIGNATURE_LENGTH));
-})->throws(InvalidArgumentException::class);
+})->throws(InvalidArgumentException::class)->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('refuses an akp key that is not an ml-dsa key keyring knows, or whose public key is the wrong length', function (array $data) {
     AkpKey::create($data);
@@ -73,7 +79,41 @@ it('refuses an ml-dsa-87 key with a public key that is too long for the length, 
 
 it('will not sign', function () {
     MLDSA44::create()->sign('data', mlDsaKeyPair(MLDSA44::class)[1]);
-})->throws(LogicException::class);
+})->throws(LogicException::class)->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+/**
+ * An ML-DSA-44 COSE key as CBOR, with one thing written as text where COSE
+ * has an integer or bytes, if any: the key type, the algorithm, the labels
+ * or the public key.
+ */
+function akpCbor(?string $asText): MapObject
+{
+    $label = fn (int $label) => $asText === 'labels' ? TextStringObject::create((string) $label) : ($label < 0 ? NegativeIntegerObject::create($label) : UnsignedIntegerObject::create($label));
+    $pub = str_repeat("\1", MLDSA44::PUBLIC_KEY_LENGTH);
+
+    return MapObject::create([
+        MapItem::create($label(1), $asText === 'kty' ? TextStringObject::create('7') : UnsignedIntegerObject::create(7)),
+        MapItem::create($label(3), $asText === 'alg' ? TextStringObject::create('-48') : NegativeIntegerObject::create(-48)),
+        MapItem::create($label(-1), $asText === 'pub' ? TextStringObject::create($pub) : ByteStringObject::create($pub)),
+    ]);
+}
+
+it('reads an akp key from cbor as cose writes one', function () {
+    $key = AkpKey::fromCbor(akpCbor(null));
+
+    expect($key->alg())->toBe(MLDSA44::ID)
+        ->and($key->pub())->toBe(str_repeat("\1", MLDSA44::PUBLIC_KEY_LENGTH));
+});
+
+it('will not read an akp key from cbor with its numbers or public key written as text, as go and rust will not', function (string $asText) {
+    // Normalized, each would pass for the integer or bytes.
+    expect(AkpKey::create(akpCbor($asText)->normalize())->alg())->toBe(MLDSA44::ID)
+        ->and(fn () => AkpKey::fromCbor(akpCbor($asText)))->toThrow(InvalidArgumentException::class);
+})->with(['kty', 'alg', 'labels', 'pub']);
+
+it('will not read an akp key from cbor that is not a map', function () {
+    AkpKey::fromCbor(UnsignedIntegerObject::create(7));
+})->throws(InvalidArgumentException::class, 'it is not a CBOR map');
 
 it('will not be made where openssl cannot check ml-dsa', function () {
     $supported = new ReflectionProperty(MLDSA::class, 'supported');

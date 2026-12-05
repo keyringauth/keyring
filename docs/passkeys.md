@@ -133,7 +133,7 @@ They're off by default, since few authenticators make these keys yet. To take th
 
 An authenticator picks the first algorithm in the list it supports, so keep `ES256` and `EdDSA` for everything else. If the server's OpenSSL is older than 3.5, Keyring leaves ML-DSA out, as it leaves out `EdDSA` without `sodium`. A list with nothing else throws.
 
-Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
+Keyring refuses an ML-DSA key whose public key isn't the length its algorithm's are, and one whose key type or algorithm isn't written as a CBOR integer, or whose public key isn't a byte string. See [Post-Quantum](security.md#post-quantum) for what else post-quantum protection needs.
 
 ## Attestation and AAGUIDs
 

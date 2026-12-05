@@ -6,6 +6,7 @@ use CBOR\ByteStringObject;
 use CBOR\MapItem;
 use CBOR\MapObject;
 use CBOR\NegativeIntegerObject;
+use CBOR\TextStringObject;
 use CBOR\UnsignedIntegerObject;
 use Illuminate\Testing\TestResponse;
 use Keyring\Enums\Assurance;
@@ -89,9 +90,9 @@ it('will not add a key that signs with an algorithm the app has not listed', fun
     'RS256 by default' => [fn () => VirtualAuthenticator::rsa(), null],
     'Ed25519 when only ES256 is listed' => [fn () => VirtualAuthenticator::eddsa(), ['ES256']],
     'ES256 when only Ed25519 is listed' => [fn () => new VirtualAuthenticator, ['EdDSA']],
-    'ML-DSA-65 by default' => [fn () => VirtualAuthenticator::mldsa(65), null],
-    'ML-DSA-44 when only ML-DSA-65 is listed' => [fn () => VirtualAuthenticator::mldsa(44), ['ML-DSA-65', 'ES256']],
-    'ML-DSA-87 when only ML-DSA-44 is listed' => [fn () => VirtualAuthenticator::mldsa(87), ['ML-DSA-44']],
+    'ML-DSA-65 by default' => [fn () => mlDsaKey(65), null],
+    'ML-DSA-44 when only ML-DSA-65 is listed' => [fn () => mlDsaKey(44), ['ML-DSA-65', 'ES256']],
+    'ML-DSA-87 when only ML-DSA-44 is listed' => [fn () => mlDsaKey(87), ['ML-DSA-44']],
 ]);
 
 it('will not add a key whose algorithm was turned off after it was offered', function () {
@@ -122,7 +123,7 @@ it('stops signing in with a key once its algorithm is turned off', function (Vir
 })->with([
     'RS256' => [fn () => VirtualAuthenticator::rsa(), ['ES256', 'EdDSA', 'ML-DSA-65']],
     'Ed25519' => [fn () => VirtualAuthenticator::eddsa(), ['ES256', 'RS256', 'ML-DSA-65']],
-    'ML-DSA-65' => [fn () => VirtualAuthenticator::mldsa(65), ['ES256', 'EdDSA']],
+    'ML-DSA-65' => [fn () => mlDsaKey(65), ['ES256', 'EdDSA']],
 ]);
 
 it('will not add an rsa key shorter than 2048 bits, however low the app sets the floor', function (mixed $floor) {
@@ -192,7 +193,7 @@ it('offers ml-dsa only once the app lists it, in the order it lists it', functio
     config(['keyring.webauthn.algorithms' => ['ML-DSA-65', 'ML-DSA-87', 'ML-DSA-44', 'ES256', 'EdDSA']]);
 
     expect(offeredAlgorithms())->toBe([-49, -50, -48, -7, -8]);
-});
+})->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('takes an ml-dsa key once the app lists its algorithm, and signs in with it', function (int $level) {
     config(['keyring.webauthn.algorithms' => ["ML-DSA-{$level}", 'ES256', 'EdDSA']]);
@@ -208,7 +209,7 @@ it('takes an ml-dsa key once the app lists its algorithm, and signs in with it',
     signInWithPasskey($key)->assertOk();
 
     $this->assertAuthenticatedAs($this->user);
-})->with([44, 65, 87]);
+})->with([44, 65, 87])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('will not make an ml-dsa key of a level that does not exist', function () {
     VirtualAuthenticator::mldsa(50);
@@ -228,7 +229,7 @@ it('will not sign in with a signature an ml-dsa key did not make', function () {
     $this->postJson(route('keyring.login.factor', 'passkey'), ['credential' => $assertion])->assertUnprocessable();
 
     $this->assertGuest();
-});
+})->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('will not add an ml-dsa key whose public key is not the length its algorithm\'s are', function (int $alg, int $length) {
     config(['keyring.webauthn.algorithms' => ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
@@ -260,7 +261,7 @@ it('will not add an ml-dsa key whose public key is not the length its algorithm\
     'ML-DSA-65 sized, marked ML-DSA-44' => [-48, 1952],
     'ML-DSA-44 sized, marked ML-DSA-65' => [-49, 1312],
     'ML-DSA-44 sized, marked ML-DSA-87' => [-50, 1312],
-]);
+])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('will not add an ml-dsa key that is not an akp key', function () {
     config(['keyring.webauthn.algorithms' => ['ML-DSA-44']]);
@@ -280,7 +281,70 @@ it('will not add an ml-dsa key that is not an akp key', function () {
     addPasskey($key)->assertUnprocessable();
 
     expect(Authenticator::count())->toBe(0);
-});
+})->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+/**
+ * An ML-DSA-44 key whose COSE key has one thing written as CBOR text where
+ * COSE has an integer or bytes: the key type, the algorithm, the labels or
+ * the public key. The CBOR decoder would hand each over as if it weren't.
+ */
+function mlDsaKeyWrittenAsText(?string $asText): VirtualAuthenticator
+{
+    $key = new class(algorithm: 'ML-DSA-44') extends VirtualAuthenticator
+    {
+        public ?string $asText = null;
+
+        public function coseKey(): string
+        {
+            return $this->publicKey();
+        }
+
+        protected function publicKey(): string
+        {
+            $label = fn (int $label) => $this->asText === 'labels' ? TextStringObject::create((string) $label) : ($label < 0 ? NegativeIntegerObject::create($label) : UnsignedIntegerObject::create($label));
+
+            return (string) MapObject::create([
+                MapItem::create($label(1), $this->asText === 'kty' ? TextStringObject::create('7') : UnsignedIntegerObject::create(7)),
+                MapItem::create($label(3), $this->asText === 'alg' ? TextStringObject::create('-48') : NegativeIntegerObject::create(-48)),
+                MapItem::create($label(-1), $this->asText === 'pub' ? TextStringObject::create($this->mlDsaPublicKey()) : ByteStringObject::create($this->mlDsaPublicKey())),
+            ]);
+        }
+    };
+    $key->asText = $asText;
+
+    return $key;
+}
+
+it('will not add an ml-dsa key with its numbers or public key written as text', function (string $asText) {
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-44']]);
+
+    addPasskey(mlDsaKeyWrittenAsText($asText))->assertUnprocessable();
+
+    expect(Authenticator::count())->toBe(0);
+})->with(['kty', 'alg', 'labels', 'pub'])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+it('will not sign in with a stored ml-dsa key whose numbers are written as text', function (string $asText) {
+    config(['keyring.webauthn.algorithms' => ['ML-DSA-44']]);
+
+    $key = mlDsaKeyWrittenAsText(null);
+    addPasskey($key)->assertOk();
+    signInWithPasskey($key)->assertOk();
+    $this->post('/logout');
+
+    // As an import from laravel/passkeys could bring one across.
+    $key->asText = $asText;
+    $authenticator = Authenticator::query()->sole();
+    $authenticator->public_key = json_encode([...json_decode($authenticator->public_key, true), 'credentialPublicKey' => Base64UrlSafe::encodeUnpadded($key->coseKey())]);
+    $authenticator->save();
+
+    $record = app(Ceremonies::class)->record($authenticator->public_key);
+
+    expect(app(Ceremonies::class)->canVerify($record))->toBeFalse();
+
+    signInWithPasskey($key)->assertUnprocessable();
+
+    $this->assertGuest();
+})->with(['kty', 'alg', 'labels'])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
 
 it('names the algorithm each key signs with', function (Closure $key, string $name) {
     config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'RS256', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87']]);
@@ -294,9 +358,9 @@ it('names the algorithm each key signs with', function (Closure $key, string $na
     'ES256' => [fn () => new VirtualAuthenticator, 'ES256'],
     'EdDSA' => [fn () => VirtualAuthenticator::eddsa(), 'EdDSA'],
     'RS256' => [fn () => VirtualAuthenticator::rsa(), 'RS256'],
-    'ML-DSA-44' => [fn () => VirtualAuthenticator::mldsa(44), 'ML-DSA-44'],
-    'ML-DSA-65' => [fn () => VirtualAuthenticator::mldsa(65), 'ML-DSA-65'],
-    'ML-DSA-87' => [fn () => VirtualAuthenticator::mldsa(87), 'ML-DSA-87'],
+    'ML-DSA-44' => [fn () => mlDsaKey(44), 'ML-DSA-44'],
+    'ML-DSA-65' => [fn () => mlDsaKey(65), 'ML-DSA-65'],
+    'ML-DSA-87' => [fn () => mlDsaKey(87), 'ML-DSA-87'],
 ]);
 
 it('leaves ml-dsa out on a server whose openssl cannot check it', function () {
