@@ -474,7 +474,7 @@ When Keyring refuses a sign in, a step, a code or an enrollment, its `422` or `4
 
 These say why on the field alone, without `reason`: ordinary validation of the fields, such as a missing password, removing a sign-in method the account can't do without (`last_factor`), a change refused while sign-in methods are frozen (which has `frozen`) or a proof for it that didn't work, a single sign-on callback the provider failed, and a password reset link that's wrong or ran out. A rate limiter on Keyring's routes answers `{ "message": "Too Many Attempts.", "reason": "throttled" }`, with no `errors`. A page visit or an Inertia visit gets the errors back on the form, as before, without the reason.
 
-The browser package gives it as `reason` on a `KeyringRequestError` and on each `Answer`, or `null` when there's none:
+The browser package gives it as `reason` on a `KeyringRequestError` and on each `Answer`, or `null` when there's none. Its `RefusalReason` type lists these, and takes any other string too, since a newer server may send a reason it doesn't know yet, so treat one you don't know as a plain refusal:
 
 ```ts
 const answer = await form.post(routes.login)

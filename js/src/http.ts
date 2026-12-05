@@ -118,6 +118,8 @@ export async function json<T = any>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
  * Why Keyring refused a request, from the `reason` beside `message` and
  * `errors` in its 422 and 429 answers. It doesn't change with the
  * wording, which an app may translate, so tell refusals apart by this.
+ * It's open: a newer server may send a reason this package doesn't list,
+ * so handle one you don't know as a plain refusal.
  */
 export type RefusalReason =
   | 'invalid_credentials'
@@ -128,6 +130,7 @@ export type RefusalReason =
   | 'account_locked'
   | 'factor_locked'
   | 'unavailable'
+  | (string & {})
 
 export class KeyringRequestError extends Error {
   constructor(

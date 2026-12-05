@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { KeyringRequestError } from '../src/http'
+import { KeyringRequestError, type RefusalReason } from '../src/http'
 import {
   challengeFlow,
   destination,
@@ -122,6 +122,15 @@ describe('request', () => {
     server.reply('POST /login', [200, { status: 'authenticated', redirect: '/dashboard', alerts: [] }])
 
     expect((await request('POST', '/login', { email: 'taylor@example.com' })).reason).toBeNull()
+  })
+
+  test('passes on a reason a newer server sends that this package doesn\'t list', async () => {
+    server.reply('POST /login', [422, { message: 'Not now.', errors: { email: ['Not now.'] }, reason: 'paused' }])
+
+    const refused = await request('POST', '/login', { email: 'taylor@example.com' })
+    const reason: RefusalReason | null = refused.reason
+
+    expect(reason).toBe('paused')
   })
 
   test('resolves to an answer for errors too, and throws when nothing answered', async () => {
