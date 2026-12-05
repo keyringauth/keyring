@@ -10,6 +10,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
 - [The Signals Header](#the-signals-header)
+- [Bearer Tokens](#bearer-tokens)
 - [What's Covered](#whats-covered)
 - [Details an Implementation Must Match](#details-an-implementation-must-match)
 
@@ -23,7 +24,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. With no files named, it then runs the session tests listed in `bin/bearer-files` a second time over [bearer tokens](#bearer-tokens), as `run-rust` and `run-go` do too. When a test fails, it prints the server's log. `composer contract` runs it too.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -65,6 +66,7 @@ The suite reads:
 | `KEYRING_CONTRACT_URL` | Required. The server's base URL, such as `http://localhost:8765`, with Keyring's routes at its root (no prefix). |
 | `KEYRING_CONTRACT_ORIGIN` | The origin WebAuthn answers claim to come from. Defaults to the origin of `KEYRING_CONTRACT_URL`. |
 | `KEYRING_CONTRACT_SESSION_COOKIE` | The session cookie's name. Defaults to `laravel_session`. Only the test of the session cookie's attributes in `requests.test.ts` reads it. |
+| `KEYRING_CONTRACT_TRANSPORT` | `bearer` to have every browser a test makes hold its session in a [bearer token](#bearer-tokens) rather than cookies. Defaults to `cookie`. The run scripts set it for their second pass. |
 | `KEYRING_CONTRACT_IDP` | Where the suite serves its [fake identity provider](#the-fake-identity-provider), such as `http://127.0.0.1:43210`: the provider's issuer, on a free port of `127.0.0.1`. `bin/run-php`, `bin/run-rust` and `bin/run-go` pick one. Without it, the single sign-on tests fail and the rest run. |
 
 The PHP contract app reads three, which `bin/run-php` sets:
@@ -88,6 +90,7 @@ The Go contract app reads the same three, which `bin/run-go` sets with Laravel f
 - Before anything but a `GET`, it sends the `XSRF-TOKEN` cookie's value, URL-decoded, as the `X-XSRF-TOKEN` header. A browser with no `XSRF-TOKEN` cookie yet first loads `GET /login`, as a frontend's first page would.
 - Redirects aren't followed, so a test sees them.
 - `visit()` is a page visit instead, as a browser without JavaScript makes one: `Accept: text/html,application/xhtml+xml`, no `X-Requested-With`, a form's fields as `application/x-www-form-urlencoded`, and the XSRF token as the header. `inertia()` is an Inertia visit: `X-Inertia: true`, asking for HTML as an `XMLHttpRequest`, with a JSON body.
+- Over the bearer transport (`KEYRING_CONTRACT_TRANSPORT=bearer`, or `new Browser(undefined, userAgent, 'bearer')`), a browser holds its session in a token instead, as a frontend on another site or a mobile app would. See [Bearer Tokens](#bearer-tokens).
 - Each browser sends a `User-Agent` of its own (`KeyringContract/1.0 (Browser 7)`, numbered in the order they're made), so two browsers are two devices.
 
 `src/idp.ts` is the [fake identity provider](#the-fake-identity-provider).
@@ -303,6 +306,17 @@ X-Keyring-Test-Signals: new_device,new_country
 ```
 
 The contract app runs a risk signal only for a request whose `X-Keyring-Test-Signals` header names it, so a test turns on just the signals it's about, and no other test sees one fire. The names, comma-separated: `new_device`, `new_country`, `impossible_travel`, `repeated_factor_failures`, `success_after_failures`, `credential_stuffing`, `inactive_account`, `recently_changed_recovery` and `session_fingerprint_changed`. The PHP app wraps each signal in `workbench/app/Risk/OnlyWhenAsked.php`, the Rust app in `rust/contract-app/src/risk.rs`, and the Go app in `go/contract-app/risk/risk.go`.
+
+## Bearer Tokens
+
+With `Features::bearerTokens()` on, as in every contract app, a client can hold its session in a token rather than the session cookie. A browser on the bearer transport:
+
+- Sends `Keyring-Session: bearer` on every request, and `Authorization: Bearer <token>` once it has a token.
+- Keeps each token a response gives it in the `Keyring-Session-Token` header, the newest replacing the one before.
+- Sends no `X-XSRF-TOKEN` header, and never loads `GET /login` first for one.
+- Still keeps the cookies it's given, as a mobile app's cookie jar would, so the device cookie works, and a test sees any session cookie that shouldn't be there.
+
+`copy()` copies the token too, as a stolen one would be. `bin/bearer-files` lists the session tests that run a second time with every browser on the bearer transport. A test there that only means something over cookies, such as one that impersonates, which a bearer client is refused, is `test.if(cookiesOnly)`.
 
 ## What's Covered
 
@@ -607,6 +621,18 @@ The contract app's [policy closure, pipeline step, sign-in rule and routes](#wha
 
 - `POST /contract/logout`, which signs out past Keyring: `204`, the browser signed out, and its session's record ended as `logged_out`, so another browser's sessions list no longer shows it. Nothing is logged: `signed_out` is Keyring's own sign-out's.
 - The same while impersonating: the user's impersonated session ends as `logged_out`, the admin's own parked one as `impersonation_ended`, and `impersonation_ended` with `signed_out` is logged on both accounts.
+
+### Bearer tokens (`bearer-tokens.test.ts`)
+
+Every request sends `Keyring-Session: bearer`, and `Authorization: Bearer <token>` once it has one.
+
+- The first answer has a token in `Keyring-Session-Token`, with `Cache-Control: no-store`, and sets neither the session cookie nor `XSRF-TOKEN`. While the session keeps its ID, answers carry no token.
+- A sign in that completes gives a new token, which is signed in. A second factor's challenge goes through over bearer with no XSRF token. "Remember me" ticked sets no cookie with `remember` in its name.
+- A token in the query string (`?token=`, `?access_token=`) is never read: the request is a guest's. A token that isn't the app's is a new session, with a new token.
+- A cookie session sent alongside a token is ignored, and so is one sent with `Keyring-Session: bearer` alone.
+- `GET /user/sessions` lists the bearer session beside the cookie ones, current to its client.
+- `POST /logout` is a `204` with a new guest token, and the old token is a guest's. Signing out everywhere else from a cookie session, or revoking the bearer session from its list, makes the token's next request the `signed-out` `401`. A rotation (`PUT /user/password`) gives a new token and signs out a copy of the old one.
+- `POST /impersonate/{user}` over bearer is a `403` `{ "status": "impersonation-refused" }`, logged as `impersonation_refused` with `meta.reason` `bearer`.
 
 ## Details an Implementation Must Match
 

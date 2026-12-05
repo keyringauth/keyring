@@ -1,0 +1,13 @@
+tests/password-login.test.ts
+tests/challenge.test.ts
+tests/passkey-login.test.ts
+tests/logout.test.ts
+tests/sessions.test.ts
+tests/own-sign-out.test.ts
+tests/step-up-idle.test.ts
+tests/password-change.test.ts
+tests/password-reset.test.ts
+tests/policies.test.ts
+tests/enrollment.test.ts
+tests/authenticators.test.ts
+tests/security-log.test.ts

@@ -1,0 +1,227 @@
+import { describe, expect, test } from 'bun:test'
+import { Browser, TOKEN_HEADER } from '../src/browser'
+import { codeFor, sessionCookie, signedIn, signInWithPassword } from '../src/flows'
+import { addTotp, createUser, securityLog } from '../src/hooks'
+
+// Bearer session tokens, for a client that can't keep the session cookie:
+// a frontend on another site, or a mobile app. A request with
+// "Keyring-Session: bearer" gets a token in the Keyring-Session-Token
+// header whenever its session has a new ID, and sends it back as
+// "Authorization: Bearer". The token names the same session a cookie
+// would, so everything that works on sessions works on it. These run over
+// the bearer transport whatever KEYRING_CONTRACT_TRANSPORT says, and the
+// session tests listed in contract/bin/bearer-files run over it too.
+
+function bearer(userAgent?: string): Browser {
+  return new Browser(undefined, userAgent, 'bearer')
+}
+
+function cookies(userAgent?: string): Browser {
+  return new Browser(undefined, userAgent, 'cookie')
+}
+
+/** The answer a signed-out client gets, which tells it to sign in again. */
+function expectSignedOut(answer: { status: number, body: any }) {
+  expect(answer.status).toBe(401)
+  expect(answer.body).toEqual({ status: 'signed-out', message: expect.any(String), page: 'login', redirect: expect.any(String) })
+}
+
+describe('issuing tokens', () => {
+  test('gives a client that asks a token, and none of the session cookies', async () => {
+    const client = bearer()
+
+    const answer = await client.get('/login')
+
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get(TOKEN_HEADER)).toEqual(expect.any(String))
+    expect(answer.headers.get('Cache-Control')).toContain('no-store')
+    expect(answer.set[sessionCookie()]).toBeUndefined()
+    expect(answer.set['XSRF-TOKEN']).toBeUndefined()
+  })
+
+  test('gives no new token while the session keeps its ID', async () => {
+    const client = bearer()
+    await client.get('/login')
+
+    const answer = await client.get('/login')
+
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get(TOKEN_HEADER)).toBeNull()
+  })
+
+  test('gives a token once a sign in completes, which signs the client in', async () => {
+    const user = await createUser()
+    const client = bearer()
+    await client.get('/login')
+    const guest = client.token
+
+    const answer = await signInWithPassword(client, user)
+
+    expect(answer.headers.get(TOKEN_HEADER)).toEqual(expect.any(String))
+    expect(client.token).not.toBe(guest)
+    expect(await signedIn(client)).toBe(true)
+    expect(Object.keys(answer.set)).not.toContain(sessionCookie())
+  })
+
+  test('signs in with a second factor, with no XSRF token', async () => {
+    const user = await createUser()
+    const { secret } = await addTotp(user)
+    const client = bearer()
+
+    expect((await client.post('/login', { email: user.email, password: user.password })).status).toBe(202)
+    expect((await client.post('/login/challenge/totp', { code: await codeFor(client, secret) })).status).toBe(200)
+
+    expect(await signedIn(client)).toBe(true)
+  })
+
+  test('sends no "remember me" cookies, even when asked to remember', async () => {
+    const user = await createUser()
+    const client = bearer()
+
+    const answer = await client.post('/login', { email: user.email, password: user.password, remember: true })
+
+    expect(answer.status).toBe(200)
+    expect(Object.keys(answer.set).filter(name => name.includes('remember'))).toEqual([])
+  })
+})
+
+describe('reading tokens', () => {
+  test('never reads a token from the query string', async () => {
+    const user = await createUser()
+    const client = bearer()
+    await signInWithPassword(client, user)
+    const token = encodeURIComponent(client.token!)
+
+    const stranger = bearer()
+    const answer = await stranger.get(`/user/sessions?token=${token}&access_token=${token}`)
+
+    expect(answer.status).toBe(401)
+  })
+
+  test('starts a new session for a token that is not the app\'s', async () => {
+    const client = bearer()
+    client.token = 'not-a-token'
+
+    const answer = await client.get('/login')
+
+    expect(answer.status).toBe(200)
+    expect(client.token).not.toBe('not-a-token')
+    expect(await signedIn(client)).toBe(false)
+  })
+
+  test('uses the token, not a session cookie sent alongside', async () => {
+    const owner = await createUser()
+    const someoneElse = await createUser()
+    const client = bearer()
+    await signInWithPassword(client, owner)
+    const browser = cookies()
+    await signInWithPassword(browser, someoneElse)
+
+    // The bearer client sends the other browser's session cookie too.
+    for (const [name, cookie] of browser.cookies) {
+      client.cookies.set(name, { ...cookie })
+    }
+
+    const answer = await client.get('/user/sessions')
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.sessions).toHaveLength(1)
+
+    // Asking for a token with only the cookie is a new session of its own.
+    const asking = bearer()
+    for (const [name, cookie] of browser.cookies) {
+      asking.cookies.set(name, { ...cookie })
+    }
+
+    expect(await signedIn(asking)).toBe(false)
+  })
+})
+
+describe('sessions', () => {
+  test('lists a bearer session with the cookie ones, marked current to its client', async () => {
+    const user = await createUser()
+    const client = bearer()
+    const browser = cookies()
+    await signInWithPassword(client, user)
+    await signInWithPassword(browser, user)
+
+    const answer = await client.get('/user/sessions')
+
+    expect(answer.status).toBe(200)
+    expect(answer.body.sessions).toHaveLength(2)
+    expect(answer.body.sessions.filter((session: any) => session.current)).toHaveLength(1)
+  })
+
+  test('ends the token when the client signs out, and gives a new guest one', async () => {
+    const user = await createUser()
+    const client = bearer()
+    await signInWithPassword(client, user)
+    const stolen = client.copy()
+
+    const answer = await client.post('/logout')
+
+    expect(answer.status).toBe(204)
+    expect(client.token).not.toBe(stolen.token)
+    expect(await signedIn(client)).toBe(false)
+    expect((await stolen.get('/user/sessions')).status).toBe(401)
+  })
+
+  test('ends the token when another session signs out everywhere else', async () => {
+    const user = await createUser()
+    const client = bearer()
+    const browser = cookies()
+    await signInWithPassword(client, user)
+    await signInWithPassword(browser, user)
+
+    expect((await browser.delete('/user/sessions')).status).toBe(200)
+
+    expectSignedOut(await client.get('/user/sessions'))
+  })
+
+  test('ends the token when another session revokes it', async () => {
+    const user = await createUser()
+    const client = bearer()
+    const browser = cookies()
+    await signInWithPassword(client, user)
+    await signInWithPassword(browser, user)
+    const listed = (await browser.get('/user/sessions')).body.sessions
+    const theirs = listed.find((session: any) => !session.current)
+
+    expect((await browser.delete(`/user/sessions/${theirs.id}`)).status).toBe(200)
+
+    expectSignedOut(await client.get('/user/sessions'))
+  })
+
+  test('gives a new token when the session rotates, and signs out a copy of the old one', async () => {
+    const user = await createUser()
+    const client = bearer()
+    await signInWithPassword(client, user)
+    const stolen = client.copy()
+    const password = 'a different long passphrase'
+
+    const answer = await client.put('/user/password', { current_password: user.password, password, password_confirmation: password })
+
+    expect(answer.status).toBe(200)
+    expect(answer.headers.get(TOKEN_HEADER)).toEqual(expect.any(String))
+    expect(client.token).not.toBe(stolen.token)
+    expect(await signedIn(client)).toBe(true)
+    expect((await stolen.get('/user/sessions')).status).toBe(401)
+  })
+})
+
+describe('impersonation', () => {
+  test('is refused over bearer', async () => {
+    const admin = await createUser({ name: 'Admin Ada' })
+    const { secret } = await addTotp(admin)
+    const user = await createUser({ name: 'Taylor' })
+    const client = bearer()
+    expect((await client.post('/login', { email: admin.email, password: admin.password })).status).toBe(202)
+    expect((await client.post('/login/challenge/totp', { code: await codeFor(client, secret) })).status).toBe(200)
+
+    const answer = await client.post(`/impersonate/${user.id}`)
+
+    expect(answer.status).toBe(403)
+    expect(answer.body).toMatchObject({ status: 'impersonation-refused' })
+    expect((await securityLog(admin)).find(event => event.type === 'impersonation_refused')?.meta).toMatchObject({ reason: 'bearer' })
+  })
+})
