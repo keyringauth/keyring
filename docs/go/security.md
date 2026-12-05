@@ -139,7 +139,7 @@ As in the PHP package. The security log never holds a password, code, token, sig
 
 ## What Keyring Keeps
 
-The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them.
+The tables are the PHP package's, so what Keyring keeps is what its [list](../security.md#what-keyring-keeps) says. There's no `recordIpsUsing()` yet, so addresses are kept as the request gives them, or as `ClientIP` does.
 
 ## What Your App Must Provide
 
@@ -160,6 +160,18 @@ laravel.Options{
 ```
 
 Each entry is an IP address or a network such as `10.0.0.0/8`. `"*"` trusts every proxy, which is only safe when nothing can reach the app but through one. On Laravel Cloud it's `"*"` by default.
+
+`Middleware.Proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `ClientIP`, a function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
+
+```go
+keyring.New[models.User](func(cfg *keyring.Config) {
+    cfg.ClientIP = func(r *web.Request) string {
+        return r.Header.Get("Fly-Client-IP")
+    }
+})
+```
+
+Only read a header your host sets on every request and that a client can't send past it. An empty answer falls back to `r.IP()`. The PHP package has no such setting, since a PHP application changes what `$request->ip()` answers instead.
 
 ### Secure Cookies
 

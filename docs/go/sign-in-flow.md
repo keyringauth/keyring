@@ -327,7 +327,7 @@ The contract app's [`policies` package](../../go/contract-app/policies/policies.
 
 Each outcome is answered as the PHP package's response contracts answer it, as its [docs](../sign-in-flow.md#responses) describe: `authenticated`, `registered`, the challenge's `202`, the confirm's `423`, `enroll-first`, `change-password`, `signed-out`, the logout's `204` and the status responses. "JSON" means the request expects JSON and isn't an Inertia visit.
 
-They can't be replaced: there's no `respondWith()`. A refused sign in or step-up is a Laravel for Go validation error, `*web.InputError`, a lockout's wrapped to answer `429`: render it your own way with its error handling. A browser's refusal on fields is given a `422`, so Laravel for Go redirects it back with the errors and the input, whatever status a JSON client gets. See [Pages and Responses](differences.md#pages-and-responses).
+They can't be replaced: there's no `respondWith()`. A refused sign in or step-up is a Laravel for Go validation error, `*web.InputError`, wrapped to answer JSON with the PHP package's [`reason`](../headless.md#why-a-request-was-refused) and, for a lockout, `429`: render it your own way with its error handling (`Errors.Render`, which comes first, leaves the reason out unless it adds it). A browser's refusal on fields is given a `422`, so Laravel for Go redirects it back with the errors and the input, whatever status a JSON client gets. See [Pages and Responses](differences.md#pages-and-responses).
 
 ### Status Responses
 

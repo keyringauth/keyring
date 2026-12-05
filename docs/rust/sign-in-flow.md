@@ -293,7 +293,7 @@ config.section_mut::<KeyringConfig>().responses.respond_with(|request, response|
 });
 ```
 
-A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`. A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
+A refused sign in or step-up is Laravel for Rust's `InvalidInput` error rather than a `FailedResponse` or `LockoutResponse` to replace: render it your own way with its `Errors::render`, which comes ahead of Keyring's own renderer. That renderer adds the PHP package's [`reason`](../headless.md#why-a-request-was-refused) to the JSON of each refusal Keyring decided, and of a rate limiter's `429` on its routes, so a renderer of your own leaves it out unless it adds it. A browser's refusal on fields is given a `422` so Laravel for Rust redirects it back with the errors and the input, whatever status a JSON client gets, a lockout's `429` included.
 
 ### Status Responses
 

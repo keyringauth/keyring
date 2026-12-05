@@ -107,12 +107,12 @@ Entries keep the request's address and user agent. To store less, set `record_ip
 ```rust
 config.section_mut::<laravel_keyring::KeyringConfig>().record_ips_using = Some(|request| {
     // Keep the /24 only.
-    let ip = request.ip().to_string();
+    let ip = laravel_keyring::client_ip(request).to_string();
     Some(ip.rsplit_once('.').map_or(ip.clone(), |(network, _)| format!("{network}.0")))
 });
 ```
 
-The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides.
+The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides, or `client_ip_using` when you set it. `laravel_keyring::client_ip()` gives that address, for a `record_ips_using` to shorten.
 
 ### Severity
 

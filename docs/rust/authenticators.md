@@ -10,6 +10,7 @@
 - [Recovery Codes](#recovery-codes)
 - [Renaming and Choosing the Default](#renaming-and-choosing-the-default)
 - [Removing Authenticators](#removing-authenticators)
+    - [Removing From Your Own Code](#removing-from-your-own-code)
 - [Frozen Sign-In Methods](#frozen-sign-in-methods)
     - [Established Authenticators](#established-authenticators)
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
@@ -80,6 +81,20 @@ As in the PHP package: recovery codes need a factor to back up, new ones replace
 ## Removing Authenticators
 
 `DELETE /user/authenticators/{factor}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `if_enrolled` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`passwords.min_without_mfa`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went.
+
+### Removing From Your Own Code
+
+`force_remove_authenticator()` and `force_remove_authenticators()` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+
+```rust
+use laravel_keyring::{force_remove_authenticator, force_remove_authenticators};
+
+force_remove_authenticator(&user, &authenticator_id).await?;
+force_remove_authenticators(&user, Some("sso")).await?; // every account linked at an identity provider
+force_remove_authenticators(&user, None).await?; // every sign-in method but the password
+```
+
+Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` for each. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too. Never call them for a user's say-so.
 
 ## Frozen Sign-In Methods
 

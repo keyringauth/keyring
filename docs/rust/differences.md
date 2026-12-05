@@ -327,6 +327,7 @@ What the crate works around, and the Laravel for Rust API that would let it matc
 | Knowing the guard queued its remember cookie | Recording a session you sign in with "remember me" as remembered, as the PHP package's `recallerQueued()`. | Records it, but not as remembered. |
 | `Session::previous_url()` from the `Referer` | Laravel's `url()->previous()`, which tries the `Referer` first. | Reads the `Referer` itself, and writes `_previous.url` itself for an Inertia visit. |
 | Redirecting an `InvalidInput` back at any status | Laravel's `ValidationException` redirects back whatever the status. | Gives a browser's refusal a `422` (a lockout's `429`), marked by `SecurityHeaders`. |
+| A middleware setting the request's IP address | An application reading the visitor's address from a header its host sets, such as `Fly-Client-IP`, as a PHP application sets `REMOTE_ADDR`. `TrustProxies` only reads `X-Forwarded-For`, and its client address can't be set from outside the framework. | `client_ip_using`, which Keyring reads wherever it reads an address. |
 | `->block()` on a route | Taking the session lock for a route. | `sessions.block`, which `BlockSession` reads. |
 | Different parameter names at one place in two paths | `/user/authenticators/{factor}` and `/user/authenticators/{authenticator}`. | Every authenticator route uses `{factor}`. |
 | Route parameter constraints | A pattern for a parameter, as Laravel's `->where('session', '[0-9a-f]{64}')`. | A middleware of Keyring's own ahead of the fresh check answers `404` for anything not shaped like a handle. |

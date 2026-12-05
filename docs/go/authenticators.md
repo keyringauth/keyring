@@ -10,6 +10,7 @@
 - [Recovery Codes](#recovery-codes)
 - [Renaming and Choosing the Default](#renaming-and-choosing-the-default)
 - [Removing Authenticators](#removing-authenticators)
+    - [Removing From Your Own Code](#removing-from-your-own-code)
 - [Frozen Sign-In Methods](#frozen-sign-in-methods)
     - [Established Authenticators](#established-authenticators)
     - [Making a Change With an Established Key](#making-a-change-with-an-established-key)
@@ -94,6 +95,20 @@ Making the default the default again keeps it. The PHP package unsets it there, 
 ## Removing Authenticators
 
 `DELETE /user/authenticators/{authenticator}` removes the authenticator named by its ID. As in the PHP package, removing what would leave no way to sign in, or a policy without `IfEnrolled()` unmet, is refused (`last_factor`), and removing the last second factor takes the password, long enough to stand alone (`Passwords.MinWithoutMFA`), and the recovery codes go with it. A removal or replacement stops trusting the user's devices, and forgets the failures in a row counted against what went. If the devices can't be distrusted, nothing is removed and nothing is announced.
+
+### Removing From Your Own Code
+
+`ForceRemoveAuthenticator` and `ForceRemoveAuthenticators` are the PHP package's [`forceRemove()` and `forceRemoveAll()`](../authenticators.md#removing-from-your-own-code): they remove one of the user's authenticators, every one, or every one of a factor, whatever the policy, the freeze and the password would say, and do everything else a removal does:
+
+```go
+k := keyring.From[models.User](r)
+
+removed, err := k.ForceRemoveAuthenticator(r, user, authenticatorID)
+removed, err = k.ForceRemoveAuthenticators(r, user, "sso") // every account linked at an identity provider
+removed, err = k.ForceRemoveAuthenticators(r, user, "")    // every sign-in method but the password
+```
+
+Each returns the `AuthenticatorRemoved` events it dispatched, one for each authenticator removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. One of a factor Keyring for Go can't check goes too. Never call them for a user's say-so.
 
 ## Frozen Sign-In Methods
 

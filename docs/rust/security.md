@@ -149,6 +149,21 @@ laravel::Application::configure().with_middleware(|middleware, _| {
 
 `trust_proxies` panics on a value that isn't an IP address or network. For a list read from the environment, use `try_trust_proxies`.
 
+`trust_proxies` reads `X-Forwarded-For`. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP` or Cloudflare's `CF-Connecting-IP`, needs `client_ip_using`, a plain function of the request that returns the address Keyring goes by everywhere: the limits keyed by address, the security log, the emails, the sessions and the devices:
+
+```rust
+use std::net::IpAddr;
+
+config.section_mut::<laravel_keyring::KeyringConfig>().client_ip_using = Some(|request| {
+    request
+        .header("fly-client-ip")
+        .and_then(|ip| ip.parse::<IpAddr>().ok())
+        .unwrap_or_else(|| request.ip())
+});
+```
+
+Only read a header your host sets on every request and that a client can't send past it. `laravel_keyring::client_ip(&request)` gives the address Keyring goes by, for your own limits. The PHP package has no such setting, since a PHP application changes what `$request->ip()` answers instead. See [Differences From PHP](differences.md#what-laravel-for-rust-would-need).
+
 ### Secure Cookies
 
 Set `SESSION_SECURE_COOKIE=true` and an `https://` `APP_URL` in production. Keyring's cookies are `Secure` and `__Host-` or `__Secure-` prefixed over HTTPS, as in the PHP package. See [Keyring's Cookies](devices-and-sessions.md#keyrings-cookies).

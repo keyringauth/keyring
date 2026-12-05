@@ -379,6 +379,8 @@ Behind a load balancer or CDN that ends TLS, list the proxies with `trustProxies
 - Laravel marks its cookies `Secure` only on requests it knows came over HTTPS, so without `SESSION_SECURE_COOKIE` they go out without it,
 - the pages Keyring returns to after signing in are `http://` URLs, and a guest stopped on a form post goes to `home` unless the page is on `APP_URL`'s origin (see [Where They Go Next](sign-in-flow.md#where-they-go-next)).
 
+Keyring goes by `$request->ip()` wherever it reads an address. A host that gives the visitor's address in a header of its own, such as Fly.io's `Fly-Client-IP`, isn't one `trustProxies()` reads: have a middleware of yours, first in the stack, set `REMOTE_ADDR` from it with `$request->server->set()`, and Laravel and Keyring both go by it. The Rust crate and the Go module have a setting for it instead, since their frameworks don't let middleware change the address.
+
 Keyring's cookies don't depend on this, since they go by `APP_URL`. Trust only proxies you run. A trusted proxy's `X-Forwarded-For` is believed, so a client that can reach the app directly could choose its address. `X-Forwarded-Prefix` and `Host` never reach an [emailed link](#links-and-headers).
 
 ### Secure Cookies
