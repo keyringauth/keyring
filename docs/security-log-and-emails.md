@@ -417,7 +417,7 @@ VerifyEmail::toMailUsing(fn (object $notifiable, string $url) => MailText::messa
     ->line(__('If you did not create an account, no further action is required.')));
 ```
 
-`ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. `VerifyEmail` hands its callback the link itself.
+`ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. With neither, it's `null` and the snippet throws, so an app whose password resets aren't Keyring's builds the link itself there, as Laravel's own does: `url(route('password.reset', ['token' => $token, 'email' => $notifiable->getEmailForPasswordReset()], false))`. `VerifyEmail` hands its callback the link itself.
 
 The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of 100 characters, which any real name fits, and keeps it plain text, as it does a key's name. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A callback that throws is reported, and the email goes out with the plain greeting.
 
