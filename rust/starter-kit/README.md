@@ -111,7 +111,7 @@ Inside this repository, the starter kit uses the crate and the browser package f
 
 
 ```toml
-laravel-keyring = { version = "0.1", features = ["inertia", "sqlite"] }
+laravel-keyring = { version = "0.2", features = ["inertia", "sqlite"] }
 ```
 
 **The browser package.** Replace the `file:` dependency in `package.json` with the published version, then run `bun install`:

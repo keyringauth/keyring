@@ -11,8 +11,8 @@ The quickest way in is the [starter kit](../starter-kit/README.md): a Laravel fo
 
 ```toml
 [dependencies]
-laravel-rust = "=0.1.6"
-laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
+laravel-rust = "=0.2.0"
+laravel-keyring = { version = "0.2", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
