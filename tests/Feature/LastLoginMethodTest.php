@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Keyring\Enums\Assurance;
+use Keyring\Enums\Purpose;
+use Keyring\Events\Authenticated;
 use Keyring\Events\Confirmed;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
@@ -20,6 +22,7 @@ use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
 use Keyring\KeyringServiceProvider;
+use Keyring\Login\Attempt;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\Sessions;
 use Keyring\Testing\FakeIdentityProvider;
@@ -239,6 +242,18 @@ describe('remembering the method', function () {
 
         $this->assertAuthenticatedAs($this->user);
         Exceptions::assertReported(InvalidArgumentException::class);
+    });
+
+    it('remembers nothing for a sign in that proved nothing', function () {
+        Exceptions::fake();
+        Route::middleware('web')->get('/signed-in', function () {
+            Authenticated::dispatch($this->user, Attempt::start(Purpose::Login, $this->user));
+
+            return response()->noContent();
+        });
+
+        expect(lastMethodCookie(browserWithLastMethod()->get('/signed-in')->assertNoContent()))->toBeNull();
+        Exceptions::assertNothingReported();
     });
 
     it('remembers nothing with the feature off', function () {
