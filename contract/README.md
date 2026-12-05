@@ -318,30 +318,30 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 
 - `POST /login` `{ "email", "password" }` for a user without a second factor: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. The browser is signed in, on a new session, and cookies from before the sign in are signed out.
 - The address is matched without regard to case.
-- A wrong password, or an address nobody has: the same `422` `{ "message", "errors": { "email": [...] } }`.
-- Missing fields: `422` with `errors.email` and `errors.password`.
-- The sixth attempt in a minute for one account, even with the right password: `429` `{ "message", "errors": { "email": [...] } }`.
+- A wrong password, or an address nobody has: the same `422` `{ "message", "errors": { "email": [...] }, "reason": "invalid_credentials" }`.
+- Missing fields: `422` with `errors.email` and `errors.password`, and no `reason`.
+- The sixth attempt in a minute for one account, even with the right password: `429` `{ "message", "errors": { "email": [...] }, "reason": "throttled" }`.
 - A password alone for a user with an authenticator app is never a sign in, whatever the answer (`challenge.test.ts` checks PHP's `202`): the browser isn't signed in after it.
 
 ### A password, then a second factor (`challenge.test.ts`)
 
 - `POST /login` for a user with a TOTP authenticator: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and not signed in yet.
 - `GET /login/challenge`: `200` `{ "page": "challenge", "props": { "purpose": "login", "factor": "totp", "authenticator": { "factor", "id", "name" }, "challenge", "alternatives", "canTrustDevice", "expiresAt" } }`, where `alternatives` is `[{ "factor": "recovery", "id", "name", "remaining": 8, "replace": false }]`.
-- `POST /login/challenge/totp` `{ "code" }` with a right code: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. A wrong one: `422` `{ "message", "errors": { "code": [...] } }`, and the sign in can go on. A code used once is refused after, from another browser too.
-- `GET /login/challenge/recovery` shows the recovery factor, with `totp` among the alternatives. `POST /login/challenge/recovery` `{ "code" }` signs in. The code is refused after (`422` on `code`), and `remaining` goes down by one.
-- The challenge without a password first: `422` `{ "message", "errors": { "email": [...] }, "page": "login", "redirect" }`, for the page and for an answer alike.
+- `POST /login/challenge/totp` `{ "code" }` with a right code: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`. A wrong one: `422` `{ "message", "errors": { "code": [...] }, "reason": "invalid_proof" }`, and the sign in can go on. A code used once is refused after, from another browser too.
+- `GET /login/challenge/recovery` shows the recovery factor, with `totp` among the alternatives. `POST /login/challenge/recovery` `{ "code" }` signs in. The code is refused after (`422` on `code`, `reason` `invalid_proof`), and `remaining` goes down by one.
+- The challenge without a password first: `422` `{ "message", "errors": { "email": [...] }, "page": "login", "redirect", "reason": "expired" }`, for the page and for an answer alike.
 
 ### Passkey login (`passkey-login.test.ts`)
 
 - `GET /login/passkey/options`: `200` `{ "options": { "challenge", "rpId", "allowCredentials": [], "userVerification": "required", "timeout" } }`, where `challenge` is base64url (32 bytes or more) and `rpId` is the server's host.
 - `POST /login/passkey` `{ "credential" }` with the assertion: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, even for a user with an authenticator app as well.
-- `422` `{ "message", "errors": { "credential": [...] } }` for an assertion sent a second time, from a key nobody registered, made for another origin, with a sign counter that didn't go up, or answering options issued to another browser's session (when this browser has none, or has its own). A failed answer spends the options: a right answer to the same options is refused after it.
+- `422` `{ "message", "errors": { "credential": [...] }, "reason": "invalid_credentials" }` for an assertion sent a second time, from a key nobody registered, made for another origin, with a sign counter that didn't go up, or answering options issued to another browser's session (when this browser has none, or has its own). A failed answer spends the options: a right answer to the same options is refused after it.
 
 ### ML-DSA passkeys (`ml-dsa-passkeys.test.ts`)
 
 - `POST /user/authenticators/passkey` offers `pubKeyCredParams` in the order the app lists its algorithms: `-7` (ES256), `-8` (EdDSA, where the implementation can check it), then `-48`, `-49` and `-50` (ML-DSA-44, ML-DSA-65 and ML-DSA-87), each `{ "type": "public-key", "alg" }`.
 - A key of each ML-DSA level, attested with its COSE key (`kty` `7`, AKP, its `alg`, and the raw public key as `-1`), is added, and signs in alone: `POST /login/passkey` with a pure ML-DSA signature, with an empty context, over the authenticator data and the SHA-256 of the client data is `200` `{ "status": "authenticated", "redirect", "alerts": [] }`.
-- An ML-DSA signature with one bit changed is a `422` `{ "message", "errors": { "credential": [...] } }`, and signs nobody in.
+- An ML-DSA signature with one bit changed is a `422` `{ "message", "errors": { "credential": [...] }, "reason": "invalid_credentials" }`, and signs nobody in.
 
 ### Sessions (`sessions.test.ts`)
 
@@ -349,7 +349,7 @@ One file per flow in `tests/`. Bodies are shown as a client reads them: a string
 - `DELETE /user/sessions/{id}` for another session: `200` `{ "status": "session-revoked", "message" }`. That browser's next request is a `401` `{ "status": "signed-out", "message", "page": "login", "redirect" }`, and the others stay signed in. Someone else's session, one that has ended, or one that never existed: `404`. The current session: `204`, signed out.
 - `DELETE /user/sessions`: `200` `{ "status": "sessions-revoked", "message" }`. Every other browser gets the `signed-out` `401`, and this one is the only session left.
 - Every session that ends is announced, and noted so for the sweep ([session records hook](#post-_keyring-testsession-records)): after one browser signs out and another signs out everywhere else, the user's records are the one left open (`end_reason` `null`, not announced) and two ended, announced, with no failed tries: `logged_out` and `signed_out_everywhere`.
-- More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`.
+- More than 15 minutes after the browser's last verification, both are a `423` `{ "message", "page": "confirm", "redirect" }`. `GET /confirm` is `200` `{ "page": "confirm", "props": { "purpose": "confirm", "factor": "password", "alternatives": [], ... } }` for a user with a password alone. `POST /confirm/password` `{ "password" }` answers `200` `{ "status": "authenticated", "redirect" }`, without `alerts`, and the request then goes through. A wrong password: `422` on `password`, with `reason` `invalid_proof`.
 - A user with an authenticator app confirms with both: the confirm page shows `totp` first, with `password` as an alternative. A right code is a `202` `{ "status": "challenge", "page": "confirm", "redirect" }`, the request is still a `423`, and the confirm page then asks for the password.
 
 ### A step-up near the idle limit (`step-up-idle.test.ts`)
@@ -426,12 +426,12 @@ A user with a password and an emailed code ([email code hook](#post-_keyring-tes
 - The password answers `202` naming the challenge page, which shows `email-code`: `{ "factor": "email-code", "id", "name": "Email", "hint" }`, where `hint` is the address's first character, `•••@` and its domain, with `challenge` `{ "length": 8, "sent": false, "expiresAt": null }`. Showing the page sends nothing.
 - `POST /login/challenge/email-code/send`: `200` `{ "status": "code-sent", "message" }`, and one email with an eight-digit code. The page then has `sent` `true` and `expiresAt` RFC 3339. The code signs in (`200` `authenticated`), after which renaming the authenticator answers it with a `lastUsedAt`; spaces and dashes in it are ignored. A wrong one is a `422` on `code`, and the sign in can go on.
 - Sending again replaces the code: the old one is a `422`, the new one signs in, and then works no more, in another sign in too.
-- The fifth wrong code is a `422` on `code`, `Too many wrong codes. Please start again.`, after which the right code, a minute on, is the same `422` (not the account's `429`), and the challenge page is the `422` naming `login`.
-- An account is sent three codes in ten minutes, across sign ins: the fourth is a `429` `{ "message", "errors": { "code" } }`. A new sign in ten minutes on is sent one.
+- A wrong code is a `422` on `code` with `reason` `invalid_proof`. The fifth is a `422` on `code`, `Too many wrong codes. Please start again.`, with `reason` `too_many_codes`, after which the right code, a minute on, is the same `422` (not the account's `429`), and the challenge page is the `422` naming `login`, also `too_many_codes`.
+- An account is sent three codes in ten minutes, across sign ins: the fourth is a `429` `{ "message", "errors": { "code" }, "reason": "throttled" }`. A new sign in ten minutes on is sent one.
 - Those three are for browsers nobody has signed in from. Browsers the user signed in from (with the password, before the emailed code was added) and then signed out of keep their device cookies, and once other browsers' sign ins have used up the account's three, they're still sent codes (`200`) and sign in with one. They share three of their own between them: a fourth from either is a `429`.
 - Sending without a pending login: the `422` naming `login`. For `totp`, or for a user without an emailed code: `404`. Beside an authenticator app, the challenge page shows `totp` with no alternatives, and sending an emailed code is a `404`.
 - Adding one for a password-only account takes no password: `POST /user/authenticators/email-code` answers `200` `{ "status": "enrollment-started", "message", "factor": "email-code", "enrollment": { "length": 8, "sent": true } }` and emails a code. A wrong code is a `422` on `code` (`That didn't work. Check it and try again.`); the right one is `200` `authenticator-added`, with `{ "factor": "email-code", "id", "name": "Email", "createdAt", "lastUsedAt": null, "hint" }` and no `recoveryCodes`, logged as `authenticator_added` without `recovery_codes_generated`. The next sign in asks for it.
-- Five wrong codes stop the enrollment: the fifth, and beginning again, are a `422` on `code`, `Too many wrong codes. Please try again in 15 minutes.`, with no new code sent, and five `enrollment_refused`.
+- Five wrong codes stop the enrollment: the fifth, and beginning again, are a `422` on `code`, `Too many wrong codes. Please try again in 15 minutes.`, with `reason` `too_many_codes`, no new code sent, and five `enrollment_refused`.
 - `DELETE /user/authenticators/{id}` removes it without the password (`200` `authenticator-removed`, logged), and the next sign in is the password alone.
 - A step-up 16 minutes on asks for the password (`202`), then shows `email-code` on the confirm page with its `hint` and `sent` `false`; `POST /confirm/email-code/send` sends one, and it confirms (`200` `authenticated`).
 
@@ -442,6 +442,7 @@ A user with a password and an emailed code, signing in, sent a code:
 - The email has the code, as `Your verification code is 12345678`, and a link to `/login/challenge/email-code/link?token=...`, saying the button only works in the browser where the sign in started. The email that adds the address as a sign-in method has the code and no link.
 - Opened in another browser, the link answers `200` `{ "page": "sign-in-link", "props": { "code": null, "sameBrowser": false, "url": null, "expiresAt" } }`, `expiresAt` RFC 3339. The code posted from there to `POST /login/challenge/email-code/link` is the `422` naming `login`, and nothing was used up: typing the code where the sign in started signs in.
 - Opened in the browser that started, the page has `code` (the code), `sameBrowser` `true` and `url` `/login/challenge/email-code/link`. Posting `{ code }` there signs in as typing it would (`200` `{ "status": "authenticated", "redirect", "alerts": [] }`), after which the link has ended: `code`, `url` and `expiresAt` `null`, `sameBrowser` `false`. A wrong code posted there is a `422` on `code`.
+- A wrong code from its button is the `422` on `code` a typed one is, with `reason` `invalid_proof`.
 - A newer code ends the link, and so does the browser starting to sign in again. A token Keyring didn't make opens the page with nothing on it.
 - An Inertia visit to the link gets `auth/sign-in-link` with `Referrer-Policy: no-referrer`, and its button pressed with Inertia, once it signs in, is a `409` with `X-Inertia-Location` naming `/dashboard`.
 
@@ -490,7 +491,7 @@ A held user ([password hold hook](#post-_keyring-testpassword-hold)) with a pass
 
 ### Email verification (`email-verification.test.ts`)
 
-- For a verified user, `GET /email/verify` and `POST /email/verification-notification` answer `200` `{ "status": "email-verified", "message", "justNow": false, "redirect" }`. The seventh `POST /email/verification-notification` in a minute is a `429` `{ "message" }`, logged as `rate_limited` (`meta` `{ "limiter": "keyring", "route": "verification.send" }`).
+- For a verified user, `GET /email/verify` and `POST /email/verification-notification` answer `200` `{ "status": "email-verified", "message", "justNow": false, "redirect" }`. The seventh `POST /email/verification-notification` in a minute is a `429` `{ "message", "reason": "throttled" }`, logged as `rate_limited` (`meta` `{ "limiter": "keyring", "route": "verification.send" }`).
 - The emailed link, opened by its owner once verified: the same, with `justNow` `false`. Its page's button, `POST` to the link's path with `{ "expires", "signature" }`: `justNow` `true`.
 - The link with another signature, opened or posted, or opened after it ran out (an hour): `403`. Opened by another user: `403`, logged as `access_refused` (`meta` `{ "resource": "email_verification" }`).
 
@@ -514,7 +515,7 @@ Against the [fake identity provider](#the-fake-identity-provider), as `contract`
 
 - `GET /login` lists it in `providers`: `[{ "name": "contract", "label": "Contract", "url" }]`, the `url` being `/auth/contract/redirect`. A provider that isn't configured is a `404` there and at `/auth/{provider}/callback`.
 - `GET /auth/contract/redirect`, for JSON: `200` `{ "url" }`, the provider's authorization endpoint with `response_type=code`, the client ID, `redirect_uri` `/auth/contract/callback` on the server, `openid` among the scopes, a 43-character `state`, `nonce` and `code_challenge` (`S256`), and `claims` `{"id_token":{"auth_time":{"essential":true}}}` (its sign ins count from when the user signed in there), with no `max_age`.
-- The callback, `GET /auth/contract/callback?code&state&iss`, for an account a user linked: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["sso"] }`. For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and the challenge page asks for the code. For an account nobody linked: `422` on `email`, as a wrong password.
+- The callback, `GET /auth/contract/callback?code&state&iss`, for an account a user linked: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["sso"] }`. For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, and the challenge page asks for the code. For an account nobody linked: `422` on `email` with `reason` `invalid_credentials`, as a wrong password.
 - `?remember=1` on the redirect remembers the sign in its callback finishes: the `remembered_session` cookie, and the session listed as `remembered`. Without it, neither.
 - The user said no at the provider: `200` `{ "status": "sso-cancelled", "message", "page": "login", "redirect" }` (the login page), nobody signed in.
 - A callback with another browser's state, or none, is a `422` on `email`. A state works once: the same callback again is a `422` on `provider` for the browser it signed in (signed in, a state it doesn't have fails at once), and a `422` from a fresh browser.
@@ -535,7 +536,7 @@ Through the app's sign-up routes, against the [fake identity provider](#the-fake
 With the app's own `partner` factor and the [partner-token hook](#post-_keyring-testpartner-token).
 
 - `POST /login/partner` `{ "token" }`: `200` `{ "status": "authenticated", "redirect", "alerts": [] }`, signed in, logged as `signed_in` with `meta` `{ "factors": ["partner"] }`.
-- A token nobody issued, or one already used: `422` on `token` (`These credentials do not match our records.`), as a wrong password is refused. No `token`: `422` on `token` (`The token field is required.`).
+- A token nobody issued, or one already used: `422` on `token` (`These credentials do not match our records.`) with `reason` `invalid_credentials`, as a wrong password is refused. No `token`: `422` on `token` (`The token field is required.`), with no `reason`.
 - For a user with an authenticator app: `202` `{ "status": "challenge", "page": "challenge", "redirect" }`, the challenge page asks for the code, and the code signs them in, logged with `{ "factors": ["partner", "totp"] }`.
 - `POST /contract/partner/callback`, the app's own route, answers the same as `POST /login/partner`: a `422` on `token` for a wrong one, and signed in with a right one.
 - `POST /login/{factor}` is a `404` for a factor that can't start a sign in or that the app doesn't have (`unknown`, `totp`, `recovery`, `security-key`, `email-code`, `text`), and `GET /login/{factor}/options` for one that doesn't name its own user (`unknown`, `password`, `partner`, `totp`).
@@ -565,7 +566,7 @@ A page visit, a form posted without JSON, or an Inertia visit, which the suite r
 - A sign in: a `302` to where a JSON client's `redirect` says. One that needs another factor: a `302` to `/login/challenge`, whose page is `auth/challenge`. A wrong code from an Inertia visit with no `Referer` goes back to the challenge page, which noted itself as the page to go back to, with the error on `code`, and a right one goes on, signed in.
 - A stale verification at `DELETE /user/sessions` from a page visit: a `302` to `/confirm` (`auth/confirm`), and once confirmed from an Inertia visit, a `302` back to the page the `Referer` named.
 - `POST /logout`: a `302` to the site's root, with `Clear-Site-Data: "cache", "storage"`.
-- An Inertia visit that asks for JSON (`Accept: application/json`) is told a lockout as JSON, with its `429`.
+- An Inertia visit that asks for JSON (`Accept: application/json`) is told a lockout as JSON, with its `429` and `reason` `throttled`.
 - A page visit whose session ended (another browser signed it out): a `302` to `/login`, and the next JSON sign in's `redirect` is that page. A JSON request whose session ended with no `Referer` and no page visited: the next sign in's `redirect` is the site's root. One with a `Referer` on another site: `home`.
 - The pages emailed links open (a reset link, a verification link, an email change's two links and "this wasn't me") are sent with `Referrer-Policy: no-referrer`, and Keyring's other pages with `same-origin`.
 - An Inertia form on a reset link's page: refused, a `302` back to the link; done, a `409` with `X-Inertia-Location` naming `/login`, so the next page loads in full.
@@ -618,5 +619,6 @@ What the PHP package does that's easy to get wrong:
 - **Guests only.** `GET /login` and the other guest routes answer a signed-in browser with a `302` redirect, a JSON request too. The suite doesn't rely on it.
 - **Timestamps.** `signedInAt`, `lastActiveAt`, `expiresAt` (sessions) and `expiresAt` (the challenge page) are RFC 3339 strings, such as `2026-01-02T03:04:05+00:00`, and the suite checks they parse as such.
 - **Session handles.** A session's `id` in the list is the PHP package's handle: HMAC-SHA256, in hex, of the ID of the record the session started on, keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:session-handles`. The record's own ID, 40 random characters, never leaves the server.
+- **Refusal reasons.** Every `422` and `429` refusal Keyring decides carries `reason` beside `message` and `errors`: `invalid_credentials` (a first factor matched nobody), `invalid_proof` (a wrong answer to a step, a confirm or an enrollment), `too_many_codes`, `expired`, `unavailable`, `throttled`, `account_locked` and `factor_locked`, as the PHP package's `Keyring\Enums\RefusalReason` has them. A rate limiter on Keyring's routes answers `{ "message": "Too Many Attempts.", "reason": "throttled" }`. Ordinary validation of the fields has no `reason`, and nor does a page visit's redirect back. The suite checks each but `account_locked`, `factor_locked` and `unavailable`, which take a hundred failures in a row or an unregistered factor to reach; each port's own tests cover those.
 - **Not found.** A session handle that isn't the user's is a `404` `{ "message": "" }`.
 - **Emailed links.** Links in email are built from `APP_URL`, not the request's host. An email change's tokens are 48 random characters, kept as their SHA-256 in hex in `keyring_pending_changes`, with both addresses encrypted with the `APP_KEY` as Laravel's `encrypted` cast does and the replaced address's HMAC-SHA256 (keyed with HKDF-SHA256 of the `APP_KEY` and `keyring:reserved-addresses`, over the address lowercased and folded as the PHP package's `Collation::fold()` does) in `previous_value_hash`, so a change either implementation asked for confirms, undoes and reserves on the other. A verification link is signed as Laravel's `temporarySignedRoute(..., absolute: false)` signs it: HMAC-SHA256, in hex, of the path and query without `signature`, keyed with `APP_KEY` as the text it is (`base64:` and all). A reset link's token is kept as its bcrypt hash in `password_reset_tokens`, by address, with its `created_at`, as Laravel's password broker keeps it. Either way, a link one implementation sent works on the other when they share `APP_KEY` and a database.
