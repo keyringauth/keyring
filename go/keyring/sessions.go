@@ -272,7 +272,7 @@ var waitForOwner = 10 * time.Second
 // password action run under it (a change's or a reset's) has to be done:
 // what follows it under the lock, reading what it saved and using up the
 // link, needs the rest.
-const actionLeeway = 2 * time.Second
+var actionLeeway = 2 * time.Second
 
 // underOwnerLock is ctx for an application's action run while holding the
 // owner's lock, which was taken at taken: its deadline comes actionLeeway
@@ -283,6 +283,16 @@ const actionLeeway = 2 * time.Second
 // (breachTimeout).
 func underOwnerLock(ctx context.Context, taken time.Time) (context.Context, context.CancelFunc) {
 	return context.WithDeadline(ctx, taken.Add(holdOwnerFor-actionLeeway))
+}
+
+// stoppedAtDeadline says whether an action run under acting
+// (underOwnerLock) failed once its deadline had passed. Its outcome is
+// then unknown where no transaction holds its write: a driver gives up on
+// a statement when the context ends without waiting for the server, which
+// can still run it to the end and commit it, as MySQL does until it
+// notices the connection has gone, after Keyring has looked for it.
+func stoppedAtDeadline(acting context.Context, failed error) bool {
+	return failed != nil && errors.Is(acting.Err(), context.DeadlineExceeded)
 }
 
 // holding runs a change to which sessions the owner has while holding a

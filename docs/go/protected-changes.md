@@ -198,6 +198,8 @@ func (UpdateUserPassword) Update(ctx context.Context, user *models.User, input m
 
 Keyring checks `current_password` itself, and refuses the current password again, one bcrypt can't take, and one a hold was placed over, before your action runs. It runs your action holding the user's row, with a deadline a little before its lock lapses, and does everything around the save as the PHP package does: forgets the reset links, cancels an email change, lifts a hold, stops trusting the user's devices, clears the account's sign-in limits, ends every other session (`password_changed`), and moves this one to a new ID and record, signed in again with `auth.Login` so the guard knows the new password. It answers `password-updated`. The action must save a new password or fail.
 
+An action still running at the deadline sees `ctx` end, and the change fails with a `500`. On PostgreSQL and MySQL, where your action's write runs in the transaction holding the user's row, it rolls back and nothing changes. Where there's no such transaction (SQLite, or a user table Keyring can't find), a write it had begun can still save the new password after that, so Keyring treats the outcome as unknown: it forgets the reset links, cancels an email change, stops trusting the user's devices and ends every other session. The hold and the sign-in limits stay as they were, and so does this session, which the guard signs out if the new password does land. Use the `ctx` you're given for your writes, and keep the action well under the deadline.
+
 On PostgreSQL and MySQL, a change whose action fails rolls back with the user's row lock. On SQLite the action's write stands, and what follows it is done before the failure is returned.
 
 > [!WARNING]
@@ -280,7 +282,7 @@ func (ResetUserPassword) Reset(ctx context.Context, user *models.User, input map
 
 Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `Timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
 
-A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel for Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
+A reset runs under the owner's lock, so of two resets with one link only one goes through, and it's refused once the account's address has changed since it was looked up. Your action has the same deadline as a change's. One still running then fails the reset with a `500`: on PostgreSQL and MySQL its write rolls back with the user's row lock, and elsewhere, since a write it had begun can still land, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays. `Passwords.ResetLinkFor` (an hour) and `Passwords.ResetThrottle` stand in for Laravel's broker settings in `config/auth.php`. Laravel for Go has no `PasswordReset` event of its own; Keyring dispatches its own `PasswordReset[U]`.
 
 ## Email Verification
 

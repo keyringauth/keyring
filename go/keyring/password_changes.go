@@ -218,7 +218,10 @@ func statusAnswerTo(r *web.Request, status, redirect string) *web.Response {
 // still has what follows the save done, before its failure is returned.
 // What was saved is read under the hold, as the last thing done there, and
 // the action runs with a deadline before the owner's lock lapses
-// (underOwnerLock).
+// (underOwnerLock). One stopped there with no transaction to roll it back
+// may still save after Keyring has looked (stoppedAtDeadline): the change
+// fails, and the reset links, an email change, the devices' trust and the
+// other sessions go as they would after a change.
 func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, current, chosen *string, signOutOthers bool) error {
 	owner := accountOf(k.config, user)
 	checked := passwordOf(user)
@@ -251,6 +254,8 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 	// a password stored since be its write, rather than one a reset or
 	// another change saved meanwhile.
 	acted, wrote := false, false
+	// Whether the action was stopped at its deadline (stoppedAtDeadline).
+	stopped := false
 	// Whether the write rolls back with the user's row lock when it fails:
 	// on PostgreSQL and MySQL, not SQLite.
 	transactional := false
@@ -298,6 +303,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			acted = true
 			acting, cancel := underOwnerLock(ctx, taken)
 			failed := k.updater.Update(changingProtected(acting, passwordAttribute), stored, input)
+			stopped = stoppedAtDeadline(acting, failed)
 			cancel()
 			wrote = failed == nil
 
@@ -351,8 +357,18 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 		// An action that saved and then failed, as something run after its
 		// write can: whoever knew the old password doesn't keep what they
 		// did with it, and this session carries on under the new one.
-		if changed {
+		switch {
+		case changed:
 			if also := k.changedOver(r, saved, checked, signOutOthers); also != nil {
+				laravel.Report(r, also)
+			}
+		case stopped && !transactional:
+			// One stopped at its deadline may still save after this
+			// looked: what whoever knew the old password started with it
+			// ends now. The hold, the sign-in limits and this session's
+			// sign-in stay as they are: only a password known to have
+			// changed moves them on.
+			if also := k.takeFromOldPassword(r, stored, signOutOthers); also != nil {
 				laravel.Report(r, also)
 			}
 		}
@@ -411,21 +427,33 @@ func (k *Keyring[U]) changedOver(r *web.Request, saved *U, before string, signOu
 	owner := accountOf(k.config, saved)
 	var failures firstFailure
 
-	failures.note(r, cancelEmailChanges(r, k.config, owner))
-	failures.note(r, k.forgetResetLinks(r, saved))
+	failures.note(r, k.takeFromOldPassword(r, saved, signOutOthers))
 	failures.note(r, liftHold(r, owner, before))
-	failures.note(r, k.distrustDevices(r, owner, nil))
 	failures.note(r, k.ClearAccount(r, saved))
+	failures.note(r, k.carryOnAs(r, saved))
+
+	return failures.err
+}
+
+// takeFromOldPassword ends what whoever knew the old password started with
+// it: an email change waiting for confirmation, the reset links it could
+// have asked for, the devices it trusted, and the other sessions it signed
+// in, each tried whatever happened to the one before.
+func (k *Keyring[U]) takeFromOldPassword(r *web.Request, user *U, signOutOthers bool) error {
+	owner := accountOf(k.config, user)
+	var failures firstFailure
+
+	failures.note(r, cancelEmailChanges(r, k.config, owner))
+	failures.note(r, k.forgetResetLinks(r, user))
+	failures.note(r, k.distrustDevices(r, owner, nil))
 
 	if signOutOthers {
-		_, err := k.signOutEverywhere(r, saved, recordOf(r), reasonPasswordChanged)
+		_, err := k.signOutEverywhere(r, user, recordOf(r), reasonPasswordChanged)
 		failures.note(r, err)
 	} else {
 		_, err := revokeOthers(r, owner, recordOf(r), reasonPasswordChanged, unixNow(r))
 		failures.note(r, err)
 	}
-
-	failures.note(r, k.carryOnAs(r, saved))
 
 	return failures.err
 }

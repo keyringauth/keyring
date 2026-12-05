@@ -236,12 +236,15 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // unlinked whatever failed after it, before the failure is returned. A
 // password that can't be read back counts as saved once the action
 // returned, and not before, as the PHP package's savedOver() with
-// unreadable: $wrote.
+// unreadable: $wrote. An action stopped at its deadline with no
+// transaction to roll it back may still save after Keyring has looked
+// (stoppedAtDeadline), so the link is used up and whoever knew the old
+// password signed out and unlinked as though it had, and the reset fails.
 func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input map[string]any, password string) (*U, error) {
 	owner := accountOf(k.config, user)
 	named := emailOf(user)
 
-	var accepted, transactional bool
+	var accepted, transactional, mayHaveSaved bool
 	var before, held string
 	var unreadable error
 	var saved *U
@@ -281,6 +284,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 			// and nothing else that is (Keyring.GuardChanges).
 			acting, cancel := underOwnerLock(ctx, taken)
 			wrote := k.resetter.Reset(changingProtected(acting, passwordAttribute), stored, input)
+			stopped := stoppedAtDeadline(acting, wrote)
 			cancel()
 
 			// The link is used up once the password is saved, whatever
@@ -298,6 +302,11 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				saved, unreadable = stored, err
 			case after != nil && passwordOf(after) != before:
 				saved = after
+			case stopped && !transactional:
+				// Stopped at its deadline, with no transaction to roll its
+				// write back: it may still land, so the link is used up
+				// and everyone signed out as though it had.
+				mayHaveSaved = true
 			default:
 				return wrote
 			}
@@ -324,7 +333,12 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 	}
 	if err != nil {
 		// Whoever knew the old password is signed out and unlinked once
-		// the write has landed, whatever failed after it.
+		// the write has landed, whatever failed after it, or once it may
+		// still land. The hold stays: only a password known to have
+		// changed lifts it.
+		if saved == nil && mayHaveSaved {
+			saved = user
+		}
 		if saved != nil {
 			if also := k.signOutAfterReset(ctx, saved); also != nil {
 				laravel.Report(ctx, also)
