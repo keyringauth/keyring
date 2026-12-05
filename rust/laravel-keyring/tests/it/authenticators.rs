@@ -2278,6 +2278,71 @@ async fn an_ml_dsa_key_whose_public_key_isnt_its_algorithms_length_is_refused(
     Ok(())
 }
 
+#[laravel::test(app = taking_ml_dsa)]
+async fn an_ml_dsa_key_is_refused_with_a_none_statement_that_says_something_or_bytes_after_it(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_cbor_2::Value as Cbor;
+
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 4] = [
+        ("a statement in `none`", |key| {
+            key.none_statement
+                .insert(Cbor::Text("sig".into()), Cbor::Bytes(vec![1; 64]));
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0];
+        }),
+        ("a byte after the extensions", |key| {
+            key.extensions = true;
+            key.after_key = vec![0xa0, 0];
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    // Extensions are taken when the flag says they're there.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+    key.extensions = true;
+    key.after_key = vec![0xa0];
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
 async fn failing_listener(
     _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
 ) -> laravel::Result<()> {
@@ -2533,6 +2598,132 @@ async fn the_emailed_sign_in_methods_link_starts_from_the_link_root_not_the_host
             .unwrap_or_else(|| panic!("no {kind:?} notice with a link"));
         assert_eq!(url, expected);
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_with_a_key_twice_or_bytes_after_its_key_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 5] = [
+        // The ES256 key's five labels, then its algorithm again.
+        ("a label twice in the COSE key", |key| {
+            key.change_key = |cose| [vec![0xa6], cose[1..].to_vec(), vec![0x03, 0x26]].concat();
+        }),
+        // `fmt` again at the end of the attestation object.
+        ("a key twice in the attestation object", |key| {
+            key.change_object = |object| {
+                [
+                    vec![0xa4],
+                    object[1..].to_vec(),
+                    b"\x63fmt\x64none".to_vec(),
+                ]
+                .concat()
+            };
+        }),
+        ("a key twice in the extensions", |key| {
+            key.extensions = true;
+            key.after_key = b"\xa2\x61a\x01\x61a\x02".to_vec();
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0]
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": VirtualPasskey::new().attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_passkey_nested_deeper_than_the_other_ports_read_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    // The ES256 key's five labels, then -5 holding arrays in arrays: 16
+    // deep, so the 0 in the innermost is 17 levels below the key's map.
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 16],
+            vec![0],
+        ]
+        .concat()
+    };
+    let refused = browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await;
+    refused.assert_unprocessable();
+    assert_eq!(
+        error(refused, "credential"),
+        "That didn't work. Check it and try again."
+    );
+
+    // One fewer, 16 levels down, is as deep as they read.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.change_key = |cose| {
+        [
+            vec![0xa6],
+            cose[1..].to_vec(),
+            vec![0x24],
+            vec![0x81; 15],
+            vec![0],
+        ]
+        .concat()
+    };
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
 
     Ok(())
 }

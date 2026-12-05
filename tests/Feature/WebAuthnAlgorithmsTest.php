@@ -409,3 +409,79 @@ it('leaves ml-dsa out on a server whose openssl cannot check it', function () {
 
     expect(fn () => app(Ceremonies::class)->algorithms())->toThrow(LogicException::class, 'ML-DSA needs OpenSSL 3.5 or newer');
 });
+
+/**
+ * An ES256 key whose COSE key has one more label (-5), holding arrays
+ * $levels deep, and whose sign-in answers carry extensions holding them
+ * as deep when $extensions is set.
+ */
+function nestedKey(int $levels, bool $extensions = false): VirtualAuthenticator
+{
+    $key = new class extends VirtualAuthenticator
+    {
+        public int $levels = 0;
+
+        public bool $extensions = false;
+
+        protected function publicKey(): string
+        {
+            return "\xa6".substr(parent::publicKey(), 1)."\x24".str_repeat("\x81", $this->levels)."\x00";
+        }
+
+        protected function authenticatorData(string $rpId, bool $attested): string
+        {
+            $data = parent::authenticatorData($rpId, $attested);
+
+            if ($attested || ! $this->extensions) {
+                return $data;
+            }
+
+            $data[32] = chr(ord($data[32]) | 0x80);
+
+            return $data."\xa1\x61a".str_repeat("\x81", $this->levels)."\x00";
+        }
+    };
+    $key->levels = $levels;
+    $key->extensions = $extensions;
+
+    return $key;
+}
+
+it('adds a key nested as deep as the go module and rust crate read, and no deeper', function () {
+    // The key's map, then 15 arrays: the 0 is 16 levels down.
+    $key = nestedKey(15);
+    addPasskey($key)->assertOk();
+    signInWithPasskey($key)->assertOk();
+    $this->post('/logout');
+
+    addPasskey(nestedKey(16))->assertUnprocessable();
+
+    expect(Authenticator::count())->toBe(1);
+});
+
+it('will not sign in with extensions nested deeper than the go module and rust crate read', function () {
+    $key = nestedKey(15, extensions: true);
+    addPasskey($key)->assertOk();
+
+    signInWithPasskey($key)->assertOk();
+    $this->post('/logout');
+
+    $key->levels = 16;
+    signInWithPasskey($key)->assertUnprocessable();
+    $this->assertGuest();
+});
+
+it('cannot verify a stored key nested deeper than the go module and rust crate read', function () {
+    $key = nestedKey(15);
+    addPasskey($key)->assertOk();
+
+    $ceremonies = app(Ceremonies::class);
+    $stored = json_decode(Authenticator::query()->sole()->public_key, true);
+
+    expect($ceremonies->canVerify($ceremonies->record(json_encode($stored))))->toBeTrue();
+
+    // One more array around the 0 at its end.
+    $stored['credentialPublicKey'] = Base64UrlSafe::encodeUnpadded(substr(Base64UrlSafe::decodeNoPadding($stored['credentialPublicKey']), 0, -1)."\x81\x00");
+
+    expect($ceremonies->canVerify($ceremonies->record(json_encode($stored))))->toBeFalse();
+});
