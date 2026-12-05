@@ -96,7 +96,7 @@ force_remove_authenticators(&user, None).await?; // every sign-in method but the
 
 Each returns the removed authenticators as `events::Authenticator`, recovery codes that went with one included, and dispatches `AuthenticatorRemoved` once for each removal, not for the recovery codes that went with it, so the user gets an email for each sign-in method removed. An ID that isn't one of the user's removes nothing. One of a factor the application doesn't have goes too, and starts the freeze over. To lock someone out, sign the user out everywhere first, as the [PHP docs](../authenticators.md#removing-from-your-own-code) say. Never call them for a user's say-so.
 
-To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it.
+To take sign-in methods away after a password reset, call them from a `PasswordReset` listener, or from your `ResetsUserPasswords` action itself. Keyring runs that action, and `UpdatesUserPasswords`, under the lock on the user, and a removal inside it runs under that lock rather than waiting for it. Await each call in the action itself, one after another: removals run at once, as with `join!`, aren't kept apart from each other, and one in a task the action spawns waits for the lock the action holds. A removal inside the action dispatches `AuthenticatorRemoved`, and so emails the user, while the reset or change still holds the lock, before it's done.
 
 ## Frozen Sign-In Methods
 

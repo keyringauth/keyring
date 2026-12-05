@@ -1157,8 +1157,14 @@ async fn take(
 /// [`PasswordReset`](events::PasswordReset) listener, or from your
 /// [`ResetsUserPasswords`](crate::ResetsUserPasswords) action itself. Keyring
 /// runs that action under the lock on the user, and a removal inside it runs
-/// under that lock rather than waiting for it. Never for a user's say-so:
-/// Keyring's `DELETE /user/authenticators/{id}` is for that.
+/// under that lock rather than waiting for it. Await it in the action's own
+/// task, one at a time: removals run at once, as with `join!`, aren't kept
+/// apart from each other, and one in a task the action spawns waits for the
+/// lock the action holds. Inside the action, `AuthenticatorRemoved` is
+/// dispatched while the reset or change still holds the lock, before it's
+/// done. Never
+/// for a user's say-so: Keyring's `DELETE /user/authenticators/{id}` is for
+/// that.
 ///
 /// Returns what was removed, the recovery codes that went with it included,
 /// or nothing for an ID that isn't one of the user's.
@@ -1182,7 +1188,8 @@ where
 /// Remove every one of the user's authenticators, or every one of a factor,
 /// such as `sso` for the accounts linked at identity providers, as
 /// [`force_remove_authenticator`] removes each: one at a time, each under
-/// the lock on its own. It may be called from the same places.
+/// the lock on its own. It may be called from the same places, the same
+/// way.
 ///
 /// # Errors
 ///
@@ -1260,9 +1267,10 @@ where
     })
     .await?;
 
-    // Announced once the lock is let go, and once, as any removal is: the
-    // recovery codes that went with it go unannounced, as they do when the
-    // user removes it.
+    // Announced once this removal's lock is let go, or, inside a password
+    // action that holds the lock, while the action still holds it; and
+    // once, as any removal is: the recovery codes that went with it go
+    // unannounced, as they do when the user removes it.
     if let Some(authenticator) = removed.first() {
         events::dispatch(events::AuthenticatorRemoved {
             user: user.clone(),
