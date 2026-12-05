@@ -72,6 +72,9 @@ type Keyring[U any] struct {
 	// signInGate is who may sign in at all, as the application decides it
 	// (AllowSignInWhen), or nil for everyone.
 	signInGate func(ctx context.Context, user *U) bool
+	// greeter is what to call who an email is for (GreetUsing), or nil for
+	// no greeting.
+	greeter func(ctx context.Context, user *U, address string) string
 	// pipelineChanges are the application's changes to the steps
 	// (Pipeline), and steps the steps they made, as Register left them.
 	pipelineChanges []func(steps Steps[U]) Steps[U]

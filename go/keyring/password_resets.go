@@ -90,7 +90,7 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, recipientOf(user), AccountEmail{
+	return k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
 		Type:    "reset_password",
 		URL:     k.resetLink(ctx, token, address),
 		Token:   token,
