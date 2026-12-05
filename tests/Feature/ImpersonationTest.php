@@ -2244,6 +2244,35 @@ describe('signing out while impersonating', function () {
         $this->withCredentials()->withCookies($back)->getJson('/whoami')->assertUnauthorized();
     });
 
+    // A stop claimed the end first, and is still going back: the sign out
+    // ends the admin's parked session wherever it has got to.
+    it('signs out when a stop claimed the end first', function () {
+        $own = impersonating();
+        cache()->store(config('cache.limiter'))->add('keyring:impersonation-ended:'.KeyedHash::make(KeyedHash::IMPERSONATION_ENDS, session(Impersonation::KEY)['handle']), now()->getTimestamp(), 86400);
+
+        $this->post('/logout')->assertRedirect('/');
+
+        expect(Auth::guard('web')->check())->toBeFalse()
+            ->and(record($own)->revokedAt)->not->toBeNull();
+    });
+
+    // Whatever is left of it: an impersonator who's gone, or a parked
+    // session the registry no longer has.
+    it('signs out a sign out that lost the end, whatever is left of the session it went back to', function (Closure $meanwhile) {
+        onTheCookieDriver();
+        $own = impersonating();
+        $during = endClaimedElsewhere(ago: 2);
+        $meanwhile->call($this, $own);
+
+        $this->withCredentials()->withCookies($during)->postJson('/logout')->assertUnauthorized()
+            ->assertHeader('Clear-Site-Data', '"cache", "storage"');
+
+        expect(Auth::guard('web')->check())->toBeFalse();
+    })->with([
+        'the admin was deleted' => [fn () => $this->admin->delete()],
+        'the parked session is gone' => [fn (string $own) => DB::table('keyring_sessions')->where('id', $own)->delete()],
+    ]);
+
     it('does the same for the app\'s own Auth::logout()', function () {
         Route::middleware(['web', 'auth'])->post('/my-logout', function () {
             Auth::logout();
