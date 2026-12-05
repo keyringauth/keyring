@@ -778,13 +778,13 @@ Apple asks apps to revoke a user's tokens when the user's account goes, and an a
 
 The revocation is queued (`Keyring\Sso\RevokeProviderToken`) once the transaction the link was deleted in commits, with the token encrypted in the queue, so removing the link never waits on Apple or fails with it, and a link whose delete rolls back keeps working. It's tried 5 times, 1 minute, 5 minutes, 30 minutes and 2 hours apart, then reported to your exception handler. On the `sync` queue it's tried once, and a failure is reported. Revoking a token ends everything the user authorized your app to have at Apple, so a try that runs after the user has linked the same Apple Account again is skipped: it would end the new link's sign-in too. A driver of your own can revoke too, by implementing `Keyring\Contracts\RevokesTokens`.
 
-Apple also tells your app, server to server, when a user stops using Sign in with Apple with it, deletes their Apple Account, or turns relay forwarding off or on. Keyring takes these at `POST /auth/apple/notifications`, which you register in [step 6](#setting-up-at-apple). Each is a JWT Apple signed with one of its keys, checked for Apple's issuer, your client ID or one of your `notification_audiences`, and a time of issue in the last day, and acted on once however often Apple sends it. If acting on one fails, such as a listener of yours throwing, nothing it changed in the database is kept, and it's acted on when Apple sends it again.
+Apple also tells your app, server to server, when a user stops using Sign in with Apple with it, deletes their Apple Account, or turns relay forwarding off or on. Keyring takes these at `POST /auth/apple/notifications`, which you register in [step 6](#setting-up-at-apple). Each is a JWT Apple signed with one of its keys, checked for Apple's issuer, your client ID or one of your `notification_audiences`, and a time of issue in the last day, and acted on once however often Apple sends it. A copy that comes while the first is still being acted on is answered `503`, so if the first fails, Apple's next try still acts on it. If acting on one fails, such as a listener of yours throwing, nothing it changed in the database is kept, and it's acted on when Apple sends it again.
 
 | Answer | When |
 |---|---|
 | `200`, with `{}` | Keyring acted on it, already had, or it's for an account nobody linked. |
 | `400` | It failed a check: it isn't Apple's, for your app, or recent. |
-| `503` | Apple's keys couldn't be read to check it, so Apple sends it again later. |
+| `503` | Apple's keys couldn't be read to check it, or a copy of it is still being acted on, so Apple sends it again later. |
 
 | Apple's Event | What Keyring Does |
 |---|---|

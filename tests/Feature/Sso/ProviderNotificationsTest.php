@@ -168,6 +168,35 @@ it('acts on a notification whose work failed when Apple sends it again', functio
         ->and($calls)->toBe(2);
 });
 
+it('answers 503 to a copy that comes while the first is still being acted on, so a failure loses nothing', function (bool $fails) {
+    $body = $this->apple->notification(ProviderNotification::ACCOUNT_DELETED);
+    $copies = [];
+    Event::listen(ProviderNotified::class, function () use ($body, $fails, &$copies) {
+        if ($copies === []) {
+            $copies[] = notifyFromApple($body)->status();
+
+            if ($fails) {
+                throw new RuntimeException('The listener failed.');
+            }
+        }
+    });
+
+    $first = notifyFromApple($body);
+
+    expect($copies)->toBe([503])
+        ->and($first->status())->toBe($fails ? 500 : 200)
+        ->and(Authenticator::find($this->link->id) === null)->toBe(! $fails);
+
+    // Apple sends it again: acted on now if the first failed, else a copy.
+    notifyFromApple($body)->assertOk();
+
+    expect(Authenticator::find($this->link->id))->toBeNull()
+        ->and(loggedTypes())->toContain('provider_unlinked');
+})->with([
+    'the first succeeds' => false,
+    'the first fails' => true,
+]);
+
 it('takes a notification for one of the notification_audiences, such as the primary App ID', function () {
     config(['keyring.sso.providers.apple.notification_audiences' => ['com.example.app']]);
     Event::fake([ProviderNotified::class]);

@@ -163,8 +163,9 @@ class SingleSignOnController
      * (ProviderNotifications). Answered 200 with {} for one acted on, a
      * copy, or one for an account nobody linked, so the provider stops
      * sending it, 400 for one that isn't the provider's, and 503 when the
-     * provider's keys can't be read to check it, so the provider sends it
-     * again. Runs without the session.
+     * provider's keys can't be read to check it, or a copy of it is still
+     * being acted on, so the provider sends it again. Runs without the
+     * session.
      */
     public function notify(Request $request, string $provider): Response
     {
@@ -183,7 +184,11 @@ class SingleSignOnController
                 : new JsonResponse(['message' => 'The notification was refused.'], 400);
         }
 
-        app(ProviderNotifications::class)->handle($notification);
+        try {
+            app(ProviderNotifications::class)->handle($notification);
+        } catch (SsoFailed) {
+            return new JsonResponse(['message' => 'The notification is being acted on.'], 503);
+        }
 
         return new JsonResponse(new stdClass);
     }

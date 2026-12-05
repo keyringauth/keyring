@@ -8,8 +8,10 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Keyring\Activity\SecurityLog;
 use Keyring\Enums\SessionEndReason;
+use Keyring\Enums\SsoFailure;
 use Keyring\Events\ProviderNotified;
 use Keyring\Events\SessionsRevoked;
+use Keyring\Exceptions\SsoFailed;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
@@ -20,8 +22,9 @@ use Throwable;
 /**
  * Acts on what a provider tells the app about its users (ProviderNotification),
  * once each: a provider sends a notification again until it's answered, and
- * a copy of one sent again acts on nothing. One whose work fails is
- * forgotten, so the provider's next try acts on it.
+ * a copy of one sent again acts on nothing. A copy that comes while the
+ * first is still being acted on is answered 503, so the provider sends it
+ * again, and one whose work fails is forgotten, so that try acts on it.
  *
  * A user who stopped using the provider with the app is signed out of
  * every session, as the provider asks, and the link's refresh token,
@@ -45,6 +48,15 @@ class ProviderNotifications
      */
     public const int REMEMBER_FOR = 2 * 86400;
 
+    /**
+     * How long a notification being acted on holds its ID, so a copy that
+     * comes meanwhile is answered 503 and sent again, rather than taken
+     * for done when the work may still fail. Longer than the work takes,
+     * and short enough that one whose process died partway is acted on
+     * when the provider next sends it.
+     */
+    public const int WORKING_FOR = 300;
+
     public function __construct(
         protected CacheFactory $cache,
         protected SecurityLog $log,
@@ -55,23 +67,33 @@ class ProviderNotifications
      * Act on the notification, unless it was acted on before. False for a
      * copy.
      *
+     * Its ID is held while it's acted on, and only remembered once that
+     * succeeds. Both are kept as keys that are there or not, whatever their
+     * value, so the Rust crate and the Go module, sharing the cache, read
+     * them the same way.
+     *
+     * @throws SsoFailed (Unavailable) for a copy that came while it's being acted on, which the provider sends again
      * @throws Throwable when the work fails, which the provider's next try does again
      */
     public function handle(ProviderNotification $notification): bool
     {
         $store = $this->cache->store(config('cache.limiter'));
-        $key = 'keyring:sso:notification:'.hash('sha256', $notification->provider."\0".$notification->id);
+        $id = hash('sha256', $notification->provider."\0".$notification->id);
+        [$done, $working] = ['keyring:sso:notification:'.$id, 'keyring:sso:notification-working:'.$id];
 
-        if (! $store->add($key, true, static::REMEMBER_FOR)) {
-            return false;
+        if (! $store->add($working, true, static::WORKING_FOR)) {
+            throw SsoFailed::because(SsoFailure::Unavailable, "[{$notification->provider}]'s notification is already being acted on.");
         }
 
         try {
-            $this->act($notification);
-        } catch (Throwable $e) {
-            $store->forget($key);
+            if ($store->has($done)) {
+                return false;
+            }
 
-            throw $e;
+            $this->act($notification);
+            $store->put($done, true, static::REMEMBER_FOR);
+        } finally {
+            $store->forget($working);
         }
 
         return true;
