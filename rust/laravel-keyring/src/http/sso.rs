@@ -90,7 +90,11 @@ where
     .await;
 
     match started {
-        Ok(url) => Ok(away(&request, &url)),
+        Ok((url, cookie)) => {
+            bind(&request, &name, cookie)?;
+
+            Ok(away(&request, &url))
+        }
         Err(error) => {
             caught(error)?;
 
@@ -196,7 +200,11 @@ where
     .await;
 
     match started {
-        Ok(url) => Ok(away(&request, &url)),
+        Ok((url, cookie)) => {
+            bind(&request, &name, cookie)?;
+
+            Ok(away(&request, &url))
+        }
         Err(error) => {
             caught(error)?;
 
@@ -208,6 +216,31 @@ where
             )
         }
     }
+}
+
+/// `POST /auth/{provider}/callback`: where a provider that posts back
+/// (Apple) sends the user. What it posted is held for the browser that
+/// started the sign in, which is sent on to [`callback`] with a `303`, as a
+/// `GET` that brings the session. It runs without the session or the CSRF
+/// check (see [`sso::bindings`]), under the `keyring-login-options` limit.
+pub(super) async fn hold<P>(request: Request) -> laravel::Result<Response>
+where
+    P: UserProvider,
+    <P::User as Authenticatable>::Id: IntegerId,
+{
+    let config = config();
+    let name = provider_name(&request);
+    factor(&config, &name)?;
+
+    if !sso::posts_back(&name)? {
+        return Err(laravel::abort(404));
+    }
+
+    forms::limit_login_options::<P::User>(&request, &config, None, "keyring.sso.hold").await?;
+
+    let to = sso::hold(&request, &name).await?;
+
+    Ok(Redirect::to(to).status(303).into_response())
 }
 
 /// `GET /auth/{provider}/callback`: where the provider sends the user back
@@ -228,7 +261,7 @@ where
     let name = provider_name(&request);
     factor(&config, &name)?;
 
-    let query = query_of(&request);
+    let query = flow::received(&request, &config, &name).await?;
     let state = query
         .get("state")
         .and_then(Value::as_str)
@@ -1092,7 +1125,11 @@ where
     .await;
 
     let url = match started {
-        Ok(url) => url,
+        Ok((url, cookie)) => {
+            bind(request, &provider, cookie)?;
+
+            url
+        }
         Err(error) => {
             caught(error)?;
 
@@ -1110,6 +1147,20 @@ where
         props: json!({ "provider": provider, "url": url }),
         state,
     })
+}
+
+/// Give the browser the cookie that ties a provider's `POST` back to it,
+/// for a provider that posts back.
+fn bind(
+    request: &Request,
+    name: &str,
+    cookie: Option<laravel::cookie::Cookie>,
+) -> laravel::Result<()> {
+    if let Some(cookie) = cookie {
+        crate::cookies::queued(request)?.queue(&sso::bindings::cookie_name(name), cookie);
+    }
+
+    Ok(())
 }
 
 /// Single sign-on's routes answer `404` until the factor is on.

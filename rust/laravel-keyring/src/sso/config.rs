@@ -32,7 +32,7 @@ pub struct SsoConfig {
 
 impl SsoConfig {
     /// Register a driver of the application's own, or replace one of
-    /// Keyring's (`oidc`, `google`, `microsoft` or `github`), as the PHP
+    /// Keyring's (`oidc`, `google`, `microsoft`, `github` or `apple`), as the PHP
     /// package's `Keyring::sso()->extend()`: a provider whose
     /// [`driver`](SsoProvider::driver) has this [`key`](Driver::key) is
     /// built by `resolve`, given its entry in `providers`. A later one for
@@ -139,6 +139,9 @@ pub enum Driver {
     Microsoft,
     /// GitHub's OAuth 2.0 API: `github`.
     GitHub,
+    /// Sign in with Apple, at `https://appleid.apple.com`: `apple`, with
+    /// its team ID, key ID and key in the entry's `options`.
+    Apple,
     /// A driver of the application's own, by the name it was registered
     /// under with [`SsoConfig::extend`]. One that isn't registered can't be
     /// built.
@@ -154,6 +157,7 @@ impl Driver {
             Self::Google => "google",
             Self::Microsoft => "microsoft",
             Self::GitHub => "github",
+            Self::Apple => "apple",
             Self::Custom(driver) => driver,
         }
     }
@@ -171,6 +175,8 @@ pub struct SsoProvider {
     pub driver: Driver,
     pub client_id: String,
     /// `None` for a public client, which proves itself with PKCE alone.
+    /// Apple's driver signs a secret of its own for each request, and
+    /// ignores this.
     pub client_secret: Option<String>,
     /// Where an OpenID Connect provider's discovery document is. Google and
     /// Microsoft set their own.
@@ -188,14 +194,16 @@ pub struct SsoProvider {
     pub token_endpoint_auth_method: Option<String>,
     /// How much its sign ins count toward a fresh verification, in place of
     /// the driver's: `reauthenticate` for `oidc` and `microsoft`, `never`
-    /// for `google` and `github`.
+    /// for `google`, `github` and `apple`.
     pub freshness: Option<SsoFreshness>,
     /// Whether its token endpoint and keys may be on a private address
     /// other than the issuer's own host.
     pub private_endpoints: bool,
     /// Anything else a driver of the application's own reads, as the rest
     /// of a PHP provider's config array: a Workspace `domain`, say.
-    /// Keyring's drivers read none of it.
+    /// Keyring's drivers read none of it, but Apple's, which reads its
+    /// `team_id`, `key_id` and `private_key` here, as
+    /// [`apple`](Self::apple) puts them.
     pub options: Map<String, Value>,
 }
 
@@ -267,9 +275,34 @@ impl SsoProvider {
         }
     }
 
+    /// Sign in with Apple, as the PHP package's `apple` driver: the
+    /// Services ID as `client_id`, the team's ID, the Sign in with Apple
+    /// key's ID, and the key itself, the `.p8` file's contents (its line
+    /// breaks may be written `\n`) or its path. The key signs a short-lived
+    /// client secret for each code exchanged, so there's nothing to renew.
+    /// They're kept in [`options`](Self::options) as `team_id`, `key_id` and
+    /// `private_key`, the PHP config's keys.
+    pub fn apple(
+        name: impl Into<String>,
+        client_id: impl Into<String>,
+        team_id: impl Into<String>,
+        key_id: impl Into<String>,
+        private_key: impl Into<String>,
+    ) -> Self {
+        let mut options = Map::new();
+        options.insert("team_id".to_owned(), Value::String(team_id.into()));
+        options.insert("key_id".to_owned(), Value::String(key_id.into()));
+        options.insert("private_key".to_owned(), Value::String(private_key.into()));
+
+        Self {
+            options,
+            ..Self::new(name, Driver::Apple, client_id)
+        }
+    }
+
     /// A provider whose driver is the application's own, registered under
     /// `driver` with [`SsoConfig::extend`]. Naming one of Keyring's drivers
-    /// (`oidc`, `google`, `microsoft`, `github`) here doesn't make it that
+    /// (`oidc`, `google`, `microsoft`, `github`, `apple`) here doesn't make it that
     /// driver: without `extend()` for that name, it can't be built. Use
     /// [`oidc`](Self::oidc) and the others for Keyring's own.
     pub fn custom(

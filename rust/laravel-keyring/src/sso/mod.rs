@@ -4,8 +4,8 @@
 //!
 //! The providers are in [`SsoConfig::providers`], each with one of the
 //! drivers the PHP package ships: any OpenID Connect provider found through
-//! discovery ([`Driver::Oidc`]), Google, Microsoft, and GitHub's OAuth 2.0
-//! API, or a driver of the application's own, an [`IdentityProvider`]
+//! discovery ([`Driver::Oidc`]), Google, Microsoft, GitHub's OAuth 2.0
+//! API and Sign in with Apple ([`Apple`]), or a driver of the application's own, an [`IdentityProvider`]
 //! registered with [`SsoConfig::extend`], usually built on the pieces
 //! Keyring's own are: [`OAuth2`], or [`Oidc`] and [`OpenIdConnect`]. Turn
 //! the factor on with
@@ -39,6 +39,8 @@
 //! [`start`] and [`complete`] send a user to a provider and take them back
 //! at the application's own routes, for a purpose of its own.
 
+mod apple;
+pub mod bindings;
 mod config;
 mod driver;
 pub(crate) mod flow;
@@ -54,6 +56,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use self::apple::Apple;
 pub use self::config::{Driver, SsoConfig, SsoProvider};
 pub use self::driver::IdentityProvider;
 pub(crate) use self::driver::Provider;
@@ -320,6 +323,9 @@ pub struct StartOptions {
 ///
 /// A provider that isn't configured is a `404`, and one whose metadata
 /// can't be read fails with [`SsoFailed`], leaving nothing in the session.
+/// One that posts the callback back ([`posts_back`]), such as Apple, is an
+/// error here: start it with [`start_with_cookie`], which gives the cookie
+/// that ties the `POST` to the browser too.
 ///
 /// ```no_run
 /// use laravel::auth::Auth;
@@ -401,6 +407,52 @@ pub async fn start(
         )));
     }
 
+    if posts_back(provider)? {
+        return Err(laravel::Error::msg(format!(
+            "Identity provider [{provider}] sends the user back with a POST, which needs a \
+             cookie of its own: start it with sso::start_with_cookie(), and give the browser \
+             the cookie with the response that sends it there."
+        )));
+    }
+
+    Ok(
+        start_with_cookie(session, provider, purpose, redirect_uri, options)
+            .await?
+            .0,
+    )
+}
+
+/// As [`start`], for any provider, with the cookie a provider that posts
+/// the callback back ([`posts_back`]) has the browser hold, as the PHP
+/// package's `Keyring::sso()->start()` queues it: attach it to the response
+/// that sends the browser to the URL (`response.with_cookie(cookie)`). The
+/// cookie is `None` for every other provider. Laravel for Rust has no queue
+/// of cookies for the next response that Keyring can reach without the
+/// request, so it's given back here.
+///
+/// The provider then posts to the redirect URI. Take that `POST` with
+/// [`hold`], at a route of the same path outside the session and the CSRF
+/// check, and send the browser on with a `303`; [`complete`] at the `GET`
+/// route finishes it.
+///
+/// # Errors
+///
+/// As [`start`].
+pub async fn start_with_cookie(
+    session: &laravel::session::Session,
+    provider: &str,
+    purpose: &str,
+    redirect_uri: &str,
+    options: StartOptions,
+) -> laravel::Result<(String, Option<laravel::cookie::Cookie>)> {
+    // Keyring's own callback finishes those, under its own rules.
+    if [LOGIN, LINK, CONFIRM].contains(&purpose) {
+        return Err(laravel::Error::msg(format!(
+            "The purpose [{purpose}] is Keyring's own. Start a sign in for one of the \
+             application's own with another purpose, such as sign-up."
+        )));
+    }
+
     let config = laravel::config();
 
     flow::start(
@@ -416,9 +468,57 @@ pub async fn start(
     .await
 }
 
+/// Whether the provider sends the user back with a `POST` from its own site
+/// (`response_mode=form_post`), as Apple does, rather than a `GET`, as the
+/// PHP package's `Keyring::sso()->postsBack()`.
+///
+/// # Errors
+///
+/// As [`provider()`].
+pub fn posts_back(name: &str) -> laravel::Result<bool> {
+    let config = laravel::config();
+
+    match self::provider_of(config.section::<KeyringConfig>(), name)? {
+        Some(provider) => Ok(provider.posts_back()),
+        None => Err(laravel::abort(404)),
+    }
+}
+
+/// Take a callback the provider posted back, for the browser that started
+/// the sign in, as the PHP package's `Keyring::sso()->hold()`: the URL to
+/// send the browser on to with a `303`, the callback's with a one-time key,
+/// which [`complete`] then finishes with as it would a callback in the
+/// query string. A `POST` without the cookie the sign in was started with
+/// is sent on to the callback's URL with nothing, and fails there.
+///
+/// Run it without the session and the CSRF check: a session cookie sent
+/// back with the `POST` would replace the browser's, and the provider's
+/// site can't send the token. See [`bindings`].
+///
+/// # Errors
+///
+/// As [`provider()`], and an error for a provider that sends the user back
+/// with a `GET`.
+pub async fn hold(request: &laravel::http::Request, name: &str) -> laravel::Result<String> {
+    if !posts_back(name)? {
+        return Err(laravel::Error::msg(format!(
+            "Identity provider [{name}] sends the user back with a GET, not a POST."
+        )));
+    }
+
+    let posted = request.parse::<Map<String, Value>>().unwrap_or_default();
+    let cookie = request.cookie(&bindings::cookie_name(name));
+
+    Ok(bindings::hold(&posted, cookie, name)
+        .await?
+        .unwrap_or_else(|| request.url()))
+}
+
 /// Who the provider sent back, from its callback to a redirect URI the
 /// application gave [`start`], as the PHP package's
-/// `Keyring::sso()->complete()`. The request its state names is taken from
+/// `Keyring::sso()->complete()`. For a provider that posts back, that's
+/// the `GET` [`hold`] sent the browser on to, and what was posted is read
+/// for its one-time key, once. The request its state names is taken from
 /// the session first, so it's spent whether or not the rest succeeds, and
 /// it has to have been started for this provider. One started with a
 /// `max_age` has to come back with an `auth_time` within it of when the
@@ -435,14 +535,10 @@ pub async fn complete(
     provider: &str,
 ) -> laravel::Result<Identity> {
     let config = laravel::config();
+    let config = config.section::<KeyringConfig>();
+    let query = flow::received(request, config, provider).await?;
 
-    flow::complete(
-        session,
-        config.section::<KeyringConfig>(),
-        &query_of(request),
-        provider,
-    )
-    .await
+    flow::complete(session, config, &query, provider).await
 }
 
 /// A provider as it's configured and built, as the PHP package's

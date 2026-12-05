@@ -3,12 +3,14 @@
 //! does with the identity that comes back: find the link it's for, say
 //! what it proved, and keep the link up to date.
 
+use laravel::cookie::Cookie;
 use laravel::db;
 use laravel::session::Session;
 use serde_json::{Map, Value, json};
 
 use super::{
-    AuthorizationRequest, CONFIRM, Identity, LEEWAY, SsoFailed, SsoFailure, SsoFreshness, pending,
+    AuthorizationRequest, CONFIRM, Identity, LEEWAY, SsoFailed, SsoFailure, SsoFreshness, bindings,
+    pending,
 };
 use crate::config::KeyringConfig;
 use crate::login::authenticators::Authenticator;
@@ -27,6 +29,10 @@ const AMR_VALUES: usize = 10;
 /// A provider that isn't configured is a `404`, as the PHP package's routes
 /// answer for one. A provider whose metadata can't be read fails with
 /// [`SsoFailed`], and leaves nothing in the session.
+///
+/// A provider that posts the callback back also has the cookie that ties
+/// the `POST` to this browser come back with the URL, for the response
+/// that sends the browser there.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start(
     session: &Session,
@@ -37,7 +43,7 @@ pub(crate) async fn start(
     data: Map<String, Value>,
     max_age: Option<i64>,
     login_hint: Option<String>,
-) -> laravel::Result<String> {
+) -> laravel::Result<(String, Option<Cookie>)> {
     let provider = super::provider_of(config, name)?.ok_or_else(|| laravel::abort(404))?;
 
     if max_age.is_some_and(|max_age| max_age < 0 || !provider.supports_reauthentication()) {
@@ -63,7 +69,52 @@ pub(crate) async fn start(
 
     pending::put(session, &request)?;
 
-    Ok(url)
+    let cookie = if provider.posts_back() {
+        Some(bindings::bind(&request).await?)
+    } else {
+        None
+    };
+
+    Ok((url, cookie))
+}
+
+/// What the provider sent back to the callback: its query string, or for
+/// one that posts back, what the `POST` held, for the one-time key the
+/// browser came back with, once, and nothing for anything else (a key that
+/// isn't this browser's, was used or expired, or a code and state in the
+/// query string). The binding cookie is done with either way, so it's
+/// taken back where Keyring can give the browser cookies.
+pub(crate) async fn received(
+    request: &laravel::http::Request,
+    config: &KeyringConfig,
+    name: &str,
+) -> laravel::Result<Map<String, Value>> {
+    let query = super::query_of(request);
+    let posts_back =
+        super::provider_of(config, name)?.is_some_and(|provider| provider.posts_back());
+
+    if !posts_back {
+        return Ok(query);
+    }
+
+    let cookie = request.cookie(&bindings::cookie_name(name));
+
+    if cookie.is_some()
+        && let Ok(queued) = crate::cookies::queued(request)
+    {
+        queued.queue(
+            &bindings::cookie_name(name),
+            bindings::removal(name, &request.url()),
+        );
+    }
+
+    Ok(bindings::redeem(
+        query.get(bindings::KEY).and_then(Value::as_str),
+        cookie.as_deref(),
+        name,
+    )
+    .await?
+    .unwrap_or_default())
 }
 
 /// Who the provider sent back, from its callback's query string. The

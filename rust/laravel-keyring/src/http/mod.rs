@@ -372,6 +372,23 @@ where
         if sso {
             route.get("/auth/{provider}/redirect", sso::redirect::<P>);
             route.get("/auth/{provider}/callback", sso::callback::<P>);
+            // Where a provider that posts back (Apple, with
+            // `response_mode=form_post`) sends the user. The POST comes
+            // from the provider's site, without the session cookie, so the
+            // session isn't started, nor locked: a new session's cookie
+            // would replace the browser's. Nor is the CSRF token asked for,
+            // which only a page of the application's own could send. The
+            // cookie the sign in was started with ties the POST to the
+            // browser instead (`sso::bindings`).
+            route
+                .post("/auth/{provider}/callback", sso::hold::<P>)
+                .without_middleware::<laravel::session::StartSession>()
+                .without_middleware::<BlockSession>()
+                .without_middleware::<EndUnsavedSignIns>()
+                .without_middleware::<laravel::http::middleware::PreventRequestForgery>()
+                .without_middleware::<AuthenticateSession<P>>()
+                .without_middleware::<RequirePasswordChange<P>>()
+                .without_middleware::<RequireEnrollment<P>>();
             route
                 .get(sso::CONFIRM_REDIRECT, sso::reauthenticate::<P>)
                 .middleware(RefuseWhileImpersonating);

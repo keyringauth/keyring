@@ -95,6 +95,12 @@ pub(crate) fn name_for(
     }
 }
 
+/// Whether the app is served over HTTPS, as the PHP package's
+/// `Cookies::secure()` says, for a cookie of Keyring's that isn't made here.
+pub(crate) fn served_securely(app: &laravel::config::Config) -> bool {
+    secure(app)
+}
+
 /// Whether the app is served over HTTPS, as the settings say rather than the
 /// request: the name depends on it, so it has to be the same every time.
 fn secure(app: &laravel::config::Config) -> bool {

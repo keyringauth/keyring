@@ -69,6 +69,17 @@ pub trait IdentityProvider: Send + Sync + 'static {
         SsoFreshness::Never
     }
 
+    /// Whether it sends the user back with a `POST` from its own site
+    /// (`response_mode=form_post`), as the PHP package's `responseMode()`
+    /// returning `"form_post"`: Keyring then gives the browser a cookie
+    /// that ties the `POST` to it when it [`start`](super::start)s, takes the
+    /// `POST` at the callback's URL, and sends the browser on to the
+    /// callback with a one-time key, where [`identify`](Self::identify) gets
+    /// what was posted as its query. It doesn't, unless it says so.
+    fn posts_back(&self) -> bool {
+        false
+    }
+
     /// Where to send the user, with the request's state, PKCE challenge,
     /// its nonce and `login_hint` where the provider takes them, and for a
     /// request with a `max_age`, what asks the provider for a sign in that
@@ -95,6 +106,7 @@ pub(crate) trait ErasedProvider: Send + Sync {
     fn label(&self) -> String;
     fn supports_reauthentication(&self) -> bool;
     fn freshness(&self) -> SsoFreshness;
+    fn posts_back(&self) -> bool;
     fn authorization_url<'a>(&'a self, request: &'a AuthorizationRequest) -> Boxed<'a, String>;
     fn identify<'a>(
         &'a self,
@@ -118,6 +130,10 @@ impl<T: IdentityProvider> ErasedProvider for T {
 
     fn freshness(&self) -> SsoFreshness {
         IdentityProvider::freshness(self)
+    }
+
+    fn posts_back(&self) -> bool {
+        IdentityProvider::posts_back(self)
     }
 
     fn authorization_url<'a>(&'a self, request: &'a AuthorizationRequest) -> Boxed<'a, String> {
@@ -229,6 +245,10 @@ impl Provider {
     /// What counts: the config's `freshness`, else the driver's.
     pub(crate) fn freshness(&self) -> SsoFreshness {
         self.freshness
+    }
+
+    pub(crate) fn posts_back(&self) -> bool {
+        self.provider.posts_back()
     }
 
     pub(crate) async fn authorization_url(

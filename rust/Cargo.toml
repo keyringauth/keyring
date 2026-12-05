@@ -45,9 +45,11 @@ base64 = "0.22"
 url = "2"
 # The signatures on identity providers' ID tokens, checked as the PHP
 # package's `SignedToken` checks them: RS256 and PS256, ES256, and EdDSA.
-# The versions webauthn-rs-core already builds for RSA and P-256.
+# The versions webauthn-rs-core already builds for RSA and P-256. P-256 also
+# signs Sign in with Apple's client secrets, with the key read from the .p8
+# file's PEM (`pem`, which the tree already builds).
 rsa = { version = "=0.10.0", default-features = false, features = ["std"] }
-p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa", "std", "pem"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 # Passkeys that sign with ML-DSA (FIPS 204), which ring and webauthn-rs-core
 # don't check: pure ML-DSA with an empty context, verifying only, so none of

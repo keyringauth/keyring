@@ -55,6 +55,7 @@ mod sign_in;
 mod sign_in_api;
 mod sign_in_links;
 mod sso;
+mod sso_apple;
 mod sso_bases;
 mod sso_drivers;
 mod sso_flows;

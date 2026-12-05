@@ -118,6 +118,31 @@ impl Oidc {
         self
     }
 
+    /// Send no PKCE challenge, as [`OAuth2::without_pkce`].
+    #[must_use]
+    pub fn without_pkce(mut self) -> Self {
+        self.oauth = self.oauth.without_pkce();
+        self
+    }
+
+    /// Have the provider post the callback back, as [`OAuth2::form_post`].
+    #[must_use]
+    pub fn form_post(mut self) -> Self {
+        self.oauth = self.oauth.form_post();
+        self
+    }
+
+    /// The same, with its discovery document if it was read, proving the
+    /// client with this secret at the token endpoint, as
+    /// [`OAuth2::with_client_secret`].
+    #[must_use]
+    pub fn with_client_secret(&self, secret: String) -> Self {
+        Self {
+            oauth: self.oauth.with_client_secret(secret),
+            ..self.clone()
+        }
+    }
+
     /// The OAuth 2.0 pieces it signs in with.
     pub fn oauth2(&self) -> &OAuth2 {
         &self.oauth
@@ -436,6 +461,10 @@ impl<T: OpenIdConnect> IdentityProvider for T {
 
     fn freshness(&self) -> SsoFreshness {
         self.oidc().freshness()
+    }
+
+    fn posts_back(&self) -> bool {
+        self.oidc().oauth2().posts_back()
     }
 
     fn authorization_url(

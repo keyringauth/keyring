@@ -4,8 +4,13 @@
 //! tokens, which a driver turns into who they are.
 //!
 //! Every request carries a PKCE challenge (RFC 7636, S256), as OAuth 2.1
-//! and RFC 9700 ask of every client, secret or not. The callback is only
-//! read from the query string.
+//! and RFC 9700 ask of every client, secret or not, unless the driver says
+//! the provider takes none ([`OAuth2::without_pkce`]). The callback is read
+//! from the query string. A driver whose provider posts it back
+//! (`response_mode=form_post`, as Apple's does, [`OAuth2::form_post`]) gets
+//! it through Keyring's `POST` callback, which holds it for the browser
+//! that started the sign in, since a cross-site `POST` comes without the
+//! `SameSite=Lax` session cookie.
 
 use std::fmt;
 
@@ -129,6 +134,8 @@ pub struct OAuth2 {
     config: SsoProvider,
     default_scopes: Vec<String>,
     default_label: Option<String>,
+    pkce: bool,
+    form_post: bool,
 }
 
 impl OAuth2 {
@@ -195,7 +202,49 @@ impl OAuth2 {
             config,
             default_scopes: Vec::new(),
             default_label: None,
+            pkce: true,
+            form_post: false,
         })
+    }
+
+    /// Send no PKCE challenge, nor its verifier with the code, as the PHP
+    /// package's `usesPkce()` returning `false`: for a provider that doesn't
+    /// document it (Apple). Every provider should take one; without it, the
+    /// nonce is what ties the code to the sign in.
+    #[must_use]
+    pub fn without_pkce(mut self) -> Self {
+        self.pkce = false;
+        self
+    }
+
+    /// Whether the user is sent with a PKCE challenge.
+    pub fn uses_pkce(&self) -> bool {
+        self.pkce
+    }
+
+    /// Have the provider post the callback back (`response_mode=form_post`),
+    /// as the PHP package's `responseMode()` returning `"form_post"`. Keyring
+    /// then binds each sign in to the browser with a cookie of its own and
+    /// takes the callback at `POST /auth/{provider}/callback`; a driver
+    /// says so with [`IdentityProvider::posts_back`](super::IdentityProvider::posts_back).
+    #[must_use]
+    pub fn form_post(mut self) -> Self {
+        self.form_post = true;
+        self
+    }
+
+    /// Whether the provider posts the callback back.
+    pub fn posts_back(&self) -> bool {
+        self.form_post
+    }
+
+    /// The same, proving the client with this secret at the token endpoint:
+    /// for a driver that makes one for each request, as Apple's signs it.
+    #[must_use]
+    pub fn with_client_secret(&self, secret: String) -> Self {
+        let mut oauth = self.clone();
+        oauth.config.client_secret = Some(secret);
+        oauth
     }
 
     /// The scopes asked for when the config names none, as a PHP
@@ -264,21 +313,32 @@ impl OAuth2 {
     /// What Keyring sends the user with, as the PHP package's
     /// `authorizationParameters()`: `response_type=code`, the client's ID,
     /// the request's redirect URI, the [`scopes`](Self::scopes), the
-    /// request's state and its PKCE challenge (S256). Add to them before
-    /// building the URL with [`authorization_url`](Self::authorization_url).
+    /// request's state, its PKCE challenge (S256) unless
+    /// [`without_pkce`](Self::without_pkce), and `response_mode=form_post`
+    /// with [`form_post`](Self::form_post). Add to them before building the
+    /// URL with [`authorization_url`](Self::authorization_url).
     pub fn authorization_parameters(
         &self,
         request: &AuthorizationRequest,
     ) -> Vec<(String, String)> {
-        vec![
+        let mut parameters = vec![
             ("response_type".to_owned(), "code".to_owned()),
             ("client_id".to_owned(), self.client_id().to_owned()),
             ("redirect_uri".to_owned(), request.redirect_uri.clone()),
             ("scope".to_owned(), self.scopes().join(" ")),
             ("state".to_owned(), request.state.clone()),
-            ("code_challenge".to_owned(), request.code_challenge()),
-            ("code_challenge_method".to_owned(), "S256".to_owned()),
-        ]
+        ];
+
+        if self.pkce {
+            parameters.push(("code_challenge".to_owned(), request.code_challenge()));
+            parameters.push(("code_challenge_method".to_owned(), "S256".to_owned()));
+        }
+
+        if self.form_post {
+            parameters.push(("response_mode".to_owned(), "form_post".to_owned()));
+        }
+
+        parameters
     }
 
     /// Where to send the user: the endpoint with the config's `parameters`,
@@ -423,8 +483,11 @@ impl OAuth2 {
             ("grant_type", "authorization_code".to_owned()),
             ("code", code.to_owned()),
             ("redirect_uri", request.redirect_uri.clone()),
-            ("code_verifier", request.code_verifier.clone()),
         ];
+
+        if self.pkce {
+            form.push(("code_verifier", request.code_verifier.clone()));
+        }
 
         let mut pending = client.post(token_endpoint).accept_json();
 
@@ -544,6 +607,8 @@ impl fmt::Debug for OAuth2 {
             .field("config", &self.config)
             .field("default_scopes", &self.default_scopes)
             .field("default_label", &self.default_label)
+            .field("pkce", &self.pkce)
+            .field("form_post", &self.form_post)
             .finish()
     }
 }
