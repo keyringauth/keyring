@@ -17,6 +17,8 @@ describe('pages as json', () => {
       props: {
         canResetPassword: expect.any(Boolean),
         canRegister: expect.any(Boolean),
+        canSignInWithPassword: true,
+        emailSignIn: null,
         status: null,
         providers: expect.any(Array),
       },

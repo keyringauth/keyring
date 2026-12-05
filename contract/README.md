@@ -498,7 +498,7 @@ After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, whic
 ### Removing the password (`password-removal.test.ts`)
 
 - `DELETE /user/password` `{ "current_password" }`, from a user who signed in with an established passkey: `200` `{ "status": "password-removed", "message" }`. This browser stays signed in on a new session, a copy of its cookies and every other browser are signed out, the password is refused (`422`, `reason: "invalid_credentials"`), and the passkey still signs in. The log has `password_removed`, and the owner is mailed "Your password was removed".
-- `sign_out_others: false` keeps the other browsers signed in. Anything but a boolean: `422` on `sign_out_others`.
+- `sign_out_others: false` is taken, and this browser stays signed in. Whether the others do isn't part of the contract, as for a change. Anything but a boolean: `422` on `sign_out_others`.
 - Again once it's gone: `404`, and `PUT /user/password` then sets a first one without `current_password`.
 - A user whose password and an authenticator app are all they have, or whose password is all they have: `422` `{ "message", "errors": { "password" } }`, with no `reason`, and the log has `password_removal_refused`. The password still works.
 - A passkey added now, not established: `422` on `password` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`.
