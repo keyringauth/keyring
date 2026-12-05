@@ -214,7 +214,7 @@ They skip the policy, the [freeze](#frozen-sign-in-methods) and the password, an
 
 To lock someone out, sign the user out everywhere first. A session still signed in could add a sign-in method while `forceRemoveAll()` works through the list, and it would be left.
 
-Each returns the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. `forceRemoveFactor()` throws an `InvalidArgumentException` for an empty factor rather than removing every one. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
+Each returns the `Authenticator` models removed, recovery codes that went with one included. An ID that isn't one of the user's removes nothing. An authenticator whose `confirmed_at` is empty goes too, though nothing signs in with it. A factor matches exactly, so `'SSO'` isn't `'sso'`. `forceRemoveFactor()` throws an `InvalidArgumentException` for an empty factor rather than removing every one. Call `$user->keyring->refresh()` before reading the keyring again in the same request.
 
 > [!WARNING]
 > Never call these for a user's say-so. They let anything go, the last way to sign in included. `DELETE /user/authenticators/{authenticator}` is the user's way to remove one.
