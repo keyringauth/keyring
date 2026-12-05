@@ -2183,6 +2183,71 @@ async fn an_ml_dsa_key_whose_public_key_isnt_its_algorithms_length_is_refused(
     Ok(())
 }
 
+#[laravel::test(app = taking_ml_dsa)]
+async fn an_ml_dsa_key_is_refused_with_a_none_statement_that_says_something_or_bytes_after_it(
+    app: Application,
+) -> laravel::Result<()> {
+    use serde_cbor_2::Value as Cbor;
+
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+
+    type Change = (&'static str, fn(&mut VirtualPasskey));
+    let changes: [Change; 4] = [
+        ("a statement in `none`", |key| {
+            key.none_statement
+                .insert(Cbor::Text("sig".into()), Cbor::Bytes(vec![1; 64]));
+        }),
+        ("a byte after the key", |key| key.after_key = vec![0]),
+        ("extensions without their flag", |key| {
+            key.after_key = vec![0xa0];
+        }),
+        ("a byte after the extensions", |key| {
+            key.extensions = true;
+            key.after_key = vec![0xa0, 0];
+        }),
+    ];
+
+    for (what, change) in changes {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+        change(&mut key);
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{what}"
+        );
+    }
+
+    // Extensions are taken when the flag says they're there.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+    key.extensions = true;
+    key.after_key = vec![0xa0];
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
 async fn failing_listener(
     _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
 ) -> laravel::Result<()> {

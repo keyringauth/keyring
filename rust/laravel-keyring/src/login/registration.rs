@@ -400,6 +400,10 @@ fn check(
         if profile.require_attestation {
             return Registration::NotAccepted;
         }
+        // `none` says nothing, as the PHP and Go packages read it.
+        if !statement.empty {
+            return Registration::Invalid;
+        }
 
         let Some(challenge) = decode(&options.challenge) else {
             return Registration::Invalid;
@@ -870,6 +874,8 @@ struct Statement {
     certificates: Vec<Vec<u8>>,
     /// `alg`, the algorithm the statement is signed with.
     algorithm: Option<i128>,
+    /// Whether `attStmt` is empty, as `none` has it.
+    empty: bool,
 }
 
 impl Statement {
@@ -914,6 +920,7 @@ impl Statement {
             auth_data: auth_data.clone(),
             certificates,
             algorithm,
+            empty: statement.is_empty(),
         })
     }
 }
