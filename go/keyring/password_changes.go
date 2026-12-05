@@ -311,6 +311,14 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 				if err := k.markUnsettled(ctx, owner, checked, viaChange, ""); err != nil {
 					laravel.Report(ctx, err)
 				}
+				// A first password it may still set is dated as one that
+				// was, outside the transaction its failure rolls back.
+				if checked == "" {
+					now := storedNow(ctx)
+					if err := datePassword(db.Outside(ctx), owner, &now); err != nil {
+						laravel.Report(ctx, err)
+					}
+				}
 			}
 
 			// Read back last of all, under the hold, so what follows a save
@@ -322,7 +330,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			// One that went through settles a reset or change stopped
 			// before it (settledBy).
 			if wrote && unreadable == nil && latest != nil && passwordOf(latest) != checked {
-				if err := k.settledBy(ctx, owner, passwordOf(latest)); err != nil {
+				if err := k.settledBy(ctx, owner, passwordOf(latest), viaChange); err != nil {
 					laravel.Report(ctx, err)
 				}
 			}

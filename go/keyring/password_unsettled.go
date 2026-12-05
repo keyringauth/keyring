@@ -90,9 +90,9 @@ const notProven = "\x00"
 // markUnsettled marks the account: its password, before until now, may
 // still change. A reset's proven is the address its link went to. Run
 // under the lock on the user, it adds to a mark the account has: the
-// oldest hash and the first expiry stay, so a write of either action still
-// counts and the mark still goes when it would have, and a reset's stays a
-// reset, so its identity providers still go. A change after it means the
+// oldest hash stays, so a write of either action still counts, the later
+// expiry while no write has landed and the first one once one has, and a
+// reset's stays a reset, so its identity providers still go. A change after it means the
 // reset's link no longer proves the address.
 func (k *Keyring[U]) markUnsettled(ctx context.Context, owner account, before string, via unsettledVia, proven string) error {
 	mark := unsettledMark{Before: hashFingerprint(before), Via: via, ExpiresAt: unixNow(ctx) + int64(unsettledFor(k.config)/time.Second)}
@@ -104,7 +104,13 @@ func (k *Keyring[U]) markUnsettled(ctx context.Context, owner account, before st
 		return err
 	}
 	if found {
-		mark.Before, mark.ExpiresAt = held.Before, held.ExpiresAt
+		// A mark whose hash is still the password's is one this stop
+		// renews, as nothing has landed since: it lasts from now. One a
+		// write has landed on since keeps its expiry.
+		if held.Before != mark.Before {
+			mark.ExpiresAt = held.ExpiresAt
+		}
+		mark.ExpiresAt, mark.Before = max(mark.ExpiresAt, held.ExpiresAt), held.Before
 		if held.Via == viaReset {
 			mark.Via = viaReset
 		}
@@ -117,14 +123,19 @@ func (k *Keyring[U]) markUnsettled(ctx context.Context, owner account, before st
 // or change that went through just saved, under the lock on the user: it
 // took away all a saved password does, so only a late write of the action
 // stopped before it, which would replace that hash, still counts, and
-// that's said as a change: nothing proves an address any more, and the
-// identity providers linked since the reset that went through stay.
-func (k *Keyring[U]) settledBy(ctx context.Context, owner account, saved string) error {
+// nothing proves an address any more. After a reset that went through,
+// that write is said as a change, and the identity providers linked since
+// stay. A change that went through doesn't take a reset's place: it
+// unlinks nothing, so a reset's late write still does.
+func (k *Keyring[U]) settledBy(ctx context.Context, owner account, saved string, by unsettledVia) error {
 	mark, found, err := heldMark(ctx, owner)
 	if err != nil || !found {
 		return err
 	}
-	mark.Before, mark.Via, mark.Proven = hashFingerprint(saved), viaChange, ""
+	mark.Before, mark.Proven = hashFingerprint(saved), ""
+	if by == viaReset {
+		mark.Via = viaChange
+	}
 
 	return mark.keep(ctx, owner)
 }
