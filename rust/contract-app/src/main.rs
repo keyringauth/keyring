@@ -235,6 +235,10 @@ fn main() -> ExitCode {
         })
         .with_migrations(migrations())
         .with_middleware(|middleware, _| {
+            // The suite is the app's trusted proxy: it sends Cloudflare's
+            // location headers with X-Forwarded-For, as Cloudflare would,
+            // and the locator only believes them from a trusted proxy.
+            middleware.trust_proxies(["127.0.0.1", "::1"]);
             middleware.prepend(MoveClock::default());
             // Inertia, as the PHP app has it, so an Inertia visit gets
             // Keyring's pages as page objects.

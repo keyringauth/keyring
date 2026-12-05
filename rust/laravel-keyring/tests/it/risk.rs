@@ -123,9 +123,11 @@ async fn sign_in_from<'b>(
     app: &Application,
     headers: &[(&str, &str)],
 ) -> &'b TestResponse {
+    // Through the trusted proxy a `HeaderLocator` reads them from.
     let mut request = app
         .post("/login")
-        .json(json!({ "email": EMAIL, "password": PASSWORD }));
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .header("x-forwarded-for", "127.0.0.1");
     for (name, value) in headers {
         request = request.header(name, value);
     }
@@ -436,6 +438,36 @@ async fn a_device_keeps_where_the_locator_places_it(app: Application) -> laravel
         devices["devices"][0]["description"],
         "Unknown device near London"
     );
+
+    Ok(())
+}
+
+#[laravel::test(app = locations)]
+async fn a_header_locator_only_trusts_headers_that_came_through_a_trusted_proxy(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+
+    // Straight from a client, with no trusted proxy in the way: the kernel
+    // drops its X-Forwarded-For, and the headers place nothing.
+    let mut stranger = Browser::new(&app, "Browser 1");
+    let mut request = app
+        .post("/login")
+        .json(json!({ "email": EMAIL, "password": PASSWORD }))
+        .with_ip([203, 0, 113, 9])
+        .header("x-forwarded-for", "198.51.100.7");
+    for (name, value) in LONDON {
+        request = request.header(name, value);
+    }
+    stranger.send(request).await.assert_ok();
+    let devices = stranger.get("/user/devices").await.json();
+    assert_eq!(devices["devices"][0]["location"], Value::Null);
+
+    // From the trusted proxy, they do.
+    let mut proxied = Browser::new(&app, "Browser 2");
+    sign_in_from(&mut proxied, &app, &LONDON).await.assert_ok();
+    let devices = proxied.get("/user/devices").await.json();
+    assert_eq!(devices["devices"][0]["location"]["city"], "London");
 
     Ok(())
 }
