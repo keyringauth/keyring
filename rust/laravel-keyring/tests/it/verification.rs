@@ -608,6 +608,76 @@ async fn an_address_registered_again_gets_the_applications_own_email(
     Ok(())
 }
 
+/// Members, with registration hiding who has an account, and every email
+/// greeted: a member as "Taylor", a bare address with the address.
+fn greeting_members() -> Application {
+    Application::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs(database::refreshed())
+        .with_providers(|providers| {
+            providers.add(
+                KeyringServiceProvider::<Members>::new()
+                    .verify_emails()
+                    .create_users_using(MemberAccounts),
+            );
+        })
+        .with_config(|config, _| {
+            let keyring = config.section_mut::<KeyringConfig>();
+            keyring.timebox = std::time::Duration::ZERO;
+            keyring.features.email_verification = true;
+            keyring.features.registration = true;
+            keyring.features.reset_passwords = false;
+            keyring.registration.verified_before_sign_in = false;
+            keyring
+                .notifications
+                .greet_using(|notifiable| match notifiable.address() {
+                    Some(address) => Some(format!("there ({address})")),
+                    None => notifiable.user::<Member>().map(|_| "Taylor".to_owned()),
+                });
+        })
+        .with_services(|app| {
+            app.singleton(|_| async { Ok(Members) });
+        })
+        .with_auth(|auth, _| {
+            auth.session::<Members>();
+            laravel_keyring::http::verification_page::<Member>(auth);
+        })
+        .with_migrations(support::migrations())
+        .refresh_database()
+        .create()
+}
+
+#[laravel::test(app = greeting_members)]
+async fn an_address_registered_again_is_greeted_as_a_bare_address(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    Members
+        .mark_email_as_verified(&Members.find(&id).await?.expect("the member"))
+        .await?;
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            "/register",
+            json!({ "email": EMAIL, "password": PASSWORD, "password_confirmation": PASSWORD }),
+        )
+        .await
+        .assert_successful();
+
+    let emails = emails(&mail).await;
+    assert_eq!(emails.len(), 1);
+    let text = emails[0].text().unwrap_or_default();
+    assert!(
+        text.starts_with(&format!(
+            "Hello there ({EMAIL}),\n\nSomeone tried to create"
+        )),
+        "{text}"
+    );
+
+    Ok(())
+}
+
 /// Members, where `admin@` may impersonate anyone with a password alone.
 fn impersonating_members() -> Application {
     let app = Application::configure()

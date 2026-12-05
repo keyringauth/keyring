@@ -543,16 +543,20 @@ impl Mail {
                 return Ok(());
             }
 
+            let greeting = config
+                .notifications
+                .greeting(crate::notifications::Notifiable::Address(&self.email));
             let message = if self.taken {
-                config
-                    .notifications
-                    .email_address_in_use_message(&crate::notifications::EmailAddressInUse {})
+                config.notifications.email_address_in_use_message(
+                    &crate::notifications::EmailAddressInUse { greeting },
+                )
             } else {
                 config.notifications.confirm_email_change_message(
                     &crate::notifications::ConfirmEmailChange {
                         url: link("confirm", &self.confirm),
                         expires_at: Timestamp::from_second(self.expires_at)
                             .unwrap_or(Timestamp::MAX),
+                        greeting,
                     },
                 )
             };
@@ -576,6 +580,9 @@ impl Mail {
                     revert_url: link("revert", &self.revert),
                     confirm_url: confirm,
                     contact: config.support_contact.clone(),
+                    greeting: config
+                        .notifications
+                        .greeting(crate::notifications::Notifiable::Address(&self.current)),
                 },
             ),
         )

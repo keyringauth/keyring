@@ -744,6 +744,9 @@ pub struct Notifications {
     /// The application's own flow emails, such as
     /// [`reset_link`](Self::reset_link).
     pub(crate) flow: crate::notifications::flow::FlowMail,
+    /// What to call who each email is for, from
+    /// [`greet_using`](Self::greet_using).
+    pub(crate) greeter: Option<crate::notifications::greeting::Greeter>,
 }
 
 /// The application's own email for one kind of notice, for
@@ -873,6 +876,7 @@ impl std::fmt::Debug for Notifications {
                     .collect::<Vec<_>>(),
             )
             .field("flow", &self.flow.replaced())
+            .field("greeter", &self.greeter.is_some())
             .finish()
     }
 }
@@ -1865,6 +1869,7 @@ impl KeyringConfig {
                 mail_using: None,
                 mail_for: Vec::new(),
                 flow: Default::default(),
+                greeter: None,
             },
             support_contact: None,
             authenticators_url: None,
