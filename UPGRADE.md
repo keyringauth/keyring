@@ -17,6 +17,10 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
+### A New Impersonation Refusal
+
+`Keyring\Enums\ImpersonationRefusal` has a new case, `Bearer` (`bearer`), for an impersonation started over a [bearer token](docs/headless.md#bearer-tokens). A `match` of yours over every case needs it, as does one over the Rust crate's `ImpersonationRefusal`. Nothing else changes unless you turn on `Features::bearerTokens()`, though `Features::all()` now includes it.
+
 ### Forced Removal in the Rust Crate
 
 `laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:

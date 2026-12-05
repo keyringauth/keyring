@@ -171,6 +171,7 @@ use Keyring\Features;
     // Features::emailChanges(),
     Features::securityLog(),
     // Features::impersonation(),
+    // Features::bearerTokens(),
 ],
 ```
 
@@ -185,6 +186,7 @@ use Keyring\Features;
 | `emailChanges()` | Email changes, confirmed from the new address. Changing the email anywhere else throws. | [Protected Changes](protected-changes.md#changing-the-email-address) |
 | `securityLog()` | The `keyring_events` table and "was this you?" alerts. On by default. | [Security Log & Emails](security-log-and-emails.md) |
 | `impersonation()` | `POST /impersonate/{user}` and `POST` or `DELETE /impersonate`. Nobody may impersonate until you call `Keyring::allowImpersonationWhen()`. | [Impersonation](impersonation.md) |
+| `bearerTokens()` | Sessions held in an `Authorization: Bearer` token instead of the session cookie, for a frontend on another site or a mobile app. Needs a server-side session driver. | [Bearer Tokens](headless.md#bearer-tokens) |
 
 A few settings live outside the list:
 

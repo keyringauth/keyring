@@ -13,6 +13,7 @@
     - [Is It Still Signed In?](#is-it-still-signed-in)
     - [Hearing About Ended Sessions](#hearing-about-ended-sessions)
     - [Sweeping Ended Sessions](#sweeping-ended-sessions)
+    - [Bearer Sessions](#bearer-sessions)
 - [Remember Me](#remember-me)
     - [A Cookie Used Twice](#a-cookie-used-twice)
 - [Timeouts](#timeouts)
@@ -362,6 +363,10 @@ The sweep locks the rows it's about to end and decides again from them, so a ses
 
 The sweep needs four columns that a migration adds to `keyring_sessions`: `announced_at`, `end_reason`, `announce_attempts` and `announce_after`. Until the migration runs, Keyring logs a warning once a day and `keyring:sweep` refuses to run. Sessions revoked before the migration count as announced.
 
+### Bearer Sessions
+
+With `Features::bearerTokens()` on, a client can hold its session in an `Authorization: Bearer` token instead of the session cookie. See [Bearer Tokens](headless.md#bearer-tokens). The token names a session like any other, with a record in the registry: it's listed here, ended from the list, timed out, and signed out by "sign out everywhere", a password change or a reset, after which its next request is the `401` `signed-out`. Every change that would give a cookie session a new ID gives the client a new token in the `Keyring-Session-Token` header instead, and the old one stops working.
+
 ## Remember Me
 
 When a user ticks "remember me", Laravel sets a token cookie that signs the browser back in. On its own, that token would work for as long as the browser sent it, whatever happened to the session. So Keyring adds a cookie that names the session's registry record. When Laravel's cookie signs a browser back in, Keyring checks that record:
@@ -372,6 +377,8 @@ When a user ticks "remember me", Laravel sets a token cookie that signs the brow
 A remembered sign-in is refused while the account is [risk locked](risk.md#actions). A session that carries on dispatches `Keyring\Events\SessionResumed`, logged as `session_resumed`, so the [security log](security-log-and-emails.md#entry-types) shows every time a browser came back.
 
 Your own `Auth::login($user, remember: true)` gets the Keyring cookie too, on the response that signs in, as long as that route has the middleware. See [Timeouts](#timeouts) for how long a remembered browser can stay away.
+
+Over a [bearer token](headless.md#bearer-tokens), "remember me" is accepted and the record is remembered, which gives it `sessions.remember_idle` as its idle limit, but neither cookie is sent. Once Laravel's session is gone, nothing brings a bearer session back.
 
 ### A Cookie Used Twice
 
@@ -552,6 +559,8 @@ Keyring treats your app as served over HTTPS when `APP_URL` starts with `https:/
 Over HTTPS they're always `Secure`. Keyring uses the `__Host-` prefix wherever it can, since no other subdomain can set or replace that cookie. A cookie shared with subdomains can't have that prefix, so it gets `__Secure-`.
 
 To use names of your own, set `devices.cookie` or `sessions.remember_cookie`. Keyring uses the name exactly as you set it, and still makes it `Secure` over HTTPS. Adding a prefix is up to you.
+
+A [bearer request](headless.md#bearer-tokens) ignores the session cookie, `XSRF-TOKEN` and both "remember me" cookies, even when it sends them, and its answer sets none of them. The device and known-browser cookies work as usual for a client that keeps cookies.
 
 A browser given the plain cookies before you moved to HTTPS keeps its device and remembered session. Keyring reads the plain cookie until the browser gets the new name, then deletes the plain one. A plain cookie is only used to find a device the account already has, never to create one, since anything on your domain could have set it.
 

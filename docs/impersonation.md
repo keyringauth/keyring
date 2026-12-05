@@ -176,6 +176,7 @@ Route::delete('/admin/impersonation', function (Request $request) {
 | `NotAllowed` | `not_allowed` | The callback said no, or the user may not sign in. |
 | `Impersonating` | `impersonating` | Already impersonating someone. |
 | `Unregistered` | `unregistered` | The impersonator's session has no record to return to. |
+| `Bearer` | `bearer` | The impersonator is signed in with a [bearer token](headless.md#bearer-tokens). Impersonation is kept to cookie sessions. |
 | `NotFound` | `not_found` | Nobody has that ID. Only logged: the thrown reason is `NotAllowed`. |
 
 `disabled` and `no_callback` also write a warning to your log, so a missing setup doesn't look like a no.

@@ -64,6 +64,7 @@ use Keyring\Features;
     // Features::devices(),
     // Features::emailChanges(),
     // Features::impersonation(),
+    // Features::bearerTokens(),
 ],
 ```
 

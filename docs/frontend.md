@@ -20,6 +20,7 @@
 - [Flash Messages and Alerts](#flash-messages-and-alerts)
 - [Frontends on Another Origin](#frontends-on-another-origin)
     - [Cookies and CSRF](#cookies-and-csrf)
+    - [Bearer Tokens](#bearer-tokens)
     - [Headless Vue and React](#headless-vue-and-react)
     - [Headless Helpers](#headless-helpers)
     - [Rendering on the Server](#rendering-on-the-server)
@@ -566,6 +567,7 @@ The Laravel side, with CORS, cookies and passkeys, is in [Headless Frontends](he
 | `credentials` | The `credentials` of each `fetch`. Defaults to `include` for a request to a `baseUrl` on another origin, or when there's no page, as when rendering on the server. Otherwise `same-origin`. |
 | `csrfCookie` | A URL that sets the `XSRF-TOKEN` cookie, such as `/sanctum/csrf-cookie`. When the cookie is missing, `json()` fetches it before any request but a `GET`, once for requests made together. If the cookie arrives but the page can't read it, the request throws a `KeyringRequestError` with a `419`, rather than posting without a token. |
 | `fetch` | A function to use instead of the global `fetch`. See [Rendering on the Server](#rendering-on-the-server). |
+| `bearerToken` | An object with `get()` and `set(token)` where your app keeps a [bearer token](#bearer-tokens), instead of the session cookie. `null` goes back to cookies. |
 
 Passing an option as `undefined` puts it back to its default. An option the package doesn't have, such as `baseURL`, throws a `TypeError`.
 
@@ -584,6 +586,28 @@ await fetch('https://api.example.com/sanctum/csrf-cookie', { credentials: 'inclu
 ```
 
 A `419` means the token was missing or didn't match: usually `SESSION_DOMAIN` is wrong, or the cookie was never fetched. The package doesn't depend on Sanctum: any route that sets the `XSRF-TOKEN` cookie works as `csrfCookie`.
+
+### Bearer Tokens
+
+A frontend on another site from Laravel, or a mobile app, can't keep the session cookie, so it holds its session in a bearer token instead. Turn on [bearer tokens](headless.md#bearer-tokens) on the server, and give the package somewhere to keep the token:
+
+```ts
+import { configureRequests } from '@keyringjs/keyring'
+
+let token: string | null = null
+
+configureRequests({
+  baseUrl: 'https://example-api.net',
+  bearerToken: {
+    get: () => token,
+    set: (issued) => { token = issued },
+  },
+})
+```
+
+Every request then sends `Keyring-Session: bearer`, and `Authorization: Bearer` with the token once it has one. Whenever an answer carries a new token in the `Keyring-Session-Token` header, the first one, a sign in's, or one after a step-up or a sign-out, the package hands it to `set()`, failed answers included. It sends no XSRF token, never fetches `csrfCookie`, and sends no cookies to another origin unless you set `credentials`. The token only goes to the page's origin and the `baseUrl`, never to a full URL elsewhere.
+
+`get()` and `set()` may be async, as a mobile app's secure storage is. Where a browser frontend may keep the token is in [Security](security.md#bearer-tokens).
 
 ### Headless Vue and React
 
