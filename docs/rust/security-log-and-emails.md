@@ -16,6 +16,7 @@
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
     - [Where a Sign In Came From](#where-a-sign-in-came-from)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
@@ -121,7 +122,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes.
 
 ## "Was This You?" Alerts
 
@@ -166,9 +167,9 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` also goes to the address it replaced, and `email_change_reverted` to the address it was changed to, without the device, location and IP address, as whoever has that address may have taken the account.
 
-The `SecurityNotice` has `kind`, `when` (the time as text, in UTC), `at`, `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact` and `location`, and `subject()`, `intro()`, `action()`, `if_not_you()`, `place()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
+The `SecurityNotice` has `kind`, `at` (when it happened), `when` (the same moment as text, in UTC), `timezone` (the one the email shows it in, see [Times in Emails](#times-in-emails)), `device`, `ip`, `name`, `remaining`, `reasons`, `url`, `contact` and `location` (see [Where a Sign In Came From](#where-a-sign-in-came-from)), and `subject()`, `intro()`, `action()`, `if_not_you()`, `when_shown()`, `place()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
 
 ### Where a Sign In Came From
 
@@ -186,6 +187,19 @@ When the locator knows only the country, the line is `Location: United Kingdom`.
 The locator is asked once per request, whoever asks first, so a sign in asks no more than it did for its device. A request that sends a notice and wasn't located before, such as a password change, now is. A kind that's turned off asks nothing.
 
 A notice's `location` is a `location::Location` with only the `city`, `region` and `country` the locator gave as text, and `None` when nothing's left: coordinates, and whatever else a locator returns, stay off the queue. Since a [header locator](devices-and-sessions.md#locations)'s parts come from the request, each is held to what a place looks like: one line, without control or formatting characters (other than the zero-width joiners some scripts need), and not blank. A `country` must be a two-letter code, which also leaves out Cloudflare's `T1` for Tor. A `city` or `region` must be at most 64 characters, with no `/`, `:` or `@` and no dot between letters or digits, so nothing in the line looks like a link or an address. A part that doesn't fit is left out, and the rest of the location kept. `place()` gives the line's wording, for an email of your own. A two-letter country code is named in English from the table the PHP package and the Go module share, which `bin/country-names` writes from ICU, so `MK` is `North Macedonia` in every port. A code it doesn't know is shown as it is.
+
+### Times in Emails
+
+Each notice's "When" line is `notice.when_shown()`, the PHP package's `whenFor()`: `at` written as Carbon's `llll` writes it in English, such as `Thu, Dec 3, 2026 7:41 PM`, in the notice's `timezone`. Laravel for Rust has no locale, so it's always English, the line a PHP app in `en` or `en_US` shows. The notices are made in UTC, as `laravel::now()` is, so that's the timezone unless you give one per user.
+
+To show each user's own timezone, give the provider a closure that returns it, or `None` for UTC. A blank name, such as an empty column, counts as `None`:
+
+```rust
+KeyringServiceProvider::<Users>::new()
+    .timezone_using(|user: &User| user.timezone.clone())
+```
+
+Laravel for Rust builds the email as it queues it, so the closure runs in the request, and the queued email already shows that timezone, whichever the worker has. The copies sent to an address the account no longer has aren't for a user, so they're in UTC. A name that isn't a timezone, such as `Mars/Olympus_Mons`, is reported as an `UnknownTimezone`, and the email goes in UTC. `when` keeps its text in UTC.
 
 ### A Support Contact
 
@@ -248,7 +262,7 @@ config.section_mut::<laravel_keyring::KeyringConfig>().notifications.mail_using 
         .text(format!(
             "{}\n\nWhen: {}\nDevice: {}\n\n{}",
             notice.intro(),
-            notice.when,
+            notice.when_shown(),
             notice.device.as_deref().unwrap_or("Unknown"),
             notice.if_not_you(),
         ))

@@ -252,6 +252,10 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		// auth.Session emptied it without Keyring. The record ends, and the
 		// browser is told it was signed out.
 		if recorded != "" {
+			// The password may have changed under a reset or change that
+			// was stopped early: what was started with the old one since
+			// goes now (settleUnsettled).
+			k.settleRecordsUser(r, recorded)
 			ended, err := k.endedBeforeGuard(r, recorded)
 			if err != nil {
 				return web.Fail(err)
@@ -292,6 +296,15 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 		}
 
 		return res
+	}
+
+	// A reset or change stopped early may have saved since: if so, what the
+	// old password started goes, this session's record with it, which the
+	// rest of this signs the browser out for, back to the impersonator for
+	// one impersonating the user. A failure is reported, not answered: a
+	// cache that can't be read doesn't sign anyone out.
+	if _, err := k.settleUnsettled(r, user); err != nil {
+		laravel.Report(r, err)
 	}
 
 	id := recordOf(r)

@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -38,9 +39,11 @@ import (
 
 // notificationTypes are every notification the PHP package sends, the
 // security notices first, then the emails a flow needs, as its
-// ManagesNotifications::NOTIFICATIONS lists them.
+// ManagesNotifications::NOTIFICATIONS lists them, and
+// password_outcome_unknown, which only the ports send: the PHP package has
+// no deadline to stop a password action at.
 var notificationTypes = []string{
-	"new_device", "password_changed", "authenticator_added", "authenticator_removed",
+	"new_device", "password_changed", "password_outcome_unknown", "authenticator_added", "authenticator_removed",
 	"second_factor_failed", "recovery_code_used", "recovery_codes_generated", "suspicious_activity",
 	"clone_suspected", "account_locked", "email_changed", "email_change_reverted",
 	"verification_code", "confirm_email_change", "email_change_notice", "email_address_in_use",
@@ -57,9 +60,13 @@ var notificationTypes = []string{
 type SecurityNotice struct {
 	Type string
 	// When is At as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC, as
-	// the PHP package's toDayDateTimeString() writes it.
+	// the PHP package's toDayDateTimeString() writes it. WhenShown is the
+	// time as the email shows it.
 	When string
 	At   time.Time
+	// Timezone is the one the email shows At in: the user's, as
+	// [Keyring.TimezoneUsing] gives it, or nil for UTC.
+	Timezone *time.Location
 	// Device is what the browser of the request it happened in is, such
 	// as "Firefox on Windows", or "" for one Keyring couldn't name.
 	Device string
@@ -102,6 +109,11 @@ var noticeTexts = map[string]struct{ subject, intro, action, ifNotYou string }{
 		subject:  "Your password was changed",
 		intro:    "The password for your account was just changed.",
 		ifNotYou: noticeIfNotYou,
+	},
+	"password_outcome_unknown": {
+		subject:  "Your password may have been changed",
+		intro:    "A change to the password for your account may have gone through, so your other sessions were signed out.",
+		ifNotYou: "If this wasn't you, reset your password and check your sign-in methods straight away.",
 	},
 	"authenticator_removed": {
 		subject:  "A sign-in method was removed",
@@ -209,6 +221,23 @@ func countryName(country string) string {
 	return country
 }
 
+// WhenShown is At as the email shows it, as the PHP package's
+// SecurityNotice::whenFor() with an English locale: Carbon's llll, such as
+// "Thu, Dec 3, 2026 7:41 PM", in Timezone, or UTC without one. Each notice
+// is made for the one person it goes to, so it takes no notifiable. A
+// notice with no At shows When.
+func (n SecurityNotice) WhenShown() string {
+	if n.At.IsZero() {
+		return n.When
+	}
+
+	return n.At.In(cmp.Or(n.Timezone, time.UTC)).Format(noticeTimeLayout)
+}
+
+// noticeTimeLayout is Carbon's llll in English, which is also the PHP
+// package's toDayDateTimeString().
+const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
+
 // Build returns Keyring's own email for the notice, as the PHP package's
 // SecurityNotice::toMail() builds its lines: the intro, when, the device,
 // where it was and the IP address (those it has), the button when it has
@@ -221,7 +250,7 @@ func (n SecurityNotice) Build() mail.Message {
 	text := []string{n.Intro()}
 	htmlLines := []string{paragraph(n.Intro())}
 
-	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"Location", n.Place()}, {"IP address", n.IP}} {
+	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"Location", n.Place()}, {"IP address", n.IP}} {
 		if detail[1] == "" {
 			continue
 		}
@@ -315,8 +344,59 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 		return
 	}
 
+	notice.Timezone = k.timezoneOf(ctx, user)
 	k.sendNotice(ctx, to, noticeKey(notice.Type, accountOf(k.config, user)), notice, true)
 }
+
+// TimezoneUsing shows the time in each user's security emails in the
+// timezone timezone gives for them, such as their own, as the PHP
+// package's SecurityNotice::timezoneUsing(). It's asked as the notice is
+// queued, in the request, since the email is made there. A blank answer
+// means UTC, the timezone the notices are made in, and so does one that
+// isn't a timezone, which is reported, and the email still goes. The
+// copies sent to an address the account no longer has aren't for a user,
+// so they're in UTC, as the PHP package's AnonymousNotifiable has no
+// timezone.
+func (k *Keyring[U]) TimezoneUsing(timezone func(ctx context.Context, user *U) string) *Keyring[U] {
+	k.noticeTimezone = timezone
+
+	return k
+}
+
+// timezoneOf is the timezone the user's notices show their time in:
+// TimezoneUsing's answer, or nil for UTC. One that isn't a timezone, or a
+// callback that panics, is reported, as the PHP package's rescue() does.
+func (k *Keyring[U]) timezoneOf(ctx context.Context, user *U) (location *time.Location) {
+	if k.noticeTimezone == nil {
+		return nil
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the timezone from TimezoneUsing: %v", errNoticePanicked, recovered))
+			location = nil
+		}
+	}()
+
+	name := strings.TrimSpace(k.noticeTimezone(ctx, user))
+	if name == "" {
+		return nil
+	}
+
+	// LoadLocation reads "Local" as the server's own, which PHP doesn't know.
+	location, err := time.LoadLocation(name)
+	if err != nil || name == "Local" {
+		laravel.Report(ctx, fmt.Errorf("%w: %q", errUnknownTimezone, name))
+
+		return nil
+	}
+
+	return location
+}
+
+// errUnknownTimezone is reported when TimezoneUsing gives a timezone that
+// doesn't exist, and the email goes in UTC.
+var errUnknownTimezone = errors.New("keyring: TimezoneUsing gave a timezone that doesn't exist")
 
 // notifyAddress sends a security notice to a bare address rather than a
 // user, as the PHP package's Notification::route('mail', ...): the old
@@ -609,9 +689,19 @@ func (k *Keyring[U]) noticedPasswordChange(ctx context.Context, e PasswordChange
 // noticedPasswordReset tells the user their password was changed, after a
 // reset, as the PHP package's notice on PasswordReset: the link went to
 // the account's address, so whoever finished the reset reads that
-// mailbox, and it's told even if nobody verified it before.
+// mailbox, and it's told even if nobody verified it before. Not when the
+// account's address has changed since the link went out (notProven).
 func (k *Keyring[U]) noticedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
-	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: true})
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: e.proven != notProven})
+
+	return nil
+}
+
+// noticedPasswordOutcome tells the user a reset or change of their password
+// may have gone through. One from a reset goes to an address that isn't
+// verified too, as the reset's own notice does: the link went there.
+func (k *Keyring[U]) noticedPasswordOutcome(ctx context.Context, e PasswordOutcomeUnknown[U]) error {
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_outcome_unknown", addressProven: e.Via == string(viaReset)})
 
 	return nil
 }

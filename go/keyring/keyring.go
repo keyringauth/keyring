@@ -81,6 +81,10 @@ type Keyring[U any] struct {
 	// (RespondToRisk), or nil for Keyring's own.
 	riskSignals   []Signal
 	riskResponder func(ctx context.Context, risk *Risk, at Checkpoint) Action
+	// noticeTimezone is the timezone each user's security emails show
+	// their time in, as the application decides it (TimezoneUsing), or nil
+	// for UTC.
+	noticeTimezone func(ctx context.Context, user *U) string
 }
 
 // New returns the package. Each configure function changes the settings
@@ -178,6 +182,7 @@ func (k *Keyring[U]) Register(app *laravel.Registrar) error {
 	app.Listeners(
 		laravel.ListenAtDispatch(k.noticedNewDevice), laravel.ListenAtDispatch(k.noticedUnrecordedDevice),
 		laravel.ListenAtDispatch(k.noticedPasswordChange), laravel.ListenAtDispatch(k.noticedPasswordReset),
+		laravel.ListenAtDispatch(k.noticedPasswordOutcome),
 		laravel.ListenAtDispatch(k.noticedAuthenticatorRemoval), laravel.ListenAtDispatch(k.noticedAuthenticatorAddition),
 		laravel.ListenAtDispatch(k.noticedRecoveryCodes), laravel.ListenAtDispatch(k.noticedRisk),
 		laravel.ListenAtDispatch(k.noticedEmailChange), laravel.ListenAtDispatch(k.noticedEmailChangeRevert),

@@ -21,7 +21,7 @@ A `FailedResponse` of your own now also answers a sign in refused as it complete
 
 `HeaderLocator` now only reads location headers from a request that came through one of your trusted proxies, and places any other request nowhere. If you use it, trust your proxy's addresses (for Cloudflare, its published ranges) with `$middleware->trustProxies(at: [...])` in `bootstrap/app.php`, or locations, the location risk signals and the `Location` line in emails go quiet. See [Trusted Proxies](docs/security.md#trusted-proxies). In the Rust crate, list them with `trust_proxies`, and in the Go module with `Middleware.Proxies`: there, a request only counts when it still has the `X-Forwarded-For` header the kernel only leaves on a trusted proxy's, which Cloudflare always sends. On Cloudflare, also turn on the "Add visitor location headers" managed transform, and only accept traffic from Cloudflare's addresses at your origin.
 
-### Locations in Security Emails
+### Times and Locations in Security Emails
 
 If you've set `devices.locator`, Keyring's security emails gain a line saying where the request came from, such as `Location: near Leeds, United Kingdom`, after the device. Without a locator, they're unchanged. A test of yours that compares a whole email will see the new line. See [Where a Sign In Came From](docs/security-log-and-emails.md#where-a-sign-in-came-from).
 
@@ -37,6 +37,14 @@ Keyring ships its translations in English only. If your app sends email in anoth
 - `near_in` (`near :place, :country`), in your copy of `keyring.php` for that language, published with `php artisan vendor:publish --tag=keyring-lang` to `lang/vendor/keyring/{locale}/keyring.php`.
 
 An English app needs neither: a line a published copy leaves out comes from Keyring's.
+
+The "When" line of Keyring's security emails now follows the reader's language. It's built from `at` when the email is, in your app's locale (or the user's, with `HasLocalePreference`) and in the timezone `at` was made in. An app in `en` or `en_US` sees the same line as before, such as `Thu, Dec 3, 2026 7:41 PM`. Other English locales get their region's own, such as `Thu, 3 Dec 2026 19:41` in `en_GB` and `Dec 3, 2026 19:41`, with no weekday, in `en_IN`. An app in another language sees it translated, such as `do. 3 dec. 2026 20:41` in Dutch. See [Times in Emails](docs/security-log-and-emails.md#times-in-emails).
+
+The timezone hasn't changed: it was, and still is, PHP's timezone in the request that made the notice, which Laravel sets from `app.timezone` and which a queued notice keeps. That's UTC unless you set another, or change it per request with `date_default_timezone_set()`. To keep the emails in UTC while `app.timezone` is something else, add `SecurityNotice::timezoneUsing(fn () => 'UTC')` to your `KeyringServiceProvider`.
+
+Your own templates and notification classes are left alone. `$notice->when` still holds the English text, in the same timezone, so a template that shows it shows what it did. To show the translated line there too, use `$notice->whenFor($notifiable)`. To keep the English line in Keyring's own emails whatever the locale, write them with [`SecurityNotice::toMailUsing()`](docs/security-log-and-emails.md#your-own-templates) and show `$notice->when`.
+
+If you published Keyring's translations, you don't need to add `notice_time`: a language whose copy leaves it out gets your fallback language's line, or Keyring's `llll` when that has none either.
 
 ### Forced Removal in the Rust Crate
 

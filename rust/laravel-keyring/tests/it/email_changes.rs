@@ -73,18 +73,18 @@ fn lookup_hash_with(key: &[u8], address: &str) -> String {
 }
 
 /// A change as the PHP package stores one.
-struct PhpChange<'a> {
-    owner: i64,
-    from: &'a str,
-    to: &'a str,
+pub(crate) struct PhpChange<'a> {
+    pub(crate) owner: i64,
+    pub(crate) from: &'a str,
+    pub(crate) to: &'a str,
     /// Its tokens are `confirm-{n}`, `current-{n}` and `revert-{n}`, and its
     /// ID goes up with `n`, as ULIDs made later do.
-    n: u64,
-    needs_current: bool,
+    pub(crate) n: u64,
+    pub(crate) needs_current: bool,
     /// When it applied, if it has, that many seconds ago.
-    applied_ago: Option<i64>,
-    created_ago: i64,
-    signed_in_ago: Option<i64>,
+    pub(crate) applied_ago: Option<i64>,
+    pub(crate) created_ago: i64,
+    pub(crate) signed_in_ago: Option<i64>,
 }
 
 impl PhpChange<'_> {
@@ -94,7 +94,7 @@ impl PhpChange<'_> {
             .to_lowercase()
     }
 
-    async fn store(&self) -> laravel::Result<String> {
+    pub(crate) async fn store(&self) -> laravel::Result<String> {
         let (id, n, owner) = (self.id(), self.n, self.owner);
         let value = laravel::crypt::encrypt_string(self.to)?;
         let previous = laravel::crypt::encrypt_string(self.from)?;
@@ -1141,6 +1141,64 @@ async fn one_kinds_own_email_goes_to_the_user_and_the_address_it_replaced(
             .iter()
             .any(|email| email.has_to(OLD) && email.subject() == "Your address moved")
     );
+
+    Ok(())
+}
+
+fn changes_in_new_york() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.email_changes = true,
+        |provider| provider.timezone_using(|_: &User| Some("America/New_York".to_owned())),
+    )
+    .create();
+    app.travel_to("2026-12-03T19:41:00Z".parse::<Timestamp>().unwrap());
+    app
+}
+
+#[laravel::test(app = changes_in_new_york)]
+async fn the_user_sees_the_time_in_their_timezone_and_the_address_it_replaced_in_utc(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+
+    let id = user(OLD).await?;
+    let change = PhpChange {
+        owner: id,
+        from: OLD,
+        to: NEW,
+        n: 10,
+        needs_current: false,
+        applied_ago: None,
+        created_ago: 60,
+        signed_in_ago: Some(600),
+    }
+    .store()
+    .await?;
+    let notifications = laravel::notification::fake();
+    let mail = laravel::mail::fake();
+
+    Browser::new(&app, "Browser 1")
+        .post(
+            &format!("/email-changes/{change}/confirm"),
+            json!({ "token": "confirm-10" }),
+        )
+        .await
+        .assert_ok();
+
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().kind == NoticeKind::EmailChanged
+            && sent
+                .mail()
+                .and_then(|email| email.text())
+                .is_some_and(|text| text.contains("When: Thu, Dec 3, 2026 2:41 PM"))
+    });
+    // A copy to the address the account no longer has isn't for a user.
+    assert!(mail.queued::<laravel::mail::Message>().iter().any(|email| {
+        email.has_to(OLD)
+            && email
+                .text()
+                .is_some_and(|text| text.contains("When: Thu, Dec 3, 2026 7:41 PM"))
+    }));
 
     Ok(())
 }

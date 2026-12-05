@@ -182,7 +182,7 @@ use Illuminate\Notifications\Messages\MailMessage;
 use Keyring\Notifications\SecurityNotice;
 
 SecurityNotice::toMailUsing(function (SecurityNotice $notice, object $notifiable) {
-    $details = array_filter([__('When') => $notice->when, __('Device') => $notice->device, __('Location') => $notice->place(), __('IP address') => $notice->ip]);
+    $details = array_filter([__('When') => $notice->whenFor($notifiable), __('Device') => $notice->device, __('Location') => $notice->place(), __('IP address') => $notice->ip]);
 
     return (new MailMessage)->subject($notice->subject())->view(
         ['html' => 'emails.keyring.notice', 'text' => 'emails.keyring.text.notice'],
