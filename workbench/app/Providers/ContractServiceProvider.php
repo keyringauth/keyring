@@ -93,10 +93,8 @@ class ContractServiceProvider extends ServiceProvider
 
         config([
             'auth.providers.users.model' => User::class,
-            // Every feature, as the PHP suite has them, but the last login
-            // method: only the PHP package has it so far, so the contract
-            // leaves out its cookie and the login page's prop.
-            'keyring.features' => array_values(array_diff(Features::all(), [Features::lastLoginMethod()])),
+            // Every feature, as the PHP suite has them.
+            'keyring.features' => Features::all(),
             // What a new Laravel app uses, so nothing relies on PHP serialization.
             'session.serialization' => 'json',
             // Never sweep sessions: a request on a moved clock would see
