@@ -43,6 +43,7 @@ use Keyring\Risk\Signals;
 use Keyring\Support\TooManyAttempts;
 use RuntimeException;
 use Symfony\Component\Mime\Address;
+use Workbench\App\Actions\CreateUserWithoutPassword;
 use Workbench\App\Factors\Partner;
 use Workbench\App\Factors\TextMessage;
 use Workbench\App\Http\Controllers\SignUpController;
@@ -159,8 +160,15 @@ class ContractServiceProvider extends ServiceProvider
         // which only a user who adds one ever sees. And `partner`, a primary
         // factor of the app's own that signs in whoever a partner's one-time
         // token names (Workbench\App\Factors\Partner).
-        Keyring::factors([Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
-        Keyring::createUsersUsing(CreateNewUser::class)
+        //
+        // In passwordless mode (KEYRING_CONTRACT_PASSWORDLESS, which
+        // contract/bin/run-php sets for tests/passwordless), there's no
+        // password factor, emailed codes sign in (EmailCode::asSignIn()), and
+        // registering takes no password.
+        Keyring::factors(self::passwordless()
+            ? [WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asSignIn()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]
+            : [Password::class, WebAuthn::passkeys(), Totp::class, RecoveryCodes::class, EmailCode::asExtraStep()->withLink(), SingleSignOn::class, TextMessage::class, Partner::class]);
+        Keyring::createUsersUsing(self::passwordless() ? CreateUserWithoutPassword::class : CreateNewUser::class)
             ->resetUserPasswordsUsing(ResetUserPassword::class)
             ->updateUserPasswordsUsing(UpdateUserPassword::class)
             ->validateEmailChangesUsing(ValidateEmailChange::class);
@@ -307,6 +315,15 @@ class ContractServiceProvider extends ServiceProvider
                 ->by((string) $request->ip())
                 ->response(new TooManyAttempts('keyring-login-options')));
         });
+    }
+
+    /**
+     * Whether the app runs in passwordless mode: no password factor, and
+     * emailed codes that sign in.
+     */
+    public static function passwordless(): bool
+    {
+        return getenv('KEYRING_CONTRACT_PASSWORDLESS') === '1';
     }
 
     /**

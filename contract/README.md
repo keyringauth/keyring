@@ -6,6 +6,7 @@ A black-box test suite for Keyring's HTTP interface: the routes, JSON bodies, st
 - [Environment Variables](#environment-variables)
 - [How the Suite Talks to the Server](#how-the-suite-talks-to-the-server)
 - [What a Contract App Must Be](#what-a-contract-app-must-be)
+    - [Passwordless Mode](#passwordless-mode)
 - [Test Hooks](#test-hooks)
 - [The Fake Identity Provider](#the-fake-identity-provider)
 - [The Clock Header](#the-clock-header)
@@ -23,7 +24,7 @@ composer install
 contract/bin/run-php
 ```
 
-`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
+`contract/bin/run-php` migrates a new SQLite file in a temporary directory, serves the contract app in `workbench/` with PHP's built-in server on a free port of `127.0.0.1` that the suite reaches as `localhost`, picks another free port for the [fake identity provider](#the-fake-identity-provider) the suite serves, waits for the app, runs `bun test` against it, and stops it. Then it does the same with a second app in [passwordless mode](#passwordless-mode) for `tests/passwordless`. Its arguments go to `bun test`, run from `contract/`, so `contract/bin/run-php tests/logout.test.ts` runs one file (against the app its directory says) and `contract/bin/run-php --randomize` shuffles the order. When a test fails, it prints the server's log. `composer contract` runs it too.
 
 Against the Rust crate in `rust/`, the same way:
 
@@ -126,6 +127,15 @@ A contract app serves the implementation over HTTP, bound to `127.0.0.1`, config
 - A partner's callback of the app's own in the web group, `POST /contract/partner/callback`, for guests, taking the session lock: it signs in with the `partner` factor through Keyring's pipeline (`Keyring::attempt($request, 'partner')`, `sign_in::attempt()` with `SignInWith::Factor`), answering as `POST /login/partner` would. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/partner.rs`, the Go app's in `go/contract-app/routes/sign_up.go` (`Keyring.Attempt`).
 - A route of the app's own in the web group that signs the browser out past Keyring: `POST /contract/logout` calls the framework's sign-out (`Auth::logout()`, then invalidates the session and its CSRF token as a Laravel app's sign-out does; Laravel for Rust's `auth.logout()` does both itself) and answers `204`. The PHP app's is in `ContractServiceProvider`, the Rust app's in `rust/contract-app/src/sign_out.rs`, the Go app's in `go/contract-app/routes/web.go` (Laravel for Go's `auth.Logout()` empties the session and gives it a new ID, and the route gives it a new CSRF token).
 
+### Passwordless Mode
+
+The files in `tests/passwordless` run against a second contract app, started with `KEYRING_CONTRACT_PASSWORDLESS=1`, with a SQLite file, mail file and port of its own, and skip themselves unless the suite runs with `KEYRING_CONTRACT_MODE=passwordless`. Every other file runs only against the usual app. `bin/run-php`, `bin/run-rust` and `bin/run-go` run the usual files, then start that second app and run `tests/passwordless` against it. Named files run in the mode their directory says, so `contract/bin/run-php tests/passwordless/email-sign-in.test.ts` starts only the second app. That app is the usual one but for:
+
+- No password factor: the PHP app leaves `Password` out of its factors, the Rust app sets `factors.password` to `false`, and the Go app `Factors.Password`.
+- Emailed codes that sign in, in place of the step after the password: `EmailCode::asSignIn()->withLink()` (the Rust app's `EmailCodes::as_sign_in().with_link()`, the Go app's `EmailCodesAsSignIn()` with `Link`), eight digits, ten minutes and five wrong guesses.
+- A registration action that takes `name` and `email` alone and saves no password. The PHP app's is `Workbench\App\Actions\CreateUserWithoutPassword`.
+- The [users hook](#post-_keyring-testusers) makes users with no password, and answers `"password": null`.
+
 ## Test Hooks
 
 Routes under `/_keyring-test` that set up what a test needs. Only the contract app has them, never the implementation itself. They're outside the web middleware: no session, cookies or CSRF token, so calling one changes nothing about the browser a test simulates.
@@ -146,7 +156,7 @@ A new user with a verified address, who can sign in with a password.
 { "id": 42, "email": "user-abc123@example.test", "password": "correct horse battery staple" }
 ```
 
-An address that already has an account is a `409`.
+An address that already has an account is a `409`. In [passwordless mode](#passwordless-mode) the user has no password, whatever `password` says, and the answer's `password` is `null`.
 
 ### `POST /_keyring-test/totp`
 
@@ -484,6 +494,42 @@ A user with a password and an emailed code, signing in, sent a code:
 - A held user ([password hold hook](#post-_keyring-testpassword-hold)) gets `403` `{ "status": "change-password", "message", "redirect": "/settings/password" }` from `GET /user/sessions`, the app's `password_change_url` as it's set, can still sign out, and once the change goes through gets the list again. Changing back to the password the hold was placed over is a `422` on `password`.
 
 After a hold, a page the browser navigated to (`GET /enrolled?tab=billing`, which the hold sends to `/settings/password`) comes back as the `redirect` of `200` `{ "status": "password-updated", "message", "redirect" }`, as a full URL with its query, and a page visit's change is redirected there. It's kept through a wrong current password. With nothing saved, or only a `fetch()` or a page of Keyring's own, the answer has no `redirect`.
+
+### Removing the password (`password-removal.test.ts`)
+
+- `DELETE /user/password` `{ "current_password" }`, from a user who signed in with an established passkey: `200` `{ "status": "password-removed", "message" }`. This browser stays signed in on a new session, a copy of its cookies and every other browser are signed out, the password is refused (`422`, `reason: "invalid_credentials"`), and the passkey still signs in. The log has `password_removed`, and the owner is mailed "Your password was removed".
+- `sign_out_others: false` keeps the other browsers signed in. Anything but a boolean: `422` on `sign_out_others`.
+- Again once it's gone: `404`, and `PUT /user/password` then sets a first one without `current_password`.
+- A user whose password and an authenticator app are all they have, or whose password is all they have: `422` `{ "message", "errors": { "password" } }`, with no `reason`, and the log has `password_removal_refused`. The password still works.
+- A passkey added now, not established: `422` on `password` with `frozen` `{ "reason": "new-authenticator", "until", "skip": [] }`.
+- A wrong `current_password`: `422` on it with `reason: "invalid_proof"`; a missing one: `422` on it. More than 15 minutes after the last verification: the `423` naming `confirm`. A guest: `401`.
+
+### An app without passwords (`passwordless/passwords-off.test.ts`)
+
+In [passwordless mode](#passwordless-mode):
+
+- `GET /login`'s props include `canResetPassword: false`, `canSignInWithPassword: false`, `canRegister: true` and `emailSignIn: { "length": 8, "sent": false, "expiresAt": null }`.
+- `POST /login`, `GET` and `POST /forgot-password`, `GET /reset-password/{token}` and `POST /reset-password` are `404`, and so are `PUT` and `DELETE /user/password` for a user signed in with an emailed code.
+
+### Signing in with an emailed code (`passwordless/email-sign-in.test.ts`)
+
+In [passwordless mode](#passwordless-mode):
+
+- `POST /login/email-code/send` `{ "email" }` answers `200` `{ "status": "code-sent", "message" }` for an address with an account, however it's typed (spaces and case), and for one without, which is sent nothing. Without `email`: `422` on it. Afterwards the login page's `emailSignIn` is `{ "length": 8, "sent": true, "expiresAt" }` for either.
+- `POST /login/email-code` `{ "code" }` with the newest code: `200` `{ "status": "authenticated", "redirect": "<base>/dashboard", "alerts": [] }`, signed in, and the log has `signed_in`. A wrong code, and any code for an address without an account or from another browser: `422` `{ "message", "errors": { "code" }, "reason": "invalid_credentials" }`, and a right code still works after a wrong one. An older code, once a newer one was sent: the same `422`.
+- After five wrong guesses, with an account or without, the next is `422` `{ "message", "errors": { "email" }, "page": "login", "redirect": "<base>/login", "reason": "too_many_codes" }` and the one after the same with `reason: "expired"`, as is a code sent with nothing asked for, or one used once already.
+- Three codes per address: the fourth ask is `429` on `email`, `reason: "throttled"`, with an account or without. Someone the app keeps out (`Banished`) gets the same `200` and nothing is sent.
+- A user with an established authenticator app gets `202` `{ "status": "challenge", "page": "challenge" }`, the challenge page shows `totp`, and the app's code signs in.
+- The email's [sign-in link](#an-emailed-codes-sign-in-link-sign-in-linktestts) shows `sameBrowser: false` and no code anywhere else, and `sameBrowser: true`, the code and `url` `/login/challenge/email-code/link` in the browser that asked, where its button signs in.
+- More than 15 minutes later, `DELETE /user/sessions` is a `423`, the confirm page shows `email-code` (`authenticator.id` `null`, a `hint`), `POST /confirm/email-code/send` sends a code, and that code confirms.
+
+### Registering without a password (`passwordless/registration.test.ts`)
+
+In [passwordless mode](#passwordless-mode):
+
+- `POST /register` with nothing: `422` on `name` and `email` only.
+- `{ "name", "email" }` for a new address: the `registration-received` answer, signed out, and the verification email. An email sign-in then signs in, and `GET /email/verify` answers `{ "status": "email-verified", "justNow": false }`. Signed in that way, the user adds a passkey straight away, which then signs in alone.
+- A taken address: the same answer, and the "already registered" email, with a link to `/login` and none to `/forgot-password`.
 
 ### A password hold without a second factor (`password-hold-enrollment.test.ts`)
 

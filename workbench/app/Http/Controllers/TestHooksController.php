@@ -46,7 +46,8 @@ class TestHooksController
         ]);
 
         $email = Str::lower($input['email'] ?? 'user-'.Str::lower(Str::random(16)).'@example.test');
-        $password = $input['password'] ?? 'correct horse battery staple';
+        // In passwordless mode, nobody has one.
+        $password = ContractServiceProvider::passwordless() ? null : $input['password'] ?? 'correct horse battery staple';
 
         if (User::query()->where('email', $email)->exists()) {
             return new JsonResponse(['message' => 'That address already has an account.'], 409);
