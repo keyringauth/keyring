@@ -19,12 +19,14 @@ mod country_names;
 pub(crate) mod flow;
 
 use std::any::{Any, TypeId};
+use std::sync::LazyLock;
 
 use laravel::auth::Authenticatable;
 use laravel::event::{Dispatcher, Event};
 use laravel::mail::{Mailable, Message};
 use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
 use laravel::time::Timestamp;
+use regex::Regex;
 use sha1::{Digest, Sha1};
 
 use crate::config::KeyringConfig;
@@ -635,15 +637,44 @@ async fn located(request: &laravel::http::Request, config: &KeyringConfig) -> Op
         .await?
         .into_iter()
         .filter(|(field, _)| matches!(field.as_str(), "city" | "region" | "country"))
-        .filter_map(|(field, value)| Some((field, clean(value.as_str()?))))
-        // Cloudflare gives Tor's exits the country "T1", which names no
-        // place a reader would know, so the email leaves it out. The risk
-        // signals, which read the locator themselves, still see it.
-        .filter(|(field, value)| !value.is_empty() && !(field == "country" && value == "T1"))
-        .map(|(field, value)| (field, serde_json::Value::String(value)))
+        .filter_map(|(field, value)| {
+            let part = place_part(&field, value.as_str()?)?;
+
+            Some((field, serde_json::Value::String(part)))
+        })
         .collect();
 
     (!location.is_empty()).then_some(location)
+}
+
+/// A part of a location as the email may show it, or `None` to leave it
+/// out, as the PHP package's `placePart()`. A header locator's parts come
+/// from the request, so they're held to what a place name looks like, the
+/// same in every port: one line, without control or formatting characters
+/// (bar the zero-width joiners some scripts need), and not blank. A
+/// country is a two-letter code, so Cloudflare's "T1" for Tor, which names
+/// no place a reader would know, is left out; the risk signals, which read
+/// the locator themselves, still see it. A town or region is at most 64
+/// characters, and nothing a mail app might show as a link or an address:
+/// no `/`, `:` or `@`, and no dot between letters or digits, as in a
+/// domain.
+fn place_part(field: &str, value: &str) -> Option<String> {
+    static HIDDEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\p{Cc}&&[^\t\n\x0B\x0C\r]]|[\p{Cf}&&[^\x{200C}\x{200D}]]")
+            .expect("a valid pattern")
+    });
+    static LINKISH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[/:@]|[\p{L}\p{N}_]\.[\p{L}\p{N}_]").expect("a valid pattern")
+    });
+
+    let value = clean(&HIDDEN.replace_all(value, ""));
+    let fits = if field == "country" {
+        value.len() == 2 && value.bytes().all(|letter| letter.is_ascii_alphabetic())
+    } else {
+        !value.is_empty() && value.chars().count() <= 64 && !LINKISH.is_match(&value)
+    };
+
+    fits.then_some(value)
 }
 
 /// Send a notice to a bare address rather than a user, as the PHP package
@@ -1155,6 +1186,41 @@ mod tests {
             place(serde_json::json!({ "latitude": 53.8, "longitude": -1.55 })),
             None
         );
+    }
+
+    #[test]
+    fn a_part_of_a_location_that_doesnt_look_like_a_place_is_left_out() {
+        let long = "a".repeat(600);
+        let exactly = "a".repeat(64);
+        let cases = [
+            ("city", long.as_str(), None),
+            ("city", exactly.as_str(), Some(exactly.as_str())),
+            ("city", "[Leeds](https://evil.example/l)", None),
+            ("city", "evil.example", None),
+            ("region", "me@evil", None),
+            ("city", "call:me", None),
+            ("city", "St. Albans", Some("St. Albans")),
+            ("city", "  Leeds\n\tnext ", Some("Leeds next")),
+            ("city", "Lee\u{202E}ds\u{0007}\u{200B}", Some("Leeds")),
+            (
+                "region",
+                "Ab\u{200C}c\u{200D}d",
+                Some("Ab\u{200C}c\u{200D}d"),
+            ),
+            ("city", " \u{200B} ", None),
+            ("country", "GB", Some("GB")),
+            ("country", "England", None),
+            ("country", "GBR", None),
+            ("country", "T1", None),
+        ];
+
+        for (field, value, kept) in cases {
+            assert_eq!(
+                place_part(field, value).as_deref(),
+                kept,
+                "{field}: {value:?}"
+            );
+        }
     }
 
     #[test]

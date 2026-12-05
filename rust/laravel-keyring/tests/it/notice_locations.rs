@@ -333,34 +333,85 @@ async fn it_leaves_out_the_ip_address_the_app_keeps_none_of_and_still_says_where
     Ok(())
 }
 
-fn markdown_and_links() -> Application {
+fn markup() -> Application {
     locating_with(
-        fake(
-            json!({ "city": "[Leeds](https://evil.example/l)\n\nnext", "country": "<https://evil.example/c>" }),
-        ),
+        fake(json!({ "city": "<b>Leeds\n\nnext", "country": "GB" })),
         |_| {},
     )
 }
 
-#[laravel::test(app = markdown_and_links)]
+#[laravel::test(app = markup)]
 async fn it_shows_a_place_from_the_locator_as_plain_text_cut_to_one_line(
     app: Application,
 ) -> laravel::Result<()> {
     let notice = notice_of_new_sign_in(&app).await?;
 
+    assert_eq!(notice.location.as_ref().unwrap()["city"], "<b>Leeds next");
+    assert!(text(&notice).contains("<p>Location: near &lt;b&gt;Leeds next, United Kingdom</p>"));
+    assert!(text(&notice).contains("Location: near <b>Leeds next, United Kingdom\n"));
+    assert!(!text(&notice).contains("<p>Location: near <b>"));
+
+    Ok(())
+}
+
+fn a_long_city() -> Application {
+    locating_with(
+        Gives(json!({ "city": "a".repeat(600), "country": "GB" })),
+        |_| {},
+    )
+}
+
+#[laravel::test(app = a_long_city)]
+async fn it_leaves_out_a_city_past_64_characters(app: Application) -> laravel::Result<()> {
+    let notice = notice_of_new_sign_in(&app).await?;
+
     assert_eq!(
-        notice.location.as_ref().unwrap()["city"],
-        "[Leeds](https://evil.example/l) next"
+        notice.location.map(Value::Object),
+        Some(json!({ "country": "GB" }))
     );
-    assert!(text(&notice).contains(
-        "<p>Location: near [Leeds](https://evil.example/l) next, &lt;https://evil.example/c&gt;</p>"
-    ));
-    assert!(
-        text(&notice).contains(
-            "Location: near [Leeds](https://evil.example/l) next, <https://evil.example/c>"
-        )
+
+    Ok(())
+}
+
+fn a_reversed_city() -> Application {
+    locating_with(
+        Gives(
+            json!({ "city": "Lee\u{202E}ds\u{0007}\u{200B}", "region": "Ab\u{200C}c\u{200D}d", "country": "GB" }),
+        ),
+        |_| {},
+    )
+}
+
+#[laravel::test(app = a_reversed_city)]
+async fn it_leaves_control_and_formatting_characters_out_of_a_place_but_the_zero_width_joiners(
+    app: Application,
+) -> laravel::Result<()> {
+    let notice = notice_of_new_sign_in(&app).await?;
+
+    assert_eq!(
+        notice.location.clone().map(Value::Object),
+        Some(json!({ "city": "Leeds", "region": "Ab\u{200C}c\u{200D}d", "country": "GB" }))
     );
-    assert!(!text(&notice).contains("href=\"https://evil.example"));
+    assert!(!text(&notice).contains('\u{202E}'));
+
+    Ok(())
+}
+
+fn a_domain_for_a_city() -> Application {
+    locating_with(
+        Gives(json!({ "city": "evil.example", "region": "Leeds" })),
+        |_| {},
+    )
+}
+
+#[laravel::test(app = a_domain_for_a_city)]
+async fn it_leaves_out_a_city_shaped_like_a_domain(app: Application) -> laravel::Result<()> {
+    let notice = notice_of_new_sign_in(&app).await?;
+
+    assert_eq!(
+        notice.location.map(Value::Object),
+        Some(json!({ "region": "Leeds" }))
+    );
 
     Ok(())
 }
