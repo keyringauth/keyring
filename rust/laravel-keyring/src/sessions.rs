@@ -26,6 +26,7 @@ use laravel::session::Session;
 use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::time::Instant;
 
 use crate::account::Account;
 use crate::registry::{
@@ -48,6 +49,10 @@ tokio::task_local! {
     /// running now, each with when it lapses, which reaches what the change
     /// awaits, not a task it spawns.
     static HOLDING: Vec<(String, Timestamp)>;
+
+    /// When the application's password action running now has to be done
+    /// by ([`before_lock_lapses`]).
+    static ACTING_UNTIL: Instant;
 }
 
 /// Put the session on the record `id`, and note it for
@@ -223,6 +228,12 @@ pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
 const HOLD_FOR: Duration = Duration::from_secs(10);
 const WAIT_FOR: Duration = Duration::from_secs(10);
 
+/// How long before the owner's lock lapses an application's password action
+/// run under it (a change's or a reset's) has to be done: what follows it
+/// under the lock, reading what it saved and using up the link, needs the
+/// rest.
+const ACTION_LEEWAY: Duration = Duration::from_secs(2);
+
 #[cfg(test)]
 tokio::task_local! {
     /// A shorter hold of the owner's lock, for a test that runs past it.
@@ -237,6 +248,34 @@ fn hold_for() -> Duration {
     }
 
     HOLD_FOR
+}
+
+/// Run an application's password action under the owner's lock, which
+/// [`holding`] took at `taken`, with a deadline [`ACTION_LEEWAY`] before
+/// the lock lapses, so a slow step in it can't run on after the lock has
+/// gone and let another change or reset in alongside, as a reset link used
+/// twice. Have I Been Pwned is the slow step to expect, and a breach check
+/// fits its wait to the deadline ([`acting_until`]). An action that runs
+/// past it is stopped where it's waiting, and fails.
+pub(crate) async fn before_lock_lapses<T>(
+    taken: Instant,
+    action: impl Future<Output = laravel::Result<T>>,
+) -> laravel::Result<T> {
+    let deadline = taken + hold_for().saturating_sub(ACTION_LEEWAY);
+
+    tokio::time::timeout_at(deadline, ACTING_UNTIL.scope(deadline, action))
+        .await
+        .unwrap_or_else(|_| {
+            Err(laravel::Error::msg(
+                "the password action ran out of time before the lock on the user lapsed",
+            ))
+        })
+}
+
+/// When the application's password action running now has to be done by,
+/// if one is running ([`before_lock_lapses`]).
+pub(crate) fn acting_until() -> Option<Instant> {
+    ACTING_UNTIL.try_with(|until| *until).ok()
 }
 
 /// Run a change to which sessions the owner has while holding a lock on the
@@ -291,7 +330,8 @@ where
     let (changed, ended) =
         crate::announce::holding_back(Box::pin(lock.block(WAIT_FOR).get(move || {
             // Taken a moment before this, so it lapses a moment sooner
-            // than this says.
+            // than this says: well inside the leeway a password action
+            // leaves (`ACTION_LEEWAY`).
             let lapses = laravel::now()
                 .timestamp()
                 .checked_add(hold)
@@ -2238,6 +2278,34 @@ mod tests {
                 .await
                 .expect("the nested change ran without waiting")
         })
+        .await
+    }
+
+    // The action is stopped before the lock lapses, so nothing it does
+    // after can run alongside a change that takes the lock next.
+    #[laravel::test(app = app)]
+    async fn a_password_action_that_runs_past_its_deadline_is_stopped_before_the_lock_lapses(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let hold = Duration::from_millis(2_300);
+
+        HOLD.scope(
+            hold,
+            holding(&owner(), || async {
+                let taken = tokio::time::Instant::now();
+                let acted = before_lock_lapses(taken, async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+
+                    Ok(())
+                })
+                .await;
+
+                assert!(acted.is_err());
+                assert!(taken.elapsed() < hold - ACTION_LEEWAY + Duration::from_millis(100));
+
+                Ok(())
+            }),
+        )
         .await
     }
 

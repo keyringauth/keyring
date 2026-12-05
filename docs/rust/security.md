@@ -233,7 +233,7 @@ Not available, as in the PHP package, for the reasons its [docs](../security.md#
 
 ## What a Request Costs
 
-As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The account-locked email is sent in the background, off the refused sign in's answer.
+As in the PHP package's [table](../security.md#what-a-request-costs): bcrypt on a sign in, a reset and a password change, Have I Been Pwned on a new password in production and with `BreachedPassword`, and an identity provider's endpoints on single sign-on, each behind a rate limit. The password actions run with a deadline inside the user's lock, and the breach checks fit within it. The account-locked email is sent in the background, off the refused sign in's answer.
 
 ## Standards
 
