@@ -75,6 +75,30 @@ describe('ML-DSA passkeys', () => {
     })
   }
 
+  // The key as the virtual passkey writes it: a map of three (0xa3), kty 7
+  // (01 07), then alg (03) and the rest. Each change below is one every
+  // implementation refuses, though a CBOR reader that keeps the last of a
+  // label, or reads a tagged value as its content, would take it.
+  const changes: Record<string, (cose: Uint8Array) => Uint8Array> = {
+    'with a label in it twice': cose => new Uint8Array([0xa4, ...cose.slice(1), 0x01, 0x07]),
+    // Tag 6, which no one gives a meaning to.
+    'with its key type tagged': cose => new Uint8Array([...cose.slice(0, 2), 0xc6, ...cose.slice(2)]),
+    'with its algorithm tagged': cose => new Uint8Array([...cose.slice(0, 4), 0xc6, ...cose.slice(4)]),
+  }
+
+  for (const [what, change] of Object.entries(changes)) {
+    test(`a key ${what} is refused with a 422 on "credential"`, async () => {
+      const browser = new Browser()
+      const options = await creationOptions(browser, await createUser())
+      const passkey = await VirtualPasskey.create('ML-DSA-44')
+
+      const refused = await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, undefined, change), name: 'ML-DSA-44' })
+
+      expect(refused.status).toBe(422)
+      expect(refused.body.errors.credential).toEqual([expect.any(String)])
+    })
+  }
+
   test('a forged signature is refused with a 422 on "credential"', async () => {
     const passkey = await withPasskey('ML-DSA-65')
     const browser = new Browser()

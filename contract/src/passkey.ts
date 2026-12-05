@@ -55,9 +55,15 @@ export class VirtualPasskey {
    * Answer navigator.credentials.create() for these options, as a
    * platform authenticator does with `none` attestation: the key it makes
    * is this one, and it knows its user by the options' user ID from then
-   * on. The JSON is what PublicKeyCredential.toJSON() gives.
+   * on. The JSON is what PublicKeyCredential.toJSON() gives. `changeKey`
+   * gets the COSE public key and returns what's sent in its place, for a
+   * test of a key written in a way a server should refuse.
    */
-  async attest(options: { challenge: string, rp: { id: string }, user: { id: string } }, origin: string = webauthnOrigin()): Promise<Record<string, any>> {
+  async attest(
+    options: { challenge: string, rp: { id: string }, user: { id: string } },
+    origin: string = webauthnOrigin(),
+    changeKey: (cose: Uint8Array) => Uint8Array = cose => cose,
+  ): Promise<Record<string, any>> {
     const clientData = new TextEncoder().encode(JSON.stringify({
       type: 'webauthn.create',
       challenge: options.challenge,
@@ -65,7 +71,7 @@ export class VirtualPasskey {
       crossOrigin: false,
     }))
 
-    const publicKey = await this.cosePublicKey()
+    const publicKey = changeKey(await this.cosePublicKey())
 
     // The relying party's hash, the flags (user present and verified, with
     // attested credential data), the count, then the AAGUID (none), the
