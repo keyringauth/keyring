@@ -20,6 +20,7 @@
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use laravel::http::Request;
@@ -129,6 +130,251 @@ impl LocatesIps for HeaderLocator {
     }
 }
 
+/// The fields a [`FakeLocator`] location may have, in the order its
+/// refusals list them.
+const FAKE_FIELDS: [&str; 5] = ["city", "region", "country", "latitude", "longitude"];
+
+/// Places every request where you say, for tests and local development,
+/// where no real locator knows anything, as the PHP package's
+/// `Keyring\Testing\FakeLocator`. Given several places, it takes them in
+/// turn, one for each request Keyring locates (at most once per request,
+/// and only when something needs a location), or at random after
+/// [`randomly`](Self::randomly). It sits beside [`HeaderLocator`] rather
+/// than in the `testing` helpers, so a local application doesn't need that
+/// feature.
+///
+/// ```
+/// use std::sync::Arc;
+/// use laravel_keyring::location::FakeLocator;
+/// use serde_json::json;
+///
+/// let leeds = FakeLocator::new([json!({ "city": "Leeds", "country": "GB" })])?;
+/// let in_turn = FakeLocator::new([json!({ "country": "GB" }), json!({ "country": "BR" })])?;
+/// let at_random = FakeLocator::from_string("city=Leeds,country=GB;country=BR")?.randomly();
+/// # let _: Vec<Arc<FakeLocator>> = vec![Arc::new(leeds), Arc::new(in_turn), Arc::new(at_random)];
+/// # Ok::<(), laravel_keyring::location::InvalidFakeLocation>(())
+/// ```
+///
+/// Never use it in production: anyone would be wherever it says, and the
+/// location risk signals would mean nothing. As a safeguard, in the
+/// `production` environment it locates nothing and fails with
+/// [`FakeLocatorInProduction`], which is reported. The PHP package asks
+/// the locator `devices.locator` names there instead, and fails the same
+/// way when that's a fake too, which is where this one always is.
+#[derive(Debug)]
+pub struct FakeLocator {
+    locations: Vec<Location>,
+    next: AtomicUsize,
+    random: bool,
+}
+
+impl FakeLocator {
+    /// A locator for these locations, each an object with a `country`, and
+    /// any of `city`, `region`, `latitude` and `longitude`. A latitude and
+    /// longitude may be numbers or text that is one, and are kept as
+    /// numbers.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidFakeLocation`], saying what's wrong: no locations, one that
+    /// isn't an object, an unknown field, no country, a coordinate without
+    /// the other, or one that isn't a number.
+    pub fn new(locations: impl IntoIterator<Item = Value>) -> Result<Self, InvalidFakeLocation> {
+        let locations = locations
+            .into_iter()
+            .map(fake_location)
+            .collect::<Result<Vec<_>, _>>()?;
+
+        if locations.is_empty() {
+            return Err(InvalidFakeLocation::new(
+                r#"A FakeLocator needs at least one location, such as {"country": "GB"}."#,
+            ));
+        }
+
+        Ok(Self {
+            locations,
+            next: AtomicUsize::new(0),
+            random: false,
+        })
+    }
+
+    /// Locations from text, for an environment variable: `field=value`
+    /// pairs split by commas, and locations by semicolons, as the PHP
+    /// package's `FakeLocator::fromString()`.
+    /// `"city=Leeds,country=GB;country=BR"` is Leeds, and somewhere in
+    /// Brazil.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidFakeLocation`], as for [`new`](Self::new), and for a field
+    /// given twice in one location, such as `country=GB,country=BR` with a
+    /// comma for the semicolon.
+    pub fn from_string(locations: &str) -> Result<Self, InvalidFakeLocation> {
+        let locations = php_filtered(locations.split(';'))
+            .map(|location| {
+                let mut fields = Map::new();
+
+                for pair in php_filtered(location.split(',')) {
+                    let (field, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    let field = field.trim();
+
+                    // A comma for a semicolon would otherwise keep only the last.
+                    if fields.contains_key(field) {
+                        return Err(InvalidFakeLocation(format!(
+                            "A FakeLocator location has {field} twice, in [{location}]. Separate \
+                            locations with a semicolon."
+                        )));
+                    }
+                    fields.insert(field.to_owned(), Value::from(value.trim()));
+                }
+
+                Ok(Value::Object(fields))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Self::new(locations)
+    }
+
+    /// Pick one of the locations at random for each request Keyring
+    /// locates, rather than in turn, so a local application moves between
+    /// places with no order to them.
+    #[must_use]
+    pub fn randomly(mut self) -> Self {
+        self.random = true;
+        self
+    }
+
+    /// The next location, in turn or at random.
+    fn next_location(&self) -> Location {
+        let index = if self.random {
+            getrandom::u32().map_or(0, |random| random as usize)
+        } else {
+            self.next.fetch_add(1, Ordering::Relaxed)
+        };
+
+        self.locations[index % self.locations.len()].clone()
+    }
+}
+
+impl LocatesIps for FakeLocator {
+    fn locate<'a>(&'a self, _request: &'a Request) -> Locating<'a> {
+        Box::pin(async move {
+            let production = laravel::context::Context::current().is_some()
+                && laravel::config().app.env.is_production();
+
+            if production {
+                return Err(laravel::Error::from(FakeLocatorInProduction));
+            }
+
+            Ok(Some(self.next_location()))
+        })
+    }
+}
+
+/// One of a [`FakeLocator`]'s locations, checked, with its coordinates as
+/// numbers.
+fn fake_location(location: Value) -> Result<Location, InvalidFakeLocation> {
+    let Value::Object(mut location) = location else {
+        return Err(InvalidFakeLocation(format!(
+            r#"A FakeLocator location is an object of fields, such as {{"country": "GB"}}, not [{location}]."#
+        )));
+    };
+
+    let unknown: Vec<&str> = location
+        .keys()
+        .map(String::as_str)
+        .filter(|field| !FAKE_FIELDS.contains(field))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(InvalidFakeLocation(format!(
+            "A FakeLocator location can't have {}. It takes: {}.",
+            unknown.join(", "),
+            FAKE_FIELDS.join(", ")
+        )));
+    }
+
+    if !matches!(location.get("country"), Some(Value::String(country)) if !country.is_empty()) {
+        return Err(InvalidFakeLocation::new(
+            r#"Each FakeLocator location needs a country, such as {"country": "GB"}."#,
+        ));
+    }
+
+    // As PHP's `isset()`: a null is no coordinate.
+    let given = |field: &str| location.get(field).is_some_and(|value| !value.is_null());
+    if given("latitude") != given("longitude") {
+        return Err(InvalidFakeLocation::new(
+            "A FakeLocator location needs both a latitude and a longitude, or neither.",
+        ));
+    }
+
+    for coordinate in ["latitude", "longitude"] {
+        let Some(value) = location
+            .get_mut(coordinate)
+            .filter(|value| !value.is_null())
+        else {
+            continue;
+        };
+        let number = numeric(value)
+            .and_then(serde_json::Number::from_f64)
+            .ok_or_else(|| {
+                let written = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+
+                InvalidFakeLocation(format!(
+                    "A FakeLocator {coordinate} must be a number, not [{written}]."
+                ))
+            })?;
+        *value = Value::Number(number);
+    }
+
+    Ok(location)
+}
+
+/// The parts, trimmed, leaving out the ones PHP's `array_filter()` drops:
+/// empty, and `"0"`.
+fn php_filtered<'a>(parts: impl Iterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    parts
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && *part != "0")
+}
+
+/// A [`FakeLocator`]'s locations can't be used, as the PHP package's
+/// `InvalidArgumentException` says: the message says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidFakeLocation(String);
+
+impl InvalidFakeLocation {
+    fn new(message: &str) -> Self {
+        Self(message.to_owned())
+    }
+}
+
+impl std::fmt::Display for InvalidFakeLocation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidFakeLocation {}
+
+/// What a [`FakeLocator`] fails with in production, where it would place
+/// anyone wherever it says, as the PHP package's `LogicException`.
+/// Keyring reports it, and the location is unknown for the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakeLocatorInProduction;
+
+impl std::fmt::Display for FakeLocatorInProduction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "A FakeLocator is devices.locator in production, where it is no real locator. Set \
+            devices.locator to one, and don't use FakeLocator in production.",
+        )
+    }
+}
+
+impl std::error::Error for FakeLocatorInProduction {}
+
 /// A string as PHP's `(float)` cast reads it: the number it starts with,
 /// after any leading whitespace, or 0 when it starts with none.
 fn php_float(value: &str) -> f64 {
@@ -222,19 +468,23 @@ pub(crate) async fn of(request: &Request, config: &KeyringConfig) -> Option<Loca
 /// they are. A locator may hand them over as it read them, as text.
 pub(crate) fn coordinates(location: Option<&Value>) -> Option<(f64, f64)> {
     let location = location?;
-    let number = |key: &str| match location.get(key)? {
+    let number = |key: &str| numeric(location.get(key)?);
+
+    Some((number("latitude")?, number("longitude")?))
+}
+
+/// A number, or text that PHP's `is_numeric()` takes for one, roughly: a
+/// number written out, with spaces around it allowed.
+fn numeric(value: &Value) -> Option<f64> {
+    match value {
         Value::Number(number) => number.as_f64(),
-        // PHP's `is_numeric()`, roughly: a number written out, with spaces
-        // around it allowed.
         Value::String(text) => text
             .trim()
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite()),
         _ => None,
-    };
-
-    Some((number("latitude")?, number("longitude")?))
+    }
 }
 
 #[cfg(test)]
@@ -251,6 +501,123 @@ mod tests {
         }
 
         Request::from_http(builder.body(laravel::axum::body::Body::empty()).unwrap())
+    }
+
+    fn locate(locator: &FakeLocator) -> Value {
+        Value::Object(
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(locator.locate(&request(&[])))
+                .unwrap()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_fake_locator_places_every_request_where_it_says_in_turn_or_at_random() {
+        let leeds = serde_json::json!({ "city": "Leeds", "country": "GB", "latitude": 53.8, "longitude": -1.55 });
+        let brazil = serde_json::json!({ "country": "BR" });
+
+        let one = FakeLocator::new([leeds.clone()]).unwrap();
+        let several = FakeLocator::new([leeds.clone(), brazil.clone()]).unwrap();
+        let random = FakeLocator::new([leeds.clone(), brazil.clone()])
+            .unwrap()
+            .randomly();
+
+        assert_eq!([locate(&one), locate(&one)], [leeds.clone(), leeds.clone()]);
+        assert_eq!(
+            [locate(&several), locate(&several), locate(&several)],
+            [leeds.clone(), brazil, leeds]
+        );
+        let mut countries: Vec<Value> = (0..64)
+            .map(|_| locate(&random)["country"].clone())
+            .collect();
+        countries.sort_by_key(ToString::to_string);
+        countries.dedup();
+        assert_eq!(countries, [Value::from("BR"), Value::from("GB")]);
+    }
+
+    #[test]
+    fn a_fake_locator_reads_its_locations_from_text() {
+        let locator = FakeLocator::from_string(
+            " city = Leeds , country=GB, latitude=53.8,longitude=-1.55 ;; country=BR; ",
+        )
+        .unwrap();
+        assert_eq!(
+            locate(&locator),
+            serde_json::json!({ "city": "Leeds", "country": "GB", "latitude": 53.8, "longitude": -1.55 })
+        );
+
+        let locator = FakeLocator::from_string("country=GB;region=Bahia,country=BR").unwrap();
+        locate(&locator);
+        let bahia = locate(&locator);
+        assert_eq!(
+            bahia,
+            serde_json::json!({ "region": "Bahia", "country": "BR" })
+        );
+        // In the order the text gives them.
+        assert_eq!(
+            bahia.as_object().unwrap().keys().collect::<Vec<_>>(),
+            ["region", "country"]
+        );
+    }
+
+    #[test]
+    fn a_fake_locator_says_what_is_wrong_with_its_locations() {
+        let refusals: [(&str, Result<FakeLocator, InvalidFakeLocation>, &str); 10] = [
+            ("none", FakeLocator::new([]), "needs at least one location"),
+            (
+                "nothing in the text",
+                FakeLocator::from_string(" ; "),
+                "needs at least one location",
+            ),
+            (
+                "no country",
+                FakeLocator::new([serde_json::json!({ "city": "Leeds" })]),
+                "needs a country",
+            ),
+            (
+                "an empty country",
+                FakeLocator::from_string("city=Leeds,country"),
+                "needs a country",
+            ),
+            (
+                "an unknown field",
+                FakeLocator::from_string("country=GB,town=Leeds"),
+                "can't have town. It takes: city, region, country, latitude, longitude.",
+            ),
+            (
+                "a coordinate that isn't a number",
+                FakeLocator::from_string("country=GB,latitude=north,longitude=0"),
+                "latitude must be a number, not [north]",
+            ),
+            (
+                "a field twice",
+                FakeLocator::from_string("country=GB,country=BR"),
+                "has country twice, in [country=GB,country=BR]. Separate locations with a semicolon.",
+            ),
+            (
+                "a latitude alone",
+                FakeLocator::from_string("country=GB,latitude=53.8"),
+                "needs both a latitude and a longitude, or neither",
+            ),
+            (
+                "a longitude alone",
+                FakeLocator::new([serde_json::json!({ "country": "GB", "longitude": -1.55 })]),
+                "needs both a latitude and a longitude, or neither",
+            ),
+            (
+                "a location that isn't an object",
+                FakeLocator::new([Value::from("GB")]),
+                "is an object of fields",
+            ),
+        ];
+
+        for (case, made, message) in refusals {
+            let refused = made.map(|_| ()).unwrap_err().to_string();
+            assert!(refused.contains(message), "{case}: {refused}");
+        }
     }
 
     #[test]
