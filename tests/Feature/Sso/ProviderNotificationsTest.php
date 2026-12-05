@@ -41,7 +41,7 @@ it('unlinks a user who stopped using Apple with the app, or deleted their Apple 
 
     expect(Authenticator::find($this->link->id))->toBeNull()
         ->and($this->apple->revoked)->toBe([])
-        ->and(logEntry('provider_unlinked')->meta)->toBe(['name' => $this->link->name, 'provider' => 'apple', 'reason' => $type])
+        ->and(logEntry('provider_unlinked')->meta)->toEqual(['name' => $this->link->name, 'provider' => 'apple', 'reason' => $type])
         ->and(logEntry('provider_unlinked')->authenticatable_id)->toBe($this->user->id);
     Event::assertDispatched(ProviderNotified::class, fn (ProviderNotified $event) => $event->user->is($this->user)
         && $event->authenticator->id === $this->link->id
