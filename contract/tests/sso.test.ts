@@ -117,6 +117,13 @@ describe('signing in with an identity provider', () => {
     expect((await browser.get('/auth/nobody/callback?state=x&code=y')).status).toBe(404)
   })
 
+  test('a provider that sends the user back with a GET takes no POST at its callback', async () => {
+    const browser = new Browser()
+
+    expect((await browser.post(`/auth/${PROVIDER}/callback`, { state: 'x', code: 'y' })).status).toBe(404)
+    expect((await browser.post('/auth/nobody/callback', { state: 'x', code: 'y' })).status).toBe(404)
+  })
+
   test('a linked account signs its user in', async () => {
     const user = await createUser()
     const at = account()

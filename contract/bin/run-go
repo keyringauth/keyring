@@ -34,6 +34,7 @@ passing=(tests/requests.test.ts tests/password-login.test.ts tests/logout.test.t
 # the rest of the file can be on the list above. Naming files runs every test in them, these
 # included, and so does a -t of the caller's own.
 pending=(
+    "Sign in with Apple's POST callback|signing in with an identity provider a provider that sends the user back with a GET takes no POST at its callback"
 )
 
 named=
