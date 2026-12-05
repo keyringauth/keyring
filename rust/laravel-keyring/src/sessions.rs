@@ -23,6 +23,7 @@ use laravel::cache::{self, LockTimeout};
 use laravel::crypt::Encrypter;
 use laravel::db;
 use laravel::session::Session;
+use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -44,9 +45,9 @@ tokio::task_local! {
     static ON: std::sync::Mutex<Option<String>>;
 
     /// The keys of the owners' locks [`holding`] holds for the change
-    /// running now, which reaches what the change awaits, not a task it
-    /// spawns.
-    static HOLDING: Vec<String>;
+    /// running now, each with when it lapses, which reaches what the change
+    /// awaits, not a task it spawns.
+    static HOLDING: Vec<(String, Timestamp)>;
 }
 
 /// Put the session on the record `id`, and note it for
@@ -222,6 +223,22 @@ pub(crate) fn keyed_hash(key: &[u8], purpose: &str, value: &str) -> String {
 const HOLD_FOR: Duration = Duration::from_secs(10);
 const WAIT_FOR: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+tokio::task_local! {
+    /// A shorter hold of the owner's lock, for a test that runs past it.
+    pub(crate) static HOLD: Duration;
+}
+
+/// [`HOLD_FOR`], or the test's own [`HOLD`].
+fn hold_for() -> Duration {
+    #[cfg(test)]
+    if let Ok(hold) = HOLD.try_with(|hold| *hold) {
+        return hold;
+    }
+
+    HOLD_FOR
+}
+
 /// Run a change to which sessions the owner has while holding a lock on the
 /// owner, so it and any other wait for each other, as the PHP package's
 /// `Sessions::holding()` does with a row lock on the user. Without it, a
@@ -242,38 +259,50 @@ const WAIT_FOR: Duration = Duration::from_secs(10);
 /// while a reset holds the lock, runs under the lock that's held
 /// ([`HOLDING`]) rather than waiting on it: the cache lock isn't
 /// re-entrant, so it would wait on itself. What it ends is announced when
-/// the outer change lets go.
+/// the outer change lets go. Only while the lock is still the outer
+/// change's, though: once it has lapsed, as it does for an outer change that
+/// runs past [`HOLD_FOR`], the inner one takes it again, waiting for anyone
+/// who took it meanwhile. A nested change has to run in the task the outer
+/// one gave it, one after another: two run at once, as with `join!`, aren't
+/// kept apart from each other.
 pub(crate) async fn holding<T, F, Fut>(account: &Account, change: F) -> laravel::Result<T>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<T>>,
 {
-    let key = format!(
-        "keyring:sessions:{}",
-        hex::encode(Sha256::digest(format!(
-            "{}|{}",
-            account.session_kind, account.id
-        )))
-    );
+    let key = lock_key(account);
+    let now = laravel::now().timestamp();
+    let still_held = HOLDING
+        .try_with(|held| {
+            held.iter()
+                .any(|(held, lapses)| *held == key && now < *lapses)
+        })
+        .unwrap_or(false);
 
-    if HOLDING
-        .try_with(|held| held.contains(&key))
-        .unwrap_or(false)
-    {
+    if still_held {
         return change().await;
     }
 
-    let mut held = HOLDING.try_with(Clone::clone).unwrap_or_default();
-    held.push(key.clone());
-    let lock = cache::lock(&key, HOLD_FOR)?.between_attempts(Duration::from_millis(50));
+    let hold = hold_for();
+    let lock = cache::lock(&key, hold)?.between_attempts(Duration::from_millis(50));
 
     // What the change ended is announced once the lock has gone, so no
     // listener runs while it's held.
-    let (changed, ended) = crate::announce::holding_back(Box::pin(
-        lock.block(WAIT_FOR)
-            .get(move || HOLDING.scope(held, change())),
-    ))
-    .await;
+    let (changed, ended) =
+        crate::announce::holding_back(Box::pin(lock.block(WAIT_FOR).get(move || {
+            // Taken a moment before this, so it lapses a moment sooner
+            // than this says.
+            let lapses = laravel::now()
+                .timestamp()
+                .checked_add(hold)
+                .unwrap_or(Timestamp::MAX);
+            let mut held = HOLDING.try_with(Clone::clone).unwrap_or_default();
+            held.retain(|(held, _)| *held != key);
+            held.push((key, lapses));
+
+            HOLDING.scope(held, change())
+        })))
+        .await;
     crate::announce::revoked(ended).await;
 
     match changed {
@@ -285,6 +314,17 @@ where
         ))),
         changed => changed,
     }
+}
+
+/// The name of the lock on the owner's sessions.
+fn lock_key(account: &Account) -> String {
+    format!(
+        "keyring:sessions:{}",
+        hex::encode(Sha256::digest(format!(
+            "{}|{}",
+            account.session_kind, account.id
+        )))
+    )
 }
 
 /// How long [`holding_user_row`] waits for the user's row at most: well
@@ -2158,6 +2198,47 @@ mod tests {
         assert!(active(&owner, now, Idle::flat(7_200)).await?.is_empty());
 
         Ok(())
+    }
+
+    // An outer change that runs past its hold has lost the lock, and
+    // someone else may have it by now: a change nested in it waits for them
+    // rather than taking the lock to be its own still.
+    #[laravel::test(app = app)]
+    async fn a_change_nested_in_one_that_ran_past_its_hold_takes_the_lock_again(
+        app: Application,
+    ) -> laravel::Result<()> {
+        app.freeze_second();
+        let owner = owner();
+
+        holding(&owner, || async {
+            app.travel(HOLD_FOR + Duration::from_secs(1));
+            let other = cache::lock(&lock_key(&owner), HOLD_FOR)?;
+            assert!(other.acquire().await?, "the outer change's lock lapsed");
+
+            let nested = holding(&owner, || async { Ok(()) });
+            let waited = tokio::time::timeout(Duration::from_millis(300), nested).await;
+            assert!(waited.is_err(), "the nested change waits for the lock");
+
+            other.release().await?;
+            holding(&owner, || async { Ok(()) }).await
+        })
+        .await
+    }
+
+    #[laravel::test(app = app)]
+    async fn a_change_nested_in_one_still_holding_the_lock_runs_under_it(
+        _app: Application,
+    ) -> laravel::Result<()> {
+        let owner = owner();
+
+        holding(&owner, || async {
+            let nested = holding(&owner, || async { Ok(()) });
+
+            tokio::time::timeout(Duration::from_millis(300), nested)
+                .await
+                .expect("the nested change ran without waiting")
+        })
+        .await
     }
 
     #[laravel::test(app = app)]
