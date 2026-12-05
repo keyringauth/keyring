@@ -885,9 +885,11 @@ impl Statement {
         let Some(Cbor::Bytes(auth_data)) = field("authData") else {
             return None;
         };
-        // Always there, empty for `none`, as webauthn-rs-core requires of
-        // every key it checks: an ML-DSA key's registration, checked here,
-        // isn't let off.
+        // Has to be there, as webauthn-rs-core requires, and has to be a
+        // map, empty for `none`. One that's null, an array or anything else
+        // is refused here for every key, ML-DSA or not, which is stricter
+        // than webauthn-rs-core: it takes any CBOR value there, and doesn't
+        // look at it for `none`.
         let Some(Cbor::Map(statement)) = field("attStmt") else {
             return None;
         };

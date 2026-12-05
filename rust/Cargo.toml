@@ -52,7 +52,7 @@ ed25519-dalek = { version = "=3.0.0", default-features = false }
 # Passkeys that sign with ML-DSA (FIPS 204), which ring and webauthn-rs-core
 # don't check: pure ML-DSA with an empty context, verifying only, so none of
 # its default features (key generation from the system's randomness, PKCS #8).
-ml-dsa = { version = "0.1.2", default-features = false }
+ml-dsa = { version = "=0.1.2", default-features = false }
 # The security log's lines in the application's log, when the table is off
 # or won't take an entry, through the logging Laravel for Rust sets up.
 tracing = "0.1"
