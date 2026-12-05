@@ -41,7 +41,8 @@ use super::{
 ///   than the Services ID: `notification_audiences` in the entry's
 ///   `options` lists those taken besides the client ID.
 /// - The entry's `issuer` is Apple's, and only set to point the driver at
-///   a stand-in for Apple, such as the contract suite's.
+///   a stand-in for Apple, such as the contract suite's: another is refused
+///   outside the `local` and `testing` environments.
 #[derive(Clone)]
 pub struct Apple {
     oidc: AppleOidc,
@@ -82,7 +83,8 @@ impl Apple {
     const CANCELLED: &str = "user_cancelled_authorize";
 
     /// The provider's entry, checked as [`Oidc::new`] checks it, at Apple's
-    /// issuer unless the entry names a stand-in's, with a `team_id`, a
+    /// issuer unless the entry names a stand-in's, which only the `local`
+    /// and `testing` environments take, with a `team_id`, a
     /// `key_id` and a `private_key` in its `options` that's a P-256 key, and
     /// any `notification_audiences`, a list of App IDs, where one that's
     /// `null` or empty (an environment variable that isn't set) is left
@@ -93,13 +95,22 @@ impl Apple {
     /// When the entry can't work, saying why.
     pub fn new(config: &SsoProvider) -> laravel::Result<Self> {
         let name = &config.name;
+        let issuer = config
+            .issuer
+            .clone()
+            .unwrap_or_else(|| Self::ISSUER.to_owned());
+
+        // A stand-in's issuer would trust whoever answers there to say who
+        // signed in, so it's only for an application running locally or in
+        // tests.
+        if issuer != Self::ISSUER && !stand_ins_allowed() {
+            return Err(laravel::Error::msg(format!(
+                "Identity provider [{name}] names an issuer other than Apple's, which is only for a stand-in for Apple in the local or testing environment."
+            )));
+        }
+
         let config = SsoProvider {
-            issuer: Some(
-                config
-                    .issuer
-                    .clone()
-                    .unwrap_or_else(|| Self::ISSUER.to_owned()),
-            ),
+            issuer: Some(issuer),
             ..config.clone()
         };
         let oidc = Oidc::new(&config)?
@@ -514,6 +525,18 @@ fn private_key(name: &str, configured: &str) -> laravel::Result<SigningKey> {
                 "Identity provider [{name}] has a \"private_key\" that isn't a Sign in with Apple key (a .p8 file, or its contents)."
             ))
         })
+}
+
+/// Whether an entry may name a stand-in for Apple's issuer: inside an
+/// application running in the `local` or `testing` environment.
+fn stand_ins_allowed() -> bool {
+    use laravel::config::app::Environment;
+
+    laravel::context::Context::current().is_some()
+        && matches!(
+            laravel::config().app.env,
+            Environment::Local | Environment::Testing
+        )
 }
 
 #[cfg(test)]

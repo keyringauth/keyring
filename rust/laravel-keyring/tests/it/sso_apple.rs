@@ -977,6 +977,44 @@ fn refusal(provider: &SsoProvider) -> String {
         .unwrap_or_default()
 }
 
+const STAND_IN: &str = "https://apple.stand-in.test";
+
+fn with_issuer(issuer: &str) -> SsoProvider {
+    entry(|provider| provider.issuer = Some(issuer.to_owned()))
+}
+
+#[laravel::test(app = apple_app)]
+async fn an_issuer_of_a_stand_in_for_apple_is_taken_in_tests(
+    _app: Application,
+) -> laravel::Result<()> {
+    assert!(Apple::new(&with_issuer(STAND_IN)).is_ok());
+
+    Ok(())
+}
+
+fn production() -> Application {
+    support::production(|_| {})
+}
+
+#[laravel::test(app = production)]
+async fn an_issuer_of_a_stand_in_for_apple_is_refused_in_production(
+    _app: Application,
+) -> laravel::Result<()> {
+    assert!(
+        refusal(&with_issuer(STAND_IN)).contains("names an issuer other than Apple's"),
+        "{}",
+        refusal(&with_issuer(STAND_IN))
+    );
+    assert!(Apple::new(&with_issuer(Apple::ISSUER)).is_ok());
+
+    Ok(())
+}
+
+#[test]
+fn an_issuer_of_a_stand_in_for_apple_is_refused_outside_the_application() {
+    assert!(refusal(&with_issuer(STAND_IN)).contains("names an issuer other than Apple's"));
+}
+
 fn reauthenticating() -> Application {
     with_apple(|provider| provider.freshness = Some(SsoFreshness::Reauthenticate))
 }
