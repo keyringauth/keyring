@@ -62,6 +62,7 @@ pub mod events;
 mod faked;
 pub mod http;
 pub mod impersonation;
+pub mod last_login_method;
 pub mod location;
 mod login;
 pub mod notifications;
@@ -93,14 +94,16 @@ mod verification;
 
 pub use self::actions::{
     AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
-    CreatesNewUsers, Input, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
+    CreatesNewUsers, Input, RemembersLastLoginMethod, ResetsUserPasswords, SignsInAfterRegistering,
+    UpdatesUserPasswords,
 };
 pub use self::api::{
     Assurance, KeyringAuthenticator, RegisteredSession, SessionAssurance, Sessions, StepUp,
     UserKeyring, client_ip, describe_device, has_factor, registered_factors,
 };
 pub use self::changes::{
-    SignInMethods, force_remove_authenticator, force_remove_authenticators, sign_in_methods,
+    SignInMethods, force_remove_all_authenticators, force_remove_authenticator,
+    force_remove_authenticators, sign_in_methods,
 };
 pub use self::codes::Category;
 pub use self::config::KeyringConfig;

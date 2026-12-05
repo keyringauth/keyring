@@ -155,6 +155,8 @@ Confirming the `recovery` factor dispatches `RecoveryCodesGenerated` instead of 
 
 The `change` property is a `Keyring\Models\PendingChange`, whose tokens and addresses are hidden when serialised. See [Protected Changes](protected-changes.md#events).
 
+The [Rust crate](rust/events.md#account-changes) and the [Go module](go/events.md#account-changes) also have `PasswordOutcomeUnknown`, for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never dispatches one. Its nearest case is a worker killed between your action's commit and what Keyring does after it, which no package can catch.
+
 ## Risk
 
 | Event | When | Properties |

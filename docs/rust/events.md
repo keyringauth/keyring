@@ -99,8 +99,11 @@ Two differences: your own `auth.logout()` always gives `logged_out`, as there's 
 | `EmailChangeReverted<U>` | `user`, `change` |
 | `PasswordChanged<U>` | `user` |
 | `PasswordReset<U>` | `user` |
+| `PasswordOutcomeUnknown<U>` | `user`, `via` |
 | `PasswordChangeRequired<U>` | `user`, `reason` |
 | `ProtectionBypassed<U>` | `user` (the actor who made the change, if any), `reason` |
+
+Make a `PasswordReset` of your own with `PasswordReset::new(user)`. `PasswordOutcomeUnknown` is the crate's own: a reset's or change's action was stopped at its deadline, or by the client going away, so the new password may have been saved. `via` is `reset` or `change`. If the password turns out to have changed, `PasswordReset` or `PasswordChanged` follows, once, the next time Keyring loads the user. See [Changing the Password](protected-changes.md#changing-the-password).
 
 `change` is an `events::EmailChange`, the PHP package's `PendingChange` without its tokens. `ProtectionBypassed`'s `user` is the actor you passed to `without_protection()`, which the PHP package's listener reads from the guard. See [Protected Changes](protected-changes.md#events).
 

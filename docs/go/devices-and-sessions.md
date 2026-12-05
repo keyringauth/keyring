@@ -109,6 +109,30 @@ func (Locator) Locate(r *web.Request) (keyring.Location, error) {
 
 It's asked once per request, so it may call an API. An error is reported, and the location is unknown for that request. A sign in keeps where the request was on its device, which `GET /user/devices` lists and `description` names ("near London"). A [risk signal](risk.md#writing-a-signal) reads the location from its assessment.
 
+#### Locations in Local Development
+
+Behind a proxy that adds location headers, your application knows where requests come from in production but not on your own machine. `keyring.FakeLocator` places every request wherever you say, as the PHP package's `Keyring\Testing\FakeLocator`. Give it to `Devices.Locator`, and only in the local environment:
+
+```go
+// .env: KEYRING_FAKE_LOCATIONS="city=Leeds,country=GB,latitude=53.8,longitude=-1.55;city=São Paulo,country=BR,latitude=-23.55,longitude=-46.63"
+if locations := os.Getenv("KEYRING_FAKE_LOCATIONS"); locations != "" && os.Getenv("APP_ENV") == "local" {
+	locator, err := keyring.FakeLocatorFromString(locations)
+	if err != nil {
+		log.Fatal(err)
+	}
+	cfg.Devices.Locator = locator.Randomly()
+}
+```
+
+The value is read as the application starts, so a mistake in it, such as `county=GB`, stops it with an error that says what's wrong, wrapping `keyring.ErrInvalidFakeLocation`.
+
+`FakeLocatorFromString` reads `field=value` pairs split by commas, one location per semicolon. A location needs a `country`, and can have `city`, `region`, and a `latitude` with a `longitude`. A field given twice, such as `country=GB,country=BR` with a comma for the semicolon, or a coordinate without the other, is refused. With one location, every request is there. With several, it takes them in turn, one for each request Keyring locates, or `Randomly()` picks one per request, so you can try the `NewCountry` and `ImpossibleTravel` signals. `ImpossibleTravel` needs coordinates for both places, so give each location a `latitude` and `longitude`.
+
+> [!WARNING]
+> Never use `FakeLocator` in production. Anyone would be wherever it says, and the location risk signals would mean nothing. As a safeguard, it only places requests in the `local` and `testing` environments, whatever the case of `APP_ENV`. Anywhere else, `production`, `staging` or an `APP_ENV` such as `prod`, it locates nothing and fails with `keyring.ErrFakeLocatorInProduction`, which is reported, so every location is unknown.
+
+For tests, see [Locations](testing.md#locations) in Testing.
+
 ### Device Names
 
 `Devices.Describe` names a browser from its user agent your own way, as `Keyring::describeDevicesUsing()`, wherever Keyring names one (a device, the sessions list, the security log, the security emails and `SessionFingerprintChanged`). The contract app names its own client and falls back on Keyring's reading, `useragent.Describe`:
@@ -254,6 +278,8 @@ Keyring schedules it every day at `PruneAt`, `03:00` UTC, through Laravel for Go
 ## Keyring's Cookies
 
 The cookies are the PHP package's, with the same names and prefixes: the device cookie (`known_device`), the "remember me" cookie (`remembered_session`), and, with devices off, the known-browser cookie (`known_browser`). Over HTTPS (`APP_URL` starts with `https://`, or the session cookie is always `Secure`) they're `Secure` and named `__Host-...`, or `__Secure-...` when the session cookie is shared with subdomains or kept to a path, as the [PHP docs](../devices-and-sessions.md#keyrings-cookies) describe. They're encrypted as Laravel encrypts cookies, `HttpOnly`, `SameSite=Lax`, with the session cookie's path and domain. `Devices.Cookie` and `Sessions.RememberCookie` set names of your own, used exactly as given. `Devices.CookieLifetime` (400 days) is how long the browser keeps the device cookie.
+
+With `Features.LastLoginMethod` on, a finished sign in also gives the browser the [last login method](last-login-method.md) cookie, `last_login_method`, with the same prefixes. Unlike the others, it isn't encrypted, and JavaScript can read it unless `LastLoginMethod.HTTPOnly` is on, so list it in `EncryptCookies`'s `Except` (`Keyring.UnencryptedCookies()`).
 
 A browser that still holds the device cookie under its plain name from before the app moved to HTTPS is found by it, and given its token back under the new name, as in the PHP package.
 

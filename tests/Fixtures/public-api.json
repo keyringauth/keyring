@@ -102,7 +102,13 @@
                 "keyring.fresh:15m"
             ],
             "redirect_url": null,
-            "return_url": null
+            "return_url": null,
+            "sign_out_routes": []
+        },
+        "last_login_method": {
+            "cookie": null,
+            "cookie_lifetime": "30d",
+            "http_only": false
         },
         "protected": [],
         "email_changes": {
@@ -239,7 +245,8 @@
         "devices",
         "email-changes",
         "security-log",
-        "impersonation"
+        "impersonation",
+        "last-login-method"
     ],
     "emails": [
         "new_device",
@@ -286,6 +293,9 @@
         "findUser(Illuminate\\Http\\Request $request): (Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model)|null",
         "findUsersUsing(Closure $callback): static",
         "for(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): Keyring\\UserKeyring",
+        "forgetLastLoginMethod(?Illuminate\\Http\\Request $request = null): void",
+        "greetUsing(Closure $callback): static",
+        "greeting(object $notifiable): ?string",
         "guard(): Illuminate\\Contracts\\Auth\\StatefulGuard",
         "hasFactor(string $key): bool",
         "hasNotification(string $type): bool",
@@ -295,6 +305,7 @@
         "impersonation(?Illuminate\\Http\\Request $request = null): ?array",
         "impersonationRefusal(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $impersonator, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): ?Keyring\\Enums\\ImpersonationRefusal",
         "impersonator(?Illuminate\\Http\\Request $request = null): (Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model)|null",
+        "lastLoginMethod(?Illuminate\\Http\\Request $request = null): ?string",
         "linkRoot(): string",
         "linkRootUsing(Closure $callback): static",
         "normalizeUsername(string $username): string",
@@ -310,6 +321,8 @@
         "recordIpsUsing(Closure $callback): static",
         "recordedIp(Illuminate\\Http\\Request $request): ?string",
         "registered(): Illuminate\\Support\\Collection",
+        "rememberLastLoginMethodWhen(Closure $callback): static",
+        "remembersLastLoginMethod(Illuminate\\Http\\Request $request, Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $method): bool",
         "render(string $name, array $props = []): mixed",
         "require(Closure|Keyring\\Login\\Requirement $policy): static",
         "requirePasswordChange(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, ?string $reason = null): bool",
@@ -372,7 +385,8 @@
         "ensureMayAdd(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor): void",
         "find(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): Keyring\\Models\\Authenticator",
         "forceRemove(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id): array",
-        "forceRemoveAll(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, ?string $factor = null): array",
+        "forceRemoveAll(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): array",
+        "forceRemoveFactor(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $factor): array",
         "frozen(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user): ?Keyring\\Changes\\Freeze",
         "needsPassword(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, Keyring\\Contracts\\Enrollable $factor): bool",
         "remove(Illuminate\\Contracts\\Auth\\Authenticatable&Illuminate\\Database\\Eloquent\\Model $user, string $id, ?string $password = null, bool $ignoreFreeze = false): Keyring\\Models\\Authenticator",

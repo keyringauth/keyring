@@ -77,6 +77,10 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 	if err != nil || user == nil {
 		return err
 	}
+	// A reset or change stopped early may have saved since.
+	if _, err := k.settleUnsettled(ctx, user); err != nil {
+		laravel.Report(ctx, err)
+	}
 
 	// As the account stores it, as Laravel's broker keys a link by it.
 	address := emailOf(user)
@@ -90,7 +94,7 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, recipientOf(user), AccountEmail{
+	return k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
 		Type:    "reset_password",
 		URL:     k.resetLink(ctx, token, address),
 		Token:   token,
@@ -236,24 +240,33 @@ func (k *Keyring[U]) resetByAddress(ctx context.Context, email, token string, in
 // unlinked whatever failed after it, before the failure is returned. A
 // password that can't be read back counts as saved once the action
 // returned, and not before, as the PHP package's savedOver() with
-// unreadable: $wrote.
+// unreadable: $wrote. An action stopped at its deadline, or by the client
+// going away, may still save after Keyring has looked (stoppedEarly), so
+// the link is used up and whoever knew the old password signed out and
+// unlinked as though it had, and the reset fails. What follows the action
+// runs on a context the client going away doesn't cancel (detached).
 func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input map[string]any, password string) (*U, error) {
 	owner := accountOf(k.config, user)
 	named := emailOf(user)
 
-	var accepted, transactional bool
-	var before, held string
+	// One stopped early before this may have landed since.
+	if _, err := k.settleUnsettled(ctx, user); err != nil {
+		return nil, err
+	}
+
+	var accepted, transactional, stopped bool
+	var before, held, address string
 	var unreadable error
 	var saved *U
 	err := holding(ctx, owner, func(ctx context.Context, ended *[]endedRecord) error {
 		taken := time.Now()
 
-		return holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
+		err := holdingUserRow(ctx, owner, ended, func(ctx context.Context) error {
 			stored, err := k.findUser(ctx, owner.id)
 			if err != nil || stored == nil {
 				return err
 			}
-			address := emailOf(stored)
+			address = emailOf(stored)
 			if address != named {
 				return nil
 			}
@@ -266,11 +279,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				return k.everyRuleBroken(ctx, stored, input)
 			}
 
-			table, err := userTable(ctx, owner)
-			if err != nil {
-				return err
-			}
-			transactional = table != ""
+			transactional = holdsUserRow(ctx)
 			accepted = true
 			before = passwordOf(stored)
 			if held, err = heldPassword(ctx, owner); err != nil {
@@ -281,7 +290,16 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 			// and nothing else that is (Keyring.GuardChanges).
 			acting, cancel := underOwnerLock(ctx, taken)
 			wrote := k.resetter.Reset(changingProtected(acting, passwordAttribute), stored, input)
+			stopped = stoppedEarly(acting, wrote)
 			cancel()
+			if stopped {
+				// What it began may still land: settled below, outside
+				// this transaction, whose rollback would put the link back.
+				return wrote
+			}
+
+			ctx, cancelSettle := detached(ctx)
+			defer cancelSettle()
 
 			// The link is used up once the password is saved, whatever
 			// followed, unless the failure rolls the save back with it.
@@ -298,6 +316,13 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				saved, unreadable = stored, err
 			case after != nil && passwordOf(after) != before:
 				saved = after
+				// One that went through settles a reset or change stopped
+				// before it (settledBy).
+				if wrote == nil {
+					if err := k.settledBy(ctx, owner, passwordOf(after)); err != nil {
+						laravel.Report(ctx, err)
+					}
+				}
 			default:
 				return wrote
 			}
@@ -312,7 +337,29 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 
 			return wrote
 		})
+
+		// An action stopped early may still save, so its link is used up
+		// while the lock is still held, whatever the request's context
+		// says by now.
+		// It's marked, so the next time Keyring loads the user it looks
+		// again (settleUnsettled).
+		if stopped {
+			settle, cancel := detached(ctx)
+			defer cancel()
+			if forgot := forgetResetToken(settle, address); forgot != nil {
+				laravel.Report(settle, forgot)
+			}
+			if err := k.markUnsettled(settle, owner, before, viaReset, address); err != nil {
+				laravel.Report(settle, err)
+			}
+		}
+
+		return err
 	})
+
+	// What follows runs even once the client has gone away.
+	ctx, cancel := detached(ctx)
+	defer cancel()
 
 	// A failure rolls the save back where the row lock's transaction
 	// holds it.
@@ -324,9 +371,19 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 	}
 	if err != nil {
 		// Whoever knew the old password is signed out and unlinked once
-		// the write has landed, whatever failed after it.
+		// the write has landed, whatever failed after it, or once it may
+		// still land. The hold stays: only a password known to have
+		// changed lifts it.
+		if saved == nil && stopped {
+			saved = user
+		}
 		if saved != nil {
 			if also := k.signOutAfterReset(ctx, saved); also != nil {
+				laravel.Report(ctx, also)
+			}
+		}
+		if stopped {
+			if also := event.Dispatch(ctx, PasswordOutcomeUnknown[U]{User: user, Via: string(viaReset)}); also != nil {
 				laravel.Report(ctx, also)
 			}
 		}

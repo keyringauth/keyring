@@ -344,8 +344,12 @@ pub(crate) async fn verify(
     };
 
     // webauthn-lib's `CheckTopOrigin`, with no top origin validator, refuses
-    // an answer from inside another page's frame.
-    if answer.cross_origin {
+    // an answer from inside another page's frame. Authenticator data with
+    // anything but the extensions its flags say are there, or a key twice
+    // in them, is refused as the PHP and Go packages refuse it.
+    if answer.cross_origin
+        || !super::cbor::authenticator_data(response.response.authenticator_data.as_ref())
+    {
         return Ok(Checked::Wrong);
     }
 
@@ -568,6 +572,11 @@ fn from_record(
 /// check), and an RSA key is at least `minimum_rsa_bits` long.
 fn verifiable_key(record: &Map<String, Value>, config: &KeyringConfig) -> Option<COSEKey> {
     let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    // A label twice, which serde_cbor_2 would read as its last, is a key
+    // the PHP and Go packages can't read.
+    if !super::cbor::each_key_once(&key) {
+        return None;
+    }
     let key: serde_cbor_2::Value = serde_cbor_2::from_slice(&key).ok()?;
     let cred = COSEKey::try_from(&key).ok()?;
 
@@ -605,6 +614,9 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
     use serde_cbor_2::Value as Cbor;
 
     let key = decode(record.get("credentialPublicKey")?.as_str()?)?;
+    if !super::cbor::each_key_once(&key) {
+        return None;
+    }
     let Cbor::Map(key) = serde_cbor_2::from_slice::<Cbor>(&key).ok()? else {
         return None;
     };

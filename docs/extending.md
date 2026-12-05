@@ -28,16 +28,19 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | The attribute users sign in with, and the one holding their address | `username` and `email` | [Guard and Users](configuration.md#guard-and-users) |
 | Creating users, resetting and changing passwords, validating a new address | The published actions in `app/Actions/Keyring` | [Protected Changes](protected-changes.md) |
 | Every email: wording, template, channel, or whether it's sent | `Keyring::notifications()`, your own class for a type or `null`, and `SecurityNotice::toMailUsing()` | [Security Emails](security-log-and-emails.md#security-emails) |
+| The greeting at the top of every email | `Keyring::greetUsing()` | [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name) |
 | What a page renders | `Keyring::page()` | [Pages](sign-in-flow.md#pages) |
 | What Keyring answers with | `Keyring::respondWith()` and the contracts in `Keyring\Contracts\Responses` | [Responses](sign-in-flow.md#responses) |
 | Validation and status messages | The `keyring-lang` translation files | [Messages and Translations](configuration.md#messages-and-translations) |
 | The route prefix, domain and middleware | `prefix`, `domain` and `middleware` | [Routes](configuration.md#routes) |
 | The middleware on account changes | `changes_middleware` | [Account Changes and Enrollment](configuration.md#account-changes-and-enrollment) |
 | Starting an impersonation: what it takes, how long it lasts, whether the user sees it | `impersonation.*` | [Impersonation](configuration.md#impersonation) |
+| The last login method cookie: its name, lifetime, and whether JavaScript can read it | `last_login_method.*` | [Last Login Method](configuration.md#last-login-method) |
 | The form rate limits | The `keyring`, `keyring-session-changes`, `keyring-pages` and `keyring-login-options` rate limiters | [Rate Limits](configuration.md#pending-logins-timebox-and-rate-limits) |
 | Who may sign in at all | `Keyring::allowSignInWhen()` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | `Keyring::allowEnrollmentWhen()` | [Who May Enroll](authenticators.md#who-may-enroll) |
 | Who may impersonate whom | `Keyring::allowImpersonationWhen()` | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
+| Whether to remember the last login method, such as only with consent | `Keyring::rememberLastLoginMethodWhen()` | [Asking for Consent](last-login-method.md#asking-for-consent) |
 | Whether registration says when an address is taken | `registration.reveal_taken` | [Registration](sign-in-flow.md#registration) |
 | Whether registering signs the user in, with `registration.reveal_taken` on | `Keyring::signInAfterRegistering()` | [Saying When an Address Is Taken](sign-in-flow.md#saying-when-an-address-is-taken) |
 | Risk signals and what they do | `Keyring::risk()`, your own `Signal` | [Risk](risk.md) |

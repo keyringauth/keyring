@@ -13,6 +13,8 @@ import (
 	"go.laravel.com/inertia"
 	"go.laravel.com/lottery"
 	"go.laravel.com/mail"
+	"go.laravel.com/middleware"
+	"go.laravel.com/web"
 
 	keyring "keyringauth.com/go"
 	"keyringauth.com/go/useragent"
@@ -61,6 +63,11 @@ func Options() laravel.Options {
 		// whose name doesn't, as the PHP app has it.
 		AllowImpersonationWhen(func(_ context.Context, impersonator, user *models.User) bool {
 			return strings.HasPrefix(impersonator.Name, "Admin") && !strings.HasPrefix(user.Name, "Admin")
+		}).
+		// Nobody whose name starts with "Private" has their sign in
+		// remembered, as the PHP app has it.
+		RememberLastLoginMethodWhen(func(_ *web.Request, user *models.User, _ string) bool {
+			return !strings.HasPrefix(user.Name, "Private")
 		})
 
 	return laravel.Options{
@@ -76,6 +83,9 @@ func Options() laravel.Options {
 			// Outside everything else, so the moved clock is what loading
 			// the session sees too.
 			m.Global.Prepend(moveClock)
+			// The last login method's cookie, left unencrypted, as the PHP
+			// package leaves it.
+			m.Web.Replace(middleware.EncryptCookies{Except: k.UnencryptedCookies()})
 			// Inertia, so an Inertia visit gets Keyring's pages as page
 			// objects, sharing nothing of the app's own but the errors a
 			// form flashed (and Laravel for Go's head, which the suite leaves
@@ -124,6 +134,7 @@ func Keyring(cfg *keyring.Config) {
 	cfg.Features.ManageAuthenticators = true
 	cfg.Features.EmailChanges = true
 	cfg.Features.Impersonation = true
+	cfg.Features.LastLoginMethod = true
 	// Where a held user changes their password: a frontend's own page,
 	// which the 403 change-password names as it's set.
 	cfg.PasswordChangeURL = "/settings/password"

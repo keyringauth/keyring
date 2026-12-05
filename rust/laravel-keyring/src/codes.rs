@@ -1090,7 +1090,7 @@ async fn mail<U>(
     config: &KeyringConfig,
 ) -> laravel::Result<()>
 where
-    U: ReceivesMail,
+    U: ReceivesMail + 'static,
 {
     // As the PHP package's mail channel: a user with no address is sent
     // nothing.
@@ -1104,6 +1104,9 @@ where
         enrolling,
         contact: config.support_contact.clone(),
         url,
+        greeting: config
+            .notifications
+            .greeting(crate::notifications::Notifiable::User(user)),
     };
     let message = config.notifications.verification_code_message(
         &code,

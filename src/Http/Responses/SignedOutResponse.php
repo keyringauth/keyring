@@ -35,6 +35,6 @@ class SignedOutResponse implements SignedOutResponseContract
             : to_route('login')->with('status', 'signed-out');
 
         // As on sign out: nothing the session cached stays in the browser.
-        return $this->clearSiteData($response);
+        return $this->clearSiteDataOnSignOut($request, $response);
     }
 }

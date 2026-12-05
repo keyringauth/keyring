@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Keyring\Notifications;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
+use DateTimeZone;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Mail\Mailable;
 use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
+use Illuminate\Support\Facades\Lang;
 use Keyring\Support\MailText;
 
 /**
@@ -33,11 +36,19 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
     protected static ?Closure $toMailCallback = null;
 
     /**
+     * The timezone each notice's time is shown in, when the app picks one.
+     *
+     * @var (Closure(object): (DateTimeZone|string|null))|null
+     */
+    protected static ?Closure $timezoneCallback = null;
+
+    /**
      * Keyring fills in whichever of these the notice has. Some hold what
      * users and browsers sent (a key's name, a user agent), cut to one line,
-     * so escape them for wherever you show them. $when is $at as text in
-     * the app's timezone: format $at yourself for the user's own. $contact
-     * is "support_contact" from config/keyring.php: a URL or an address.
+     * so escape them for wherever you show them. $when is $at as English
+     * text, in the timezone $at was made in: whenFor() is the time as the
+     * email shows it. $contact is "support_contact" from config/keyring.php:
+     * a URL or an address.
      */
     public function __construct(
         public string $when,
@@ -61,6 +72,59 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
     public static function toMailUsing(?Closure $callback): void
     {
         self::$toMailCallback = $callback;
+    }
+
+    /**
+     * Show each notice's time in the timezone the callback gives for who
+     * it's for, such as a user's own. It runs when the email is built, on
+     * the queue, so read the timezone from the notifiable rather than from
+     * what the request set. The notifiable is a bare address for the copies
+     * sent to an address the account no longer has. Null or a blank string
+     * from the callback, or null here, means the timezone $at was made in.
+     *
+     * @param  (Closure(object): (DateTimeZone|string|null))|null  $callback
+     */
+    public static function timezoneUsing(?Closure $callback): void
+    {
+        self::$timezoneCallback = $callback;
+    }
+
+    /**
+     * $at as the email shows it: in the app's locale, or the notifiable's
+     * preferred one, which Laravel switches to while it sends, and in the
+     * timezone $at was made in, as $when is, or the one timezoneUsing()
+     * gives. Keyring makes $at with now(), so that's the request's, which
+     * Laravel sets from app.timezone, and a queued notice keeps it. The
+     * format is the "keyring::keyring.notice_time" translation, read by
+     * isoFormat(). A notice made with only $when shows that.
+     */
+    public function whenFor(object $notifiable): string
+    {
+        if ($this->at === null) {
+            return $this->when;
+        }
+
+        // Carbon has no formats for a locale it doesn't know, and would give
+        // an empty string: English stands in.
+        $at = CarbonImmutable::instance($this->at)->settings(['locale' => [app()->getLocale(), 'en']]);
+
+        // A timezone the app gives that isn't one is reported, and the email
+        // still goes, in $at's own. A blank one, such as an empty column, is
+        // none at all.
+        $at = rescue(function () use ($at, $notifiable) {
+            $timezone = self::$timezoneCallback === null ? null : (self::$timezoneCallback)($notifiable);
+
+            return $at->setTimezone(blank($timezone) ? $at->getTimezone() : $timezone);
+        }, $at);
+
+        // With a fallback locale other than English, a language Keyring has
+        // no line for has none to give, and the translator would hand back
+        // the key for isoFormat() to read as a format: Keyring's own stands
+        // in. has() asks without running the app's handler for missing keys,
+        // which may throw or answer with something that isn't a format.
+        $key = 'keyring::keyring.notice_time';
+
+        return $at->isoFormat(Lang::has($key) ? __($key) : 'llll');
     }
 
     abstract public function subject(): string;
@@ -105,9 +169,9 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
             return (self::$toMailCallback)($this, $notifiable);
         }
 
-        $message = new MailMessage()->subject($this->subject())->line(MailText::plain($this->intro()));
+        $message = MailText::message($notifiable)->subject($this->subject())->line(MailText::plain($this->intro()));
 
-        $details = array_filter([__('When') => $this->when, __('Device') => $this->device, __('IP address') => $this->ip]);
+        $details = array_filter([__('When') => $this->whenFor($notifiable), __('Device') => $this->device, __('IP address') => $this->ip]);
 
         foreach ($details as $label => $value) {
             $message->line(MailText::plain("{$label}: {$value}"));

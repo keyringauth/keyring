@@ -83,12 +83,18 @@ class TestHooksController
 
     /**
      * An emailed code as a sign-in method, confirmed, as if the user had
-     * added it.
+     * added it, or with "unconfirmed" a row left unconfirmed, as an app's
+     * own code might leave one.
      */
     public function emailCode(Request $request): JsonResponse
     {
+        $request->validate(['unconfirmed' => ['sometimes', 'boolean']]);
         $user = $this->owner($request);
         $authenticator = $this->add($user, ['factor' => 'email-code', 'name' => 'Email']);
+
+        if ($request->boolean('unconfirmed')) {
+            $authenticator->forceFill(['confirmed_at' => null])->save();
+        }
 
         return new JsonResponse(['id' => $authenticator->id], 201);
     }

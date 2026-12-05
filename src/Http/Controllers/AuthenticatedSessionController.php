@@ -13,6 +13,7 @@ use Keyring\Enums\SessionEndReason;
 use Keyring\Events\LoggedOut;
 use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
+use Keyring\Features;
 use Keyring\Http\Controllers\Concerns\RespondsWithStatus;
 use Keyring\KeyringManager;
 use Keyring\Login\SignIn;
@@ -33,6 +34,7 @@ class AuthenticatedSessionController
             'canRegister' => Route::has('register'),
             'status' => $this->statusMessage($request),
             'providers' => $this->providers(),
+            ...(Features::enabled(Features::lastLoginMethod()) ? ['lastLoginMethod' => $this->keyring->lastLoginMethod($request)] : []),
         ]);
     }
 

@@ -16,14 +16,18 @@
 //! queue connection.
 
 pub(crate) mod flow;
+pub(crate) mod greeting;
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use laravel::auth::Authenticatable;
 use laravel::event::{Dispatcher, Event};
 use laravel::mail::{Mailable, Message};
 use laravel::notification::{Mail, Notification, ReceivesMail, ToMail};
 use laravel::time::Timestamp;
+use laravel::time::tz::TimeZone;
 use sha1::{Digest, Sha1};
 
 use crate::config::KeyringConfig;
@@ -37,6 +41,7 @@ pub use self::flow::{
     AlreadyRegistered, ConfirmEmailChange, EmailAddressInUse, EmailChangeNotice, MailWith,
     ResetLink, VerificationLink,
 };
+pub use self::greeting::{Notifiable, greeting};
 
 /// Every kind of security notice, as the PHP package's notification types
 /// name them.
@@ -44,6 +49,9 @@ pub use self::flow::{
 pub enum NoticeKind {
     NewDevice,
     PasswordChanged,
+    /// A reset's or change's action was stopped early, so the password may
+    /// have changed. The ports' own: the PHP package has no deadline.
+    PasswordOutcomeUnknown,
     AuthenticatorAdded,
     AuthenticatorRemoved,
     SecondFactorFailed,
@@ -62,6 +70,7 @@ impl NoticeKind {
         match self {
             Self::NewDevice => "new_device",
             Self::PasswordChanged => "password_changed",
+            Self::PasswordOutcomeUnknown => "password_outcome_unknown",
             Self::AuthenticatorAdded => "authenticator_added",
             Self::AuthenticatorRemoved => "authenticator_removed",
             Self::SecondFactorFailed => "second_factor_failed",
@@ -84,8 +93,13 @@ impl NoticeKind {
 pub struct SecurityNotice {
     pub kind: NoticeKind,
     /// `at` as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC.
+    /// [`when_shown`](Self::when_shown) is the time as the email shows it.
     pub when: String,
     pub at: Timestamp,
+    /// The timezone the email shows `at` in: the user's, as
+    /// [`timezone_using`](crate::KeyringServiceProvider::timezone_using)
+    /// gives it, or UTC.
+    pub timezone: TimeZone,
     /// A readable name for the browser of the request it happened in.
     pub device: Option<String>,
     pub ip: Option<String>,
@@ -99,6 +113,10 @@ pub struct SecurityNotice {
     pub url: Option<String>,
     /// `support_contact`: a URL or an address.
     pub contact: Option<String>,
+    /// The greeting for who it's to, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl SecurityNotice {
@@ -107,6 +125,7 @@ impl SecurityNotice {
         match self.kind {
             NoticeKind::NewDevice => "New sign-in to your account".into(),
             NoticeKind::PasswordChanged => "Your password was changed".into(),
+            NoticeKind::PasswordOutcomeUnknown => "Your password may have been changed".into(),
             NoticeKind::AuthenticatorAdded => "A sign-in method was added".into(),
             NoticeKind::AuthenticatorRemoved => "A sign-in method was removed".into(),
             NoticeKind::SecondFactorFailed if self.name.is_none() => {
@@ -134,6 +153,11 @@ impl SecurityNotice {
                 "Your account was just signed in to from a device we haven't seen before.".into()
             }
             NoticeKind::PasswordChanged => "The password for your account was just changed.".into(),
+            NoticeKind::PasswordOutcomeUnknown => {
+                "A change to the password for your account may have gone through, so your other \
+                sessions were signed out."
+                    .into()
+            }
             NoticeKind::AuthenticatorAdded => {
                 format!("\"{name}\" was added as a way to sign in to your account.")
             }
@@ -205,6 +229,10 @@ impl SecurityNotice {
                 "If you didn't add it, someone else may be signed in to your account. Remove it, \
                 sign out of your account everywhere, and change your password straight away."
             }
+            NoticeKind::PasswordOutcomeUnknown => {
+                "If this wasn't you, reset your password and check your sign-in methods straight \
+                away."
+            }
             NoticeKind::RecoveryCodesGenerated => {
                 "If you didn't make them, someone else may be signed in to your account. Sign out \
                 of your account everywhere, change your password, and remove any sign-in method \
@@ -217,12 +245,24 @@ impl SecurityNotice {
         }
     }
 
+    /// `at` as the email shows it, as the PHP package's
+    /// `SecurityNotice::whenFor()` with an English locale: Carbon's `llll`,
+    /// such as "Thu, Dec 3, 2026 7:41 PM", in [`timezone`](Self::timezone).
+    /// Each notice is made for the one person it goes to, so it takes no
+    /// notifiable.
+    pub fn when_shown(&self) -> String {
+        self.at
+            .to_zoned_datetime(self.timezone.clone())
+            .strftime(NOTICE_TIME)
+            .to_string()
+    }
+
     /// The details the email lists: when, the device and the IP address.
-    fn details(&self) -> Vec<(&'static str, &str)> {
+    fn details(&self) -> Vec<(&'static str, Cow<'_, str>)> {
         [
-            ("When", Some(self.when.as_str())),
-            ("Device", self.device.as_deref()),
-            ("IP address", self.ip.as_deref()),
+            ("When", Some(Cow::Owned(self.when_shown()))),
+            ("Device", self.device.as_deref().map(Cow::Borrowed)),
+            ("IP address", self.ip.as_deref().map(Cow::Borrowed)),
         ]
         .into_iter()
         .filter_map(|(label, value)| {
@@ -234,12 +274,14 @@ impl SecurityNotice {
     }
 
     /// Keyring's own email for the notice, as the PHP package's
-    /// `SecurityNotice::toMail()` builds it: the intro, the details, the
-    /// button when it has one, what to do if it wasn't the user, and who to
-    /// contact. A plain-text body, and an HTML one with everything escaped.
+    /// `SecurityNotice::toMail()` builds it: the greeting when it has one,
+    /// the intro, the details, the button when it has one, what to do if it
+    /// wasn't the user, and who to contact. A plain-text body, and an HTML
+    /// one with everything escaped.
     pub fn message(&self) -> Message {
-        let mut text = vec![self.intro()];
-        let mut html = vec![paragraph(&self.intro())];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.push(self.intro());
+        html.push(paragraph(&self.intro()));
 
         for (label, value) in self.details() {
             text.push(format!("{label}: {value}"));
@@ -317,6 +359,10 @@ pub struct VerificationCode {
     /// else opens a page asking for the code to be typed in that browser.
     /// It carries the code, so nothing should log it either.
     pub url: Option<String>,
+    /// The greeting for the user, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 // By hand, so the code never reaches a log through `{:?}`.
@@ -329,6 +375,7 @@ impl std::fmt::Debug for VerificationCode {
             .field("enrolling", &self.enrolling)
             .field("contact", &self.contact)
             .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .field("greeting", &self.greeting)
             .finish()
     }
 }
@@ -350,12 +397,14 @@ impl VerificationCode {
     }
 
     /// Keyring's own email for the code, with the PHP package's wording: a
-    /// plain-text body, and an HTML one. With a `url`, a "Sign in" button
-    /// follows the code, and says where it works.
+    /// plain-text body, and an HTML one, opening with the greeting when it
+    /// has one. With a `url`, a "Sign in" button follows the code, and says
+    /// where it works.
     pub fn message(&self) -> Message {
         let expires = format!("It expires in {} minutes.", self.minutes);
-        let mut text = vec![self.intro(), expires.clone()];
-        let mut html = vec![paragraph(&self.intro()), paragraph(&expires)];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.extend([self.intro(), expires.clone()]);
+        html.extend([paragraph(&self.intro()), paragraph(&expires)]);
 
         if let Some(url) = &self.url {
             let only_there = "The button only works in the browser where you started signing \
@@ -516,7 +565,9 @@ where
         rate::hit(&key, config.limits.notices_per).await?;
     }
 
-    let notice = notice(kind, with, true, &config).await;
+    let mut notice = notice(kind, with, true, &config).await;
+    notice.timezone = timezone_of(user);
+    notice.greeting = config.notifications.greeting(Notifiable::User(user));
 
     // Laravel for Rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
@@ -549,8 +600,9 @@ async fn notice(
 
     SecurityNotice {
         kind,
-        when: at.strftime("%a, %b %-d, %Y %-I:%M %p").to_string(),
+        when: at.strftime(NOTICE_TIME).to_string(),
         at: at.timestamp(),
+        timezone: TimeZone::UTC,
         device,
         ip,
         name: with.name.map(|name| clean(&name)),
@@ -558,6 +610,68 @@ async fn notice(
         reasons: with.reasons.map(|reasons| clean(&reasons)),
         url: with.url,
         contact: config.support_contact.clone(),
+        greeting: None,
+    }
+}
+
+/// Carbon's `llll` in English, which is also the PHP package's
+/// `toDayDateTimeString()`.
+const NOTICE_TIME: &str = "%a, %b %-d, %Y %-I:%M %p";
+
+/// The application's timezone for each of its users `U`, kept as a config
+/// section the provider sets, as the policy closure is.
+pub(crate) struct NoticeTimezone<U>(pub(crate) Arc<TimezoneOf<U>>);
+
+pub(crate) type TimezoneOf<U> = dyn Fn(&U) -> Option<String> + Send + Sync;
+
+/// The timezone the user's notices show their time in: what
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives,
+/// or UTC for none, a blank one, or one that doesn't exist, which is
+/// reported, as the PHP package's `rescue()` reports it.
+fn timezone_of<U: 'static>(user: &U) -> TimeZone {
+    let given = laravel::config()
+        .get::<NoticeTimezone<U>>()
+        .and_then(|timezone| (timezone.0)(user));
+    let Some(name) = given
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    else {
+        return TimeZone::UTC;
+    };
+
+    TimeZone::get(name).unwrap_or_else(|error| {
+        laravel::report(UnknownTimezone {
+            name: name.to_owned(),
+            source: error,
+        });
+        TimeZone::UTC
+    })
+}
+
+/// Reported when
+/// [`timezone_using`](crate::KeyringServiceProvider::timezone_using) gives
+/// a timezone that doesn't exist, and the email goes in UTC.
+#[derive(Debug)]
+pub struct UnknownTimezone {
+    /// The timezone it gave.
+    pub name: String,
+    source: laravel::time::Error,
+}
+
+impl std::fmt::Display for UnknownTimezone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "keyring: timezone_using gave a timezone that doesn't exist: {:?}",
+            self.name
+        )
+    }
+}
+
+impl std::error::Error for UnknownTimezone {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
     }
 }
 
@@ -584,7 +698,10 @@ async fn send_to_address(
         return Ok(());
     }
 
-    let notice = notice(kind, With::default(), describe_request, &config).await;
+    let notice = SecurityNotice {
+        greeting: config.notifications.greeting(Notifiable::Address(address)),
+        ..notice(kind, With::default(), describe_request, &config).await
+    };
     let message = config.notifications.message(&notice);
 
     if let Err(error) = laravel::mail::to(laravel::mail::Address::new(address))
@@ -628,6 +745,7 @@ where
         .listen(unrecorded_device::<U>)
         .listen(password_changed::<U>)
         .listen(password_reset::<U>)
+        .listen(password_outcome_unknown::<U>)
         .listen(authenticator_added::<U>)
         .listen(authenticator_removed::<U>)
         .listen(factor_failed::<U>)
@@ -727,6 +845,7 @@ where
 
 /// The reset link went to the account's address, so whoever finished the
 /// reset reads that mailbox: it's told even if nobody verified it before.
+/// Not when the account's address has changed since the link went out.
 async fn password_reset<U>(event: Event<events::PasswordReset<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
@@ -736,7 +855,25 @@ where
         &event.user,
         NoticeKind::PasswordChanged,
         With::default(),
-        true,
+        event.address_proven,
+    )
+    .await
+}
+
+/// One from a reset goes to an address that isn't verified too, as the
+/// reset's own notice does: the link went there.
+async fn password_outcome_unknown<U>(
+    event: Event<events::PasswordOutcomeUnknown<U>>,
+) -> laravel::Result<()>
+where
+    U: Authenticatable + ReceivesMail,
+    U::Id: IntegerId,
+{
+    send(
+        &event.user,
+        NoticeKind::PasswordOutcomeUnknown,
+        With::default(),
+        event.via == "reset",
     )
     .await
 }
@@ -983,9 +1120,9 @@ mod tests {
 
         // The reset link went to the address, so whoever finished it reads
         // that mailbox.
-        password_reset(Event::__new(std::sync::Arc::new(events::PasswordReset {
-            user: unverified.clone(),
-        })))
+        password_reset(Event::__new(std::sync::Arc::new(
+            events::PasswordReset::new(unverified.clone()),
+        )))
         .await?;
 
         notifications.assert_sent_to_where::<SecurityNotice>(&unverified, |sent| {
@@ -999,7 +1136,8 @@ mod tests {
         SecurityNotice {
             kind,
             when: "Mon, Nov 30, 2026 3:04 PM".into(),
-            at: Timestamp::UNIX_EPOCH,
+            at: "2026-11-30T15:04:00Z".parse().unwrap(),
+            timezone: TimeZone::UTC,
             device: Some("Firefox on Windows".into()),
             ip: Some("203.0.113.9".into()),
             name: None,
@@ -1007,6 +1145,7 @@ mod tests {
             reasons: None,
             url: None,
             contact: None,
+            greeting: None,
         }
     }
 
@@ -1057,6 +1196,7 @@ mod tests {
             enrolling: false,
             contact: None,
             url: Some("https://example.test/login/challenge/email-code/link?token=secret".into()),
+            greeting: None,
         };
 
         assert_eq!(code.intro(), "Your verification code is 12345678");

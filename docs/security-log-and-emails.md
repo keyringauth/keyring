@@ -15,7 +15,9 @@
 - ["Was This You?" Alerts](#was-this-you-alerts)
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
+    - [Times in Emails](#times-in-emails)
     - [A Support Contact](#a-support-contact)
+    - [Greeting the Reader by Name](#greeting-the-reader-by-name)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
     - [Slack, SMS and Other Channels](#slack-sms-and-other-channels)
@@ -250,6 +252,8 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `impersonation_ended` | info | An impersonation ended. Logged on both accounts, or on the other alone once one is deleted. | `impersonator`, `user`, `role`, `reason` (`stopped`, `expired`, `revoked`, `impersonator_session_ended`, `lost`, `signed_out` or `failed`), `returned` |
 | `impersonation_refused` | warning | A start of an [impersonation](impersonation.md#security-log-and-events) was refused. Logged on the impersonator's account. | `reason` (an [`ImpersonationRefusal`](impersonation.md#from-your-own-code) value, such as `not_allowed`, or `not_found` for an ID nobody has), `user` (the ID asked for, cut to 64 characters) |
 
+The [Rust crate](rust/security-log-and-emails.md#entry-types) and the [Go module](go/security-log-and-emails.md#entry-types) also write `password_outcome_unknown` (notice, `meta.via`), for a reset or change whose action they stopped at its deadline. This package runs your action to the end, so it never writes one. Its nearest case is a worker killed between your action's commit and what Keyring does after it, which no package can catch.
+
 A wrong password for an unknown account is logged as `factor_failed`, with no user. Form validation errors aren't logged.
 
 ## "Was This You?" Alerts
@@ -336,11 +340,34 @@ The security notices, each sent to the user. Each notice receives the named cons
 | `email_changed` | An email change was applied. Sent to both addresses. | |
 | `email_change_reverted` | An email change was undone. | |
 
-Every notice also gets `when` (the time as text, in your app's timezone), `at` (the same moment as a date, for formatting in the user's timezone), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
+Every notice also gets `at` (when it happened, as a date), `when` (the same moment as English text, in the same timezone as `at`, the way older releases showed it), `device`, `ip` and `contact`, your [support contact](#a-support-contact). The copy of `email_change_reverted` sent to the new address leaves out `device` and `ip`, since that address may belong to whoever took over the account.
 
 Most notices tell the user who didn't do it to change their password and check their sign-in methods. `authenticator_added` and `recovery_codes_generated` also say to sign out everywhere, since someone else may be signed in. With `authenticators_url` set, both have a "Review your sign-in methods" button. The link is built from `APP_URL`, carries no token, and does nothing until the owner is signed in on that page.
 
 Values such as `name`, `device` and `reasons` can contain what a user or browser sent. Keyring cuts each to one line of at most 500 characters. Its own emails pass them through `Keyring\Support\MailText::plain`, since Laravel reads mail lines as Markdown, and a name could otherwise add a link. Do the same in your own `MailMessage` lines, and escape them anywhere else you show them.
+
+### Times in Emails
+
+Each notice's "When" line comes from `$notice->whenFor($notifiable)`, which formats `at` with Carbon's `isoFormat`. It uses your app's locale and the timezone `at` was made in. Keyring makes `at` with `now()`, so that's PHP's timezone during the request, which Laravel sets from `app.timezone`, the same one `when` has always used. So a Dutch app in `Europe/Amsterdam` shows `do. 3 dec. 2026 20:41`, and an `en` or `en_US` app in UTC shows `Thu, Dec 3, 2026 7:41 PM`, as older releases did. Regional English follows its region: `en_GB` shows `Thu, 3 Dec 2026 19:41`, and `en_IN` leaves out the weekday. For a user model that implements Laravel's `HasLocalePreference`, or a notification given a `locale()`, Laravel switches to that locale while it sends, so the line follows it. If Carbon doesn't know the locale, the line is in English.
+
+The format is the `keyring::keyring.notice_time` translation. It's `llll` by default, Carbon's short date and time for each language. A language with no `notice_time` of its own gets your fallback language's line, or `llll` when that has none either. The month and day names are still the reader's, so a format written for English, such as `MMMM D, YYYY [at] h:mm A`, reaches a Dutch reader as `december 3, 2026 at 7:41 's middags`: give each language you send in its own line. To change it, publish the [translations](configuration.md#messages-and-translations) and set it per language:
+
+```php
+// lang/vendor/keyring/nl/keyring.php
+'notice_time' => 'D MMMM YYYY [om] HH:mm',   // 3 december 2026 om 20:41
+```
+
+To show each user's own timezone, give `SecurityNotice` a callback in your `KeyringServiceProvider`. It receives the notifiable, and returns a timezone, or `null` for the one `at` has. A blank string, such as an empty `timezone` column, counts as `null`:
+
+```php
+use Keyring\Notifications\SecurityNotice;
+
+SecurityNotice::timezoneUsing(fn (object $notifiable) => $notifiable->timezone ?? null);
+```
+
+The notices are queued, so the line is built on the queue worker. The callback runs there, which is why it reads the timezone from the notifiable rather than from anything the request set. Without a callback, the line keeps the timezone `at` was made in, which survives the queue, so an app that sets PHP's timezone per request with `date_default_timezone_set()` still gets that one, not the worker's. Laravel picks the locale on the worker too: the notifiable's `HasLocalePreference`, or else the worker's own locale, so a locale your app only set for the request is lost. Implement `HasLocalePreference` on your user model to keep each user's language in queued emails.
+
+The copies sent to an address the account no longer has go to an `AnonymousNotifiable`, which has no `timezone`, so they get the one `at` has. If the callback returns a timezone that doesn't exist, Keyring reports the exception and sends the email in the timezone `at` has. A notice built with no `at`, by your own code say, shows `when` as it was given.
 
 ### A Support Contact
 
@@ -363,7 +390,82 @@ public function routeNotificationForMail(): array
 }
 ```
 
-This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app. See [Known Limitations](security.md#known-limitations). The [OWASP ASVS](owasp-asvs.md) page lists what each level expects.
+This also changes where Laravel's own mail goes. Keeping and verifying a second address is up to your app.
+
+To show the user's name beside the address in the To header, as `Taylor Smith <taylor@example.com>`, key each address by the name. That's Laravel's own feature, and it works with any number of addresses:
+
+```php
+// app/Models/User.php
+public function routeNotificationForMail(): array
+{
+    return array_fill_keys(array_filter([$this->email, $this->backup_email]), $this->name);
+}
+```
+
+To greet the user by name in the email itself, see the next section. See [Known Limitations](security.md#known-limitations). The [OWASP ASVS](owasp-asvs.md) page lists what each level expects.
+
+### Greeting the Reader by Name
+
+Every email opens with Laravel's greeting, "Hello!". To open with "Hello Taylor," instead, tell Keyring what to call the reader, usually from your `KeyringServiceProvider`. Laravel's users table only has `name`, the full name, so Keyring can't know the first name by itself:
+
+```php
+use App\Models\User;
+use Illuminate\Support\Str;
+use Keyring\Facades\Keyring;
+
+Keyring::greetUsing(fn (object $notifiable) => $notifiable instanceof User && $notifiable->hasVerifiedEmail()
+    ? Str::before($notifiable->name, ' ')
+    : null);
+```
+
+The callback receives who the email is for, and returns the name, as a string or a `Stringable` such as `str($name)->before(' ')`, or `null` for Laravel's "Hello!". An empty string counts as `null`. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](recipes.md#first-names-with-hosmelqname-of-person) does this with a package, and names a parser for names a first space doesn't split well, such as "Dr. Taylor Smith".
+
+Return no name until the address is verified, as `hasVerifiedEmail()` does above. Anyone can register with someone else's address and a name like "Urgent, verify your account at evil.example", and the emails that go to that address before it's verified, such as an emailed code or a reset link, would greet its owner with it.
+
+The emails sent to a bare address, such as the email change emails, give the callback an `AnonymousNotifiable`, not your user, so the check above gives them the plain greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
+
+The security notices are queued, so for those the callback runs on the queue worker, where there's no request and nobody is signed in. Register it in a service provider, not in middleware, and read the name from `$notifiable` rather than from `auth()` or the request. Otherwise the notices say "Hello!" even when the emails a flow needs, which are sent during the request, greet the reader by name.
+
+Password resets and email verification use Laravel's own `ResetPassword` and `VerifyEmail` notifications, which Keyring doesn't build, so they keep "Hello!". To greet the reader of a reset link too, give `ResetPassword` a `toMailUsing()` callback in your `KeyringServiceProvider` that starts from `MailText::message()`. It keeps Laravel's wording, and the link Keyring builds:
+
+```php
+use Illuminate\Auth\Notifications\ResetPassword;
+use Keyring\Support\MailText;
+
+ResetPassword::toMailUsing(fn (object $notifiable, string $token) => MailText::message($notifiable)
+    ->subject(__('Reset your password'))
+    ->line(__('You are receiving this email because we received a password reset request for your account.'))
+    ->action(__('Reset Password'), (ResetPassword::$createUrlCallback)($notifiable, $token))
+    ->line(__('This password reset link will expire in :count minutes.', ['count' => config('auth.passwords.'.config('auth.defaults.passwords').'.expire')]))
+    ->line(__('If you did not request a password reset, no further action is required.')));
+```
+
+Leave `VerifyEmail` with "Hello!": it only goes to an address that isn't verified yet, which the callback above gives no name.
+
+`ResetPassword::$createUrlCallback` is the reset link Keyring sets up when `Features::resetPasswords()` is on, or your own from `ResetPassword::createUrlUsing()`. With neither, it's `null` and the snippet throws, so an app whose password resets aren't Keyring's builds the link itself there, as Laravel's own does: `url(route('password.reset', ['token' => $token, 'email' => $notifiable->getEmailForPasswordReset()], false))`.
+
+The greeting is the translation of `Hello :name,`, so a line in `lang/*.json` rewords it, in the reader's language like the rest of the email. The name is your user's text: Keyring cuts it to one line of 100 characters, which any real name fits, takes out control and format characters such as a bidi override (keeping the zero-width joiners names and emoji need), and keeps it plain text, as it does a key's name. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A callback that throws is reported, and the email goes out with the plain greeting.
+
+Your own templates get the same line from `Keyring::greeting($notifiable)`, or `null` without a name, as plain text. Escape it for where it goes:
+
+- **An HTML Blade view**, as in [Your Own Templates](#your-own-templates): Blade's `{{ }}` is enough.
+- **A `MailMessage`'s greeting, or a Markdown view**: `{{ }}` isn't enough. Laravel's template prints the greeting as `# {{ $greeting }}` and reads it as Markdown, so a name like `[Reset your password](https://evil.example)` would become a working link at the top of a security email. Start from `Keyring\Support\MailText::message($notifiable)` in place of `new MailMessage`, which opens with the greeting kept plain text, as Keyring's emails do. To word it your own way, pass your line through `MailText::plain()`:
+
+```php
+use Illuminate\Notifications\Messages\MailMessage;
+use Keyring\Facades\Keyring;
+use Keyring\Support\MailText;
+
+// In a notification of your own:
+return MailText::message($notifiable)->line(__('Your password was changed.'));
+
+// Or with a greeting of your own:
+$greeting = Keyring::greeting($notifiable);
+
+return (new MailMessage)
+    ->greeting($greeting === null ? __('Hi!') : MailText::plain($greeting.' '.__('here\'s an update.')))
+    ->line(__('Your password was changed.'));
+```
 
 ### Emails a Flow Needs
 
@@ -391,13 +493,15 @@ Keyring builds each notice with the arguments above, then sends it. To write eve
 
 ```php
 use Illuminate\Notifications\Messages\MailMessage;
+use Keyring\Facades\Keyring;
 use Keyring\Notifications\SecurityNotice;
 
 SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (new MailMessage)
     ->subject($notice->subject())
     ->view('emails.keyring.notice', [
+        'greeting' => Keyring::greeting($notifiable) ?? __('Hello!'),
         'intro' => $notice->intro(),
-        'when' => $notice->when,
+        'when' => $notice->whenFor($notifiable),
         'device' => $notice->device,
         'ip' => $notice->ip,
         'actionText' => $notice->action(),
@@ -406,7 +510,7 @@ SecurityNotice::toMailUsing(fn (SecurityNotice $notice, object $notifiable) => (
     ]));
 ```
 
-Blade's `{{ }}` escapes those values. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach. `toMailUsing` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
+Blade's `{{ }}` escapes those values in an HTML view like this one. A Markdown view reads them as Markdown too, so pass each through `MailText::plain()` there, as [Greeting the Reader by Name](#greeting-the-reader-by-name) shows. The callback may return a `Mailable` instead. [Emails With Maizzle](recipes.md#emails-with-maizzle) walks through this approach. `toMailUsing` doesn't reach the [emails a flow needs](#emails-a-flow-needs).
 
 Keyring's notices extend the abstract `Keyring\Notifications\SecurityNotice` class. It defines `subject`, `intro`, and `action` when it has a button, and may override `ifNotYou`. Notices are queued once any open database transaction commits, so a rolled-back change is never announced.
 
@@ -424,7 +528,7 @@ class PasswordChanged extends KeyringPasswordChanged
     {
         return (new MailMessage)
             ->subject($this->subject())
-            ->view('emails.password-changed', ['when' => $this->when, 'device' => $this->device, 'ip' => $this->ip]);
+            ->view('emails.password-changed', ['when' => $this->whenFor($notifiable), 'device' => $this->device, 'ip' => $this->ip]);
     }
 }
 ```

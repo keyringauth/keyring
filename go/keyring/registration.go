@@ -433,7 +433,9 @@ func (k *Keyring[U]) tellTaken(ctx context.Context, email string, holder *U) err
 		return k.sendVerificationLink(ctx, holder)
 	}
 
-	return k.sendAccountMail(ctx, mail.Address{Email: emailOf(holder)}, k.alreadyRegistered(ctx))
+	// To the address, not the account, as the PHP package's
+	// Notification::route('mail', ...).
+	return k.sendAccountMail(ctx, nil, mail.Address{Email: emailOf(holder)}, k.alreadyRegistered(ctx))
 }
 
 // tellReserved mails an address nobody has, held for the account that had
@@ -453,7 +455,7 @@ func (k *Keyring[U]) tellReserved(ctx context.Context, email string) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, mail.Address{Email: held}, k.alreadyRegistered(ctx))
+	return k.sendAccountMail(ctx, nil, mail.Address{Email: held}, k.alreadyRegistered(ctx))
 }
 
 // alreadyRegistered is the email to an address that has an account,

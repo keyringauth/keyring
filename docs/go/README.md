@@ -23,10 +23,11 @@ The package is early. It shares no code with the PHP package, but it shares a da
 
 ## Account Security
 
-- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, and recovery codes.
+- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, recovery codes, and accounts without a password.
 - [Devices & Sessions](devices-and-sessions.md): device recognition, the session registry, timeouts and pruning.
 - [Protected Changes](protected-changes.md): changing the email address and the password.
 - [Impersonation](impersonation.md): signing in as another user, with a time limit and an audit trail.
+- [Last Login Method](last-login-method.md): a cookie naming how the browser last signed in, for a "Last used" hint on the login page.
 - [Risk](risk.md): risk signals and what to do about them.
 - [Security Log & Emails](security-log-and-emails.md): the security log, "was this you?" alerts and security emails.
 - [Events](events.md): every event Keyring dispatches.

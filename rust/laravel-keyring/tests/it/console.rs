@@ -1081,6 +1081,12 @@ async fn installing_says_what_to_set(app: Application) -> laravel::Result<()> {
         .assert_output_contains("keyring.features.email_changes = true;")
         .assert_output_contains("change_emails_using()");
 
+    app.command("keyring:install --feature=last-login-method")
+        .await
+        .assert_successful()
+        .assert_output_contains("keyring.features.last_login_method = true;")
+        .assert_output_contains("last_login_method::unencrypted_cookies()");
+
     app.command("keyring:install --factor=sms")
         .await
         .assert_exit_code(1)

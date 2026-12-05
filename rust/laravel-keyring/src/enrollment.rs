@@ -206,7 +206,7 @@ pub(crate) fn name_from(input: &Map<String, Value>, default: &str) -> String {
 
 /// `Str::limit($value, $width, '')`: the text as it is when it fits, or as
 /// much of it as fits, with the spaces at its end trimmed.
-fn limit(value: &str, width: usize) -> String {
+pub(crate) fn limit(value: &str, width: usize) -> String {
     let columns = |character: char| {
         unicode_width::UnicodeWidthChar::width(character)
             .unwrap_or(1)
@@ -322,10 +322,16 @@ where
                 .as_ref()
                 .and_then(|address| address.name().map(str::to_owned))
                 .unwrap_or_else(|| email.clone());
-            // Every key the user has, of any kind, so the browser doesn't
-            // make a second one on the same authenticator.
+            // Every key the user has, of any kind, unconfirmed ones too, as
+            // the PHP package excludes every row of theirs with a credential
+            // ID, so the browser doesn't make a second one on the same
+            // authenticator.
+            let unconfirmed =
+                crate::login::authenticators::load_unconfirmed(config, user.auth_id().to_i64()?)
+                    .await?;
             let exclude: Vec<&Authenticator> = authenticators
                 .iter()
+                .chain(&unconfirmed)
                 .filter(|authenticator| authenticator.credential_id.is_some())
                 .collect();
             let issued = registration::creation_options(

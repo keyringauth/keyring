@@ -244,7 +244,7 @@ impl KeyringResponse {
 
                 // As on sign out: nothing the session cached stays in the
                 // browser.
-                clear_site_data(response)
+                clear_site_data_on_sign_out(request, response)
             }
             Self::SignInToVerify => {
                 let login = crate::urls::url("/login");
@@ -628,6 +628,31 @@ pub(crate) fn page_of(url: &str) -> Option<&'static str> {
 /// next sign in look like a new device.
 pub(crate) fn clear_site_data(response: Response) -> Response {
     response.with_header("clear-site-data", "\"cache\", \"storage\"")
+}
+
+/// Have the browser drop what it stored for the site, but not its HTTP
+/// cache, on an answer that moves it to a new session: starting or ending
+/// an impersonation, as the PHP package's `clearSiteStorage()`. Chromium
+/// holds an answer with "cache" back, its new session cookie too, until the
+/// cache is cleared, which takes seconds on a well-used profile, and every
+/// request sent meanwhile carries the session ID just replaced. Keyring's
+/// own answers are sent with `no-store`, so there's little cached to hide.
+pub(crate) fn clear_site_storage(response: Response) -> Response {
+    response.with_header("clear-site-data", "\"storage\"")
+}
+
+/// Clear the site's data on a signed-out answer: what the browser cached and
+/// stored, or only what it stored when another of its requests hands it the
+/// session it goes on with ([`LeftToAnother`](crate::impersonation::LeftToAnother)),
+/// as when that one ended an impersonation first, as the PHP package's
+/// `clearSiteDataOnSignOut()`. This answer signs nothing out then, so it
+/// mustn't be held back as one with "cache" is.
+pub(crate) fn clear_site_data_on_sign_out(request: &Request, response: Response) -> Response {
+    if crate::impersonation::left_to_another(request) {
+        clear_site_storage(response)
+    } else {
+        clear_site_data(response)
+    }
 }
 
 /// What Inertia answers with a full page visit to the URL, rather than

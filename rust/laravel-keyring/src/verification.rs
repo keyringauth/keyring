@@ -82,6 +82,9 @@ where
         url: url(user, emails, config)?,
         address: emails.address(user),
         minutes: config.verification_expire.as_secs() / 60,
+        greeting: config
+            .notifications
+            .greeting(crate::notifications::Notifiable::User(user)),
         user: std::sync::Arc::new(user.clone()),
     };
 

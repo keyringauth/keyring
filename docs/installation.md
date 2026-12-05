@@ -47,7 +47,7 @@ php artisan keyring:install --factor=totp --factor=passkeys --feature=registrati
 | Option | Values |
 |---|---|
 | `--factor` | `totp`, `passkeys`, `security-keys` or `email-codes`. `none` keeps the password alone. |
-| `--feature` | `registration`, `reset-passwords`, `email-verification`, `update-passwords`, `manage-authenticators`, `devices`, `email-changes`, `security-log` or `impersonation`. |
+| `--feature` | `registration`, `reset-passwords`, `email-verification`, `update-passwords`, `manage-authenticators`, `devices`, `email-changes`, `security-log`, `impersonation` or `last-login-method`. |
 | `--require-second-factor`, `--optional-second-factor` | Answer the second question. |
 
 `--feature` replaces the defaults, so list `registration`, `reset-passwords`, `email-verification`, `update-passwords` and `security-log` too if you want them. An unknown value stops the command before it writes anything. So does requiring a second factor without a sign-in method that counts as one.

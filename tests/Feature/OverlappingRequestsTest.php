@@ -254,7 +254,7 @@ function arrived(array $jar, TestResponse $response): array
         if ($cookie->isCleared()) {
             unset($jar[$name]);
         } else {
-            $jar[$name] = $response->getCookie($name)->getValue();
+            $jar[$name] = $response->getCookie($name, decrypt: ! app(EncryptCookies::class)->isDisabled($name))->getValue();
         }
     }
 

@@ -220,6 +220,18 @@ where
     .await
 }
 
+/// The user's unconfirmed authenticators, which only a forced removal takes.
+async fn load_unconfirmed<U>(
+    user: &U,
+    config: &KeyringConfig,
+) -> laravel::Result<Vec<Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    authenticators::load_unconfirmed(config, user.auth_id().to_i64()?).await
+}
+
 /// Whether the account counts on it: a factor, or recovery codes with some
 /// left, that it has had for `established_after`, or a step to an address
 /// of its own ([`Factor::brings_its_own_address`]) it has had that long,
@@ -821,7 +833,8 @@ where
 }
 
 /// One of the user's authenticators, by its ID, or `None` for one that
-/// isn't theirs.
+/// isn't theirs. An unconfirmed one is theirs too, to rename or remove, as
+/// the PHP package's `owned()` finds any they own.
 pub(crate) async fn owned<U>(
     user: &U,
     id: &str,
@@ -831,10 +844,35 @@ where
     U: Authenticatable,
     U::Id: IntegerId,
 {
-    Ok(load(user, config)
+    let all = load(user, config).await?;
+
+    owned_among(user, &all, id, config).await
+}
+
+/// The user's authenticator with this ID among `all`, their confirmed ones,
+/// or else among their unconfirmed ones.
+async fn owned_among<U>(
+    user: &U,
+    all: &[Authenticator],
+    id: &str,
+    config: &KeyringConfig,
+) -> laravel::Result<Option<Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    let found = all
+        .iter()
+        .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id);
+
+    if let Some(found) = found {
+        return Ok(Some(found.clone()));
+    }
+
+    Ok(load_unconfirmed(user, config)
         .await?
         .into_iter()
-        .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id))
+        .find(|authenticator| authenticator.id == id))
 }
 
 /// One of the user's authenticators, as the PHP package's `find()`: asking
@@ -896,12 +934,10 @@ where
 
         // As it is now, under the lock: one removed since it was loaded
         // would otherwise take the default from the others and keep none.
-        let Some(authenticator) = all
-            .iter()
-            .find(|current| !current.is_virtual() && current.id == authenticator.id)
-        else {
+        let Some(authenticator) = owned_among(user, &all, &authenticator.id, config).await? else {
             return Err(laravel::abort(404));
         };
+        let authenticator = &authenticator;
 
         if let Some(name) = &name
             && name != &authenticator.name
@@ -1047,11 +1083,9 @@ where
     let removed =
         holding(&account, || async {
             let all = load(user, config).await?;
-            let Some(authenticator) = all
-                .iter()
-                .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
-                .cloned()
-            else {
+            // An unconfirmed one is the user's to remove too, gauged against
+            // the confirmed ones.
+            let Some(authenticator) = owned_among(user, &all, id, config).await? else {
                 return Ok(Removal::NotOwned);
             };
 
@@ -1185,8 +1219,35 @@ where
     force_remove(user, id, &config).await
 }
 
-/// Remove every one of the user's authenticators, or every one of a factor,
-/// such as `sso` for the accounts linked at identity providers, as
+/// Remove every one of the user's authenticators of a factor, such as `sso`
+/// for the accounts linked at identity providers, as
+/// [`force_remove_authenticator`] removes each: one at a time, each under
+/// the lock on its own. It may be called from the same places, the same
+/// way. An empty factor is refused, as a mistake rather than every one:
+/// [`force_remove_all_authenticators`] removes every one.
+///
+/// # Errors
+///
+/// Fails for an empty factor, when the database can't be read or written,
+/// or a listener fails. What was removed before then stays removed.
+pub async fn force_remove_authenticators<U>(
+    user: &U,
+    factor: &str,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    if factor.is_empty() {
+        return Err(laravel::Error::msg(
+            "force_remove_authenticators() needs a factor; use force_remove_all_authenticators() to remove every one",
+        ));
+    }
+
+    force_remove_each(user, Some(factor)).await
+}
+
+/// Remove every one of the user's authenticators, as
 /// [`force_remove_authenticator`] removes each: one at a time, each under
 /// the lock on its own. It may be called from the same places, the same
 /// way.
@@ -1195,7 +1256,19 @@ where
 ///
 /// Fails when the database can't be read or written, or a listener fails.
 /// What was removed before then stays removed.
-pub async fn force_remove_authenticators<U>(
+pub async fn force_remove_all_authenticators<U>(
+    user: &U,
+) -> laravel::Result<Vec<events::Authenticator>>
+where
+    U: Authenticatable,
+    U::Id: IntegerId,
+{
+    force_remove_each(user, None).await
+}
+
+/// Remove each of the user's authenticators, or each of a factor, as
+/// [`force_remove_authenticator`] removes it.
+async fn force_remove_each<U>(
     user: &U,
     factor: Option<&str>,
 ) -> laravel::Result<Vec<events::Authenticator>>
@@ -1207,6 +1280,7 @@ where
     let mut chosen: Vec<Authenticator> = load(user, &config)
         .await?
         .into_iter()
+        .chain(load_unconfirmed(user, &config).await?)
         .filter(|authenticator| {
             !authenticator.is_virtual()
                 && factor.is_none_or(|factor| authenticator.factor.key() == factor)
@@ -1241,8 +1315,12 @@ where
 
     let removed = holding(&account, || async {
         let all = load(user, config).await?;
+        // An unconfirmed one goes too, as the PHP package's forceRemove()
+        // takes any the user owns, gauged against the confirmed ones.
+        let unconfirmed = load_unconfirmed(user, config).await?;
         let Some(authenticator) = all
             .iter()
+            .chain(&unconfirmed)
             .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
         else {
             return Ok(Vec::new());

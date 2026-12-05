@@ -15,13 +15,14 @@ Keyring handles the authentication side of a Laravel application: signing in, re
 - [Policies](policies.md): what each user must prove.
 - [The Sign In Flow](sign-in-flow.md): the login form, the challenge page, the pipeline, responses and pages.
 - [Step-Up](step-up.md): asking a signed-in user to prove who they are again.
+- [Last Login Method](last-login-method.md): showing "Last used" next to how a browser last signed in.
 - [Passkeys & Security Keys](passkeys.md): WebAuthn settings, and what Keyring checks.
 - [Single Sign-On](sso.md): signing in with Google, Microsoft, GitHub or OpenID Connect.
 - [More Identity Providers](sso-providers.md): config for GitLab, Slack, Twitch, Okta, Auth0, Keycloak, Cognito and Salesforce, drivers for Discord, Bitbucket, Facebook and LinkedIn, and why Apple isn't supported.
 
 ## Account Security
 
-- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, and recovery codes.
+- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, recovery codes, and accounts without a password.
 - [Devices & Sessions](devices-and-sessions.md): device recognition, the session registry, timeouts and pruning.
 - [Protected Changes](protected-changes.md): changing the email address and the password.
 - [Impersonation](impersonation.md): signing in as another user, with a time limit and an audit trail.

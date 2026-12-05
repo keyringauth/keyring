@@ -39,6 +39,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | Who may sign in at all | `Keyring.AllowSignInWhen` | [Who May Sign In](sign-in-flow.md#who-may-sign-in) |
 | Who may add a sign-in method | `Keyring.AllowEnrollmentWhen` | [Who May Enroll](authenticators.md#who-may-enroll) |
 | Who may impersonate whom | `Keyring.AllowImpersonationWhen` | [Who May Impersonate Whom](impersonation.md#who-may-impersonate-whom) |
+| Whether to remember the last login method, such as only with consent | `Keyring.RememberLastLoginMethodWhen` | [Asking for Consent](last-login-method.md#asking-for-consent) |
 | Whether registration says when an address is taken | `Config.Registration.RevealTaken` | [Registration](sign-in-flow.md#registration) |
 | Risk signals and what they do | `Keyring.RiskSignals`, `Keyring.RespondToRisk`, your own `Signal` | [Risk](risk.md) |
 | Where a request is located | `Config.Devices.Locator`, your own `LocatesIPs` | [Locations](devices-and-sessions.md#locations) |
