@@ -256,10 +256,10 @@ where
         let account = Account::of(&user, &config)?;
 
         // A reset or change stopped early may have saved since: if so, what
-        // the old password started goes, this session with it.
-        if let Some(via) = Box::pin(settle_unsettled::<P>(&user, &account)).await {
-            return sign_out(&auth, &session, &request, &user, via.reason()).await;
-        }
+        // the old password started goes, this session's record with it,
+        // which the rest of this signs the browser out for, back to the
+        // impersonator for one impersonating the user.
+        Box::pin(settle_unsettled::<P>(&user, &account)).await;
 
         let idle = Idle::of(&config);
         let current = match session.get::<String>(sessions::KEY) {
@@ -395,13 +395,9 @@ where
 }
 
 /// Settle the account's mark ([`unsettled`](crate::passwords::unsettled)), if
-/// it has one, returning which flow's it was once it has. A failure is
-/// reported, not answered: a cache that can't be read doesn't sign anyone
-/// out.
-async fn settle_unsettled<P>(
-    user: &P::User,
-    account: &Account,
-) -> Option<crate::passwords::unsettled::Via>
+/// it has one. A failure is reported, not answered: a cache that can't be
+/// read doesn't sign anyone out.
+async fn settle_unsettled<P>(user: &P::User, account: &Account)
 where
     P: UserProvider,
     P::User: ReceivesMail,
@@ -416,10 +412,9 @@ where
         crate::passwords::unsettled::settle(&*users, user, account).await
     };
 
-    settled.await.unwrap_or_else(|error| {
+    if let Err(error) = settled.await {
         laravel::report(error);
-        None
-    })
+    }
 }
 
 /// Hand a signed-in request on, then end its record if the application

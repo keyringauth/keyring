@@ -87,6 +87,8 @@ where
     let Some(user) = users.find_for_login(email).await? else {
         return Ok(());
     };
+    // A reset or change stopped early may have saved since.
+    crate::passwords::unsettled::settle_user(&user).await;
     let Some(address) = passwords::address_of(&user).await? else {
         return Ok(());
     };

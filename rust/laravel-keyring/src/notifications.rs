@@ -742,6 +742,8 @@ where
 
 /// The reset link went to the account's address, so whoever finished the
 /// reset reads that mailbox: it's told even if nobody verified it before.
+/// Not when the account's address has changed since the link went out
+/// ([`with_address_unproven`]).
 async fn password_reset<U>(event: Event<events::PasswordReset<U>>) -> laravel::Result<()>
 where
     U: Authenticatable + ReceivesMail,
@@ -751,9 +753,22 @@ where
         &event.user,
         NoticeKind::PasswordChanged,
         With::default(),
-        true,
+        ADDRESS_UNPROVEN.try_with(|_| ()).is_err(),
     )
     .await
+}
+
+tokio::task_local! {
+    /// Set while a reset is said whose link went to an address the account
+    /// no longer has ([`with_address_unproven`]).
+    static ADDRESS_UNPROVEN: ();
+}
+
+/// Run `said`, a [`PasswordReset`](events::PasswordReset) dispatched for a
+/// reset whose link went to an address the account no longer has: its email
+/// goes only to an address that's verified, as any other notice's.
+pub(crate) async fn with_address_unproven<F: Future>(said: F) -> F::Output {
+    ADDRESS_UNPROVEN.scope((), said).await
 }
 
 /// One from a reset goes to an address that isn't verified too, as the

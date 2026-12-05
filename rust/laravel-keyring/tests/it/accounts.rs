@@ -539,7 +539,7 @@ async fn a_first_password_set_from_a_session_is_dated_until_a_reset(
 /// statement the action had sent, or a commit it began, which Laravel for
 /// Rust finishes in a task of its own, can land after the action's future
 /// is dropped.
-struct SavesLate(&'static Notify);
+pub(crate) struct SavesLate(pub(crate) &'static Notify);
 
 static RESET_LANDS: Notify = Notify::const_new();
 static CHANGE_LANDS: Notify = Notify::const_new();
@@ -589,7 +589,7 @@ fn saving_late() -> Application {
 }
 
 /// Let the late write land, and wait until it has.
-async fn land(lands: &Notify, id: i64) -> laravel::Result<()> {
+pub(crate) async fn land(lands: &Notify, id: i64) -> laravel::Result<()> {
     let password = || async {
         db::query!("SELECT password FROM users WHERE id = {id}")
             .scalar::<String>()
@@ -1019,6 +1019,205 @@ async fn a_reset_stopped_early_is_said_as_unknown_and_then_as_a_reset_once_it_la
             NoticeKind::PasswordChanged
         ]
     );
+
+    Ok(())
+}
+
+static BOTH_LAND: Notify = Notify::const_new();
+
+fn saving_late_both_ways() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            keyring.features.update_passwords = true;
+        },
+        |provider| {
+            provider
+                .reset_user_passwords_using(SavesLate(&BOTH_LAND))
+                .update_user_passwords_using(SavesLate(&BOTH_LAND))
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A change stopped after a reset was stopped doesn't make the account's mark
+// a change's: the reset's identity providers still go once a write lands.
+#[laravel::test(app = saving_late_both_ways)]
+async fn a_change_stopped_after_a_reset_was_keeps_the_resets_second_pass(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    let mut browser = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    // Both actions' writes wait on the same signal.
+    BOTH_LAND.notify_waiters();
+    land(&BOTH_LAND, id).await?;
+    assert!(!browser.signed_in().await);
+
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
+
+    Ok(())
+}
+
+static RETRY_LANDS: Notify = Notify::const_new();
+static RETRIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A change action whose first write lands late, and whose retry goes
+/// through at once.
+struct LateThenAtOnce;
+
+impl UpdatesUserPasswords<User> for LateThenAtOnce {
+    async fn update(&self, user: &User, input: Input) -> laravel::Result<()> {
+        if RETRIED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Accounts.update(user, input).await;
+        }
+
+        SavesLate(&RETRY_LANDS).save(user).await
+    }
+}
+
+fn retrying() -> Application {
+    let app = support::configure_with(
+        |keyring| keyring.features.update_passwords = true,
+        |provider| provider.update_user_passwords_using(LateThenAtOnce),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// A change that goes through after one was stopped took away all a saved
+// password does: the next request doesn't do it again, nor say it again. A
+// late write of the stopped one still does.
+#[laravel::test(app = retrying)]
+async fn a_retry_that_goes_through_settles_the_stopped_change_unless_its_write_lands_late(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::NoticeKind;
+
+    let id = user(EMAIL).await?;
+    let notifications = laravel::notification::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    browser
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+    browser
+        .put(
+            "/user/password",
+            change_form(PASSWORD, "a second choice of password"),
+        )
+        .await
+        .assert_ok();
+    let ended = ended_sessions().await?.len();
+
+    assert!(browser.signed_in().await);
+    assert_eq!(ended_sessions().await?.len(), ended);
+    assert_eq!(
+        noticed(&notifications),
+        [
+            NoticeKind::PasswordOutcomeUnknown,
+            NoticeKind::PasswordChanged
+        ]
+    );
+
+    land(&RETRY_LANDS, id).await?;
+    assert!(!browser.signed_in().await);
+    assert_eq!(noticed(&notifications).len(), 3);
+
+    Ok(())
+}
+
+static CHANGE_SETTLES: Notify = Notify::const_new();
+
+fn changing_late_to_settle() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.update_passwords = true;
+            keyring.features.email_changes = true;
+        },
+        |provider| provider.update_user_passwords_using(SavesLate(&CHANGE_SETTLES)),
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+// Signed out at the deadline, whoever knew the old password can sign in
+// with it again until a stopped change's late write lands. Their session's
+// next request, which the guard lets go of, takes what they started away,
+// and says the change once.
+#[laravel::test(app = changing_late_to_settle)]
+async fn what_the_old_password_starts_after_a_change_stopped_early_goes_once_the_write_lands(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut here = Browser::new(&app, "Browser 1");
+    here.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    here.put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+
+    let mut late = Browser::new(&app, "Browser 2");
+    late.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    crate::email_changes::PhpChange {
+        owner: id,
+        from: EMAIL,
+        to: "intruder@example.test",
+        n: 1,
+        needs_current: false,
+        applied_ago: None,
+        created_ago: 0,
+        signed_in_ago: Some(0),
+    }
+    .store()
+    .await?;
+
+    land(&CHANGE_SETTLES, id).await?;
+    assert!(!late.signed_in().await);
+
+    assert!(
+        laravel_keyring::pending_email_change(&the_user().await?)
+            .await?
+            .is_none()
+    );
+    assert_eq!(
+        db::query!("SELECT COUNT(*) FROM keyring_sessions WHERE revoked_at IS NULL")
+            .scalar::<i64>()
+            .await?,
+        Some(0)
+    );
+    let changed = logged()
+        .await?
+        .into_iter()
+        .filter(|kind| kind == "password_changed")
+        .count();
+    assert_eq!(changed, 1);
 
     Ok(())
 }

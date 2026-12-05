@@ -627,6 +627,10 @@ where
         ));
     }
 
+    // A reset or change stopped early may have saved since: what the old
+    // password started goes before this session starts.
+    crate::passwords::unsettled::settle_user(user).await;
+
     let previous = session.get::<String>(sessions::KEY);
     let assurance = assurance(proved);
     let trust = ticked.trust && earned_trust(user, proved, config);

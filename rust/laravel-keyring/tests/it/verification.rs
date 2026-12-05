@@ -111,26 +111,37 @@ impl UserProvider for Members {
 /// Unverified users may sign in here: the gate that keeps them out where
 /// registration hides who has an account is off.
 fn members() -> Application {
-    members_with(false)
+    members_with(false, false)
 }
 
 /// Unverified users are kept out, as the PHP package keeps them out while
 /// its registration hides who has an account.
 fn gated_members() -> Application {
-    members_with(true)
+    members_with(true, false)
 }
 
-fn members_with(verified_before_sign_in: bool) -> Application {
+/// Members whose password resets save late ([`ResetsLate`]).
+fn members_resetting_late() -> Application {
+    members_with(false, true)
+}
+
+fn members_with(verified_before_sign_in: bool, resetting_late: bool) -> Application {
     let app = Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs(database::refreshed())
         .with_providers(|providers| {
-            providers.add(KeyringServiceProvider::<Members>::new().verify_emails());
+            let provider = KeyringServiceProvider::<Members>::new().verify_emails();
+            providers.add(if resetting_late {
+                provider.reset_user_passwords_using(ResetsLate)
+            } else {
+                provider
+            });
         })
         .with_config(move |config, _| {
             let keyring = config.section_mut::<KeyringConfig>();
             keyring.timebox = std::time::Duration::ZERO;
             keyring.features.email_verification = true;
+            keyring.features.reset_passwords = resetting_late;
             keyring.registration.verified_before_sign_in = verified_before_sign_in;
         })
         .with_services(|app| {
@@ -676,6 +687,96 @@ async fn the_button_refused_while_impersonating_keeps_its_403_for_inertia(
     answer.assert_forbidden();
     assert!(answer.headers().get("x-inertia-location").is_none());
     assert!(!verified().await?);
+
+    Ok(())
+}
+
+static RESET_LANDS: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// A reset action whose write lands only once the test lets it, after
+/// Keyring has stopped it at its deadline.
+struct ResetsLate;
+
+impl laravel_keyring::ResetsUserPasswords<Member> for ResetsLate {
+    async fn reset(&self, member: &Member, _input: laravel_keyring::Input) -> laravel::Result<()> {
+        let (member, hash) = (member.clone(), laravel::hash::make(NEW).await?);
+        laravel::task::background(async move {
+            RESET_LANDS.notified().await;
+            Members.update_password(&member, &hash).await
+        })?;
+
+        std::future::pending().await
+    }
+}
+
+const NEW: &str = "saffron kettle orbit meadow";
+
+// A reset stopped early proves the address its link went to only while the
+// account still has it: one the account moved to since, unverified, isn't
+// told as though the link went there once the late write lands.
+#[laravel::test(app = members_resetting_late)]
+async fn a_reset_stopped_early_doesnt_prove_an_address_the_account_moved_to_since(
+    app: Application,
+) -> laravel::Result<()> {
+    use laravel_keyring::notifications::{NoticeKind, SecurityNotice};
+
+    let id = user(EMAIL).await?;
+    let notifications = laravel::notification::fake();
+    crate::accounts::php_reset_link(EMAIL, 0).await?;
+    Browser::new(&app, "Browser 1")
+        .post("/reset-password", crate::accounts::reset_form(NEW))
+        .await
+        .assert_server_error();
+
+    db::query!(
+        "UPDATE users SET email = 'victim@example.test', email_verified_at = NULL WHERE id = {id}"
+    )
+    .update()
+    .await?;
+    let before = db::query!("SELECT password FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?;
+    RESET_LANDS.notify_one();
+    while db::query!("SELECT password FROM users WHERE id = {id}")
+        .scalar::<String>()
+        .await?
+        == before
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // Asking for a reset link loads the user.
+    Browser::new(&app, "Browser 2")
+        .post(
+            "/forgot-password",
+            json!({ "email": "victim@example.test" }),
+        )
+        .await
+        .assert_ok();
+    for _ in 0..250 {
+        let said = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'password_reset'")
+            .scalar::<i64>()
+            .await?;
+        if said == Some(1) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let said = db::query!("SELECT COUNT(*) FROM keyring_events WHERE type = 'password_reset'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(said, Some(1));
+    assert!(
+        !notifications
+            .sent::<SecurityNotice>()
+            .iter()
+            .any(|sent| sent.notification().kind == NoticeKind::PasswordChanged)
+    );
+    let verified = db::query!("SELECT email_verified_at IS NOT NULL FROM users WHERE id = {id}")
+        .scalar::<bool>()
+        .await?;
+    assert_eq!(verified, Some(false));
 
     Ok(())
 }

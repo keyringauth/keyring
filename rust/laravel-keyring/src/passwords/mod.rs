@@ -306,11 +306,22 @@ where
         if wrote
             .as_ref()
             .is_err_and(|error| error.is::<sessions::OutOfTime>())
-            && let Err(also) = unsettled::mark(&account, &checked, unsettled::Via::Change).await
+            && let Err(also) =
+                unsettled::mark(&account, &checked, unsettled::Via::Change, None).await
         {
             laravel::report(also);
         }
         wrote?;
+
+        // One that went through settles a reset or change stopped before it
+        // ([`unsettled::settled_by`]).
+        if unsettled::marked(&account).await.unwrap_or(false)
+            && let Ok(Some(saved)) = users.find(&user.auth_id()).await
+            && hash_of(&saved) != checked
+            && let Err(also) = unsettled::settled_by(&account, &hash_of(&saved)).await
+        {
+            laravel::report(also);
+        }
 
         // Under the same lock as the password, so the two go together: a
         // first password set from a session isn't established until it's
@@ -611,6 +622,15 @@ where
         let out_of_time = wrote
             .as_ref()
             .is_err_and(|error| error.is::<sessions::OutOfTime>());
+        // One that went through settles a reset or change stopped before it
+        // ([`unsettled::settled_by`]).
+        if saved
+            && wrote.is_ok()
+            && let Some(after) = &after
+            && let Err(also) = unsettled::settled_by(&account, &hash_of(after)).await
+        {
+            laravel::report(also);
+        }
         let forgot = if saved || out_of_time {
             tokens::forget(&address).await
         } else {
@@ -619,7 +639,8 @@ where
         // Stopped early, it may still save: the next time Keyring loads the
         // user, it looks again ([`unsettled`]).
         if out_of_time
-            && let Err(also) = unsettled::mark(&account, &before, unsettled::Via::Reset).await
+            && let Err(also) =
+                unsettled::mark(&account, &before, unsettled::Via::Reset, Some(&address)).await
         {
             laravel::report(also);
         }
