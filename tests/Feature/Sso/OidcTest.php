@@ -206,9 +206,11 @@ it('reads the keys again only once a minute, whatever key IDs tokens make up', f
 
     $idp->signedWithUnpublishedKey();
     ssoFailure(fn () => ssoComplete($idp->approve(ssoStart())));
-    ssoFailure(fn () => ssoComplete($idp->approve(ssoStart())));
 
-    expect($idp->keyFetches)->toBe(2);
+    // Not looked for once more within the minute, so it can't be checked
+    // yet: the provider is unavailable, rather than the token no good.
+    expect(ssoFailure(fn () => ssoComplete($idp->approve(ssoStart())))[0])->toBe(SsoFailure::Unavailable)
+        ->and($idp->keyFetches)->toBe(2);
 
     // A second rotation within the minute waits for it.
     $idp = new FakeIdentityProvider('https://rotating.test')->register('rotating');
@@ -217,7 +219,7 @@ it('reads the keys again only once a minute, whatever key IDs tokens make up', f
     ssoComplete($idp->approve(ssoStart('rotating')), 'rotating');
     $idp->rotateKeys(retireOld: true);
 
-    expect(ssoFailure(fn () => ssoComplete($idp->approve(ssoStart('rotating')), 'rotating'))[0])->toBe(SsoFailure::InvalidToken)
+    expect(ssoFailure(fn () => ssoComplete($idp->approve(ssoStart('rotating')), 'rotating'))[0])->toBe(SsoFailure::Unavailable)
         ->and($idp->keyFetches)->toBe(2);
 
     $this->travel(Metadata::REFETCH_EVERY + 1)->seconds();

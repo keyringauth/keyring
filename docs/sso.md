@@ -185,7 +185,7 @@ These are the defaults:
 
 - **`providers`** lists the providers by name. Names may only hold letters, digits, `-`, and `_`, or building the provider throws an `InvalidArgumentException`. The login page lists them in this order.
 - **`request_for`** is how long a user sent to a provider has to come back, as a [duration](configuration.md#durations). Each browser keeps up to five at once, and a newer one pushes out the oldest.
-- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider.
+- **`cache_for`** is how long discovery documents and signing keys are cached. A token signed with an unknown key makes Keyring fetch the keys again, at most once a minute per provider. Within that minute such a token can't be checked, so it fails as `unavailable`, and the user can try again shortly.
 - **`store`** is the cache store for them. `null` uses your default store.
 - **`cookie`** names the [binding cookie](sso-providers.md#how-the-callback-comes-back) of a provider that posts back, such as Apple. `null` is `sso_binding`, followed by part of the sign-in's state.
 
@@ -724,7 +724,7 @@ The `reason` of a `Keyring\Exceptions\SsoFailed` is one of these `Keyring\Enums\
 | `InvalidResponse` | The callback isn't one the provider would send: no code, or an `iss` that isn't the provider's. |
 | `ExchangeFailed` | The code couldn't be exchanged for tokens. |
 | `InvalidToken` | An ID token failed a check: its signature, issuer, audience, times, or nonce. Also a token endpoint that sent no ID token, or an ID token with no subject. |
-| `Unavailable` | The provider's metadata, keys, or user API couldn't be read, or its discovery document was refused: another issuer, a non-HTTPS endpoint, or a private address. |
+| `Unavailable` | The provider's metadata, keys, or user API couldn't be read, or its discovery document was refused: another issuer, a non-HTTPS endpoint, or a private address. Also an ID token naming a key the provider's keys were read for in the last minute, which can't be checked until they can be read again. |
 | `StaleAuthentication` | A sign-in asked for with `max_age` came back with a missing or too old `auth_time`. |
 
 ## How It Works

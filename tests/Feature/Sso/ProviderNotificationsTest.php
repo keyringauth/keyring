@@ -18,6 +18,7 @@ use Keyring\Factors\Password;
 use Keyring\Factors\SingleSignOn;
 use Keyring\Models\Authenticator;
 use Keyring\Sessions\RegisteredSession;
+use Keyring\Sso\Metadata;
 use Keyring\Sso\ProviderNotification;
 use Keyring\Sso\Providers\AppleProvider;
 use Keyring\Sso\Providers\OidcProvider;
@@ -230,6 +231,25 @@ it('answers 503 when Apple\'s keys can\'t be read, so Apple sends it again', fun
 
     notifyFromApple($body)->assertStatus(503);
 
+    Event::assertNotDispatched(ProviderNotified::class);
+});
+
+it('answers 503 to one naming a key Apple\'s keys were read for in the last minute, so Apple sends it again', function () {
+    Event::fake([ProviderNotified::class]);
+    $this->apple->signedWithUnpublishedKey();
+
+    // The keys are read again for it, and don't have it.
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertStatus(400);
+
+    // They can't be read again yet, so it can't be checked.
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertStatus(503);
+
+    $this->travel(Metadata::REFETCH_EVERY + 1)->seconds();
+
+    notifyFromApple($this->apple->notification(ProviderNotification::CONSENT_REVOKED))->assertStatus(400);
+
+    expect($this->apple->keyFetches)->toBe(3)
+        ->and($this->link->fresh()->secret)->toBe('fake-refresh-kept');
     Event::assertNotDispatched(ProviderNotified::class);
 });
 

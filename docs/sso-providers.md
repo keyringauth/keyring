@@ -784,7 +784,7 @@ Apple also tells your app, server to server, when a user stops using Sign in wit
 |---|---|
 | `200`, with `{}` | Keyring acted on it, already had, or it's for an account nobody linked. |
 | `400` | It failed a check: it isn't Apple's, for your app, or recent. |
-| `503` | Apple's keys couldn't be read to check it, or a copy of it is still being acted on, so Apple sends it again later. |
+| `503` | Apple's keys couldn't be read to check it, or it names a key Keyring already looked for in the last minute, or a copy of it is still being acted on, so Apple sends it again later. |
 
 | Apple's Event | What Keyring Does |
 |---|---|
