@@ -1011,10 +1011,13 @@ async fn a_sign_in_whose_second_factor_went_meanwhile_has_to_start_again(
         .await?;
 
     let answer = browser.get("/login/challenge").await;
-    answer.assert_unprocessable().assert_json_path(
-        "errors.email.0",
-        "Your account needs a sign-in method that isn't set up. Please contact support.",
-    );
+    answer
+        .assert_unprocessable()
+        .assert_json_path(
+            "errors.email.0",
+            "Your account needs a sign-in method that isn't set up. Please contact support.",
+        )
+        .assert_json_path("reason", "unavailable");
 
     // Nothing is left of it: a code now finishes nothing.
     browser

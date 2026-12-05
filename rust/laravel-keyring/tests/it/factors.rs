@@ -140,7 +140,8 @@ async fn a_user_with_an_app_the_application_no_longer_has_cant_sign_in(
     let refused = browser.sign_in(EMAIL, PASSWORD).await;
     refused
         .assert_unprocessable()
-        .assert_json_path("errors.email.0", UNAVAILABLE);
+        .assert_json_path("errors.email.0", UNAVAILABLE)
+        .assert_json_path("reason", "unavailable");
     assert!(!browser.signed_in().await);
 
     Ok(())
