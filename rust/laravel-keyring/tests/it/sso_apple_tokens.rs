@@ -978,6 +978,42 @@ async fn one_that_isnt_apples_for_this_app_and_recent_is_refused(
     Ok(())
 }
 
+#[laravel::test(app = app)]
+async fn one_naming_a_key_apples_keys_were_just_read_for_is_answered_503(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.unseen-key";
+    linked_with_token(subject).await?;
+    apple.sign_in(json!({ "sub": subject }));
+    apple.signed_with_unpublished_key();
+    let kind = ProviderNotification::CONSENT_REVOKED;
+
+    // The keys are read again for it, and don't have it.
+    notify(&app, apple.notification(kind, json!({}), json!({})))
+        .await
+        .assert_status(400);
+
+    // They can't be read again yet, so it can't be checked.
+    notify(&app, apple.notification(kind, json!({}), json!({})))
+        .await
+        .assert_status(503);
+
+    // A minute on, they're read again.
+    app.travel(std::time::Duration::from_secs(61));
+    notify(&app, apple.notification(kind, json!({}), json!({})))
+        .await
+        .assert_status(400);
+
+    assert_eq!(
+        stored_secret(subject).await?.1.as_deref(),
+        Some("fake-refresh-kept")
+    );
+    assert!(notified_about(subject).is_empty());
+
+    Ok(())
+}
+
 fn one_notification() -> Application {
     built(
         |_| {},

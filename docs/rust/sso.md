@@ -119,7 +119,7 @@ Any provider with a discovery document works with `SsoProvider::oidc()`, given t
 |---|---|---|
 | `sso.providers` | Empty | The providers, in the order the login page lists them. |
 | `sso.request_for` | 10 minutes | How long a user sent to a provider has to come back. Each browser keeps up to five at once. |
-| `sso.cache_for` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. |
+| `sso.cache_for` | One hour | How long discovery documents and signing keys are cached. A key ID the cache doesn't know reads the keys again at most once a minute. Within that minute its token can't be checked, and fails as `Unavailable`. |
 | `sso.store` | The default store | The cache store for them. |
 
 Each `SsoProvider` has the PHP package's options as fields:

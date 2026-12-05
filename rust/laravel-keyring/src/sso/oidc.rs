@@ -1067,7 +1067,12 @@ pub async fn verify<P: OpenIdConnect + ?Sized>(
 /// Whether one of the provider's keys signed the token. A key ID that
 /// isn't among them may be a key the provider has only just started
 /// signing with, so the keys are read again, as often as
-/// [`REFETCH_EVERY`](metadata::REFETCH_EVERY) allows.
+/// [`REFETCH_EVERY`](metadata::REFETCH_EVERY) allows. When they were read
+/// again too recently, the token can't be checked yet, which fails as
+/// [`Unavailable`](SsoFailure::Unavailable) rather than as a token that's
+/// no good, as the PHP package's `OidcProvider::signedByProvider()`: a
+/// notification is sent again, and a sign in can be tried again, once the
+/// keys can be read.
 async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
     provider: &P,
     token: &SignedToken,
@@ -1092,10 +1097,13 @@ async fn signed_by_provider<P: OpenIdConnect + ?Sized>(
         return Ok(false);
     }
 
-    Ok(match metadata.refresh_keys(&client, &url).await? {
-        Some(keys) => signed_by_one_of(provider, token, &keys, &discovered),
-        None => false,
-    })
+    match metadata.refresh_keys(&client, &url).await? {
+        Some(keys) => Ok(signed_by_one_of(provider, token, &keys, &discovered)),
+        None => Err(provider
+            .oidc()
+            .unavailable(": The token names a key that isn't among the provider's, which were read again too recently to look once more.")
+            .into()),
+    }
 }
 
 fn signed_by_one_of<P: OpenIdConnect + ?Sized>(
