@@ -36,7 +36,7 @@ class RequirePasswordChange
      *
      * @var list<string>
      */
-    protected array $except = ['user-password.update', 'keyring.confirm.*', 'keyring.sso.confirm', 'logout', 'verification.*'];
+    protected array $except = ['user-password.update', 'user-password.destroy', 'keyring.confirm.*', 'keyring.sso.confirm', 'logout', 'verification.*'];
 
     public function __construct(
         protected KeyringManager $keyring,

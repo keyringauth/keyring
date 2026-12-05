@@ -154,6 +154,15 @@ describe('removing the password', function () {
         expect(SignInChange::query()->ownedBy($this->user)->first()?->changed_at)->not->toBeNull();
     });
 
+    it('lets a user held for a new password remove it instead, which lifts the hold', function () {
+        establishedPasskey($this->user);
+        Keyring::requirePasswordChange($this->user);
+
+        removePassword($this->user)->assertOk();
+
+        expect(Keyring::requiresPasswordChange($this->user->fresh()))->toBeFalse();
+    });
+
     it('refuses a wrong current password as a wrong proof', function () {
         establishedPasskey($this->user);
 
