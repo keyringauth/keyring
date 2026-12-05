@@ -428,6 +428,49 @@ func TestAppleNotifications(t *testing.T) {
 			})
 		}
 	})
+	t.Run("answering 503 to a copy that comes while the first is still being acted on, so a failure loses nothing", func(t *testing.T) {
+		for name, fails := range map[string]bool{"the first succeeds": false, "the first fails": true} {
+			t.Run(name, func(t *testing.T) {
+				var client *laraveltest.Client
+				var body map[string]any
+				var copies []int
+				apple := keyringtest.AppleIdentityProvider()
+				client = newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {
+					options.Listeners = append(options.Listeners, laravel.Listen(func(_ context.Context, e keyring.ProviderNotified[user]) error {
+						if len(copies) > 0 {
+							return nil
+						}
+						copies = append(copies, notify(client, body).Status)
+						if fails {
+							return errors.New("the listener failed")
+						}
+
+						return nil
+					}))
+				}))
+				apple.Serve(t, client)
+				appleLink(t, client, createUser(t, client, "taylor@example.test"))
+				body = apple.Notification(keyring.NotificationAccountDeleted, nil, nil)
+
+				first := notify(client, body)
+
+				want := http.StatusOK
+				if fails {
+					want = http.StatusInternalServerError
+				}
+				if !slices.Equal(copies, []int{http.StatusServiceUnavailable}) || first.Status != want || (len(ssoRows(t, client)) == 1) != fails {
+					t.Fatalf("copies %v, first %d, rows %v", copies, first.Status, ssoRows(t, client))
+				}
+
+				// Apple sends it again: acted on now if the first failed,
+				// else a copy.
+				notify(client, body).AssertOK()
+				if len(ssoRows(t, client)) != 0 || len(loggedOf(t, client, "provider_unlinked")) != 1 {
+					t.Errorf("rows %v, logged %v", ssoRows(t, client), loggedOf(t, client, "provider_unlinked"))
+				}
+			})
+		}
+	})
 	t.Run("taking one for one of the notification audiences, such as the primary App ID", func(t *testing.T) {
 		apple := keyringtest.AppleIdentityProvider()
 		client := newApp(t, quick(apple.Register("apple"), func(cfg *keyring.Config) {

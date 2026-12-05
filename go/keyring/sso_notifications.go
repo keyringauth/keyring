@@ -34,6 +34,18 @@ const (
 // driver takes one for. The PHP package's ProviderNotifications::REMEMBER_FOR.
 const providerNotificationsFor = 2 * 24 * time.Hour
 
+// providerNotificationWorkingFor is how long a notification being acted on
+// holds its ID, the PHP package's ProviderNotifications::WORKING_FOR, so a
+// copy that comes meanwhile is answered 503 and sent again, rather than
+// taken for done when the work may still fail. Longer than the work takes,
+// and short enough that one whose process died partway is acted on when
+// the provider next sends it.
+const providerNotificationWorkingFor = 5 * time.Minute
+
+// errNotificationWorking is handleNotification's error for a copy of a
+// notification that's still being acted on.
+var errNotificationWorking = errors.New("keyring: the notification is already being acted on")
+
 // ProviderNotification is what a provider told the application about one of
 // its users, once it's checked to be the provider's, as the PHP package's
 // ProviderNotification. The issuer and subject name the account, as an
@@ -101,7 +113,8 @@ type ProviderNotified[U any] struct {
 // and answered 200 with {}, as is a copy or one for an account nobody
 // linked, so the provider stops sending it. One that isn't the provider's
 // is a 400, and one that can't be checked because the provider's keys
-// can't be read is a 503, so the provider sends it again. A provider that
+// can't be read, or whose copy is still being acted on, is a 503, so the
+// provider sends it again. A provider that
 // sends none is a 404.
 func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 	built, err := k.config.SSO.provider(provider)
@@ -129,7 +142,11 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := k.handleNotification(r, *notification); err != nil {
+	err = k.handleNotification(r, *notification)
+	if errors.Is(err, errNotificationWorking) {
+		return web.JSON(map[string]any{"message": "The notification is being acted on."}).WithStatus(http.StatusServiceUnavailable)
+	}
+	if err != nil {
 		return web.Fail(err)
 	}
 
@@ -137,8 +154,12 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 }
 
 // handleNotification acts on the notification unless it was acted on
-// before, as the PHP package's ProviderNotifications. One whose work fails
-// is forgotten, so the provider's next try acts on it.
+// before, as the PHP package's ProviderNotifications. Its ID is held while
+// it's acted on, so a copy that comes meanwhile gets errNotificationWorking,
+// and only remembered once that succeeds: one whose work fails is
+// forgotten, so the provider's next try acts on it. Both are keys that are
+// there or not, whatever their value, as the PHP package keeps them, so the
+// packages read each other's in a shared cache.
 //
 // A user who stopped using the provider with the application is signed
 // out everywhere, as the provider asks, and the link's refresh token,
@@ -146,25 +167,34 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 // so they can sign in with the provider again. A user who deleted their
 // account there is signed out and unlinked, even when the link was their
 // only way in, and logged as provider_unlinked. Neither touches a link
-// made, or signed in with, after the event happened. A relay address that stopped or started
-// forwarding mail is kept on the link. A notification for an account
-// nobody linked does nothing.
+// made, or signed in with, after the event happened. A relay address that
+// stopped or started forwarding mail is kept on the link. A notification
+// for an account nobody linked does nothing.
 func (k *Keyring[U]) handleNotification(ctx context.Context, notification ProviderNotification) error {
-	key := "keyring:sso:notification:" + sha256Hex(notification.Provider+"\x00"+notification.ID)
-	first, err := cache.Add(ctx, key, true, providerNotificationsFor)
-	if err != nil || !first {
+	id := sha256Hex(notification.Provider + "\x00" + notification.ID)
+	done, working := "keyring:sso:notification:"+id, "keyring:sso:notification-working:"+id
+	first, err := cache.Add(ctx, working, true, providerNotificationWorkingFor)
+	if err != nil {
 		return err
 	}
-
-	if err := k.actOnNotification(ctx, notification); err != nil {
-		if forgot := cache.Forget(ctx, key); forgot != nil {
-			laravel.Report(ctx, forgot)
+	if !first {
+		return errNotificationWorking
+	}
+	defer func() {
+		if err := cache.Forget(ctx, working); err != nil {
+			laravel.Report(ctx, err)
 		}
+	}()
 
+	acted, err := cache.Has(ctx, done)
+	if err != nil || acted {
+		return err
+	}
+	if err := k.actOnNotification(ctx, notification); err != nil {
 		return err
 	}
 
-	return nil
+	return cache.Put(ctx, done, true, providerNotificationsFor)
 }
 
 // actOnNotification makes the notification's changes to the link, signs
