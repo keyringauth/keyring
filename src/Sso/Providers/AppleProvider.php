@@ -79,9 +79,17 @@ class AppleProvider extends OidcProvider
         return 'Apple';
     }
 
-    public function responseMode(): string
+    public function postsBack(): bool
     {
-        return 'form_post';
+        return true;
+    }
+
+    /**
+     * Apple takes the secret in the form alone, as its discovery says.
+     */
+    protected function authMethod(): string
+    {
+        return 'client_secret_post';
     }
 
     protected function usesPkce(): bool
@@ -214,7 +222,8 @@ class AppleProvider extends OidcProvider
     {
         $name = is_array($user['name'] ?? null) ? $user['name'] : [];
 
-        $full = trim(implode(' ', array_filter([$name['firstName'] ?? null, $name['lastName'] ?? null], fn (mixed $part) => is_string($part) && trim($part) !== '')));
+        $parts = array_map(fn (mixed $part) => is_string($part) ? trim($part) : '', [$name['firstName'] ?? null, $name['lastName'] ?? null]);
+        $full = implode(' ', array_filter($parts, fn (string $part) => $part !== ''));
 
         return $full === '' ? null : mb_substr($full, 0, 255);
     }

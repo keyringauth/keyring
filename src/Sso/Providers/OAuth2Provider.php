@@ -25,8 +25,8 @@ use Throwable;
  * Every request carries a PKCE challenge (RFC 7636, S256), as OAuth 2.1 and
  * RFC 9700 ask of every client, secret or not, unless the driver says the
  * provider takes none (usesPkce()). The callback is read from the query
- * string. A driver whose provider posts it back (responseMode() is
- * "form_post", as Apple's does) gets it through a POST route that holds it
+ * string. A driver whose provider posts it back (postsBack(), as Apple's
+ * does, with response_mode=form_post) gets it through a POST route that holds it
  * for the browser that started the sign in (CallbackBindings), since a
  * cross-site POST comes without the SameSite=Lax session cookie.
  */
@@ -146,12 +146,12 @@ abstract class OAuth2Provider implements IdentityProvider
     }
 
     /**
-     * How the provider sends the user back: "query", in the callback's
-     * query string, or "form_post", posted back from the provider's site.
+     * Whether the provider sends the user back with a POST from its own
+     * site (response_mode=form_post), rather than in the query string.
      */
-    public function responseMode(): string
+    public function postsBack(): bool
     {
-        return 'query';
+        return false;
     }
 
     public function authorizationUrl(AuthorizationRequest $request): string
@@ -216,7 +216,7 @@ abstract class OAuth2Provider implements IdentityProvider
             'scope' => implode(' ', $this->scopes()),
             'state' => $request->state,
             ...($this->usesPkce() ? ['code_challenge' => $request->codeChallenge(), 'code_challenge_method' => 'S256'] : []),
-            ...($this->responseMode() === 'query' ? [] : ['response_mode' => $this->responseMode()]),
+            ...($this->postsBack() ? ['response_mode' => 'form_post'] : []),
         ];
     }
 
