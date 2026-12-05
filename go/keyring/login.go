@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/auth"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -476,6 +477,13 @@ func (k *Keyring[U]) completeSignIn(r *web.Request, user *U, proved []verificati
 		if err := k.impersonationSignedOut(r, parked); err != nil {
 			return nil, errors.Join(err, k.signOutImpersonatingBrowser(r, reasonImpersonationEnded))
 		}
+	}
+
+	// A reset or change stopped early may have saved since: what the old
+	// password started goes before this session starts. A failure is
+	// reported: it doesn't keep anyone from signing in.
+	if _, err := k.settleUnsettled(r, user); err != nil {
+		laravel.Report(r, err)
 	}
 
 	owner := accountOf(k.config, user)

@@ -56,10 +56,11 @@ export function addTotp(user: User, added: Added = {}): Promise<TotpSecret> {
 }
 
 /**
- * Give the user an emailed code as a sign-in method, confirmed. Answers its
- * authenticator's ID.
+ * Give the user an emailed code as a sign-in method, confirmed, or with
+ * `unconfirmed` a row left unconfirmed, as an app's own code might leave
+ * one. Answers its authenticator's ID.
  */
-export async function addEmailCode(user: User, added: Added = {}): Promise<string> {
+export async function addEmailCode(user: User, added: Added & { unconfirmed?: boolean } = {}): Promise<string> {
   return (await hook<{ id: string }>('/email-code', { email: user.email, ...added })).id
 }
 

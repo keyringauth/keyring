@@ -135,16 +135,17 @@ final class Attempt
 
     /**
      * Whether every authenticator this attempt has proved is still on the
-     * account. One taken off since (a stolen key, a method an undone email
-     * change removed) stops counting in a signed-in session, and counts for
-     * nothing in a sign in that hasn't finished either.
+     * account, confirmed. One taken off since (a stolen key, a method an
+     * undone email change removed), or no longer confirmed, stops counting
+     * in a signed-in session, and counts for nothing in a sign in that
+     * hasn't finished either, as the Rust and Go ports read it.
      */
     public function keepsItsAuthenticators(): bool
     {
         $ids = array_values(array_unique(array_filter(array_column($this->verifications, 'authenticator'))));
 
         return $ids === []
-            || Keyring::authenticatorModel()::query()->ownedBy($this->user())->whereKey($ids)->count() === count($ids);
+            || Keyring::authenticatorModel()::query()->ownedBy($this->user())->confirmed()->whereKey($ids)->count() === count($ids);
     }
 
     public function resolveDevice(?string $deviceId): void

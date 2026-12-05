@@ -56,6 +56,7 @@ These have nothing in the way, and aren't done yet:
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
+- **Turning the password off.** The password factor is always on, where a PHP application can leave `Password` out of its factors so `POST /login` answers `404`. See [Accounts Without a Password](authenticators.md#accounts-without-a-password).
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
 - **Reading and ending sessions from your own code**: `Sessions::signOutEverywhere()`, `stillSignedIn()` and the rest of `Sessions` and `SessionRegistry`. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`. See [Services for Your Own Code](#services-for-your-own-code).
@@ -304,7 +305,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **The checks the Rust audit moved ahead of the action stay ahead of it**: the current password again, the held one, and one bcrypt can't take are refused before your action runs.
 - **A reset runs under the owner's lock**, so two resets with one link go through once, and is refused once the account's address has changed since the link was found. Laravel's broker takes no lock.
 - **A change's write rolls back** with the user's row lock on PostgreSQL and MySQL when the action fails. On SQLite it stands.
-- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked.
+- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked. An action still running then, or whose client goes away, fails the change or reset, and since a write it began may still land, Keyring signs out and forgets links as though the password had changed, as the Rust crate does (see [Changing the Password](protected-changes.md#changing-the-password)). A removal made from an action that ignores `ctx` and runs past the lock takes the lock again rather than running without it.
 - **`RequirePasswordChange`** takes the reason as a string, `""` for none.
 - **Laravel's messages for `email|max:255`** both show, as Laravel doesn't stop at the first rule a field breaks.
 - **`password_reset_tokens`** is created by Keyring where it's missing, in Laravel's schema, from a migration with a name no PHP application has. An application migration of yours that makes it and sorts before Keyring's keeps its own.
@@ -352,6 +353,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **Factory states** are values given to `kt.Add(&user, ...)`. `RecoveryCodes()` is a new set Keyring made, returned with its codes, rather than the PHP factory's fixed ones, and there's no `securityKey()` or `attested()`, as Keyring for Go has no security keys or attestation.
 - **`VirtualAuthenticator`** registers with a `none` attestation only, and there's no `VirtualManufacturer`.
 - **`FakeIdentityProvider`** goes in Keyring's settings with `Register(name)` and is `Serve`d in the test, through `httpclienttest`.
+- **`FakeLocator`** is `keyring.FakeLocator`, beside `HeaderLocator`, so a local application doesn't need `keyringtest`. `keyring.NewFakeLocator(...)` and `keyring.FakeLocatorFromString(text)` return an error wrapping `ErrInvalidFakeLocation` rather than throwing. It goes in `Devices.Locator` itself, so outside `local` and `testing`, where the PHP package asks the locator `devices.locator` names, it fails with `ErrFakeLocatorInProduction` as the PHP package does when that's a fake too: the error is reported, and every location is unknown.
 - **`Conformance`** is a struct whose `Run(t)` runs each check as a subtest on an application of its own, rather than a trait of test methods. It acknowledges dangerous steps and unchecked routes with `AcknowledgedDangerousSteps` and `AcknowledgedUncheckedRoutes`, checks the email and password are protected through `model.Update` (or its `Update`, for an application with `GuardChangesManually`), and doesn't check that a registry returns what it revokes or keeps a session's handle when it moves (Keyring for Go has one registry), nor bcrypt's half of the 64-character password check (Laravel for Go only hashes with bcrypt).
 
 ## What Laravel for Go Would Need

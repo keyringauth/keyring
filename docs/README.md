@@ -22,7 +22,7 @@ Keyring handles the authentication side of a Laravel application: signing in, re
 
 ## Account Security
 
-- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, and recovery codes.
+- [Managing Authenticators](authenticators.md): adding, renaming and removing sign-in methods, recovery codes, and accounts without a password.
 - [Devices & Sessions](devices-and-sessions.md): device recognition, the session registry, timeouts and pruning.
 - [Protected Changes](protected-changes.md): changing the email address and the password.
 - [Impersonation](impersonation.md): signing in as another user, with a time limit and an audit trail.

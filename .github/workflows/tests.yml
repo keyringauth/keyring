@@ -87,9 +87,11 @@ jobs:
             lint: false
     name: ${{ matrix.name }}
     # For the replaced session IDs and sessions kept in Redis. Elsewhere,
-    # those tests are skipped without a server; here they fail.
+    # those tests are skipped without a server; here they fail. The same
+    # for ML-DSA, which the runner's OpenSSL (3.5 or newer) has.
     env:
       KEYRING_REQUIRE_REDIS: 1
+      KEYRING_REQUIRE_MLDSA: 1
     services:
       redis:
         image: valkey/valkey:8
@@ -149,6 +151,8 @@ jobs:
       - run: vendor/bin/pest --parallel
         env:
           KEYRING_TEST_LOWEST: 1
+          # The ML-DSA tests fail rather than skip without it.
+          KEYRING_REQUIRE_MLDSA: 1
 
   databases:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -183,6 +187,8 @@ jobs:
       DB_DATABASE: keyring
       DB_USERNAME: ${{ matrix.connection == 'pgsql' && 'postgres' || 'root' }}
       DB_PASSWORD: password
+      # The ML-DSA tests fail rather than skip without it.
+      KEYRING_REQUIRE_MLDSA: 1
     name: tests (${{ matrix.connection }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

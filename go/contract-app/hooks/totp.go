@@ -71,11 +71,25 @@ func AddTotp(r *web.Request) *web.Response {
 	return web.JSON(map[string]any{"secret": secret, "algorithm": "SHA1", "digits": 6, "period": 30}).WithStatus(http.StatusCreated)
 }
 
+// EmailCode is the body of the email-code hook: Owned, and whether to
+// leave the row unconfirmed.
+type EmailCode struct {
+	Owned
+	Unconfirmed *bool `json:"unconfirmed"`
+}
+
+// Rules checks the fields a test sends.
+func (f *EmailCode) Rules() validation.Rules {
+	return f.Owned.Rules()
+}
+
 // AddEmailCode answers POST /_keyring-test/email-code: an emailed code as a
 // sign-in method, confirmed, as if the user had added it: one row with no
-// secret, as the PHP package stores it. The answer is its ID.
+// secret, as the PHP package stores it. With unconfirmed, the row is left
+// unconfirmed, as an application's own code might leave one. The answer is
+// its ID.
 func AddEmailCode(r *web.Request) *web.Response {
-	input, err := r.Validate[Owned]()
+	input, err := r.Validate[EmailCode]()
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -86,11 +100,11 @@ func AddEmailCode(r *web.Request) *web.Response {
 	}
 
 	id := strings.ToLower(str.ULID())
-	err = add(r, user, input.AddedDaysAgo, db.Values{
-		"id":     id,
-		"factor": "email-code",
-		"name":   "Email",
-	})
+	values := db.Values{"id": id, "factor": "email-code", "name": "Email"}
+	if input.Unconfirmed != nil && *input.Unconfirmed {
+		values["confirmed_at"] = nil
+	}
+	err = add(r, user, input.AddedDaysAgo, values)
 	if err != nil {
 		return web.Fail(err)
 	}

@@ -10,6 +10,7 @@
 - [Virtual Authenticators](#virtual-authenticators)
     - [Keys That Attest](#keys-that-attest)
 - [Identity Providers](#identity-providers)
+- [Locations](#locations)
 - [The Conformance Suite](#the-conformance-suite)
 - [The Contract Suite](#the-contract-suite)
 - [Keyring's Own Tests](#keyrings-own-tests)
@@ -230,6 +231,27 @@ cfg.SSO.ResolveHosts = func(ctx context.Context, host string) []string {
     return []string{"127.0.0.1"}
 }
 ```
+
+## Locations
+
+`keyring.FakeLocator` is a [locator](devices-and-sessions.md#locations) that places each request where you say, so a test needs no locator of its own, as the PHP package's `Keyring\Testing\FakeLocator`. Give it one location for every request, or several to take in turn, one for each request Keyring locates:
+
+```go
+locator, err := keyring.NewFakeLocator(
+	keyring.Location{{Key: "city", Value: "Leeds"}, {Key: "country", Value: "GB"}, {Key: "latitude", Value: 53.8}, {Key: "longitude", Value: -1.55}},
+	keyring.Location{{Key: "country", Value: "BR"}, {Key: "latitude", Value: -23.55}, {Key: "longitude", Value: -46.63}},
+)
+if err != nil {
+	t.Fatal(err)
+}
+cfg.Devices.Locator = locator
+
+signIn(b, email, password)    // Leeds
+b.PostJSON("/logout", nil)    // not located
+signIn(b, email, password)    // Brazil
+```
+
+Each location needs a `country`, and can have `city`, `region`, `latitude` and `longitude`. Keyring asks the locator once for each request it needs a location for, not for every request: a sign in is located, `/logout` isn't. So each location goes to the next request Keyring locates. A sign in with a second factor can take two: with a location signal on, the login request is assessed with one location, and the device is saved with the next, from the request that verifies the code. To keep a test in one place, give the locator one location. `Randomly()` picks one at random instead of in turn. Outside the `local` and `testing` environments (whatever the case of `APP_ENV`), it fails with `keyring.ErrFakeLocatorInProduction`, which is reported. `keyring.FakeLocatorFromString("city=Leeds,country=GB;country=BR")` reads the same from text, as for [local development](devices-and-sessions.md#locations-in-local-development).
 
 ## The Conformance Suite
 

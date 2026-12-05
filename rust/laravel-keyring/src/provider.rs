@@ -493,6 +493,7 @@ where
         app.instance(self.actions.clone());
         app.instance(crate::impersonation::Accounts::<P::User>::of::<P>());
         app.instance(crate::sign_in::SignIns::<P::User>::of::<P>());
+        app.instance(crate::passwords::unsettled::Settler::<P::User>::of::<P>());
         app.instance(crate::deletion::Deletions::<P::User>::of::<P>());
         // `sign_in::as_user()` refusing a browser that's impersonating
         // someone, answered as Keyring's routes answer it: the
