@@ -120,8 +120,16 @@ pub fn configure(builder: ApplicationBuilder) -> ApplicationBuilder {
             let require_second_factor = config.section::<StarterKit>().require_second_factor;
 
             // The appearance and sidebar cookies are written by the browser,
-            // so they're left unencrypted, as in the Laravel starter kit.
-            middleware.replace(EncryptCookies::except(PLAIN_COOKIES));
+            // so they're left unencrypted, as in the Laravel starter kit, and
+            // so is Keyring's last login method cookie, once that's on, for
+            // the login page's scripts to read.
+            middleware.replace(EncryptCookies::except(
+                PLAIN_COOKIES.map(str::to_owned).into_iter().chain(
+                    laravel_keyring::last_login_method::unencrypted_cookies(
+                        config.section::<KeyringConfig>(),
+                    ),
+                ),
+            ));
 
             middleware.web(|web| {
                 web.append(HandleAppearance);

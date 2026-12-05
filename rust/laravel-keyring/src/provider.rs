@@ -9,7 +9,8 @@ use laravel::session::StartSession;
 
 use crate::actions::{
     Actions, AuthorizesEnrollment, AuthorizesImpersonation, AuthorizesSignIn, ChangesEmails,
-    CreatesNewUsers, Emails, ResetsUserPasswords, SignsInAfterRegistering, UpdatesUserPasswords,
+    CreatesNewUsers, Emails, RemembersLastLoginMethod, ResetsUserPasswords,
+    SignsInAfterRegistering, UpdatesUserPasswords,
 };
 use crate::codes::{CodeFactor, CodeFactors};
 use crate::config::KeyringConfig;
@@ -211,6 +212,24 @@ impl<P: UserProvider> KeyringServiceProvider<P> {
         P::User: Sync,
     {
         self.actions.set_impersonation(gate);
+        self
+    }
+
+    /// Whether to remember how the browser signed in, for
+    /// `features.last_login_method`, as the PHP package's
+    /// `Keyring::rememberLastLoginMethodWhen()`: a closure given the request,
+    /// the user and the method, or a [`RemembersLastLoginMethod`], such as
+    /// one that asks the application's consent records. Until it's given
+    /// one, every sign in is remembered.
+    #[must_use]
+    pub fn remember_last_login_method_when(
+        mut self,
+        when: impl RemembersLastLoginMethod<P::User>,
+    ) -> Self
+    where
+        P::User: Sync,
+    {
+        self.actions.set_last_login_method(when);
         self
     }
 
@@ -450,6 +469,14 @@ where
                 );
             }
         }
+        for entry in &config.impersonation.sign_out_routes {
+            if !entry.starts_with('/') {
+                tracing::warn!(
+                    target: "keyring",
+                    "Keyring's impersonation.sign_out_routes lists {entry:?}, which isn't a path starting with /. It never matches.",
+                );
+            }
+        }
         crate::login::check_origins(&config)?;
         crate::codes::check_settings(&config, &self.codes)?;
         crate::primary::check_settings(&self.primaries)?;
@@ -480,6 +507,18 @@ where
                 "Keyring: impersonation.lifetime is zero. Set it to a duration longer than nothing, such as an hour.",
             ));
         }
+
+        // A cookie kept for less than a minute would be gone before the
+        // next sign in, as the PHP package checks it at boot.
+        if config.features.last_login_method
+            && config.last_login_method.cookie_lifetime < std::time::Duration::from_secs(60)
+        {
+            return Err(laravel::Error::msg(format!(
+                "Keyring: last_login_method.cookie_lifetime is {:?}. Set it to a duration of a minute or more, such as 30 days.",
+                config.last_login_method.cookie_lifetime
+            )));
+        }
+        crate::last_login_method::check_settings(&config, &laravel::config())?;
 
         self.actions.check(&config)
     }

@@ -1,7 +1,8 @@
 //! Keyring's own cookies, as the PHP package's `Cookies` makes them: the
-//! device cookie, and the one that ties "remember me" to its session. Both
-//! are `HttpOnly` and `SameSite=Lax`, with the session cookie's path and
-//! domain. Wherever the app is served over HTTPS they are `Secure` too, and
+//! device cookie, the one that ties "remember me" to its session, the
+//! known-browser cookie, and the last login method's. They are
+//! `SameSite=Lax`, with the session cookie's path and domain, and
+//! `HttpOnly` unless queued otherwise. Wherever the app is served over HTTPS they are `Secure` too, and
 //! named with the prefix that has the browser hold them to it.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -119,20 +120,21 @@ fn domain(app: &laravel::config::Config) -> Option<&str> {
         .filter(|domain| !domain.is_empty())
 }
 
-/// A cookie as the PHP package's `Cookies::make()` makes it: `HttpOnly`,
-/// `SameSite=Lax`, with the session cookie's path and domain, and `Secure`
+/// A cookie as the PHP package's `Cookies::make()` makes it: `HttpOnly`
+/// when `http_only` says so, `SameSite=Lax`, with the session cookie's path and domain, and `Secure`
 /// wherever the app is served over HTTPS. Where the settings don't say so,
 /// `Secure` is left to the session's setting, as Laravel leaves it.
 pub(crate) fn make(
     name: &str,
     value: String,
     lifetime: Duration,
+    http_only: bool,
     app: &laravel::config::Config,
 ) -> Cookie {
     let cookie = Cookie::new(name.to_owned(), value)
         .max_age(lifetime)
         .path(path(app).to_owned())
-        .http_only(true)
+        .http_only(http_only)
         .same_site(SameSite::Lax);
     let cookie = match domain(app) {
         Some(domain) => cookie.domain(domain.to_owned()),
@@ -202,10 +204,11 @@ pub(crate) fn queue(
     name: &str,
     value: String,
     lifetime: Duration,
+    http_only: bool,
 ) {
     let app = laravel::config();
 
-    queued.queue(name, make(name, value, lifetime, &app));
+    queued.queue(name, make(name, value, lifetime, http_only, &app));
     forget_earlier(queued, sent, name, &app);
 }
 
@@ -230,7 +233,7 @@ fn forget_earlier(queued: &QueuedCookies, sent: &Sent, name: &str, app: &laravel
 }
 
 fn removal(name: &str, app: &laravel::config::Config) -> Cookie {
-    Removal::from(make(name, String::new(), Duration::ZERO, app)).into()
+    Removal::from(make(name, String::new(), Duration::ZERO, true, app)).into()
 }
 
 #[cfg(test)]

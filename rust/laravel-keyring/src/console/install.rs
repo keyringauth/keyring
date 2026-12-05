@@ -43,7 +43,7 @@ const NO_FACTORS: &str = "none";
 const SECOND_FACTORS: [&str; 3] = ["totp", "passkeys", "security-keys"];
 
 /// Features, each with its switch in `KeyringConfig::features`.
-const FEATURES: [(&str, &str); 9] = [
+const FEATURES: [(&str, &str); 10] = [
     ("registration", "registration"),
     ("reset-passwords", "reset_passwords"),
     ("email-verification", "email_verification"),
@@ -53,6 +53,7 @@ const FEATURES: [(&str, &str); 9] = [
     ("email-changes", "email_changes"),
     ("security-log", "security_log"),
     ("impersonation", "impersonation"),
+    ("last-login-method", "last_login_method"),
 ];
 
 /// Where users are sent to set up a second factor, as the Quick Start
@@ -80,7 +81,7 @@ pub struct Install {
     /// A sign-in method to add besides the password: totp, passkeys, security-keys or email-codes. Without one, or with none, users sign in with the password alone
     #[arg(long = "factor")]
     factors: Vec<String>,
-    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log or impersonation
+    /// A feature to turn on, replacing the defaults (registration, reset-passwords, email-verification, update-passwords and security-log): registration, reset-passwords, email-verification, update-passwords, manage-authenticators, devices, email-changes, security-log, impersonation or last-login-method
     #[arg(long = "feature")]
     features: Vec<String>,
     /// Make every user set up a second factor (the default once you add an authenticator app, passkeys or security keys)
@@ -195,6 +196,7 @@ impl Install {
                 features.contains(&"email-verification").then(|| "Derive MustVerifyEmail on your user type, and call verify_emails() on the provider".to_owned()),
                 features.contains(&"email-changes").then(|| "Give the provider your ChangesEmails with change_emails_using(), which saves the new address".to_owned()),
                 features.contains(&"impersonation").then(||"Say who may impersonate whom with allow_impersonation_when() on the provider: until then nobody may".to_owned()),
+                features.contains(&"last-login-method").then(|| "Leave the last login method cookie unencrypted, so your pages' scripts can read it: add laravel_keyring::last_login_method::unencrypted_cookies() to EncryptCookies::except in with_middleware".to_owned()),
                 (!migrated).then(|| "Run your application's migrate command: the provider brings Keyring's migrations".to_owned()),
                 Some("Build Keyring's pages in your frontend, see the \"Headless Frontends\" docs".to_owned()),
                 Some("Set support_contact to a page or an address users can reach you at: the emails then say who to contact if something wasn't them".to_owned()),

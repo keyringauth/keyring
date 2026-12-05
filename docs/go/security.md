@@ -103,7 +103,7 @@ As in the PHP package, except that Laravel for Go has no model events: the passw
 
 ### Links and Headers
 
-As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out, and starting or stopping an impersonation, send `Clear-Site-Data`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
+As in the PHP package: every Keyring response gets `Cache-Control: no-store, private`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin-allow-popups`, with `Referrer-Policy: same-origin`, or `no-referrer` on pages that emailed links open, from the `SecurityHeaders` middleware. Signing out sends `Clear-Site-Data: "cache", "storage"`, and starting or stopping an impersonation `Clear-Site-Data: "storage"`. An Inertia form on a page an emailed link opened that goes anywhere but back loads the next page in full.
 
 A guest's redirect to log in from one of your signed-in routes carries these headers too, where the PHP package's doesn't.
 

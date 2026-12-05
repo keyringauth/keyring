@@ -91,6 +91,7 @@ export interface LoginProps {
   canRegister: boolean
   status: string | null
   providers: IdentityProvider[]
+  lastLoginMethod?: string | null
 }
 
 /**

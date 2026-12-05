@@ -440,6 +440,121 @@ impl<U: Sync + 'static, T: SignsInAfterRegistering<U>> ErasedAfterRegistering<U>
     }
 }
 
+/// Whether to remember how the browser signed in, with
+/// `features.last_login_method`, as the PHP package's
+/// `Keyring::rememberLastLoginMethodWhen()`: given the request, the user and
+/// the method, such as by asking the application's own consent records.
+/// Anything but `Ok(true)` sets no cookie and takes back the one the browser
+/// has; an error is reported, and the sign in goes ahead either way. Until
+/// the application gives one to
+/// [`remember_last_login_method_when`](crate::KeyringServiceProvider::remember_last_login_method_when),
+/// every sign in is remembered.
+///
+/// A closure `Fn(&Request, &U, &str) -> bool` is one:
+///
+/// ```no_run
+/// # #[derive(Clone)] struct User;
+/// # impl laravel::auth::Authenticatable for User {
+/// #     type Id = i64;
+/// #     fn auth_id(&self) -> i64 { 1 }
+/// #     fn auth_password(&self) -> Option<&laravel::hash::PasswordHash> { None }
+/// #     fn remember_token(&self) -> Option<&str> { None }
+/// # }
+/// # impl laravel::notification::ReceivesMail for User {
+/// #     fn mail_address(&self) -> Option<laravel::mail::Address> { None }
+/// # }
+/// # struct Users;
+/// # impl laravel::auth::UserProvider for Users {
+/// #     type User = User;
+/// #     async fn find(&self, _: &i64) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn find_for_login(&self, _: &str) -> laravel::Result<Option<User>> { Ok(None) }
+/// #     async fn update_password(&self, _: &User, _: &laravel::hash::PasswordHash) -> laravel::Result<()> { Ok(()) }
+/// #     async fn update_remember_token(&self, _: &User, _: &str) -> laravel::Result<()> { Ok(()) }
+/// # }
+/// use laravel_keyring::KeyringServiceProvider;
+///
+/// KeyringServiceProvider::<Users>::new().remember_last_login_method_when(
+///     |request: &laravel::http::Request, _: &User, _: &str| request.cookie("consent").as_deref() == Some("all"),
+/// );
+/// ```
+///
+/// A consent cookie the page's scripts set reads as nothing unless it's
+/// listed in `EncryptCookies::except`. Implement the trait for one that has
+/// to look something up.
+pub trait RemembersLastLoginMethod<U>: Send + Sync + 'static {
+    /// Whether to remember that `user` signed in with `method`. Only
+    /// `Ok(true)` does.
+    fn remembers(
+        &self,
+        request: &laravel::http::Request,
+        user: &U,
+        method: &str,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+impl<U, F> RemembersLastLoginMethod<U> for F
+where
+    U: Sync,
+    F: Fn(&laravel::http::Request, &U, &str) -> bool + Send + Sync + 'static,
+{
+    fn remembers(
+        &self,
+        request: &laravel::http::Request,
+        user: &U,
+        method: &str,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send {
+        std::future::ready(Ok(self(request, user, method)))
+    }
+}
+
+trait ErasedLastLoginMethod<U>: Send + Sync {
+    fn remembers<'a>(
+        &'a self,
+        request: &'a laravel::http::Request,
+        user: &'a U,
+        method: &'a str,
+    ) -> Boxed<'a, bool>;
+}
+
+impl<U: Sync + 'static, T: RemembersLastLoginMethod<U>> ErasedLastLoginMethod<U> for T {
+    fn remembers<'a>(
+        &'a self,
+        request: &'a laravel::http::Request,
+        user: &'a U,
+        method: &'a str,
+    ) -> Boxed<'a, bool> {
+        Box::pin(RemembersLastLoginMethod::remembers(
+            self, request, user, method,
+        ))
+    }
+}
+
+/// A callback's future that panics, answered as an error: the application's
+/// code runs in the middle of a sign in, which mustn't fail over it.
+struct Unwinding<'a, T>(Boxed<'a, T>);
+
+impl<T> Future for Unwinding<'_, T> {
+    type Output = laravel::Result<T>;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let future = &mut self.0;
+
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(polled) => polled,
+            Err(_) => std::task::Poll::Ready(Err(callback_panicked())),
+        }
+    }
+}
+
+fn callback_panicked() -> laravel::Error {
+    laravel::Error::msg(
+        "Keyring: the callback given to remember_last_login_method_when() panicked, so this sign in isn't remembered.",
+    )
+}
+
 trait ErasedCreate<U>: Send + Sync {
     fn validate(&self, input: Input) -> Boxed<'_, Input>;
     fn create(&self, input: Input) -> Boxed<'_, U>;
@@ -571,6 +686,7 @@ pub(crate) struct Actions<U> {
     enrollment: Option<Arc<dyn ErasedEnrollment<U>>>,
     sign_in: Option<Arc<dyn ErasedSignIn<U>>>,
     after_registering: Option<Arc<dyn ErasedAfterRegistering<U>>>,
+    last_login_method: Option<Arc<dyn ErasedLastLoginMethod<U>>>,
 }
 
 impl<U> Clone for Actions<U> {
@@ -585,6 +701,7 @@ impl<U> Clone for Actions<U> {
             enrollment: self.enrollment.clone(),
             sign_in: self.sign_in.clone(),
             after_registering: self.after_registering.clone(),
+            last_login_method: self.last_login_method.clone(),
         }
     }
 }
@@ -601,6 +718,7 @@ impl<U> Default for Actions<U> {
             enrollment: None,
             sign_in: None,
             after_registering: None,
+            last_login_method: None,
         }
     }
 }
@@ -719,6 +837,35 @@ impl<U: Authenticatable> Actions<U> {
     ) -> laravel::Result<bool> {
         match &self.after_registering {
             Some(when) => when.signs_in(user, request).await,
+            None => Ok(true),
+        }
+    }
+
+    pub(crate) fn set_last_login_method(&mut self, when: impl RemembersLastLoginMethod<U>)
+    where
+        U: Sync,
+    {
+        self.last_login_method = Some(Arc::new(when));
+    }
+
+    /// The application's answer to whether to remember that the user signed
+    /// in with `method`: yes without one, as the PHP package's
+    /// `remembersLastLoginMethod()`. One that panics is an error, as the PHP
+    /// package's callback that throws is.
+    pub(crate) async fn remembers_last_login_method(
+        &self,
+        request: &laravel::http::Request,
+        user: &U,
+        method: &str,
+    ) -> laravel::Result<bool> {
+        match &self.last_login_method {
+            // A closure runs as its future is made, the rest as it's polled.
+            Some(when) => match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                when.remembers(request, user, method)
+            })) {
+                Ok(remembers) => Unwinding(remembers).await,
+                Err(_) => Err(callback_panicked()),
+            },
             None => Ok(true),
         }
     }

@@ -14,6 +14,7 @@
 - [Devices](#devices)
 - [Sessions](#sessions)
 - [Impersonation](#impersonation)
+- [Last Login Method](#last-login-method)
 - [Protected Attributes and Email Changes](#protected-attributes-and-email-changes)
 - [Passwords](#passwords)
 - [Risk](#risk)
@@ -74,6 +75,7 @@ cfg.Features.ManageAuthenticators = true
 cfg.Features.Devices = true
 cfg.Features.EmailChanges = true
 cfg.Features.Impersonation = true
+cfg.Features.LastLoginMethod = true
 ```
 
 Signing in and out, challenges and step-up are always on. Everything else is a `bool` in `Features`, which adds its routes only once it's on. **Registration, resets, email verification, password changes and email changes start off**, unlike the PHP package, whose config turns them on, since each runs code of yours. `SecurityLog` starts on. Turn one on and give Keyring what it needs:
@@ -87,6 +89,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 | `EmailChanges` | `ValidateEmailChangesWith()`, a `ValidatesEmailChanges`. |
 | `ManageAuthenticators` | With `Registration` on, `EmailVerification` too, or `AllowEnrollmentWhen()`. |
 | `Impersonation` | `AllowImpersonationWhen()`. Until then nobody may. |
+| `LastLoginMethod` | Nothing, but its cookie in `EncryptCookies`'s `Except`, for the page's scripts to read it. See [Leaving the Cookie Unencrypted](last-login-method.md#leaving-the-cookie-unencrypted). |
 | `SecurityLog` | Nothing. Off, entries go to the application's log instead. |
 
 Single sign-on is a factor rather than a feature: `Factors.SingleSignOn`, with providers in `SSO.Providers`. See [Single Sign-On](#single-sign-on).
@@ -241,8 +244,19 @@ Keyring keeps the session registry in `keyring_sessions` on the application's da
 | `Impersonation.ShowInSessions`, `ShowInActivity` | `nil`, `nil` (on) | Whether the user's sessions list shows the impersonated session, and the activity its start and end. There's no activity feed yet, so nothing reads `ShowInActivity`. |
 | `Impersonation.Middleware` | `RequireAssurance[U]{Level: keyring.AAL2}`, `RequireFreshVerification[U]{Within: 15 * time.Minute}` | What starting asks of the impersonator's session, the PHP package's `impersonation.middleware`. `Register` fills it in when it's `nil`. An empty list asks for nothing more. |
 | `Impersonation.RedirectURL`, `ReturnURL` | Empty | Where starting goes, and where going back goes. Empty is `Home`. |
+| `Impersonation.SignOutRoutes` | Empty | Names of your own routes that sign out, as `web.Request.RouteIs` takes them. Like Keyring's `POST /logout`, they always sign the browser out, even when the impersonation is over by the time they arrive. `Register` refuses an empty name. |
 
 Who may impersonate whom is `AllowImpersonationWhen()`. Set the fields one at a time: assigning `cfg.Impersonation` whole leaves `Lifetime` at zero, which `Register` refuses. See [Impersonation](impersonation.md).
+
+## Last Login Method
+
+| Setting | Default | Notes |
+|---|---|---|
+| `LastLoginMethod.Cookie` | Empty | The cookie's name. Empty is `last_login_method`, prefixed over HTTPS like the device cookie. `Register` refuses one another cookie has while the feature is on. |
+| `LastLoginMethod.CookieLifetime` | 30 days | How long the browser keeps it after each sign in. `Register` refuses one under a minute while `Features.LastLoginMethod` is on. |
+| `LastLoginMethod.HTTPOnly` | `false` | Whether to keep the cookie from JavaScript. |
+
+Whether a sign in is remembered is `RememberLastLoginMethodWhen()`. Set the fields one at a time: assigning `cfg.LastLoginMethod` whole leaves `CookieLifetime` at zero, which `Register` refuses. See [Last Login Method](last-login-method.md).
 
 ## Protected Attributes and Email Changes
 
@@ -346,6 +360,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::unlock($user)` | `Unlock()`. `ClearAccount()` starts the account's sign-in limits over. A second factor's limits can't be cleared alone yet. |
 | `Keyring::allowSignInWhen()`, `allowEnrollmentWhen()`, `allowImpersonationWhen()` | `AllowSignInWhen()`, `AllowEnrollmentWhen()` and `AllowImpersonationWhen()`. |
 | `Keyring::impersonate()`, `stopImpersonating()` | `Impersonate()` and `StopImpersonating()`. |
+| `Keyring::rememberLastLoginMethodWhen()`, `lastLoginMethod()`, `forgetLastLoginMethod()` | `RememberLastLoginMethodWhen()`, `LastLoginMethod()` and `ForgetLastLoginMethod()`. |
 | `Keyring::linkRootUsing()` | `LinkRoot` in the config. |
 | `Keyring::sso()` | `cfg.SSO.Extend()`, and `StartSSO()`, `CompleteSSO()`, `LinkedSSO()` and `LinkNewAccount()`. |
 | `Keyring::recordIpsUsing()` | Not available yet. |

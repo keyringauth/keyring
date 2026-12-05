@@ -213,6 +213,10 @@ pub struct KeyringConfig {
     /// Signing in as another user, the PHP package's `impersonation`
     /// section, for `features.impersonation`.
     pub impersonation: Impersonation,
+    /// The cookie that remembers how each browser last signed in, the PHP
+    /// package's `last_login_method` section, for
+    /// `features.last_login_method`.
+    pub last_login_method: LastLoginMethod,
     /// When `keyring:prune` runs each day, `HH:MM` in UTC (Laravel for Rust's
     /// scheduler reads every time in UTC, where the PHP package's uses
     /// the app's timezone), as the PHP package's `prune_at`. A time that
@@ -467,6 +471,43 @@ pub struct Features {
     /// with [`allow_impersonation_when`](crate::KeyringServiceProvider::allow_impersonation_when).
     /// Off, as the PHP package's config starts it.
     pub impersonation: bool,
+    /// Remembering in a cookie how each browser last signed in, for a
+    /// "Last used" hint on the login page, which gets it as the
+    /// `lastLoginMethod` prop: `Features::lastLoginMethod()`. See
+    /// [`last_login_method`](crate::last_login_method). The application can
+    /// ask for consent first with
+    /// [`remember_last_login_method_when`](crate::KeyringServiceProvider::remember_last_login_method_when).
+    /// Off, as the PHP package's config starts it.
+    pub last_login_method: bool,
+}
+
+/// The cookie that remembers how each browser last signed in, as the PHP
+/// package's `last_login_method` section has it.
+#[derive(Debug, Clone)]
+pub struct LastLoginMethod {
+    /// The cookie's name. `None` names it `last_login_method` over plain
+    /// HTTP, and prefixes it over HTTPS as the device cookie is:
+    /// `__Host-last_login_method`, or `__Secure-last_login_method` when the
+    /// session cookie is shared with subdomains or kept to a path. The
+    /// cookie is never encrypted, so leave it out of `EncryptCookies` (see
+    /// [`unencrypted_cookies`](crate::last_login_method::unencrypted_cookies)).
+    pub cookie: Option<String>,
+    /// How long the browser keeps it after each sign in: 30 days. Anything
+    /// under a minute stops the application booting while the feature is on.
+    pub cookie_lifetime: Duration,
+    /// Whether the cookie is kept from the page's scripts, leaving only the
+    /// login page's prop with it: off, so they can read it.
+    pub http_only: bool,
+}
+
+impl Default for LastLoginMethod {
+    fn default() -> Self {
+        Self {
+            cookie: None,
+            cookie_lifetime: Duration::from_secs(30 * 24 * 60 * 60),
+            http_only: false,
+        }
+    }
 }
 
 /// Signing in as another user, as the PHP package's `impersonation`
@@ -494,6 +535,12 @@ pub struct Impersonation {
     pub redirect_url: Option<String>,
     /// Where stopping, or running out, goes back to, `home` when `None`.
     pub return_url: Option<String>,
+    /// Paths of the application's own routes that sign out, a trailing `*`
+    /// matching the rest, where the PHP package's `sign_out_routes` names
+    /// routes. Keyring's `POST /logout`, and these, always sign the browser
+    /// out, even when the impersonation is over by the time they arrive:
+    /// they never go back.
+    pub sign_out_routes: Vec<String>,
 }
 
 impl Default for Impersonation {
@@ -506,6 +553,7 @@ impl Default for Impersonation {
             fresh_for: Some(Duration::from_secs(15 * 60)),
             redirect_url: None,
             return_url: None,
+            sign_out_routes: Vec::new(),
         }
     }
 }
@@ -1917,6 +1965,7 @@ impl KeyringConfig {
             protected: Vec::new(),
             sso: crate::sso::SsoConfig::default(),
             impersonation: Impersonation::default(),
+            last_login_method: LastLoginMethod::default(),
             prune_at: Some("03:00".to_owned()),
         }
     }

@@ -366,6 +366,12 @@ func checkTheToken(r *web.Request) {
 // shouldSave decides, last, whether the request's session is saved, as the
 // PHP package's SkipsReplacedSessions::shouldSave().
 func shouldSave(r *web.Request, o *overlap) bool {
+	// Another request hands the browser its session. Its answer may reach
+	// the browser first, so this one's cookies would replace it.
+	if impersonationLeft(r) {
+		return false
+	}
+
 	o.mu.Lock()
 	sent, signedIn := o.sent, o.signedIn
 	o.mu.Unlock()
@@ -609,7 +615,9 @@ func (s skippingStore) Write(ctx context.Context, id string, payload []byte, wri
 }
 
 func (s skippingStore) Destroy(ctx context.Context, id string) error {
-	if skipping(ctx) {
+	// One that left the browser's session to another request still ends
+	// the session it was sent with, as it would have saved: its old ID.
+	if skipping(ctx) && !impersonationLeft(ctx) {
 		return nil
 	}
 
