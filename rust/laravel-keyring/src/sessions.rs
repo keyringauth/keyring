@@ -294,7 +294,7 @@ pub(crate) fn acting_until() -> Option<Instant> {
 ///
 /// A change made inside another for the same owner, as an application's
 /// password action that calls
-/// [`force_remove_authenticators`](crate::force_remove_authenticators)
+/// [`force_remove_all_authenticators`](crate::force_remove_all_authenticators)
 /// while a reset holds the lock, runs under the lock that's held
 /// ([`HOLDING`]) rather than waiting on it: the cache lock isn't
 /// re-entrant, so it would wait on itself. What it ends is announced when

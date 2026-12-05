@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, RFC_3339, signInWithPassword } from '../src/flows'
-import { addRecoveryCodes, addTotp, codesTo, createUser, latestCodeTo, securityLog, type User } from '../src/hooks'
+import { addEmailCode, addRecoveryCodes, addTotp, codesTo, createUser, latestCodeTo, securityLog, type User } from '../src/hooks'
 import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
@@ -363,6 +363,26 @@ describe('removing an authenticator', () => {
 
     expect(refused.status).toBe(429)
     expect(refused.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] }, reason: 'throttled' })
+  })
+
+  test('an unconfirmed one is the user\'s to rename and remove too', async () => {
+    const user = await createUser()
+    const id = await addEmailCode(user, { unconfirmed: true })
+    const browser = new Browser()
+    // Nothing unconfirmed is asked for: the password alone signs in.
+    await signInWithPassword(browser, user)
+
+    const renamed = await browser.patch(`/user/authenticators/${id}`, { name: 'Renamed' })
+
+    expect(renamed.status).toBe(200)
+    expect(renamed.body.authenticator).toMatchObject({ id, name: 'Renamed' })
+
+    const removed = await browser.delete(`/user/authenticators/${id}`, {})
+
+    expect(removed.status).toBe(200)
+    expect(removed.body).toEqual({ status: 'authenticator-removed', message: expect.any(String) })
+    expect((await securityLog(user)).map(event => event.type)).toContain('authenticator_removed')
+    expect((await browser.delete(`/user/authenticators/${id}`, {})).status).toBe(404)
   })
 
   test('someone else\'s authenticator is a 404, and goes on record', async () => {

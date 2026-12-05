@@ -763,6 +763,101 @@ async fn keeps_the_default_the_default_when_it_is_picked_again(
     Ok(())
 }
 
+/// An authenticator whose enrollment was never confirmed, with a credential
+/// ID when it's a key.
+async fn unconfirmed(id: i64, factor: &str, credential: Option<&str>) -> laravel::Result<String> {
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, credential_id, created_at,
+                updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, {factor}, 'Unconfirmed', {credential}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    Ok(row)
+}
+
+#[laravel::test(app = app)]
+async fn an_unconfirmed_one_is_the_users_to_rename(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let row = unconfirmed(id, "totp", None).await?;
+    let mut browser = signed_in(&app).await;
+
+    patch(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{row}"),
+        json!({ "name": "Renamed" }),
+    )
+    .await
+    .assert_ok()
+    .assert_json_path("authenticator.name", "Renamed");
+
+    assert_eq!(
+        db::query!("SELECT name FROM keyring_authenticators WHERE id = {row}")
+            .scalar::<String>()
+            .await?
+            .as_deref(),
+        Some("Renamed")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn a_new_passkey_excludes_an_unconfirmed_key_too(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    unconfirmed(id, "passkey", Some("dW5jb25maXJtZWQta2V5")).await?;
+    let mut browser = signed_in(&app).await;
+
+    let options = browser
+        .post(
+            "/user/authenticators/passkey",
+            json!({ "password": PASSWORD }),
+        )
+        .await
+        .assert_ok()
+        .json()["enrollment"]["options"]
+        .clone();
+
+    assert_eq!(
+        options["excludeCredentials"][0]["id"],
+        "dW5jb25maXJtZWQta2V5"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn an_unconfirmed_one_is_the_users_to_remove_too(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let row = unconfirmed(id, "totp", None).await?;
+    let mut browser = signed_in(&app).await;
+
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{row}"),
+        json!({}),
+    )
+    .await
+    .assert_ok();
+
+    assert!(factors(id).await?.is_empty());
+    assert!(
+        logged()
+            .await?
+            .contains(&"authenticator_removed".to_owned())
+    );
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn someone_elses_authenticator_is_a_404_on_record(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
