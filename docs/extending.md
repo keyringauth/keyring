@@ -28,6 +28,7 @@ Start with the table below. The [Recipes](recipes.md) page has worked examples o
 | The attribute users sign in with, and the one holding their address | `username` and `email` | [Guard and Users](configuration.md#guard-and-users) |
 | Creating users, resetting and changing passwords, validating a new address | The published actions in `app/Actions/Keyring` | [Protected Changes](protected-changes.md) |
 | Every email: wording, template, channel, or whether it's sent | `Keyring::notifications()`, your own class for a type or `null`, and `SecurityNotice::toMailUsing()` | [Security Emails](security-log-and-emails.md#security-emails) |
+| The greeting at the top of every email | `Keyring::greetUsing()` | [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name) |
 | What a page renders | `Keyring::page()` | [Pages](sign-in-flow.md#pages) |
 | What Keyring answers with | `Keyring::respondWith()` and the contracts in `Keyring\Contracts\Responses` | [Responses](sign-in-flow.md#responses) |
 | Validation and status messages | The `keyring-lang` translation files | [Messages and Translations](configuration.md#messages-and-translations) |

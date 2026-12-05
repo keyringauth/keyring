@@ -111,6 +111,9 @@ where
         token,
         address,
         minutes: config.passwords.expire.as_secs() / 60,
+        greeting: config
+            .notifications
+            .greeting(crate::notifications::Notifiable::User(&user)),
         user: std::sync::Arc::new(user),
     };
 

@@ -27,6 +27,7 @@ impl SendsCodes<User> for Texts {
             enrolling: to.enrolling,
             contact: None,
             url: None,
+            greeting: None,
         }
         .message();
 

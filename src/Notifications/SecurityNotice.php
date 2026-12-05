@@ -234,7 +234,7 @@ abstract class SecurityNotice extends Notification implements ShouldQueueAfterCo
             return (self::$toMailCallback)($this, $notifiable);
         }
 
-        $message = new MailMessage()->subject($this->subject())->line(MailText::plain($this->intro()));
+        $message = MailText::message($notifiable)->subject($this->subject())->line(MailText::plain($this->intro()));
 
         $details = array_filter([__('When') => $this->whenFor($notifiable), __('Device') => $this->device, __('Location') => $this->place(), __('IP address') => $this->ip]);
 

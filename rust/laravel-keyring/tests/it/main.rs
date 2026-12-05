@@ -22,6 +22,7 @@ mod deletion;
 mod device_routes;
 mod devices;
 mod email_changes;
+mod email_greeting;
 mod enrollment;
 mod factors;
 mod flow_emails;

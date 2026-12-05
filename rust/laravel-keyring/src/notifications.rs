@@ -17,6 +17,7 @@
 
 mod country_names;
 pub(crate) mod flow;
+pub(crate) mod greeting;
 
 use std::any::{Any, TypeId};
 use std::borrow::Cow;
@@ -44,6 +45,7 @@ pub use self::flow::{
     AlreadyRegistered, ConfirmEmailChange, EmailAddressInUse, EmailChangeNotice, MailWith,
     ResetLink, VerificationLink,
 };
+pub use self::greeting::{Notifiable, greeting};
 
 /// Every kind of security notice, as the PHP package's notification types
 /// name them.
@@ -120,6 +122,10 @@ pub struct SecurityNotice {
     /// line, and nothing else, so coordinates stay off the queue. `None`
     /// when it placed it nowhere. [`place`](Self::place) says it in words.
     pub location: Option<Location>,
+    /// The greeting for who it's to, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 impl SecurityNotice {
@@ -303,12 +309,14 @@ impl SecurityNotice {
     }
 
     /// Keyring's own email for the notice, as the PHP package's
-    /// `SecurityNotice::toMail()` builds it: the intro, the details, the
-    /// button when it has one, what to do if it wasn't the user, and who to
-    /// contact. A plain-text body, and an HTML one with everything escaped.
+    /// `SecurityNotice::toMail()` builds it: the greeting when it has one,
+    /// the intro, the details, the button when it has one, what to do if it
+    /// wasn't the user, and who to contact. A plain-text body, and an HTML
+    /// one with everything escaped.
     pub fn message(&self) -> Message {
-        let mut text = vec![self.intro()];
-        let mut html = vec![paragraph(&self.intro())];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.push(self.intro());
+        html.push(paragraph(&self.intro()));
 
         for (label, value) in self.details() {
             text.push(format!("{label}: {value}"));
@@ -386,6 +394,10 @@ pub struct VerificationCode {
     /// else opens a page asking for the code to be typed in that browser.
     /// It carries the code, so nothing should log it either.
     pub url: Option<String>,
+    /// The greeting for the user, such as "Hello Taylor,", from
+    /// [`greet_using`](crate::config::Notifications::greet_using), or `None`
+    /// for none. Plain text, so escape it in HTML.
+    pub greeting: Option<String>,
 }
 
 // By hand, so the code never reaches a log through `{:?}`.
@@ -398,6 +410,7 @@ impl std::fmt::Debug for VerificationCode {
             .field("enrolling", &self.enrolling)
             .field("contact", &self.contact)
             .field("url", &self.url.as_ref().map(|_| "[redacted]"))
+            .field("greeting", &self.greeting)
             .finish()
     }
 }
@@ -419,12 +432,14 @@ impl VerificationCode {
     }
 
     /// Keyring's own email for the code, with the PHP package's wording: a
-    /// plain-text body, and an HTML one. With a `url`, a "Sign in" button
-    /// follows the code, and says where it works.
+    /// plain-text body, and an HTML one, opening with the greeting when it
+    /// has one. With a `url`, a "Sign in" button follows the code, and says
+    /// where it works.
     pub fn message(&self) -> Message {
         let expires = format!("It expires in {} minutes.", self.minutes);
-        let mut text = vec![self.intro(), expires.clone()];
-        let mut html = vec![paragraph(&self.intro()), paragraph(&expires)];
+        let (mut text, mut html) = crate::emails::opening(self.greeting.as_deref());
+        text.extend([self.intro(), expires.clone()]);
+        html.extend([paragraph(&self.intro()), paragraph(&expires)]);
 
         if let Some(url) = &self.url {
             let only_there = "The button only works in the browser where you started signing \
@@ -606,6 +621,7 @@ where
 
     let mut notice = notice(kind, with, true, &config).await;
     notice.timezone = timezone_of(user);
+    notice.greeting = config.notifications.greeting(Notifiable::User(user));
 
     // Laravel for Rust builds the email as it queues it, where the PHP package
     // builds it in the queue worker: an address the mailer won't take is
@@ -655,6 +671,7 @@ async fn notice(
         url: with.url,
         contact: config.support_contact.clone(),
         location,
+        greeting: None,
     }
 }
 
@@ -797,7 +814,10 @@ async fn send_to_address(
         return Ok(());
     }
 
-    let notice = notice(kind, With::default(), describe_request, &config).await;
+    let notice = SecurityNotice {
+        greeting: config.notifications.greeting(Notifiable::Address(address)),
+        ..notice(kind, With::default(), describe_request, &config).await
+    };
     let message = config.notifications.message(&notice);
 
     if let Err(error) = laravel::mail::to(laravel::mail::Address::new(address))
@@ -1243,6 +1263,7 @@ mod tests {
             url: None,
             contact: None,
             location: None,
+            greeting: None,
         }
     }
 
@@ -1475,6 +1496,7 @@ mod tests {
             enrolling: false,
             contact: None,
             url: Some("https://example.test/login/challenge/email-code/link?token=secret".into()),
+            greeting: None,
         };
 
         assert_eq!(code.intro(), "Your verification code is 12345678");

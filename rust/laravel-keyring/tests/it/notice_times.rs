@@ -152,6 +152,7 @@ fn notice_at(at: Timestamp, timezone: TimeZone) -> SecurityNotice {
         url: None,
         contact: None,
         location: None,
+        greeting: None,
     }
 }
 

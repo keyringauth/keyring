@@ -327,7 +327,7 @@ func (k *Keyring[U]) sendVerificationLink(ctx context.Context, user *U) error {
 		return err
 	}
 
-	return k.sendAccountMail(ctx, recipientOf(user), AccountEmail{
+	return k.sendAccountMail(ctx, user, recipientOf(user), AccountEmail{
 		Type:    "verify_email",
 		URL:     link,
 		Minutes: int(k.config.VerificationLinkFor / time.Minute),
@@ -570,6 +570,13 @@ type AccountEmail struct {
 	ExpiresIn string
 	// Contact is [Config.SupportContact], for email_change_notice.
 	Contact string
+	// Greeting is the greeting for who it's to, such as "Hello Taylor,",
+	// from [Keyring.GreetUsing], or "" for none: given the user for
+	// verify_email and reset_password, and the bare address for the rest.
+	// Keyring's own verify_email and reset_password leave it out, keeping
+	// Laravel's wording, so for those it's for an email of the
+	// application's own. It's plain text, so escape it in HTML.
+	Greeting string
 }
 
 // Build returns Keyring's own email, with the lines of the PHP package's
@@ -577,11 +584,12 @@ type AccountEmail struct {
 // AlreadyRegistered): a plain-text
 // body, its lines a blank line apart, and an HTML one with everything
 // escaped, without Laravel's notification layout, as the security notices
-// have it.
+// have it. Keyring's own open with the Greeting when there's one, as in
+// the PHP package; Laravel's two keep their wording without it.
 func (e AccountEmail) Build() mail.Message {
 	switch e.Type {
 	case "reset_password":
-		return accountMessage("Reset your password",
+		return accountMessage("", "Reset your password",
 			[]string{"You are receiving this email because we received a password reset request for your account."},
 			"Reset Password", e.URL,
 			[]string{
@@ -595,16 +603,16 @@ func (e AccountEmail) Build() mail.Message {
 		}
 		after = append(after, "If this wasn't you, you can ignore this email.")
 
-		return accountMessage("You already have an account",
+		return accountMessage(e.Greeting, "You already have an account",
 			[]string{"Someone tried to create an account with this email address. It already has one, so nothing was created or changed."},
 			"Sign in", e.URL, after)
 	case "confirm_email_change":
-		return accountMessage("Confirm your new email address",
+		return accountMessage(e.Greeting, "Confirm your new email address",
 			[]string{"Please confirm this is the new email address for your account."},
 			"Confirm email address", e.URL,
 			[]string{"This link expires " + e.ExpiresIn + ".", "If you didn't ask for this, you can ignore this email."})
 	case "email_address_in_use":
-		return accountMessage("Someone tried to use your email address",
+		return accountMessage(e.Greeting, "Someone tried to use your email address",
 			[]string{
 				"Someone tried to change another account's email address to this one. This address already has an account, so nothing was changed.",
 				"If this was you, sign in to your existing account instead. Otherwise, you can ignore this email.",
@@ -616,7 +624,7 @@ func (e AccountEmail) Build() mail.Message {
 			before = append(before, "To finish the change, confirm it from this address too.")
 			action = "Confirm the change"
 		}
-		message := accountMessage("Your email address is being changed", before, action, e.URL,
+		message := accountMessage(e.Greeting, "Your email address is being changed", before, action, e.URL,
 			[]string{"Wasn't you? This link cancels the change and signs you out everywhere:", e.RevertURL})
 		if e.Contact != "" {
 			const line = "If this wasn't you and you need help, contact us:"
@@ -630,18 +638,19 @@ func (e AccountEmail) Build() mail.Message {
 
 		return message
 	default:
-		return accountMessage("Verify your email address",
+		return accountMessage("", "Verify your email address",
 			[]string{"Please click the button below to verify your email address."},
 			"Verify Email Address", e.URL,
 			[]string{"If you did not create an account, no further action is required."})
 	}
 }
 
-// accountMessage is an email of lines before a button, the button (none
-// for an empty action), and lines after.
-func accountMessage(subject string, before []string, action, link string, after []string) mail.Message {
-	text := append([]string{}, before...)
-	htmlLines := make([]string, 0, len(before)+len(after)+1)
+// accountMessage is an email of the greeting (none for an empty one),
+// lines before a button, the button (none for an empty action), and lines
+// after.
+func accountMessage(greeting, subject string, before []string, action, link string, after []string) mail.Message {
+	text, htmlLines := opening(greeting)
+	text = append(text, before...)
 	for _, line := range before {
 		htmlLines = append(htmlLines, paragraph(line))
 	}
@@ -661,13 +670,15 @@ func accountMessage(subject string, before []string, action, link string, after 
 
 // sendAccountMail sends the email to an address with the mailer, not
 // through the queue: the application's own from Notifications.AccountMail,
-// or Keyring's. As the PHP package's Laravel sends VerifyEmail,
+// or Keyring's, with the greeting for the user, or for the bare address
+// when user is nil. As the PHP package's Laravel sends VerifyEmail,
 // ResetPassword and AlreadyRegistered, none of them ShouldQueue: a queued
 // one would keep its link (a reset link's token) in the jobs table, and in
 // failed_jobs when sending fails. Every caller sends from r.Background, as
 // PHP's defer(), so the mailer is never waited on for the answer and a
 // failure is reported, not answered.
-func (k *Keyring[U]) sendAccountMail(ctx context.Context, to mail.Address, email AccountEmail) (err error) {
+func (k *Keyring[U]) sendAccountMail(ctx context.Context, user *U, to mail.Address, email AccountEmail) (err error) {
+	email.Greeting = k.Greeting(ctx, user, to.Email)
 	var mailable mail.Mailable = email
 	if k.config.Notifications.AccountMail != nil {
 		func() {

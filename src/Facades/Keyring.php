@@ -28,6 +28,8 @@ use Keyring\KeyringManager;
  * @method static bool hasNotification(string $type)
  * @method static \Illuminate\Notifications\Notification|null notification(string $type, array<string, mixed> $arguments = [])
  * @method static \Illuminate\Notifications\Notification requiredNotification(string $type, array<string, mixed> $arguments = [])
+ * @method static \Keyring\KeyringManager greetUsing(\Closure $callback)
+ * @method static string|null greeting(object $notifiable)
  * @method static \Keyring\Testing\KeyringFake fake()
  * @method static \Keyring\KeyringManager createUsersUsing(string $action)
  * @method static \Keyring\KeyringManager resetUserPasswordsUsing(string $action)
