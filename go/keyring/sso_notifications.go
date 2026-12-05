@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"time"
 
+	laravel "go.laravel.com"
 	"go.laravel.com/cache"
 	"go.laravel.com/db"
 	"go.laravel.com/event"
@@ -37,7 +38,8 @@ const providerNotificationsFor = 2 * 24 * time.Hour
 // its users, once it's checked to be the provider's, as the PHP package's
 // ProviderNotification. The issuer and subject name the account, as an
 // Identity's do. Keyring acts on four types: [NotificationConsentRevoked]
-// and [NotificationAccountDeleted] unlink the user, and
+// signs the user out and forgets the link's refresh token,
+// [NotificationAccountDeleted] signs them out and unlinks them, and
 // [NotificationEmailDisabled] and [NotificationEmailEnabled] say whether
 // their private relay address forwards mail. Any other is acknowledged and
 // left alone.
@@ -53,21 +55,39 @@ type ProviderNotification struct {
 	Email *string
 	// Event is everything the provider said, as it said it.
 	Event map[string]any
+	// Time is when it happened, in seconds since the epoch, or failing
+	// that when the provider sent it, or 0 when it doesn't say.
+	Time int64
 }
 
-// Unlinks reports whether the user is gone: they stopped using the
-// provider with the application, or deleted their account there.
-func (n ProviderNotification) Unlinks() bool {
+// SignsOut reports whether the user is gone from the provider for the
+// application: they stopped using it with the application, or deleted
+// their account there. Either way Keyring signs them out.
+func (n ProviderNotification) SignsOut() bool {
 	return n.Type == NotificationConsentRevoked || n.Type == NotificationAccountDeleted
+}
+
+// Unlinks reports whether the account at the provider is gone for good,
+// and the link with it: they deleted it there.
+func (n ProviderNotification) Unlinks() bool {
+	return n.Type == NotificationAccountDeleted
+}
+
+// HappenedBefore reports whether it happened before the moment given, in
+// seconds since the epoch: about a link made since, it's stale. One that
+// doesn't say when it happened isn't.
+func (n ProviderNotification) HappenedBefore(unix int64) bool {
+	return n.Time != 0 && n.Time < unix
 }
 
 // ProviderNotified is dispatched when an identity provider told the
 // application about a user's link, server to server, and Keyring acted on
-// it, as the PHP package's event: for consent-revoked and account-delete,
-// the link is already gone (logged as provider_unlinked), and for
-// email-disabled and email-enabled, the link's meta says whether the relay
-// address forwards mail (email_forwarding). Listen for the email ones to
-// ask the user for an address that reaches them.
+// it, as the PHP package's event: for consent-revoked, the user is signed
+// out and the link's refresh token forgotten, for account-delete, they're
+// signed out and the link is already gone (logged as provider_unlinked),
+// and for email-disabled and email-enabled, the link's meta says whether
+// the relay address forwards mail (email_forwarding). Listen for the email
+// ones to ask the user for an address that reaches them.
 type ProviderNotified[U any] struct {
 	User            *U
 	AuthenticatorID string
@@ -77,9 +97,11 @@ type ProviderNotified[U any] struct {
 
 // ssoNotify answers POST /auth/{provider}/notifications, without the
 // session: a notification checked to be the provider's is acted on once,
-// and answered 200, as is a copy or one for an account nobody linked, so
-// the provider stops sending it. One that isn't the provider's is a 400.
-// A provider that sends none is a 404.
+// and answered 200 with {}, as is a copy or one for an account nobody
+// linked, so the provider stops sending it. One that isn't the provider's
+// is a 400, and one that can't be checked because the provider's keys
+// can't be read is a 503, so the provider sends it again. A provider that
+// sends none is a 404.
 func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 	built, err := k.config.SSO.provider(provider)
 	if err != nil {
@@ -97,6 +119,9 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 	notification, err := receiver.Notification(r, body)
 	if failed, ok := errors.AsType[*SSOFailed](err); ok {
 		reportSSO(r, failed)
+		if failed.Reason == SSOUnavailable {
+			return web.JSON(map[string]any{"message": "The notification could not be checked."}).WithStatus(http.StatusServiceUnavailable)
+		}
 
 		return web.JSON(map[string]any{"message": "The notification was refused."}).WithStatus(http.StatusBadRequest)
 	}
@@ -111,47 +136,95 @@ func (k *Keyring[U]) ssoNotify(r *web.Request, provider string) *web.Response {
 }
 
 // handleNotification acts on the notification unless it was acted on
-// before: it unlinks a user who's gone, without revoking anything, since
-// the provider has already let go, or keeps on the link whether their
-// relay address forwards mail. A notification for an account nobody
-// linked does nothing.
+// before, as the PHP package's ProviderNotifications. One whose work fails
+// is forgotten, so the provider's next try acts on it.
+//
+// A user who stopped using the provider with the application is signed
+// out everywhere, as the provider asks, and the link's refresh token,
+// which no longer works, is forgotten without revoking it; the link stays,
+// so they can sign in with the provider again. A user who deleted their
+// account there is signed out and unlinked, even when the link was their
+// only way in, and logged as provider_unlinked. Neither touches a link
+// made after the event happened. A relay address that stopped or started
+// forwarding mail is kept on the link. A notification for an account
+// nobody linked does nothing.
 func (k *Keyring[U]) handleNotification(ctx context.Context, notification ProviderNotification) error {
-	first, err := cache.Add(ctx, "keyring:sso:notification:"+sha256Hex(notification.Provider+"\x00"+notification.ID), true, providerNotificationsFor)
+	key := "keyring:sso:notification:" + sha256Hex(notification.Provider+"\x00"+notification.ID)
+	first, err := cache.Add(ctx, key, true, providerNotificationsFor)
 	if err != nil || !first {
 		return err
+	}
+
+	if err := k.actOnNotification(ctx, notification); err != nil {
+		if forgot := cache.Forget(ctx, key); forgot != nil {
+			laravel.Report(ctx, forgot)
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+// actOnNotification makes the notification's changes to the link and
+// dispatches ProviderNotified in one transaction, so a listener that fails
+// leaves the link as it was for the next try. The sessions it ends stay
+// ended where the session store isn't the database, which the next try
+// does again anyway.
+func (k *Keyring[U]) actOnNotification(ctx context.Context, notification ProviderNotification) error {
+	email := notification.Type == NotificationEmailDisabled || notification.Type == NotificationEmailEnabled
+	if !notification.SignsOut() && !email {
+		return nil
 	}
 
 	link, err := k.ssoLinked(ctx, &Identity{Issuer: notification.Issuer, Subject: notification.Subject})
 	if err != nil || link == nil || link.Type != k.config.AuthenticatableType {
 		return err
 	}
+	if notification.SignsOut() && link.CreatedAt != nil && notification.HappenedBefore(link.CreatedAt.Unix()) {
+		return nil
+	}
 	user, err := k.users.Find(ctx, strconv.FormatInt(link.AuthenticatableID, 10))
 	if err != nil || user == nil {
 		return err
 	}
 
-	switch {
-	case notification.Unlinks():
-		if err := k.unlinkNotified(ctx, user, *link, notification); err != nil {
-			return err
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		switch {
+		case notification.Unlinks():
+			if err := k.unlinkNotified(ctx, user, *link, notification); err != nil {
+				return err
+			}
+		case notification.SignsOut():
+			if _, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Update(ctx, db.Values{"secret": nil}); err != nil {
+				return err
+			}
+		default:
+			meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
+			if err != nil {
+				return err
+			}
+			if err := saveLinkMeta(ctx, link.authenticator, meta, false); err != nil {
+				return err
+			}
 		}
-	case notification.Type == NotificationEmailDisabled || notification.Type == NotificationEmailEnabled:
-		meta, err := withMeta(link.Meta, "email_forwarding", notification.Type == NotificationEmailEnabled)
-		if err != nil {
-			return err
-		}
-		if err := saveLinkMeta(ctx, link.authenticator, meta, false); err != nil {
-			return err
-		}
-	default:
-		return nil
-	}
 
-	return event.Dispatch(ctx, ProviderNotified[U]{User: user, AuthenticatorID: link.ID, Name: link.Name, Notification: notification})
+		if notification.SignsOut() {
+			count, err := k.signOutEverywhere(ctx, user, "", reasonProviderSignedOut)
+			if err != nil {
+				return err
+			}
+			if err := event.Dispatch(ctx, SessionsRevoked[U]{User: user, Count: count}); err != nil {
+				return err
+			}
+		}
+
+		return event.Dispatch(ctx, ProviderNotified[U]{User: user, AuthenticatorID: link.ID, Name: link.Name, Notification: notification})
+	})
 }
 
-// unlinkNotified deletes the link without revoking its token, and logs it
-// as provider_unlinked.
+// unlinkNotified deletes the link without revoking its token, which the
+// provider has already let go of, and logs it as provider_unlinked.
 func (k *Keyring[U]) unlinkNotified(ctx context.Context, user *U, link linkedRow, notification ProviderNotification) error {
 	if _, err := db.Table("keyring_authenticators").Where("id", "=", link.ID).Delete(ctx); err != nil {
 		return err
