@@ -296,7 +296,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 - **The checks the Rust audit moved ahead of the action stay ahead of it**: the current password again, the held one, and one bcrypt can't take are refused before your action runs.
 - **A reset runs under the owner's lock**, so two resets with one link go through once, and is refused once the account's address has changed since the link was found. Laravel's broker takes no lock.
 - **A change's write rolls back** with the user's row lock on PostgreSQL and MySQL when the action fails. On SQLite it stands.
-- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked.
+- **The password actions run with a deadline**, 2 seconds before the owner's 10 second lock lapses, and the breach checks fit within it. A check that runs out counts as unchecked. A removal made from an action that ignores `ctx` and runs past the lock takes the lock again rather than running without it.
 - **`RequirePasswordChange`** takes the reason as a string, `""` for none.
 - **Laravel's messages for `email|max:255`** both show, as Laravel doesn't stop at the first rule a field breaks.
 - **`password_reset_tokens`** is created by Keyring where it's missing, in Laravel's schema, from a migration with a name no PHP application has. An application migration of yours that makes it and sorts before Keyring's keeps its own.

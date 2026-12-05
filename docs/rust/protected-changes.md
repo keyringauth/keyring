@@ -212,6 +212,8 @@ impl UpdatesUserPasswords<User> for UpdateUserPassword {
 
 Keyring checks `current_password` itself, and refuses the current password again, one bcrypt can't take, and one a hold was placed over, before your action runs. It runs your action under the lock on the user, with a deadline a little before the lock lapses, and does everything around the save as the PHP package does: forgets the reset links, cancels an email change, lifts a hold, stops trusting the user's devices, clears the account's sign-in limits, ends every other session (`password_changed`), and moves this one to a new ID and record. It answers `password-updated`.
 
+An action still running at the deadline is stopped, and the change fails with a `500`. A write it had begun can still save the new password after that, so Keyring treats the outcome as unknown and does what a saved password needs: it forgets the reset links, cancels an email change, stops trusting the user's devices and ends every other session. The hold and the sign-in limits stay as they were, and so does this session, which the guard signs out if the new password does land. Keep the action well under the deadline: save the password and return.
+
 > [!WARNING]
 > A new password signs out every other session, whatever `sign_out_others` says. Laravel for Rust's guard keeps a fingerprint of the password hash in each session and signs out every session made before it changed. `sign_out_others` only decides the rest of signing out everywhere, such as a new remember token. The browser that changed it carries on.
 
@@ -290,6 +292,8 @@ impl ResetsUserPasswords<User> for ResetUserPassword {
 ```
 
 Everything around it is the PHP package's: a bad token gets the same `422` on `email` as an address with no account, in at least `timebox`, with `LinkRefused`. A right one uses the link up, unlinks identity providers, signs every session out (`password_reset`), cancels an email change, clears the account's sign-in limits, lifts a risk lock, lifts a hold (or puts one back in force over the same password), verifies the address where registration hides who has an account, and answers `password-reset` naming the `login` page. Nobody is signed in.
+
+Your action runs under the lock on the user, with the same deadline as a change's. One still running then is stopped, and the reset fails with a `500`. Since a write it had begun can still land, the link is used up, identity providers are unlinked and every session is signed out as after a reset that saved. The hold stays.
 
 `passwords.expire` (one hour) and `passwords.throttle` (one minute) stand in for Laravel's broker settings in `config/auth.php`. The `password_reset_tokens` table is yours to create, as a new Laravel app's migrations do: `email` (primary), `token` and `created_at`. There's no Laravel `PasswordReset` event; Keyring dispatches its own.
 

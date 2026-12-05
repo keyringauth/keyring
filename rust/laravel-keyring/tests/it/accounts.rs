@@ -5,9 +5,13 @@
 
 use crate::support;
 
+use std::time::Duration;
+
 use laravel::Application;
 use laravel::db;
 use laravel::testing::prelude::*;
+use laravel_keyring::{Input, ResetsUserPasswords, UpdatesUserPasswords};
+use tokio::sync::Notify;
 
 use self::support::{Browser, PASSWORD, User, Users, user};
 
@@ -526,6 +530,155 @@ async fn a_first_password_set_from_a_session_is_dated_until_a_reset(
         .await
         .assert_ok();
     assert!(set_at().await?.is_none());
+
+    Ok(())
+}
+
+/// A password action whose write lands only once the test lets it, after
+/// Keyring has stopped the action at its deadline and answered: as a
+/// statement the action had sent, or a commit it began, which Laravel for
+/// Rust finishes in a task of its own, can land after the action's future
+/// is dropped.
+struct SavesLate(&'static Notify);
+
+static RESET_LANDS: Notify = Notify::const_new();
+static CHANGE_LANDS: Notify = Notify::const_new();
+
+impl SavesLate {
+    async fn save(&self, user: &User) -> laravel::Result<()> {
+        use laravel::auth::UserProvider;
+
+        let (user, lands) = (user.clone(), self.0);
+        let hash = laravel::hash::make(NEW_PASSWORD).await?;
+        laravel::task::background(async move {
+            lands.notified().await;
+            Users.update_password(&user, &hash).await
+        })?;
+
+        std::future::pending().await
+    }
+}
+
+impl ResetsUserPasswords<User> for SavesLate {
+    async fn reset(&self, user: &User, _input: Input) -> laravel::Result<()> {
+        self.save(user).await
+    }
+}
+
+impl UpdatesUserPasswords<User> for SavesLate {
+    async fn update(&self, user: &User, _input: Input) -> laravel::Result<()> {
+        self.save(user).await
+    }
+}
+
+fn saving_late() -> Application {
+    let app = support::configure_with(
+        |keyring| {
+            keyring.features.reset_passwords = true;
+            keyring.features.update_passwords = true;
+        },
+        |provider| {
+            provider
+                .reset_user_passwords_using(SavesLate(&RESET_LANDS))
+                .update_user_passwords_using(SavesLate(&CHANGE_LANDS))
+        },
+    )
+    .create();
+    app.freeze_second();
+    app
+}
+
+/// Let the late write land, and wait until it has.
+async fn land(lands: &Notify, id: i64) -> laravel::Result<()> {
+    let password = || async {
+        db::query!("SELECT password FROM users WHERE id = {id}")
+            .scalar::<String>()
+            .await
+    };
+    let before = password().await?;
+    lands.notify_one();
+
+    for _ in 0..250 {
+        if password().await? != before {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    panic!("the late write didn't land");
+}
+
+async fn ended_sessions() -> laravel::Result<Vec<String>> {
+    db::query!(
+        "SELECT end_reason FROM keyring_sessions WHERE revoked_at IS NOT NULL AND replaced_by IS NULL"
+    )
+    .select()
+    .await?
+    .iter()
+    .map(|row| row.try_get::<String>("end_reason"))
+    .collect()
+}
+
+async fn reset_links() -> laravel::Result<Option<i64>> {
+    db::query!("SELECT COUNT(*) FROM password_reset_tokens")
+        .scalar::<i64>()
+        .await
+}
+
+// Its outcome is unknown, so it fails, and does what a reset that saved
+// does to whoever knew the old password, in case the write lands later.
+#[laravel::test(app = saving_late)]
+async fn a_reset_stopped_at_its_deadline_signs_out_as_one_that_saved(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (kind, now) = (support::MORPH_CLASS, laravel::now());
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, confirmed_at, created_at, updated_at)
+        VALUES ('linked', {kind}, {id}, 'sso', 'GitHub', {now}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+    php_reset_link(EMAIL, 0).await?;
+    let mut signed_in = Browser::new(&app, "Browser 1");
+    signed_in.sign_in(EMAIL, PASSWORD).await.assert_ok();
+
+    Browser::new(&app, "Browser 2")
+        .post("/reset-password", reset_form(NEW_PASSWORD))
+        .await
+        .assert_server_error();
+    land(&RESET_LANDS, id).await?;
+
+    assert_eq!(ended_sessions().await?, ["password_reset"]);
+    let linked = db::query!("SELECT COUNT(*) FROM keyring_authenticators WHERE factor = 'sso'")
+        .scalar::<i64>()
+        .await?;
+    assert_eq!(linked, Some(0));
+    assert_eq!(reset_links().await?, Some(0));
+
+    Ok(())
+}
+
+#[laravel::test(app = saving_late)]
+async fn a_change_stopped_at_its_deadline_ends_what_the_old_password_started(
+    app: Application,
+) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let mut elsewhere = Browser::new(&app, "Browser 2");
+    browser.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    elsewhere.sign_in(EMAIL, PASSWORD).await.assert_ok();
+    php_reset_link(EMAIL, 0).await?;
+
+    browser
+        .put("/user/password", change_form(PASSWORD, NEW_PASSWORD))
+        .await
+        .assert_server_error();
+    land(&CHANGE_LANDS, id).await?;
+
+    assert_eq!(ended_sessions().await?, ["password_changed"]);
+    assert_eq!(reset_links().await?, Some(0));
 
     Ok(())
 }
