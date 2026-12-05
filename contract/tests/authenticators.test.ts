@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Browser } from '../src/browser'
 import { codeFor, RFC_3339, signInWithPassword } from '../src/flows'
-import { addRecoveryCodes, addTotp, codesTo, createUser, latestCodeTo, securityLog, type User } from '../src/hooks'
+import { addEmailCode, addRecoveryCodes, addTotp, codesTo, createUser, latestCodeTo, securityLog, type User } from '../src/hooks'
 import { PROVIDER, signIn } from '../src/idp'
 import { VirtualPasskey } from '../src/passkey'
 
@@ -231,6 +231,50 @@ describe('adding a passkey', () => {
     await signInWithPasskey(new Browser(), passkey)
   })
 
+  // Each a key in a CBOR map twice, which every implementation refuses,
+  // though a reader that keeps the last of a key would take it.
+  const twice: Record<string, Parameters<VirtualPasskey['attest']>[2]> = {
+    // The ES256 key's five labels (0xa5), then its algorithm (03, -7) again.
+    'a label twice in its COSE key': { key: cose => new Uint8Array([0xa6, ...cose.slice(1), 0x03, 0x26]) },
+    // The attestation object's three keys (0xa3), then "fmt": "none" again.
+    'a key twice in its attestation object': {
+      attestationObject: object => new Uint8Array([0xa4, ...object.slice(1), 0x63, ...new TextEncoder().encode('fmt'), 0x64, ...new TextEncoder().encode('none')]),
+    },
+  }
+
+  for (const [what, change] of Object.entries(twice)) {
+    test(`an answer with ${what} is refused`, async () => {
+      const user = await createUser()
+      const browser = new Browser()
+      await signInWithPassword(browser, user)
+
+      const options = (await browser.post('/user/authenticators/passkey', { password: user.password })).body.enrollment.options
+      const passkey = await VirtualPasskey.create()
+
+      expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, undefined, change) }), 'credential', 'That didn\'t work. Check it and try again.')
+    })
+  }
+
+  // CBOR nests 16 levels below the value it starts in at most, in every
+  // implementation: the ES256 key's five labels (0xa5), then -5 (0x24)
+  // holding arrays in arrays, with 0 in the innermost.
+  const nested = (levels: number) => ({ key: (cose: Uint8Array) => new Uint8Array([0xa6, ...cose.slice(1), 0x24, ...Array(levels).fill(0x81), 0x00]) })
+
+  test('a COSE key nested one level deeper than 16 is refused, and one 16 deep is added', async () => {
+    const user = await createUser()
+    const browser = new Browser()
+    await signInWithPassword(browser, user)
+
+    const begin = async () => (await browser.post('/user/authenticators/passkey', { password: user.password })).body.enrollment.options
+
+    // 16 arrays: the 0 is 17 levels below the key's map.
+    expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(await begin(), undefined, nested(16)) }), 'credential', 'That didn\'t work. Check it and try again.')
+
+    const added = await browser.post('/user/authenticators/passkey/confirm', { credential: await (await VirtualPasskey.create()).attest(await begin(), undefined, nested(15)), name: 'Laptop' })
+
+    expect(added.status).toBe(200)
+  })
+
   test('an answer from another origin is refused, and the options are spent', async () => {
     const user = await createUser()
     const browser = new Browser()
@@ -363,6 +407,26 @@ describe('removing an authenticator', () => {
 
     expect(refused.status).toBe(429)
     expect(refused.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] }, reason: 'throttled' })
+  })
+
+  test('an unconfirmed one is the user\'s to rename and remove too', async () => {
+    const user = await createUser()
+    const id = await addEmailCode(user, { unconfirmed: true })
+    const browser = new Browser()
+    // Nothing unconfirmed is asked for: the password alone signs in.
+    await signInWithPassword(browser, user)
+
+    const renamed = await browser.patch(`/user/authenticators/${id}`, { name: 'Renamed' })
+
+    expect(renamed.status).toBe(200)
+    expect(renamed.body.authenticator).toMatchObject({ id, name: 'Renamed' })
+
+    const removed = await browser.delete(`/user/authenticators/${id}`, {})
+
+    expect(removed.status).toBe(200)
+    expect(removed.body).toEqual({ status: 'authenticator-removed', message: expect.any(String) })
+    expect((await securityLog(user)).map(event => event.type)).toContain('authenticator_removed')
+    expect((await browser.delete(`/user/authenticators/${id}`, {})).status).toBe(404)
   })
 
   test('someone else\'s authenticator is a 404, and goes on record', async () => {

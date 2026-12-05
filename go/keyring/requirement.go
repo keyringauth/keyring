@@ -360,6 +360,17 @@ type storedAuthenticator struct {
 // the PHP side writes, and reading none would sign a user with a second
 // factor in on the password alone.
 func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassword bool) ([]authenticator, error) {
+	return loadStored(ctx, cfg, owner, hasPassword, true)
+}
+
+// loadUnconfirmed is the user's unconfirmed authenticators, which nothing
+// signs in with or counts, read as loadAuthenticators reads the confirmed
+// ones, for a forced removal to take away too.
+func loadUnconfirmed(ctx context.Context, cfg Config, owner account) ([]authenticator, error) {
+	return loadStored(ctx, cfg, owner, false, false)
+}
+
+func loadStored(ctx context.Context, cfg Config, owner account, hasPassword, confirmed bool) ([]authenticator, error) {
 	rows, err := db.Table("keyring_authenticators").
 		Select("id", "authenticatable_type", "factor", "name", "meta", "created_at", "last_used_at", "is_default", "confirmed_at", "secret", "credential_id", "transports").
 		Where("authenticatable_id", "=", owner.id).
@@ -384,7 +395,7 @@ func loadAuthenticators(ctx context.Context, cfg Config, owner account, hasPassw
 		if row.Type != owner.kind {
 			return nil, fmt.Errorf("%w: user %d has them under %q, but it's set to %q. Set it to the morph class the PHP package writes for this user model, or the user's second factor would be skipped", errAuthenticatableType, owner.id, row.Type, owner.kind)
 		}
-		if row.ConfirmedAt != nil {
+		if (row.ConfirmedAt != nil) == confirmed {
 			stored = append(stored, row.read(ctx, cfg))
 		}
 	}

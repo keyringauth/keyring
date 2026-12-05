@@ -15,7 +15,7 @@ composer check     # the PHP checks CI runs: Rector (dry run), Pint, PHPStan, an
 
 Run `composer check` before opening a pull request. It doesn't cover the contract suite or the JavaScript package, which `composer contract` and `bin/ci` run.
 
-The ML-DSA (post-quantum passkey) tests need PHP built with OpenSSL 3.5 or newer, and are skipped on an older one.
+The ML-DSA (post-quantum passkey) tests need PHP built with OpenSSL 3.5 or newer, and are skipped on an older one. CI sets `KEYRING_REQUIRE_MLDSA=1`, which makes them fail there instead.
 
 CI also requires every line of `src/` and `js/src/` to be covered by a test. That needs a coverage driver, pcov or Xdebug, and PHP runs with assertions on so the `assert()` calls count too. `bin/ci tests js` checks coverage the same way CI does. If a line really can't be reached by a test, such as one that only runs when two requests race each other, give it a `@codeCoverageIgnore` comment that says why.
 
