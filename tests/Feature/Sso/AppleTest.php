@@ -353,6 +353,16 @@ describe('the form post', function () {
         expect(fn () => Keyring::sso()->hold(Request::create(SSO_CALLBACK, 'POST'), 'fake'))->toThrow(InvalidArgumentException::class);
     });
 
+    it('counts posts against the per-ip limit, and refuses past it without a session', function () {
+        foreach (range(1, 60) as $ignored) {
+            $this->post(route('keyring.sso.callback', 'apple'), ['state' => 'x'])->assertStatus(303);
+        }
+
+        $refused = $this->post(route('keyring.sso.callback', 'apple'), ['state' => 'x'])->assertStatus(429);
+
+        expect($refused->headers->getCookies())->toBe([]);
+    });
+
     it('answers 404 for a provider that is not configured', function () {
         $this->post(route('keyring.sso.callback', 'nobody'))->assertNotFound();
     });
