@@ -27,6 +27,7 @@
     - [Random Values](#random-values)
     - [Changing an Algorithm](#changing-an-algorithm)
     - [Peppering Passwords](#peppering-passwords)
+    - [Post-Quantum](#post-quantum)
 - [What a Request Costs](#what-a-request-costs)
 - [Standards](#standards)
 - [Known Limitations](#known-limitations)
@@ -503,7 +504,7 @@ If you rotate `APP_KEY` and keep the old key in `APP_PREVIOUS_KEYS`, encrypted v
 | None: stored as it is | A session's registry ID | Nothing is hashed, on purpose. The ID isn't a credential by itself: it only does anything from inside a Laravel session (server-side, or encrypted with `APP_KEY`) or the encrypted "remember me" cookie. Someone who can read the table can make none of those without the key. Laravel keeps its own session IDs the same way. |
 | HMAC-SHA-1 by default, or SHA-256 or SHA-512 where [set up with one](factors.md#authenticator-apps-totp) | TOTP codes (RFC 6238), six digits every 30 seconds | Legacy in OWASP ASVS Appendix C (11.4.1), but the default because every authenticator app makes it. |
 | Laravel's hash manager (`hashing.driver`: bcrypt by default, or Argon2id) | Passwords, the hash an unknown account spends, and the reset tokens Laravel's broker stores | Keyring calls `Hash` and never picks the algorithm or cost. |
-| ES256 (ECDSA P-256 with SHA-256), EdDSA (Ed25519), and RS256 (RSASSA-PKCS1-v1_5 with SHA-256, off by default, 2048 bits at least) | Passkey and security key signatures, limited to [`webauthn.algorithms`](passkeys.md#signature-algorithms) | Proof of holding the key. |
+| ES256 (ECDSA P-256 with SHA-256), EdDSA (Ed25519), RS256 (RSASSA-PKCS1-v1_5 with SHA-256, off by default, 2048 bits at least), and ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204, post-quantum, off by default) | Passkey and security key signatures, limited to [`webauthn.algorithms`](passkeys.md#signature-algorithms) | Proof of holding the key. |
 | X.509 path validation (ECDSA, Ed25519, Ed448, or RSASSA-PKCS1-v1_5 over SHA-224 or stronger, RSA of 2048 bits at least, never SHA-1) | Attestation chains, only for a [`requireAttestation()`](passkeys.md#requiring-attestation) factor | Which maker's key this is. RSA with PKCS #1 v1.5 padding is accepted, which ASVS doesn't approve, because several makers' roots use it. |
 | HMAC-SHA-256 with `APP_KEY`, by Laravel's URL signing | The verification and "this wasn't me" links | That your app made the link, for that route, and it hasn't expired. |
 | SHA-1, unkeyed | Laravel's verification link address, shortened cache keys, and the breached-password lookup's five-character prefix | Nothing rests on it. The link is signed, a cache key isn't secret, and the lookup is the API's own format. |
@@ -595,6 +596,15 @@ Then set `hashing.driver` to `peppered`, after settling three things:
 - **Rotation.** Keep the old pepper to check against, and rehash on sign-in.
 - **Length.** The HMAC is 44 characters, so bcrypt's 72-byte limit stops truncating. Keyring's [password rules](protected-changes.md#password-rules) follow `hashing.driver`, so they stop refusing long passwords only with a driver other than `bcrypt`. A password over 72 bytes is still refused at sign-in while its stored hash is bcrypt, because Keyring can't tell a peppered bcrypt hash from a plain one. So wrap Argon2id, or keep new passwords to 72 bytes.
 
+### Post-Quantum
+
+A large enough quantum computer would break ECDSA, Ed25519 and RSA, and the key exchanges TLS uses today. Hashes and symmetric keys hold up. Here is where each part of Keyring stands.
+
+- **TLS comes first, and it's your web server's job.** Someone can record your traffic today and decrypt it once a quantum computer exists ("harvest now, decrypt later"). Passwords, codes and session cookies in that traffic would be readable then. A hybrid key exchange, `X25519MLKEM768`, stops this. Current browsers offer it, so turn it on in your web server, load balancer or CDN. Keyring never sees the connection and can't do it for you.
+- **Passkeys can use ML-DSA.** Keyring checks ML-DSA-44, ML-DSA-65 and ML-DSA-87 passkeys (FIPS 204). They're off by default, since few authenticators make them yet. List them in [`webauthn.algorithms`](passkeys.md#ml-dsa-post-quantum), first if you want authenticators to prefer them. A passkey signature can't be harvested and broken later to sign in: each answers a challenge that's already spent. What matters is that a key is still safe while it's in use.
+- **Keyed hashes, tokens and codes are already fine.** HMAC-SHA-256, SHA-256, HKDF, TOTP and recovery codes rest on hashes and secret keys, which quantum computers only weaken by about half their bits. 256-bit keys keep 128.
+- **Single sign-on stays classical.** ID tokens are signed by the identity provider with RS256, ES256 or similar. Keyring can only check what providers sign with, and they don't sign with ML-DSA yet.
+
 ## What a Request Costs
 
 The table shows the expensive operations and what stops a stranger running them without limit. It all happens inside a request. Keyring starts no background work, apart from the mail noted.
@@ -658,7 +668,7 @@ This section explains where Keyring's choices come from. A row that departs from
 | TOTP codes accepted one step either side, and no further | RFC 6238, Sec. 5.2 and 6. Departs from ASVS 6.5.5, which a window of zero meets |
 | A passkey challenge of 32 random bytes, answered once and expiring on the server | OWASP Passkey Security Cheat Sheet; OWASP ASVS 5.0.0, 6.7.2 |
 | Sign-in methods presented with when they were added and last used | OWASP Passkey Security Cheat Sheet |
-| ES256 and EdDSA by default, RS256 only when asked for, keys of 2048 bits at least | OWASP ASVS 5.0.0, 11.2.3, 11.6.1; RFC 8812, Sec. 2 |
+| ES256 and EdDSA by default, RS256 and ML-DSA only when asked for, RSA keys of 2048 bits at least | OWASP ASVS 5.0.0, 11.2.3, 11.6.1; RFC 8812, Sec. 2; FIPS 204 |
 | **Notices and risk** | |
 | Emails about changes to sign-in, recovery codes and, with `Features::emailChanges()`, email | NIST Sec. 4.1.2.1, 4.2.1.1, 4.2.3, 4.5, 4.6; OWASP Forgot Password, Multifactor Authentication and Passkey Security Cheat Sheets; ASVS 6.3.7 |
 | Emails about suspicious attempts: failed second factor, sign-in after failures or a quiet period, a credential-stuffing address, locked account, and with `Features::devices()` a new device | ASVS 6.3.5; OWASP Multifactor Authentication and Credential Stuffing Prevention Cheat Sheets |

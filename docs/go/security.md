@@ -27,6 +27,7 @@
     - [Random Values](#random-values)
     - [Changing an Algorithm](#changing-an-algorithm)
     - [Peppering Passwords](#peppering-passwords)
+    - [Post-Quantum](#post-quantum)
 - [What a Request Costs](#what-a-request-costs)
 - [Standards](#standards)
 - [Known Limitations](#known-limitations)
@@ -204,11 +205,11 @@ Use the PHP side's `APP_KEY` when the two share a database.
 | HMAC-SHA256 | Recovery codes, sent codes, session handles, reserved addresses, signed links, reset tokens. |
 | SHA-256 | Device tokens, `sso` credential IDs. |
 | bcrypt, through Laravel for Go's `hash` | Passwords, reset tokens. |
-| ES256, EdDSA, RS256 (Keyring's `webauthn` package) | Passkeys. |
+| ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65, ML-DSA-87 (Keyring's `webauthn` package, ML-DSA through Go's `crypto/mldsa`) | Passkeys. RS256 and ML-DSA only when listed in `WebAuthn.Algorithms`. |
 | RS256, PS256, ES256, EdDSA (Keyring's `jose` package) | Identity providers' ID tokens. |
 | HMAC-SHA1, SHA-256, SHA-512 | Authenticator app codes, as each was set up. |
 
-Unlike the Rust crate, Ed25519 passkeys are checked, so `EdDSA` is offered by default, as in the PHP package.
+Unlike the Rust crate, Ed25519 passkeys are checked, so `EdDSA` is offered by default, as in the PHP package. The post-quantum ML-DSA passkeys are checked too, and off by default, except in a build against the FIPS 140-3 Go Cryptographic Module v1.0.0, which has no ML-DSA, as [ML-DSA (Post-Quantum)](passkeys.md#ml-dsa-post-quantum) says.
 
 ### Random Values
 
@@ -221,6 +222,10 @@ Not available: there's no hasher to swap, as Laravel for Go only hashes password
 ### Peppering Passwords
 
 Not available, as in the PHP package, for the reasons its [docs](../security.md#peppering-passwords) give.
+
+### Post-Quantum
+
+As the [PHP docs](../security.md#post-quantum) say: turn on a hybrid key exchange (`X25519MLKEM768`) in your web server, load balancer or CDN, as Keyring never sees the connection (Go's `crypto/tls` offers it by default); passkeys can use ML-DSA once [`WebAuthn.Algorithms`](passkeys.md#ml-dsa-post-quantum) lists it; the keyed hashes, tokens and codes already hold up; and single sign-on stays classical, as identity providers don't sign with ML-DSA yet.
 
 ## What a Request Costs
 

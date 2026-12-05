@@ -15,6 +15,7 @@ pub(crate) mod challenge;
 pub(crate) mod factor;
 pub(crate) mod key_factors;
 pub(crate) mod keyring;
+pub(crate) mod ml_dsa;
 pub(crate) mod passkeys;
 pub mod recovery;
 pub(crate) mod registration;

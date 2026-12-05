@@ -2107,6 +2107,82 @@ async fn an_rsa_key_is_refused_where_rs256_isnt_listed(app: Application) -> lara
     Ok(())
 }
 
+fn taking_ml_dsa() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.webauthn.algorithms = vec![
+            "ES256".into(),
+            "ML-DSA-44".into(),
+            "ML-DSA-65".into(),
+            "ML-DSA-87".into(),
+        ];
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = taking_ml_dsa)]
+async fn an_ml_dsa_key_whose_public_key_isnt_its_algorithms_length_is_refused(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let mut browser = signed_in(&app).await;
+    let options = passkey_options(&mut browser).await;
+    assert_eq!(
+        options["pubKeyCredParams"],
+        json!([
+            { "type": "public-key", "alg": -7 },
+            { "type": "public-key", "alg": -48 },
+            { "type": "public-key", "alg": -49 },
+            { "type": "public-key", "alg": -50 },
+        ])
+    );
+
+    // Each set's key with another set's length, or a byte short or over.
+    for (algorithm, length) in [
+        (-48, 1952),
+        (-49, 1312),
+        (-49, 1951),
+        (-49, 1953),
+        (-50, 2591),
+        (-50, 0),
+    ] {
+        // Beginning and confirming share the user's six form requests a
+        // minute.
+        app.travel(Duration::from_secs(61));
+        let options = passkey_options(&mut browser).await;
+        let mut key = VirtualPasskey::new();
+        key.cose_key = Some(support::passkey::ml_dsa_key(algorithm, length));
+        let refused = browser
+            .post(
+                "/user/authenticators/passkey/confirm",
+                json!({ "credential": key.attest(&options) }),
+            )
+            .await;
+        refused.assert_unprocessable();
+        assert_eq!(
+            error(refused, "credential"),
+            "That didn't work. Check it and try again.",
+            "{algorithm} with {length} bytes"
+        );
+    }
+
+    // The right length is taken: nothing is signed with `none` attestation.
+    app.travel(Duration::from_secs(61));
+    let options = passkey_options(&mut browser).await;
+    let mut key = VirtualPasskey::new();
+    key.cose_key = Some(support::passkey::ml_dsa_key(-49, 1952));
+    browser
+        .post(
+            "/user/authenticators/passkey/confirm",
+            json!({ "credential": key.attest(&options) }),
+        )
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
 async fn failing_listener(
     _: laravel::event::Event<laravel_keyring::events::AuthenticatorAdded<support::User>>,
 ) -> laravel::Result<()> {

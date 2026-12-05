@@ -160,7 +160,7 @@ let credential = key.register(&options);
 let answer = key.assert(&options);
 ```
 
-`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
+`origin()`, `user_verification()`, `aaguid()`, `synced()`, `backed_up()` and `counts()` change what it says, `rsa(bits)` makes an RS256 key, `ml_dsa(level)` an ML-DSA-44, ML-DSA-65 or ML-DSA-87 key (Keyring only takes one once `webauthn.algorithms` lists its algorithm), and `rewind_counter()` makes it look cloned. `VirtualAuthenticator::eddsa()` makes Ed25519 keys, which the crate refuses, for testing that refusal.
 
 ### Keys That Attest
 

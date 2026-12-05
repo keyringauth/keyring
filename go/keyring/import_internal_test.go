@@ -22,11 +22,45 @@ func TestAShortRSAKeyIsSentToTheMinimum(t *testing.T) {
 	}
 }
 
+func TestAnMLDSALevelThatIsntListedIsSentToTheList(t *testing.T) {
+	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
+
+	for _, name := range []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} {
+		if got, want := passkeyRefusal(cfg, name, []int64{7}), "1 imported passkey signing with "+name+" will be refused at sign in: "+name+` isn't in WebAuthn.Algorithms. Add "`+name+`" to that list to keep them working, or their users will need to add a new passkey. User 7.`; got != want {
+			t.Errorf("the refusal says %q, want %q", got, want)
+		}
+	}
+}
+
+func TestAnMLDSALevelIsntSentToTheListWhereThisBuildHasNoMLDSA(t *testing.T) {
+	previous := mlDSAAvailable
+	mlDSAAvailable = func() bool { return false }
+	t.Cleanup(func() { mlDSAAvailable = previous })
+
+	for _, listed := range [][]string{{"ES256", "EdDSA"}, {"ES256", "ML-DSA-65"}} {
+		cfg := Config{WebAuthn: WebAuthn{Algorithms: listed}}
+
+		if got, want := passkeyRefusal(cfg, "ML-DSA-65", []int64{7}), "1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 7."; got != want {
+			t.Errorf("with %v listed, the refusal says %q, want %q", listed, got, want)
+		}
+	}
+}
+
 func TestAnUnreadableKeyCannotBeChecked(t *testing.T) {
 	cfg := Config{WebAuthn: WebAuthn{Algorithms: []string{"ES256", "EdDSA"}}}
 
 	if got, want := passkeyRefusal(cfg, "a key that can't be read", []int64{3}), "1 imported passkey signing with a key that can't be read will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User 3."; got != want {
 		t.Errorf("the refusal says %q, want %q", got, want)
+	}
+}
+
+func TestAFIDOU2FKeyIsSaidToNeedTheAppIDExtension(t *testing.T) {
+	for _, listed := range [][]string{{"ES256", "EdDSA"}, {"EdDSA"}} {
+		cfg := Config{WebAuthn: WebAuthn{Algorithms: listed}}
+
+		if got, want := passkeyRefusal(cfg, refusedU2F, []int64{4, 9}), "2 imported passkeys stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. Users 4, 9."; got != want {
+			t.Errorf("with %v listed, the refusal says %q, want %q", listed, got, want)
+		}
 	}
 }
 

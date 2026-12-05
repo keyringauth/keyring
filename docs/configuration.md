@@ -149,7 +149,7 @@ Keyring renders its [pages](sign-in-flow.md#pages) as Inertia components or Blad
 - `timeout` is how long the browser waits for a passkey or security key.
 - `login_options_for` is how long the challenge for a [usernameless sign-in](passkeys.md#signing-in-without-a-username) can be answered. The login page requests one on load for autofill. It's never shorter than `timeout`.
 - `attestation_roots` lists the root certificates a key's attestation must chain to, as PEM text or paths to PEM files. Only a factor set up with [`requireAttestation()`](passkeys.md#requiring-attestation) reads it, and that refuses every key while the list is empty.
-- `algorithms` lists the signatures keys may use, in order of preference: `ES256`, `EdDSA` and `RS256`. `EdDSA` needs the `sodium` extension. `RS256` is off by default, since OWASP ASVS doesn't approve it, though some Windows Hello setups sign with it. With it on, `minimum_rsa_bits` sets the shortest RSA key accepted, never under 2048. See [Signature Algorithms](passkeys.md#signature-algorithms).
+- `algorithms` lists the signatures keys may use, in order of preference: `ES256`, `EdDSA`, `RS256`, `ML-DSA-44`, `ML-DSA-65` and `ML-DSA-87`. `EdDSA` needs the `sodium` extension. `RS256` is off by default, since OWASP ASVS doesn't approve it, though some Windows Hello setups sign with it. With it on, `minimum_rsa_bits` sets the shortest RSA key accepted, never under 2048. The `ML-DSA` ones are post-quantum, off by default, and need PHP's OpenSSL to be 3.5 or newer. See [Signature Algorithms](passkeys.md#signature-algorithms).
 
 ## Single Sign-On
 

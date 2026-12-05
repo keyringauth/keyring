@@ -179,7 +179,7 @@ answer := key.Assert(t, options)
 | `CorruptSignature` | `false` | Signs its next answers wrongly, so a real check refuses them, for a test where [`kt.Fake()`](#faking-factors) decides the passkey. |
 | `Transports` | `["usb"]` | The ways it says a browser can reach it, as it registers and as `AddTo` stores them. |
 
-`CredentialID()` is its credential ID, base64url as Keyring keeps it in `credential_id`, and `PublicKey()` its public key as COSE, as it registers it. `RewindCounter()` makes it look cloned. `NewEdDSAVirtualAuthenticator()` makes Ed25519 keys and `NewRSAVirtualAuthenticator(bits)` RS256 ones, which Keyring takes only where `WebAuthn.Algorithms` lists RS256.
+`CredentialID()` is its credential ID, base64url as Keyring keeps it in `credential_id`, and `PublicKey()` its public key as COSE, as it registers it. `RewindCounter()` makes it look cloned. `NewEdDSAVirtualAuthenticator()` makes Ed25519 keys and `NewRSAVirtualAuthenticator(bits)` RS256 ones, which Keyring takes only where `WebAuthn.Algorithms` lists RS256. `NewMLDSAVirtualAuthenticator(level)` makes ML-DSA-44, ML-DSA-65 or ML-DSA-87 keys, for a level of 44, 65 or 87, which Keyring takes only where `WebAuthn.Algorithms` lists that one. It panics in a `GOFIPS140=v1.0.0` build (or `certified`, which selects v1.0.0 as of Go 1.27), which has no ML-DSA.
 
 ### Keys That Attest
 

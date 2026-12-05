@@ -1208,6 +1208,7 @@ func TestOriginsAndAnIDThatCantMatchStopTheApplicationBooting(t *testing.T) {
 		"an APP_URL that isn't a URL": {env: map[string]string{"APP_URL": "example.com"}},
 		"an unknown algorithm":        {configure: func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES384"} }},
 		"no algorithm":                {configure: func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = nil }},
+		"ML-DSA misspelled":           {configure: func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES256", "MLDSA65"} }},
 		"a host ending like the ID": {configure: func(cfg *keyring.Config) {
 			cfg.WebAuthn.RelyingPartyID, cfg.WebAuthn.Origins = "example.com", []string{"https://notexample.com"}
 		}},
@@ -1225,6 +1226,32 @@ func TestOriginsAndAnIDThatCantMatchStopTheApplicationBooting(t *testing.T) {
 				t.Error("it booted")
 			}
 		})
+	}
+}
+
+func TestAnUnknownAlgorithmIsRefusedNamingEveryOneKeyringKnows(t *testing.T) {
+	err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-128"} }), nil)
+	if err == nil || !strings.Contains(err.Error(), `WebAuthn.Algorithms has "ML-DSA-128", but Keyring only knows the WebAuthn algorithms ES256, EdDSA, RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87`) {
+		t.Errorf("booting said %v", err)
+	}
+	if err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} }), nil); err != nil {
+		t.Errorf("ML-DSA alone didn't boot: %v", err)
+	}
+}
+
+func TestMLDSAAloneStopsBootingWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+
+	err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-44", "ML-DSA-65", "ML-DSA-87"} }), nil)
+	if err == nil || !strings.Contains(err.Error(), "WebAuthn.Algorithms lists only ML-DSA, which this build can't check: the FIPS 140-3 Go Cryptographic Module v1.0.0 doesn't have it") {
+		t.Errorf("booting said %v", err)
+	}
+	if err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ES256"} }), nil); err != nil {
+		t.Errorf("ML-DSA with ES256 didn't boot: %v", err)
+	}
+	// An unknown name is refused for itself, not as ML-DSA.
+	if err := bootError(t, quick(func(cfg *keyring.Config) { cfg.WebAuthn.Algorithms = []string{"ES384"} }), nil); err == nil || strings.Contains(err.Error(), "lists only ML-DSA") {
+		t.Errorf("booting said %v", err)
 	}
 }
 

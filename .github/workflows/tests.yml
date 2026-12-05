@@ -12,12 +12,62 @@ on:
 permissions:
   contents: read
 
+# The PHP, js and contract jobs run on every pull request. The Rust and Go
+# jobs only run on one that changes their port, the contract both are held
+# to, or the CI files (see the changes job), and on every push to main. A
+# pull request labelled "ci: full" runs them all: add the label, then push
+# or re-run all jobs. Re-running only the failed jobs keeps the changes
+# job's answer from before, so it doesn't see the label.
+
 # A newer push to a pull request replaces the run before it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which ports the pull request changes: rust and go are "true" when the
+  # Rust or Go jobs have to run. Read from GitHub when the job runs, not from
+  # the event, so re-running all jobs sees a "ci: full" label added since. Pushes to
+  # main run everything. A pull request of 3,000 files or more runs
+  # everything too: GitHub lists no more than that.
+  #
+  # Adding or removing a label doesn't start a run. A run for a label
+  # nothing reads would skip every job, and a skipped job passes a check
+  # main requires, so it would turn a failing pull request green.
+  changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.changes.outputs.rust }}
+      go: ${{ steps.changes.outputs.go }}
+    steps:
+      - id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          rust=true go=true
+
+          if [ "$EVENT" = pull_request ]; then
+            full=$(gh api "repos/$REPOSITORY/pulls/$NUMBER" --jq 'any(.labels[]; .name == "ci: full") or .changed_files >= 3000')
+
+            if [ "$full" = false ]; then
+              # A renamed file counts at its old path and its new one.
+              files=$(gh api --paginate "repos/$REPOSITORY/pulls/$NUMBER/files?per_page=100" --jq '.[] | .filename, .previous_filename // empty')
+
+              grep -qE '^(rust/|contract/|\.github/actions/|\.github/workflows/tests\.yml$)' <<< "$files" || rust=false
+              grep -qE '^(go/|contract/|\.github/workflows/tests\.yml$)' <<< "$files" || go=false
+            fi
+          fi
+
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+          echo "go=$go" | tee -a "$GITHUB_OUTPUT"
+
   tests:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
@@ -222,15 +272,17 @@ jobs:
   # tested here, formatted and lint-free in rust-lint, built as applications
   # and crates.io get it in rust-checks, and held to the files of the HTTP
   # contract it passes so far, served by its own contract app, in
-  # rust-contract. This one keeps the name "rust": main requires a check by
-  # that name.
+  # rust-contract. This one is named "rust", the name main's branch
+  # protection has required. Like every Rust job, it runs when the changes
+  # job says the pull request needs it, and rust-ok sums them up.
   #
   # Each job keeps a cache of its own, of what its builds share, except
   # where two jobs build the same thing: this job and rust-databases both
   # run `cargo test` on the workspace, so they share one cache, which this
   # job saves.
   rust:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -250,7 +302,8 @@ jobs:
   # Formatting and Clippy. Clippy only checks, so what this job caches is the
   # dependencies' metadata, not their code.
   rust-lint:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -273,7 +326,8 @@ jobs:
   # the `testing` feature, which its own tests turn on, and with
   # `laravel-rust`'s `minijinja` feature, which the starter kit turns on.
   rust-checks:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -300,7 +354,8 @@ jobs:
   # The contract files the crate passes, against its contract app. The only
   # Rust job that needs bun.
   rust-contract:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -328,7 +383,8 @@ jobs:
   # where SQLite runs one writer at a time, so the locks Keyring takes for
   # those races only show here.
   rust-databases:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -372,11 +428,33 @@ jobs:
       - run: cargo test --locked --lib --bins --tests
         working-directory: rust
 
+  # One check for every Rust job, which passes when none of them failed or
+  # was cancelled: when they all passed, or the pull request didn't need
+  # them and they were skipped. It's the check for main to require in place
+  # of the Rust jobs' own. A skipped matrix job is reported under its
+  # unexpanded name, "rust (${{ matrix.connection }})", so "rust (pgsql)" and
+  # "rust (mysql)" would wait for ever on a pull request that skips them.
+  # It runs even when the run is cancelled, and fails then, so a run
+  # cancelled by hand can't leave it skipped, which would pass. A run a
+  # newer push replaced shows it failed on its own, older commit.
+  rust-ok:
+    needs: [changes, rust, rust-lint, rust-checks, rust-contract, rust-databases]
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          failed=$(jq '[.[] | select(.result == "failure" or .result == "cancelled")] | length' <<< "$RESULTS")
+          [ "$failed" = 0 ]
+
   # The Go port in go/: formatted, tidied, vetted and tested on SQLite (the
   # module under the race detector), then held to the files of the HTTP
   # contract it passes so far, served by its own contract app.
   go:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -410,6 +488,16 @@ jobs:
       # and the data races besides, so the plain run isn't repeated.
       - run: go test -race ./...
         working-directory: go/keyring
+      # Against the FIPS 140-3 Go Cryptographic Module v1.0.0, whose
+      # crypto/mldsa refuses every key, so ML-DSA is left out for real and
+      # not only through the tests' override. The rest of the suite makes
+      # ML-DSA keys, so only this test runs there. KEYRING_EXPECT_NO_MLDSA
+      # makes it fail if the build has ML-DSA after all.
+      - run: go test ./webauthn/ -run '^TestMLDSAOnThisBuild$' -count=1
+        working-directory: go/keyring
+        env:
+          GOFIPS140: v1.0.0
+          KEYRING_EXPECT_NO_MLDSA: '1'
       - run: go test ./...
         working-directory: go/contract-app
       - run: go vet ./... && go test ./...
@@ -423,7 +511,8 @@ jobs:
   # The Go port's tests again on PostgreSQL, as rust-databases runs the
   # crate's. MySQL isn't checked for the Go port yet.
   go-databases:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     services:
       pgsql:
@@ -448,3 +537,16 @@ jobs:
           cache-dependency-path: go/keyring/go.sum
       - run: go test ./...
         working-directory: go/keyring
+
+  # The same as rust-ok, for the Go jobs, so main can require them too.
+  go-ok:
+    needs: [changes, go, go-databases]
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
+          failed=$(jq '[.[] | select(.result == "failure" or .result == "cancelled")] | length' <<< "$RESULTS")
+          [ "$failed" = 0 ]

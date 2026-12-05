@@ -19,6 +19,15 @@ func OnSweepingRecordForTest(cleanup func(func()), f func(ctx context.Context) e
 	cleanup(func() { sweepingRecord = previous })
 }
 
+// WithoutMLDSAForTest has Keyring find ML-DSA unavailable, as in a build
+// against the FIPS 140-3 Go Cryptographic Module v1.0.0, until the test
+// ends.
+func WithoutMLDSAForTest(cleanup func(func())) {
+	previous := mlDSAAvailable
+	mlDSAAvailable = func() bool { return false }
+	cleanup(func() { mlDSAAvailable = previous })
+}
+
 // UnserializeStringForTest is unserializeString, for the tests to read
 // strings PHP serialized.
 func UnserializeStringForTest(serialized string) (string, bool) {

@@ -115,6 +115,10 @@ class ContractServiceProvider extends ServiceProvider
             // Locations from Cloudflare's headers, which only the risk tests
             // send.
             'keyring.devices.locator' => HeaderLocator::class,
+            // Every signature a passkey may use, the post-quantum ML-DSA
+            // levels after the usual two, so the suite can add and sign in
+            // with keys of each.
+            'keyring.webauthn.algorithms' => ['ES256', 'EdDSA', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
         ]);
 
         // Where this run keeps its data and is served, which contract/bin/run-php
