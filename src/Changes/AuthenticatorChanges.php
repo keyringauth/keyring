@@ -511,11 +511,12 @@ class AuthenticatorChanges
      * password would say, as Keyring's own removal does everything else:
      * its failures in a row and the recovery codes that only backed it up
      * go with it, the user's devices stop being trusted, the freeze starts
-     * over when it was established, and AuthenticatorRemoved is dispatched
-     * for it, once, which writes the security log and emails the user. For
-     * your own code once it knows who it's dealing with, such as after a
-     * password reset that should take away every other sign-in method.
-     * Never for a user's say-so: remove() is for that.
+     * over when it was established, and always for one of a factor the app
+     * doesn't have, and AuthenticatorRemoved is dispatched for it, once,
+     * which writes the security log and emails the user. For your own code
+     * once it knows who it's dealing with, such as after a password reset
+     * that should take away every other sign-in method. Never for a user's
+     * say-so: remove() is for that.
      *
      * Returns what was removed, the recovery codes that went with it
      * included, or nothing for an ID that isn't one of the user's. As after

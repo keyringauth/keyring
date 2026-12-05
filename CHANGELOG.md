@@ -11,7 +11,7 @@
 
 ### Account Changes
 
-- `AuthenticatorChanges::forceRemove($user, $id)` and `forceRemoveAll($user, ?$factor)` remove one of a user's sign-in methods, every one, or every one of a factor, from your own code, such as after a password reset or from a support tool: whatever the policy, the freeze and the password would say, and otherwise as a removal does, with each one's failures in a row, the recovery codes left with nothing to back up, the user's devices no longer trusted, the freeze started over when it was established, and one `AuthenticatorRemoved` for each removal, which logs it and emails the user. See [Removing From Your Own Code](docs/authenticators.md#removing-from-your-own-code).
+- `AuthenticatorChanges::forceRemove($user, $id)` and `forceRemoveAll($user, ?$factor)` remove one of a user's sign-in methods, every one, or every one of a factor, from your own code, such as after a password reset or from a support tool: whatever the policy, the freeze and the password would say, and otherwise as a removal does, with each one's failures in a row, the recovery codes left with nothing to back up, the user's devices no longer trusted, the freeze started over when it was established (always, for one of a factor the app doesn't have), and one `AuthenticatorRemoved` for each removal, which logs it and emails the user. See [Removing From Your Own Code](docs/authenticators.md#removing-from-your-own-code).
 
 ### HTTP Contract, Rust and Go
 
