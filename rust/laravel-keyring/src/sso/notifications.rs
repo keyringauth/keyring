@@ -78,9 +78,32 @@ impl ProviderNotification {
 /// sending one again, and than one is taken for.
 pub const REMEMBER_FOR: Duration = Duration::from_secs(2 * 86400);
 
+/// How long a notification being acted on holds its ID, as the PHP
+/// package's `ProviderNotifications::WORKING_FOR`, so a copy that comes
+/// meanwhile is answered `503` and sent again, rather than taken for done
+/// when the work may still fail. Longer than the work takes, and short
+/// enough that one whose process died partway is acted on when the
+/// provider next sends it.
+pub const WORKING_FOR: Duration = Duration::from_secs(300);
+
+/// What came of a notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Handled {
+    Acted,
+    /// It was acted on before.
+    Copy,
+    /// A copy of it is being acted on now, so the provider has to send it
+    /// again.
+    Working,
+}
+
 /// Act on the notification, once: a provider sends one again until it's
-/// answered, and a copy acts on nothing. One whose work fails is
-/// forgotten, so the provider's next try acts on it. `false` for a copy.
+/// answered, and a copy acts on nothing. Its ID is held while it's acted
+/// on, so a copy that comes meanwhile is [`Handled::Working`], and only
+/// remembered once that succeeds: one whose work fails is forgotten, so
+/// the provider's next try acts on it. Both are keys that are there or
+/// not, whatever their value, as the PHP package keeps them, so the
+/// packages read each other's in a shared cache.
 ///
 /// A user who stopped using the provider with the application is signed
 /// out of every session (`provider_signed_out`), as the provider asks, and
@@ -89,8 +112,8 @@ pub const REMEMBER_FOR: Duration = Duration::from_secs(2 * 86400);
 /// again. A user who deleted their account there is signed out and
 /// unlinked, even when the link was their only way in, and logged as
 /// `provider_unlinked`. Neither touches a link made, or signed in with,
-/// after the event happened, which a late copy could otherwise end. A relay address that
-/// stopped or started forwarding is kept on the link as
+/// after the event happened, which a late copy could otherwise end. A
+/// relay address that stopped or started forwarding is kept on the link as
 /// `email_forwarding`. Each dispatches
 /// [`ProviderNotified`](events::ProviderNotified). One for an account
 /// nobody linked does nothing.
@@ -102,29 +125,39 @@ pub const REMEMBER_FOR: Duration = Duration::from_secs(2 * 86400);
 pub(crate) async fn handle<P>(
     users: &P,
     notification: &ProviderNotification,
-) -> laravel::Result<bool>
+) -> laravel::Result<Handled>
 where
     P: UserProvider,
     <P::User as Authenticatable>::Id: IntegerId,
 {
-    let key = format!(
-        "keyring:sso:notification:{}",
-        hex::encode(Sha256::digest(
-            format!("{}\0{}", notification.provider, notification.id).as_bytes()
-        ))
+    let id = hex::encode(Sha256::digest(
+        format!("{}\0{}", notification.provider, notification.id).as_bytes(),
+    ));
+    let (done, working) = (
+        format!("keyring:sso:notification:{id}"),
+        format!("keyring:sso:notification-working:{id}"),
     );
 
-    if !laravel::cache::add(&key, true, REMEMBER_FOR).await? {
-        return Ok(false);
+    if !laravel::cache::add(&working, true, WORKING_FOR).await? {
+        return Ok(Handled::Working);
     }
 
-    if let Err(error) = act(users, notification).await {
-        let _ = laravel::cache::forget(&key).await;
+    let handled = match laravel::cache::has(&done).await {
+        Ok(true) => Ok(Handled::Copy),
+        Ok(false) => match act(users, notification).await {
+            Ok(()) => laravel::cache::put(&done, true, REMEMBER_FOR)
+                .await
+                .map(|()| Handled::Acted),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    };
 
-        return Err(error);
+    if let Err(error) = laravel::cache::forget(&working).await {
+        laravel::report(error);
     }
 
-    Ok(true)
+    handled
 }
 
 async fn act<P>(users: &P, notification: &ProviderNotification) -> laravel::Result<()>

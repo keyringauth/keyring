@@ -640,6 +640,62 @@ async fn a_notification_whose_work_failed_is_acted_on_when_apple_sends_it_again(
     Ok(())
 }
 
+/// The key a notification being acted on holds, as the PHP package names
+/// it.
+fn working_key(body: &Value) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+
+    let payload = body["payload"].as_str().unwrap_or_default();
+    let claims = payload.split('.').nth(1).unwrap_or_default();
+    let claims: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(claims)
+            .expect("the claims"),
+    )
+    .expect("JSON");
+    let id = format!("apple\0{}", claims["jti"].as_str().unwrap_or_default());
+
+    format!(
+        "keyring:sso:notification-working:{}",
+        hex::encode(sha2::Sha256::digest(id.as_bytes()))
+    )
+}
+
+#[laravel::test(app = app)]
+async fn a_copy_that_comes_while_the_first_is_being_acted_on_is_answered_503(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let subject = "apple.working";
+    linked_with_token(subject).await?;
+    apple.sign_in(json!({ "sub": subject }));
+    let body = apple.notification(ProviderNotification::ACCOUNT_DELETED, json!({}), json!({}));
+    let working = working_key(&body);
+
+    // Another request is acting on it.
+    laravel::cache::put(&working, true, std::time::Duration::from_secs(300)).await?;
+
+    notify(&app, body.clone())
+        .await
+        .assert_status(503)
+        .assert_json_path("message", "The notification is being acted on.");
+    assert!(link_exists(subject).await?);
+    assert!(notified_about(subject).is_empty());
+
+    // That request failed and let it go, so Apple's next try acts on it.
+    laravel::cache::forget(&working).await?;
+    notify(&app, body.clone()).await.assert_ok();
+    assert!(!link_exists(subject).await?);
+    assert!(!laravel::cache::has(&working).await?);
+
+    // And once it's done, a copy is answered and acts on nothing.
+    notify(&app, body).await.assert_ok();
+    assert_eq!(notified_about(subject).len(), 1);
+
+    Ok(())
+}
+
 fn with_audiences(audiences: Value) -> Application {
     built(
         move |provider| {

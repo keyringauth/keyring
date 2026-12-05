@@ -32,6 +32,7 @@ use crate::login::authenticators::{self, Authenticator};
 use crate::login::throttle::{self, Throttled};
 use crate::login::{self, Factor, Purpose, Refusal, SignInRecord, unix_now};
 use crate::sso::flow;
+use crate::sso::notifications::Handled;
 use crate::sso::{self, CONFIRM, LINK, LOGIN, SsoFailed, SsoFailure, SsoFreshness, pending};
 use crate::step_up::CONFIRM_PAGE;
 use crate::timebox::Timebox;
@@ -252,7 +253,8 @@ where
 /// with `{}` for one acted on, a copy, or one for an account nobody linked,
 /// so the provider stops sending it, `400` for one that isn't the
 /// provider's, and `503` when the provider's keys can't be read to check
-/// it, so the provider sends it again.
+/// it, or a copy of it is still being acted on, so the provider sends it
+/// again.
 /// It runs without the session or the CSRF check, under the
 /// `keyring-provider-notifications` limit.
 pub(super) async fn notify<P>(users: Inject<P>, request: Request) -> laravel::Result<Response>
@@ -294,7 +296,13 @@ where
         }
     };
 
-    sso::notifications::handle(&*users, &notification).await?;
+    if sso::notifications::handle(&*users, &notification).await? == Handled::Working {
+        return Ok((
+            laravel::http::StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": "The notification is being acted on." })),
+        )
+            .into_response());
+    }
 
     Ok(Json(json!({})).into_response())
 }
