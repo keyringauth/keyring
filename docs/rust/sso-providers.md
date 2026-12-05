@@ -18,12 +18,11 @@
     - [Facebook](#facebook)
     - [LinkedIn](#linkedin)
     - [Writing Your Own](#writing-your-own)
-- [Not Supported](#not-supported)
-    - [Sign in with Apple](#sign-in-with-apple)
+- [Sign in with Apple](#sign-in-with-apple)
 
 ## Introduction
 
-[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `SsoProvider::oidc()` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2`, as Keyring's GitHub driver is.
+[Single Sign-On](sso.md) covers Google, Microsoft and GitHub. This page covers the rest. Most providers speak OpenID Connect, so they need only `SsoProvider::oidc()` and a few fields. A provider that only speaks OAuth 2.0 needs a small driver of your own, built on `OAuth2`, as Keyring's GitHub driver is. Apple has a driver of Keyring's own, `SsoProvider::apple()`.
 
 What each provider needs registered with it, its issuer and its freshness are the same as in the [PHP docs](../sso-providers.md), which say what was checked and when. The PHP examples run in the PHP package's test suite. The Rust ones on this page are translations, apart from the Discord driver's shape, which the crate's own tests use: check them against your provider before relying on them.
 
@@ -38,7 +37,7 @@ What each provider needs registered with it, its issuer and its freshness are th
 | [Amazon Cognito](#amazon-cognito) | `oidc` | `Reauthenticate` with managed login, `Never` with the classic hosted UI |
 | [Salesforce](#salesforce) | `oidc` | `Never` |
 | [Discord](#discord), [Bitbucket](#bitbucket), [Facebook](#facebook), [LinkedIn](#linkedin) | a driver | `Never` (the default for `IdentityProvider`) |
-| [Apple](#sign-in-with-apple) | not supported | |
+| [Apple](#sign-in-with-apple) | `SsoProvider::apple()` | `Never`, the only one it can have |
 
 ## Picking a Freshness
 
@@ -232,10 +231,32 @@ Any other OAuth 2.0 provider follows the Discord driver's shape. The [PHP checkl
 8. A refused code answered with a `200` and an `error` in the body is already read as a failed exchange by `OAuth2`.
 9. Test it with Laravel for Rust's HTTP client fake, answering the token endpoint and the API with the bodies from the provider's docs.
 
-`OAuth2` only reads the callback from the query string, so the provider has to send the user back with a `GET`.
+`OAuth2` reads the callback from the query string. For a provider that posts it back (`response_mode=form_post`), build it with `form_post()` and have `IdentityProvider::posts_back()` return `true`, as the Apple driver does, and Keyring [holds the `POST`](../sso-providers.md#how-the-callback-comes-back) for the browser that started the sign-in.
 
-## Not Supported
+## Sign in with Apple
 
-### Sign in with Apple
+`SsoProvider::apple()` signs users in with their Apple Account, as the PHP package's `apple` driver does. Set it up at Apple as the [PHP docs](../sso-providers.md#setting-up-at-apple) describe: a Services ID with the callback URL as a return URL, a key with Sign in with Apple turned on, and your Team ID. Then add the provider:
 
-Not supported, for the reasons the [PHP docs](../sso-providers.md#sign-in-with-apple) give: Apple sends the user back with a cross-site `POST` when it's asked for the name or email, which the `SameSite=Lax` session cookie doesn't come with, and its client secret is a JWT your server has to sign and refresh.
+```rust
+use laravel_keyring::sso::SsoProvider;
+
+SsoProvider::apple(
+    "apple",
+    env.get::<String>("APPLE_CLIENT_ID").unwrap_or_default(),
+    env.get::<String>("APPLE_TEAM_ID").unwrap_or_default(),
+    env.get::<String>("APPLE_KEY_ID").unwrap_or_default(),
+    env.get::<String>("APPLE_PRIVATE_KEY").unwrap_or_default(),
+)
+```
+
+The arguments are the Services ID, your Team ID, the key's ID, and the `.p8` file's path or contents, its line breaks written as `\n` if you like. They're kept in the provider's `options` under `team_id`, `key_id` and `private_key`. There's no client secret: Keyring signs a new ES256 one with the key for each sign-in, valid for 5 minutes (`sso::Apple::SECRET_FOR`). The key is checked when the provider is built, so a provider with a missing or unreadable key is left off the login page and logged.
+
+Everything else is the PHP package's, as its docs describe:
+
+- Apple sends the user back with a `POST`, which `POST /auth/{provider}/callback` takes without the session or the CSRF check. It's tied to the browser by the cookie `keyring_sso_apple` (`__Secure-` on HTTPS), `SameSite=None`, `HttpOnly`, `Secure` and kept to the callback's path, and sends the browser on with a `303` and a one-time key (`?resume=`), which the same browser redeems once within 60 seconds (`sso::bindings::HOLD_FOR`). See [How the Callback Comes Back](../sso-providers.md#how-the-callback-comes-back).
+- The `name` is Apple's on the user's first sign-in only, and `claims` gain its `user`. `email_verified` and `is_private_email` are booleans in `claims`, and a [private relay address](../sso-providers.md#private-relay-addresses) is verified and private. See [What Apple Sends](../sso-providers.md#what-apple-sends).
+- Keyring asks for `name` and `email`, without `openid`, and sends no PKCE.
+- The freshness is `Never`, and can't be `Reauthenticate`.
+- Apple's server-to-server notifications and token revocation are your application's job, as the [PHP docs](../sso-providers.md#when-a-user-leaves) explain.
+
+To sign people up with Apple from your own routes, start the request with `sso::start_with_cookie()` rather than `sso::start()`, which refuses a provider that posts back, and send the cookie it gives back with your redirect: `Redirect::to(url).with_cookie(cookie)`. Laravel for Rust has no queue of cookies for the next response that Keyring can reach, so it can't give the browser the cookie itself. Then take Apple's `POST` at a route of the callback's path with `sso::hold(&request, "apple")`, answered with a `303` to the URL it gives, with `.without_middleware::<laravel::session::StartSession>()` and `.without_middleware::<laravel::http::middleware::PreventRequestForgery>()`, and the session lock's and any other middleware that reads the session left off too. `sso::complete()` in your `GET` route redeems the key itself. See [Single Sign-On](differences.md#single-sign-on).
