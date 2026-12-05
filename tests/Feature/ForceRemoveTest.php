@@ -2,8 +2,13 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password as PasswordBroker;
 use Keyring\Changes\AuthenticatorChanges;
+use Keyring\Contracts\ResetsUserPasswords;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
@@ -114,4 +119,27 @@ it('removes one of a factor the app doesn\'t have, as one it counts on', functio
 
     expect(app(AuthenticatorChanges::class)->forceRemoveAll($this->user))->toHaveCount(2)
         ->and(Authenticator::query()->count())->toBe(0);
+});
+
+// The reset runs the app's action under its lock on the user, which
+// removing takes as well: a transaction, so it nests.
+it('removes every sign-in method from the app\'s own reset action', function () {
+    Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+    Authenticator::factory()->recoveryCodes()->for($this->user, 'authenticatable')->create();
+    app()->instance(ResetsUserPasswords::class, new class implements ResetsUserPasswords
+    {
+        public function reset(Authenticatable&Model $user, array $input): void
+        {
+            $user->forceFill(['password' => Hash::make($input['password'])])->save();
+
+            app(AuthenticatorChanges::class)->forceRemoveAll($user);
+        }
+    });
+    $password = 'a-brand-new-long-password-1';
+
+    $this->postJson(route('password.update'), ['token' => PasswordBroker::broker()->createToken($this->user), 'email' => $this->user->email, 'password' => $password, 'password_confirmation' => $password])
+        ->assertOk();
+
+    expect(Authenticator::query()->count())->toBe(0)
+        ->and(loggedTypes())->toContain('authenticator_removed');
 });
