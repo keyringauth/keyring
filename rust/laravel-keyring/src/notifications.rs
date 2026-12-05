@@ -1235,16 +1235,33 @@ mod tests {
         assert!(failed.intro().contains("your password is probably known"));
     }
 
-    #[test]
-    fn whatever_a_user_named_a_key_is_escaped_in_the_html() {
+    #[laravel::test(app = app)]
+    async fn whatever_a_user_named_a_key_is_escaped_in_the_html(
+        _app: Application,
+    ) -> laravel::Result<()> {
         let cloned = SecurityNotice {
             name: Some("<a href=\"https://evil.test\">key</a>".into()),
             ..notice(NoticeKind::CloneSuspected)
         };
-        let message = format!("{:?}", cloned.message());
+        let email = laravel::mail::render(cloned.message())?;
+        let html = email.html().unwrap_or_default();
 
-        assert!(!cloned.intro().is_empty());
-        assert!(!message.contains("<a href=\"https://evil.test\">"));
+        assert!(
+            html.contains(
+                "<p>&quot;&lt;a href=&quot;https://evil.test&quot;&gt;key&lt;/a&gt;&quot; answered"
+            ),
+            "{html}"
+        );
+        assert!(!html.contains("<a href=\"https://evil.test\">"), "{html}");
+        // The plain text shows it as it was named.
+        assert!(
+            email
+                .text()
+                .unwrap_or_default()
+                .starts_with("\"<a href=\"https://evil.test\">key</a>\" answered")
+        );
+
+        Ok(())
     }
 
     #[test]
