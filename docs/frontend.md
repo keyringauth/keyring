@@ -9,6 +9,7 @@
     - [Factor Components](#factor-components)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
 - [Signing In With an Identity Provider](#signing-in-with-an-identity-provider)
+- [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
 - [Challenge Helpers Without Vue or React](#challenge-helpers-without-vue-or-react)
 - [Managing Authenticators](#managing-authenticators)
     - [Frozen Changes](#frozen-changes)
@@ -299,6 +300,28 @@ To link an account at a provider from a settings page, call `linkProvider()`. It
 On the confirm page, a link at an identity provider is offered like any other method, with a `challenge` of type `SsoChallenge` (`provider`, `label`, `url`). On a confirm page Laravel renders, link to that `url`. From another origin, call `confirmWithProvider(authenticator.id)`. For a provider whose [`freshness`](sso.md#freshness) is `never`, the default for Google and GitHub, the link only counts toward a level such as AAL2, never for `keyring.fresh`. So the confirm page still needs an `sso` factor component for those providers.
 
 The `routes.ssoRedirect(provider)`, `routes.ssoCallback(provider)` and `routes.ssoConfirm(authenticator?)` helpers give the paths. See [Single Sign-On](sso.md) for setting up providers and the callback page.
+
+## Signing In With an Emailed Code
+
+With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), three helpers call the [email sign-in routes](sign-in-flow.md#signing-in-with-an-emailed-code). The login page's `emailSignIn` prop says it's on, how long codes are, and whether this browser has asked for one:
+
+```ts
+import { followSignInLink, requestSignInCode, signInWithCode } from '@keyringjs/keyring'
+
+await requestSignInCode(email)        // the same answer for any address
+const answer = await signInWithCode(code, { remember })
+
+// answer.status is 'authenticated', or 'challenge' when the policy wants a second factor:
+window.location.assign(answer.redirect)
+```
+
+| Function | Does |
+|---|---|
+| `requestSignInCode(email)` | `POST /login/email-code/send`. Resolves to the `code-sent` status, whether or not the address has an account. A fourth ask in ten minutes throws with status `429`. |
+| `signInWithCode(code, { remember?, trust? })` | `POST /login/email-code`. Resolves to `{ status, redirect, alerts? }`, with `status` `authenticated`, or `challenge` (a `202`) for a second factor. A wrong code throws a `KeyringRequestError` with an error on `code`. One out of guesses or time throws with `reason` `too_many_codes` or `expired`: ask for a new code. |
+| `followSignInLink(props)` | The `sign-in-link` page's button: posts `props.code` to `props.url`. Throws a `TypeError` unless `props.sameBrowser`, and for a `url` that isn't a path on this site, so the code is never posted elsewhere. |
+
+The `SignInLinkProps` type describes that page's props.
 
 ## Challenge Helpers Without Vue or React
 

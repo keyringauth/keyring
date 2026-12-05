@@ -108,6 +108,18 @@ export interface LoginProps {
 }
 
 /**
+ * Props of the page an emailed code's sign-in link opens. `code` and `url`
+ * are only there in the browser that asked for the code (`sameBrowser`),
+ * and `expiresAt` is null once the link can't sign in.
+ */
+export interface SignInLinkProps {
+  code: string | null
+  sameBrowser: boolean
+  url: string | null
+  expiresAt: string | null
+}
+
+/**
  * Props Keyring sends to the challenge and confirm pages.
  */
 export interface ChallengeProps {

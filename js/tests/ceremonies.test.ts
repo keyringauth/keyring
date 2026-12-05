@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { enroll, frozenChanges, makeDefault, proveWithKey, removeAuthenticator, renameAuthenticator } from '../src/enroll'
+import { followSignInLink, requestSignInCode, signInWithCode } from '../src/email-sign-in'
 import { KeyringRequestError } from '../src/http'
 import { endOtherSessions, endSession, listSessions } from '../src/sessions'
 import { impersonate, stopImpersonating } from '../src/impersonation'
@@ -377,4 +378,49 @@ describe('impersonation', () => {
 
 test('base64url decoding accepts what the server sends', () => {
   expect(new Uint8Array(fromBase64Url('-_8'))).toEqual(Uint8Array.from([251, 255]))
+})
+
+describe('signing in with an emailed code', () => {
+  test('asks for a code for the address, then signs in with it', async () => {
+    answers.push(
+      { status: 200, body: { status: 'code-sent', message: 'We sent you a new code.' } },
+      { status: 200, body: { status: 'authenticated', redirect: '/dashboard', alerts: [] } },
+    )
+
+    expect(await requestSignInCode('taylor@example.com')).toEqual({ status: 'code-sent', message: 'We sent you a new code.' })
+    expect(await signInWithCode('12345678', { remember: true })).toEqual({ status: 'authenticated', redirect: '/dashboard', alerts: [] })
+
+    expect(requests.map(({ method, url, body }) => ({ method, url, body }))).toEqual([
+      { method: 'POST', url: '/login/email-code/send', body: { email: 'taylor@example.com' } },
+      { method: 'POST', url: '/login/email-code', body: { code: '12345678', remember: true } },
+    ])
+  })
+
+  test('throws a wrong code as a refusal on "code"', async () => {
+    answers.push({ status: 422, body: { message: 'These credentials do not match our records.', errors: { code: ['These credentials do not match our records.'] }, reason: 'invalid_credentials' } })
+
+    const error = await signInWithCode('00000000').catch(error => error)
+
+    expect(error).toBeInstanceOf(KeyringRequestError)
+    expect(error.errors).toEqual({ code: ['These credentials do not match our records.'] })
+    expect(error.reason).toBe('invalid_credentials')
+  })
+
+  test('presses the link page\'s button in the browser that asked', async () => {
+    answers.push({ status: 200, body: { status: 'authenticated', redirect: '/dashboard', alerts: [] } })
+
+    await followSignInLink({ code: '12345678', sameBrowser: true, url: '/login/challenge/email-code/link', expiresAt: '2026-12-05T10:00:00+00:00' })
+
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/login/challenge/email-code/link', body: { code: '12345678' } })
+  })
+
+  test('posts nothing from another browser, or to anywhere but a path on this site', () => {
+    expect(() => followSignInLink({ code: null, sameBrowser: false, url: null, expiresAt: null })).toThrow(TypeError)
+
+    for (const url of ['https://elsewhere.example/steal', '//elsewhere.example/steal', '/\\elsewhere.example']) {
+      expect(() => followSignInLink({ code: '12345678', sameBrowser: true, url, expiresAt: null })).toThrow(TypeError)
+    }
+
+    expect(requests).toEqual([])
+  })
 })
