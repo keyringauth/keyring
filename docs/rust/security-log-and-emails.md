@@ -73,7 +73,7 @@ Refusals (`locked_out`, `rate_limited`, `access_refused`, and `factor_failed` fo
 
 ### Refused Links
 
-A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as Laravel for Rust's routes have no names.
+A reset link's token, a verification or "this wasn't me" link's signature, an email change's link, and an emailed code's sign-in link Keyring didn't make (`sign_in_link`, `token`) are logged as `link_refused` when they're refused, with `LinkRefused`, as in the PHP package. `http::ValidateSignature` logs a refused link of your own under the name you give it, as Laravel for Rust's routes have no names. An Inertia visit that's refused loads the page in full, which checks the link again: a verification or "this wasn't me" link's signature refused that way is on record twice, once for each request, as someone else's verification link is under `access_refused`. An email change's link that doesn't exist is on record once, for its form, since its page logs nothing (see [Links and Headers](security.md#links-and-headers)).
 
 ### Showing Recent Activity
 
@@ -107,12 +107,12 @@ Entries keep the request's address and user agent. To store less, set `record_ip
 ```rust
 config.section_mut::<laravel_keyring::KeyringConfig>().record_ips_using = Some(|request| {
     // Keep the /24 only.
-    let ip = request.ip().to_string();
+    let ip = laravel_keyring::client_ip(request).to_string();
     Some(ip.rsplit_once('.').map_or(ip.clone(), |(network, _)| format!("{network}.0")))
 });
 ```
 
-The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides.
+The table's addresses and user agents are the request's, which [Trusted Proxies](security.md#trusted-proxies) decides, or `client_ip_using` when you set it. `laravel_keyring::client_ip()` gives that address, for a `record_ips_using` to shorten.
 
 ### Severity
 

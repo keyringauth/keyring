@@ -38,7 +38,7 @@ What differs is the server side: how pages are rendered, and how props are share
 
 ## Building the Pages
 
-Keyring renders its pages through Laravel for Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group, as the starter kit's `bootstrap/app.go` does:
+Keyring renders its pages through Laravel for Go's Inertia package, as the components `auth/login`, `auth/challenge` and so on, with the PHP package's props. Add Inertia's middleware to the `web` group (the starter kit's `bootstrap/app.go` also appends its own `HandleAppearance` first, for its appearance page):
 
 ```go
 laravel.Options{
@@ -50,7 +50,7 @@ laravel.Options{
 
 `share` is your function of shared props (see [Flash Messages and Alerts](#flash-messages-and-alerts)). There's no Blade-style view to fall back on: a page is the Inertia component `auth/{name}`, or `{ "page", "props" }` for a request that wants JSON. Name another component with `Config.Page`, such as `cfg.Page("login", "Auth/Login")` for pages in `resources/js/pages/Auth/`, or answer a page your own way with `Config.RenderPage`. With `Config.Pages` off, anything but a JSON request for a page is a `404`, unless `RenderPage` answers that page. See [Pages](sign-in-flow.md#pages) and [Differences From PHP](differences.md#pages-and-responses).
 
-The starter kit's `resources/js/pages/auth` has every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address.
+The starter kit's `resources/js/pages/auth` has every page Keyring renders but the sign-in-link page (which only matters with `WithLink()` on), and `resources/js/pages/settings` the settings pages for sign-in methods, sessions, devices, the password and the email address, and an appearance page that is the starter kit's own, not Keyring's.
 
 ## The Pages Emailed Links Open
 
@@ -106,7 +106,7 @@ As in the [PHP docs](../frontend.md#handling-step-up-in-javascript): a JSON requ
 
 ## WebAuthn Helpers
 
-As in the [PHP docs](../frontend.md#webauthn-helpers). Keyring for Go checks ES256 and EdDSA keys, and RS256 when you list it in `WebAuthn.Algorithms`.
+As in the [PHP docs](../frontend.md#webauthn-helpers). Keyring for Go checks ES256 and EdDSA keys, and RS256, ML-DSA-44, ML-DSA-65 and ML-DSA-87 when you list them in `WebAuthn.Algorithms`.
 
 ## Changing Routes
 

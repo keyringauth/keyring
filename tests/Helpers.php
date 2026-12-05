@@ -26,6 +26,7 @@ use Keyring\Tests\Fixtures\Staff;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\TestCase;
 use Keyring\WebAuthn\Ceremonies;
+use Keyring\WebAuthn\Cose\MLDSA65;
 use Keyring\WebAuthn\Profile;
 use Monolog\Handler\TestHandler;
 use Monolog\LogRecord;
@@ -105,6 +106,56 @@ function passkeyRow(User $user, ?VirtualAuthenticator $key = null): array
         'credential_id' => Base64UrlSafe::encodeUnpadded($record->publicKeyCredentialId),
         'credential' => $ceremonies->toJson($record),
     ];
+}
+
+/**
+ * A P-256 key that can answer as a FIDO U2F key does, once overOrigin is
+ * set: over a hash of the origin where a passkey hashes the relying party
+ * ID. u2fPoint() is its public key as U2F stores one, a bare uncompressed
+ * point.
+ */
+function u2fKey(): VirtualAuthenticator
+{
+    return new class extends VirtualAuthenticator
+    {
+        public bool $overOrigin = false;
+
+        public function u2fPoint(): string
+        {
+            return "\x04".implode('', $this->point());
+        }
+
+        public function assert(array $options, ?string $origin = null): array
+        {
+            if ($this->overOrigin) {
+                $options['rpId'] = $origin ?? $this->origin ?? app(Ceremonies::class)->origins()[0];
+            }
+
+            return parent::assert($options, $origin);
+        }
+    };
+}
+
+/**
+ * Whether PHP's OpenSSL can check ML-DSA, which it can from 3.5, for the
+ * tests that skip without it.
+ */
+function mlDsaSupported(): bool
+{
+    return MLDSA65::isSupported();
+}
+
+/**
+ * An ML-DSA key at the level, for a dataset that has other keys too. The
+ * test is skipped where PHP's OpenSSL can't make one, as it can from 3.5.
+ */
+function mlDsaKey(int $level = 65): VirtualAuthenticator
+{
+    if (! mlDsaSupported()) {
+        test()->markTestSkipped('ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+    }
+
+    return VirtualAuthenticator::mldsa($level);
 }
 
 /**

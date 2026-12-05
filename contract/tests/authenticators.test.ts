@@ -14,10 +14,16 @@ import { VirtualPasskey } from '../src/passkey'
 /** Added long enough ago to be established (7 days). */
 const ESTABLISHED = { addedDaysAgo: 8 }
 
-/** A validation error on one field, as a 422 answers it. */
-function expectError(answer: { status: number, body: any }, field: string, message?: string) {
+/**
+ * A validation error on one field, as a 422 answers it, and the reason
+ * Keyring gives for the refusal, when it's given here.
+ */
+function expectError(answer: { status: number, body: any }, field: string, message?: string, reason?: string) {
   expect(answer.status).toBe(422)
   expect(answer.body.errors[field]).toEqual([message ?? expect.any(String)])
+  if (reason !== undefined) {
+    expect(answer.body.reason).toBe(reason)
+  }
 }
 
 /** The password, then the app's code: signed in at AAL2. */
@@ -65,7 +71,7 @@ describe('adding an authenticator app', () => {
     await signInWithPassword(browser, user)
 
     expectError(await browser.post('/user/authenticators/totp', {}), 'password', 'Enter your password to add this sign-in method.')
-    expectError(await browser.post('/user/authenticators/totp', { password: 'not the password' }), 'password', 'The password is incorrect.')
+    expectError(await browser.post('/user/authenticators/totp', { password: 'not the password' }), 'password', 'The password is incorrect.', 'invalid_proof')
 
     const begun = await browser.post('/user/authenticators/totp', { password: user.password })
 
@@ -95,7 +101,7 @@ describe('adding an authenticator app', () => {
     const begun = await browser.post('/user/authenticators/totp', { password: user.password, name: 'Phone' })
     const secret = begun.body.enrollment.secret
 
-    expectError(await browser.post('/user/authenticators/totp/confirm', { code: '000000' }), 'code', 'That didn\'t work. Check it and try again.')
+    expectError(await browser.post('/user/authenticators/totp/confirm', { code: '000000' }), 'code', 'That didn\'t work. Check it and try again.', 'invalid_proof')
 
     const added = await browser.post('/user/authenticators/totp/confirm', { code: await codeFor(browser, secret) })
 
@@ -109,7 +115,7 @@ describe('adding an authenticator app', () => {
     expect(added.body.recoveryCodes).toHaveLength(8)
 
     // It's confirmed once.
-    expectError(await browser.post('/user/authenticators/totp/confirm', { code: await codeFor(browser, secret) }), 'code', 'Setting this up took too long. Please start again.')
+    expectError(await browser.post('/user/authenticators/totp/confirm', { code: await codeFor(browser, secret) }), 'code', 'Setting this up took too long. Please start again.', 'expired')
 
     const types = (await securityLog(user)).map(event => event.type)
 
@@ -234,7 +240,7 @@ describe('adding a passkey', () => {
     const passkey = await VirtualPasskey.create()
 
     expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, 'https://elsewhere.test') }), 'credential', 'That didn\'t work. Check it and try again.')
-    expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options) }), 'credential', 'Setting this up took too long. Please start again.')
+    expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options) }), 'credential', 'Setting this up took too long. Please start again.', 'expired')
   })
 })
 
@@ -329,7 +335,7 @@ describe('removing an authenticator', () => {
     await signInWithCode(browser, user, secret)
 
     expectError(await browser.delete(`/user/authenticators/${id}`, {}), 'password', 'Enter your password to remove your last second factor.')
-    expectError(await browser.delete(`/user/authenticators/${id}`, { password: 'not the password' }), 'password', 'Enter your password to remove your last second factor.')
+    expectError(await browser.delete(`/user/authenticators/${id}`, { password: 'not the password' }), 'password', 'Enter your password to remove your last second factor.', 'invalid_proof')
 
     const removed = await browser.delete(`/user/authenticators/${id}`, { password: user.password })
 
@@ -339,6 +345,24 @@ describe('removing an authenticator', () => {
 
     // The password alone signs in now.
     await signInWithPassword(new Browser(), user)
+  })
+
+  test('wrong passwords to remove the last second factor are limited as the password is, a 429 that says so', async () => {
+    const user = await createUser()
+    const { secret } = await addTotp(user)
+    const id = await shownAfterPassword(user)
+    const browser = new Browser()
+    await signInWithCode(browser, user, secret)
+
+    // Five a minute for the password, as at sign in.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      expectError(await browser.delete(`/user/authenticators/${id}`, { password: 'not the password' }), 'password', undefined, 'invalid_proof')
+    }
+
+    const refused = await browser.delete(`/user/authenticators/${id}`, { password: user.password })
+
+    expect(refused.status).toBe(429)
+    expect(refused.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] }, reason: 'throttled' })
   })
 
   test('someone else\'s authenticator is a 404, and goes on record', async () => {

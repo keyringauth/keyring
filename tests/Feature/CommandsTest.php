@@ -39,6 +39,7 @@ use Keyring\Factors\RecoveryCodes;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Features;
+use Keyring\KeyringManager;
 use Keyring\Models\Authenticator;
 use Keyring\Models\PendingChange;
 use Keyring\Models\SecurityEvent;
@@ -55,6 +56,9 @@ use Keyring\Testing\VirtualAuthenticator;
 use Keyring\Tests\Fixtures\SoftDeletingUser;
 use Keyring\Tests\Fixtures\User;
 use Keyring\Tests\Fixtures\WrappedUserProvider;
+use Keyring\WebAuthn\Ceremonies;
+use Keyring\WebAuthn\Cose\MLDSA;
+use Keyring\WebAuthn\Cose\MLDSA65;
 use ParagonIE\ConstantTime\Base64UrlSafe;
 use PragmaRX\Google2FA\Google2FA;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -942,6 +946,110 @@ describe('keyring:import fortify', function () {
         $signIn()->assertRedirect('/dashboard');
         $this->assertAuthenticatedAs($this->user);
     })->with(['for real' => false, 'on a dry run' => true]);
+
+    it('imports an ml-dsa passkey the app does not take, and says which algorithm to list', function () {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, mlDsaKey(65))]);
+        config(['keyring.webauthn.algorithms' => ['ES256', 'EdDSA']]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey signing with ML-DSA-65 will be refused at sign in: ML-DSA-65 isn't in webauthn.algorithms. Add 'ML-DSA-65' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. User {$this->user->id}.")
+            ->assertSuccessful();
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    });
+
+    it('imports an ml-dsa passkey on a server whose openssl cannot check it, and does not say to list it', function (array $algorithms) {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['ML-DSA-65']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, mlDsaKey(65))]);
+        config(['keyring.webauthn.algorithms' => $algorithms]);
+
+        $supported = new ReflectionProperty(MLDSA::class, 'supported');
+        $before = $supported->getValue();
+        $supported->setValue(null, [MLDSA65::class => false]);
+
+        try {
+            $this->artisan('keyring:import', ['source' => 'fortify'])
+                ->expectsOutputToContain("1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {$this->user->id}.")
+                ->doesntExpectOutputToContain("Add 'ML-DSA-65'")
+                ->assertSuccessful();
+        } finally {
+            $supported->setValue(null, $before);
+        }
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    })->with([
+        'not listed' => [['ES256', 'EdDSA']],
+        'listed' => [['ML-DSA-65', 'ES256', 'EdDSA']],
+    ])->skip(fn () => ! mlDsaSupported(), 'ML-DSA needs PHP built with OpenSSL 3.5 or newer.');
+
+    it('imports an eddsa passkey on a server without sodium, and does not say to list it', function (array $algorithms) {
+        passkeysTable();
+        config(['keyring.webauthn.algorithms' => ['EdDSA']]);
+        DB::table('passkeys')->insert(['user_id' => $this->user->id, 'name' => 'Security key', ...passkeyRow($this->user, VirtualAuthenticator::eddsa())]);
+        config(['keyring.webauthn.algorithms' => $algorithms]);
+
+        app()->instance(Ceremonies::class, new class(app(KeyringManager::class)) extends Ceremonies
+        {
+            public function supports(string $name): bool
+            {
+                return $name !== 'EdDSA' && parent::supports($name);
+            }
+        });
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey signing with EdDSA will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User {$this->user->id}.")
+            ->doesntExpectOutputToContain("Add 'EdDSA'")
+            ->assertSuccessful();
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+    })->with([
+        'not listed' => [['ES256']],
+        'listed' => [['ES256', 'EdDSA']],
+    ]);
+
+    it('imports a fido u2f passkey stored as a bare point, and warns it needs the appid extension', function () {
+        $key = u2fKey();
+        $other = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password']);
+        $otherKey = u2fKey();
+
+        passkeysTable();
+        $rows = [];
+
+        foreach ([[$this->user, $key], [$other, $otherKey]] as [$user, $u2f]) {
+            $row = passkeyRow($user, $u2f);
+            $row['credential'] = json_encode([...json_decode($row['credential'], true), 'credentialPublicKey' => Base64UrlSafe::encodeUnpadded($u2f->u2fPoint())]);
+            $rows[] = ['user_id' => $user->id, 'name' => 'Security key', ...$row];
+        }
+
+        DB::table('passkeys')->insert($rows[0]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User {$this->user->id}.")
+            ->assertSuccessful();
+
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+
+        // Read as the ES256 key it is, as the library reads it: it signs in
+        // with an answer over the origin's hash, which only the appid
+        // extension gets from a browser.
+        $key->overOrigin = true;
+        $this->post(route('keyring.login.factor', 'passkey'), [
+            'credential' => $key->assert($this->getJson(route('keyring.login.options', 'passkey'))->json('options')),
+        ])->assertRedirect('/dashboard');
+        $this->assertAuthenticatedAs($this->user);
+
+        // Not told to list ES256 when the app doesn't take it: that wouldn't help.
+        DB::table('passkeys')->insert($rows[1]);
+        config(['keyring.webauthn.algorithms' => ['EdDSA']]);
+
+        $this->artisan('keyring:import', ['source' => 'fortify'])
+            ->expectsOutputToContain("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User {$other->id}.")
+            ->doesntExpectOutputToContain("Add 'ES256'")
+            ->assertSuccessful();
+    });
 
     it('says nothing about refused passkeys when the app takes every algorithm imported', function () {
         passkeysTable();

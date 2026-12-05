@@ -17,7 +17,7 @@ Signing in with a password, signing out, challenges and step-up are always on. U
 
 ## Installing
 
-The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, and sessions and devices, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
+The quickest way in is the [starter kit](../../rust/starter-kit/README.md): a Laravel for Rust application with Inertia, React, TypeScript and Tailwind CSS on SQLite, laid out like Laravel's React starter kit, with a page for every page Keyring renders, settings pages for the email address, the password, sign-in methods, sessions and devices, and appearance, and a second factor required of everyone. Copy `rust/starter-kit` out and follow its README:
 
 ```bash
 cp .env.example .env
@@ -33,8 +33,8 @@ To add Keyring to an application of your own, add the crate from crates.io. Pick
 
 ```toml
 [dependencies]
-laravel-rust = "=0.1.6"
-laravel-keyring = { version = "0.1", features = ["inertia", "postgres"] }
+laravel-rust = "=0.2.0"
+laravel-keyring = { version = "0.2", features = ["inertia", "postgres"] }
 ```
 
 Or add it with Cargo: `cargo add laravel-keyring --features inertia,postgres`.
@@ -159,7 +159,7 @@ The test helpers are behind the crate's `testing` feature. Add it to your dev-de
 
 ```toml
 [dev-dependencies]
-laravel-keyring = { version = "0.1", features = ["testing", "postgres"] }
+laravel-keyring = { version = "0.2", features = ["testing", "postgres"] }
 ```
 
 `InteractsWithKeyring` adds `with_assurance`, `verified_with` and `with_proofs` to Laravel for Rust's `TestRequest`, and `testing::instant_timebox(&app)` skips the timing delay on failed checks. `KeyringConformance` checks that your setup keeps Keyring's guarantees. See [Testing](testing.md).

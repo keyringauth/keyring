@@ -4,7 +4,9 @@
 //!
 //! webauthn-rs-core checks the assertion: the client data's type, challenge
 //! and origin, the relying party's hash, the user's presence and
-//! verification, the backup flags, the signature and the sign counter.
+//! verification, the backup flags, the signature and the sign counter. An
+//! ML-DSA key, which it can't read, is checked the same way in
+//! [`ml_dsa`](super::ml_dsa).
 //! Everything that's stored or sent stays in the PHP package's formats, and
 //! is converted at the edges:
 //!
@@ -39,6 +41,7 @@ use webauthn_rs_core::proto::{
 };
 
 use super::authenticators::{self, Authenticator};
+use super::ml_dsa;
 use crate::config::KeyringConfig;
 
 /// Where the options of a sign in with a passkey alone are kept, with when
@@ -371,6 +374,9 @@ pub(crate) async fn verify(
     let Some(state) = state(&options) else {
         return Ok(Checked::Wrong);
     };
+    let Some(challenge) = decode(&options.challenge) else {
+        return Ok(Checked::Wrong);
+    };
 
     let mut checked = Checked::Wrong;
 
@@ -378,7 +384,6 @@ pub(crate) async fn verify(
         let mut record: Map<String, Value> =
             serde_json::from_str(stored.public_key.as_deref()?).ok()?;
         let flags = Flags::of(response)?;
-        let credential = from_record(&record, flags, config)?;
 
         // The answer may name the user it's for. It has to be this key's,
         // as webauthn-lib's `CheckUserHandle` checks: webauthn-rs leaves it
@@ -396,28 +401,57 @@ pub(crate) async fn verify(
         // Any failure is refused alike. A count that didn't go up
         // (`CredentialPossibleCompromise`) may be a copy of the key, which
         // the caller says, as the PHP package's `CounterException` does.
-        let result = match core.authenticate_single_credential(response, &state, &credential) {
-            Ok(result) => result,
-            Err(WebauthnError::CredentialPossibleCompromise) => {
-                checked = Checked::Cloned;
+        let (counter, user_verified) = if ml_dsa::record_claims(&record) {
+            // webauthn-rs-core can't read an ML-DSA key: checked alike here.
+            match ml_dsa::assert(
+                &response.raw_id,
+                response.response.client_data_json.as_ref(),
+                response.response.authenticator_data.as_ref(),
+                response.response.signature.as_ref(),
+                &record,
+                &ml_dsa::listed(config),
+                &ml_dsa::Expected {
+                    client_data_type: "webauthn.get",
+                    challenge: &challenge,
+                    origins: core.get_allowed_origins(),
+                    relying_party_id: &relying_party_id(config),
+                    user_verification: options.user_verification == "required",
+                },
+            ) {
+                ml_dsa::Asserted::Right(found) => (found.counter, found.user_verified),
+                ml_dsa::Asserted::Cloned => {
+                    checked = Checked::Cloned;
 
-                return None;
+                    return None;
+                }
+                ml_dsa::Asserted::Wrong => return None,
             }
-            Err(_) => return None,
+        } else {
+            let credential = from_record(&record, flags, config)?;
+
+            match core.authenticate_single_credential(response, &state, &credential) {
+                Ok(result) => (result.counter(), result.user_verified()),
+                Err(WebauthnError::CredentialPossibleCompromise) => {
+                    checked = Checked::Cloned;
+
+                    return None;
+                }
+                Err(_) => return None,
+            }
         };
 
         // As webauthn-lib updates a record after an assertion.
-        record.insert("counter".to_owned(), json!(result.counter()));
+        record.insert("counter".to_owned(), json!(counter));
         if record.get("backupEligible").is_none_or(Value::is_null) {
             record.insert("backupEligible".to_owned(), json!(flags.backup_eligible));
         }
         record.insert("backupStatus".to_owned(), json!(flags.backed_up));
         if record.get("uvInitialized") == Some(&Value::Bool(false)) {
-            record.insert("uvInitialized".to_owned(), json!(result.user_verified()));
+            record.insert("uvInitialized".to_owned(), json!(user_verified));
         }
 
         stored.public_key = Some(Value::Object(record).to_string());
-        stored.sign_count = i64::from(result.counter());
+        stored.sign_count = i64::from(counter);
         stored
             .meta
             .insert("backup_eligible".to_owned(), json!(flags.backup_eligible));
@@ -426,7 +460,7 @@ pub(crate) async fn verify(
             .insert("backed_up".to_owned(), json!(flags.backed_up));
 
         checked = Checked::Right(Asserted {
-            user_verified: result.user_verified(),
+            user_verified,
             backup_eligible: flags.backup_eligible,
         });
 
@@ -490,7 +524,8 @@ impl Flags {
 /// Only a key whose algorithm the application takes now is read, as the
 /// PHP package's `Ceremonies::canVerify()`: ES256, and RS256 when
 /// `webauthn.algorithms` lists it, with a key at least `minimum_rsa_bits`
-/// long. The PHP package also takes EdDSA (Ed25519) by default, which
+/// long. An ML-DSA key isn't one webauthn-rs-core reads: see
+/// [`ml_dsa`](super::ml_dsa). The PHP package also takes EdDSA (Ed25519) by default, which
 /// webauthn-rs-core can read but not verify with, so it's refused here.
 fn from_record(
     record: &Map<String, Value>,
@@ -550,15 +585,22 @@ fn verifiable_key(record: &Map<String, Value>, config: &KeyringConfig) -> Option
 }
 
 /// Whether a passkey with this record could sign in here, as the PHP
-/// package's `Ceremonies::canVerify()` asks.
+/// package's `Ceremonies::canVerify()` asks: an ML-DSA key of an algorithm
+/// `webauthn.algorithms` lists, with a public key as long as that
+/// algorithm's, or one webauthn-rs-core can check.
 pub(crate) fn can_verify(record: &Map<String, Value>, config: &KeyringConfig) -> bool {
+    if ml_dsa::record_claims(record) {
+        return ml_dsa::record_key(record, &ml_dsa::listed(config)).is_some();
+    }
+
     verifiable_key(record, config).is_some()
 }
 
 /// The algorithm a record's key signs with, as `webauthn.algorithms` would
 /// name it, or its COSE number when it's none of those, as the PHP
 /// package's `Ceremonies::algorithmOf()`. `None` when the key can't be read
-/// as a COSE key that names its algorithm, or an RS256 key as an RSA key.
+/// as a COSE key that names its algorithm, an RS256 key as an RSA key, or
+/// an ML-DSA key as an AKP key with a public key as long as its algorithm's.
 pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
     use serde_cbor_2::Value as Cbor;
 
@@ -590,6 +632,11 @@ pub(crate) fn algorithm_of(record: &Map<String, Value>) -> Option<String> {
         if !rsa || bytes(-2).is_none() || bytes(-1)?.iter().all(|byte| *byte == 0) {
             return None;
         }
+    }
+
+    if let Some(set) = ml_dsa::MlDsa::of(algorithm) {
+        return ml_dsa::read(&decode(record.get("credentialPublicKey")?.as_str()?)?)
+            .map(|_| set.name().to_owned());
     }
 
     Some(match algorithm {
@@ -640,7 +687,7 @@ pub(crate) fn relying_party_id(config: &KeyringConfig) -> String {
 
 /// The origins answers may come from, as scheme, host and port: the ones
 /// set, or `APP_URL`'s. One that isn't a full URL is left out.
-fn origins(config: &KeyringConfig) -> Vec<Url> {
+pub(crate) fn origins(config: &KeyringConfig) -> Vec<Url> {
     listed_origins(config)
         .iter()
         .filter_map(|origin| parse_origin(origin))
@@ -1033,13 +1080,11 @@ mod tests {
     /// Requests on connections of their own, which commit as they would in
     /// production.
     fn shared() -> Application {
-        // The migrations are the ones the provider adds, loaded again here.
-        #[allow(clippy::duplicate_mod)]
         let app = crate::test_support::shared(
             Application::configure()
                 .for_testing(env!("CARGO_MANIFEST_DIR"))
                 .with_env("APP_URL", "http://localhost")
-                .with_migrations(db::migrations!("database/migrations")),
+                .with_migrations(crate::provider::migrations()),
         );
         app.freeze_second();
         app

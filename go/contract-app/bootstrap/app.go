@@ -141,6 +141,9 @@ func Keyring(cfg *keyring.Config) {
 	// Locations from Cloudflare's headers, which only the risk tests send,
 	// as the PHP app's HeaderLocator.
 	cfg.Devices.Locator = keyring.CloudflareLocator()
+	// Every signature a passkey may use, the post-quantum ML-DSA levels
+	// after the usual two, as the PHP app lists them.
+	cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
 	// The fake identity provider the suite serves (contract/src/idp.ts),
 	// as an OpenID Connect provider named "contract", as the PHP app has
 	// it. Its issuer is on 127.0.0.1, which Keyring lets use plain HTTP and

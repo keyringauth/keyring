@@ -29,10 +29,11 @@ use crate::user::IntegerId;
 /// `GET /register`.
 pub(super) async fn create<U: Authenticatable>(
     auth: Auth<U>,
+    session: Session,
     request: Request,
 ) -> laravel::Result<Response> {
     if auth.check().await? {
-        return Ok(home(&config()).into_response());
+        return Ok(super::home_keeping_status(&config(), &session));
     }
 
     page(&request, "register", json!({}))

@@ -23,7 +23,7 @@ use crate::user::IntegerId;
 /// The most common passwords long enough to pass the length rules, the PHP
 /// package's own list: the top 10,000 of 8 characters or more and the top
 /// 3,000 of 15 or more, trimmed and lowercased. The crate keeps a copy, so
-/// it builds on its own; a test holds it to the PHP package's file. The
+/// it builds on its own; the PHP package's suite holds it to its file. The
 /// README beside it has the licence (SecLists, MIT).
 const COMMON: &str = include_str!("../../resources/passwords/common.txt");
 
@@ -346,7 +346,7 @@ impl PasswordRules {
                 self.max
             ));
         } else if self.breach_check == BreachCheck::Lenient
-            && crate::risk::signals::pwned(password, Duration::from_secs(30)).await
+            && crate::risk::signals::pwned(password, breach_wait(Duration::from_secs(30))).await
         {
             failures.push(BREACHED_MESSAGE.to_owned());
         }
@@ -508,6 +508,27 @@ fn plain(value: &str) -> String {
         .collect()
 }
 
+/// How much of a deadline a breach check leaves the action that asked for
+/// it, to save the password it lets through.
+const BREACH_LEEWAY: Duration = Duration::from_secs(1);
+
+/// How long a breach check waits for Have I Been Pwned: `limit`, or less in
+/// a password action run under the owner's lock, whose deadline comes
+/// sooner ([`crate::sessions::before_lock_lapses`]), leaving
+/// [`BREACH_LEEWAY`] of it so the action can still save a password the
+/// check lets through. A check that runs out is one Have I Been Pwned
+/// couldn't be asked about.
+fn breach_wait(limit: Duration) -> Duration {
+    let Some(deadline) = crate::sessions::acting_until() else {
+        return limit;
+    };
+    let left = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(BREACH_LEEWAY);
+
+    limit.min(left.max(Duration::from_millis(1)))
+}
+
 /// Keyring's own breach check, with `passwords.refuse_unchecked`, as the
 /// PHP package's `notBreached()`: Have I Been Pwned is asked the same way
 /// (only the first five characters of the password's SHA-1 are sent), and
@@ -527,7 +548,7 @@ async fn not_breached(password: &str, min: usize) -> Option<&'static str> {
 
     let sent = client::get(format!("{BREACHES}{prefix}"))
         .header("Add-Padding", "true")
-        .timeout(laravel::time::SignedDuration::from_secs(10))
+        .timeout(breach_wait(Duration::from_secs(10)))
         .configure_transport(|transport| {
             transport.redirect(client::reqwest::redirect::Policy::none())
         })
@@ -638,6 +659,29 @@ pub(crate) fn unhashable(password: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_breach_check_in_a_password_action_fits_its_wait_to_the_actions_deadline() {
+        assert_eq!(
+            breach_wait(Duration::from_secs(10)),
+            Duration::from_secs(10)
+        );
+
+        let waits = crate::sessions::HOLD.scope(
+            Duration::from_secs(4),
+            crate::sessions::before_lock_lapses(tokio::time::Instant::now(), async {
+                Ok((
+                    breach_wait(Duration::from_secs(10)),
+                    breach_wait(Duration::from_millis(500)),
+                ))
+            }),
+        );
+        let (fitted, shorter) = waits.await.expect("in time");
+
+        // Two seconds to the deadline, one of them left to save the password.
+        assert!(fitted <= Duration::from_secs(1) && fitted > Duration::from_millis(900));
+        assert_eq!(shorter, Duration::from_millis(500));
+    }
 
     #[test]
     fn passwords_are_compared_in_nfc() {
@@ -783,17 +827,7 @@ mod tests {
         assert_eq!(COMMON_PASSWORDS.len(), 13_052);
         assert_eq!(COMMON.lines().count(), 13_052);
 
-        // The PHP package's file, when the crate is built in its
-        // repository: the copy has to match it.
-        let php = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../resources/passwords/common.txt");
-
-        if let Ok(theirs) = std::fs::read_to_string(&php) {
-            assert!(
-                theirs == COMMON,
-                "resources/passwords/common.txt has changed: copy it to the crate's resources"
-            );
-        }
+        // The PHP package's suite checks the copy matches its file.
     }
 
     #[tokio::test]

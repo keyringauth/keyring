@@ -1,0 +1,64 @@
+name: Set up Rust
+description: >-
+  The stable toolchain, the build settings every Rust job in tests.yml uses,
+  and the cache of the registry and the dependencies' builds that main saved
+  last. save-rust-cache saves it again.
+
+inputs:
+  components:
+    description: Toolchain components to add to the minimal profile, comma-separated, such as rustfmt,clippy.
+    default: ''
+  cache:
+    description: >-
+      The name the cache's key starts with. Jobs that build the same thing,
+      with the same features, share one by passing the same name.
+    default: ${{ github.job }}
+
+outputs:
+  cache-hit:
+    description: Whether the cache's exact key was found, in which case there's nothing new to save.
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-key:
+    description: The key to save the cache under.
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    # rustup comes with the runner, so no third-party action is needed for
+    # the toolchain. Stable is at least the crates' rust-version.
+    - shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        rustup toolchain install stable --profile minimal ${COMPONENTS:+--component "$COMPONENTS"}
+        rustup default stable
+    # A build in CI is thrown away after the run: no incremental state to
+    # keep, and no debug info, which is most of what linking the test
+    # binaries costs. Set here for every job, so the jobs that share a cache
+    # build with the same settings.
+    - shell: bash
+      run: |
+        echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
+        echo CARGO_PROFILE_DEV_DEBUG=0 >> "$GITHUB_ENV"
+        echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
+    # The toolchain's version, which the cache's key names: a new one
+    # builds everything again, so it starts a cache of its own.
+    - id: rustc
+      shell: bash
+      run: |
+        echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+    # The registry and what the dependencies built, from the last cache
+    # main saved: a pull request reads main's caches, and only main saves
+    # one, once per Cargo.lock and toolchain.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: cache
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          rust/target
+        key: v1-${{ inputs.cache }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-${{ hashFiles('rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+        restore-keys: v1-${{ inputs.cache }}-${{ steps.rustc.outputs.image }}-${{ runner.arch }}-rustc-${{ steps.rustc.outputs.version }}-

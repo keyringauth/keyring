@@ -532,7 +532,8 @@ func TestAConfirmOutOfGuessesStillCounts(t *testing.T) {
 	b.PostJSON("/exhaust", nil).AssertNoContent()
 
 	b.GetJSON(p.signIn(authorize, account{subject: "sub-1"})).AssertUnprocessable().
-		AssertJSONPath("errors.email.0", "Too many wrong codes. Please start again.")
+		AssertJSONPath("errors.email.0", "Too many wrong codes. Please start again.").
+		AssertJSONPath("reason", "too_many_codes")
 
 	if failures := loggedOf(t, client, "factor_failed"); len(failures) != 1 || *failures[0].Factor != "sso" || failures[0].AuthenticatableID == nil {
 		t.Errorf("%+v", failures)

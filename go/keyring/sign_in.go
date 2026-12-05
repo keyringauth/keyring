@@ -87,7 +87,7 @@ func (k *Keyring[U]) AttemptSSO(r *web.Request, identity *Identity, remember boo
 	if result.refused != nil {
 		box.wait()
 
-		return nil, k.refusedOn(r, "sso", k.config.Username, *result.refused, authFailed)
+		return nil, k.refusedOn(r, "sso", k.config.Username, *result.refused, ReasonInvalidCredentials, authFailed)
 	}
 
 	return k.finishSignIn(r, result, asked)

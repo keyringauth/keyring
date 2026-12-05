@@ -202,7 +202,7 @@ describe('a verification that has gone stale', () => {
     const wrong = await first.post('/confirm/password', { password: 'not the password' })
 
     expect(wrong.status).toBe(422)
-    expect(wrong.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] } })
+    expect(wrong.body).toEqual({ message: expect.any(String), errors: { password: [expect.any(String)] }, reason: 'invalid_proof' })
 
     // Someone holding the cookies from before the confirm.
     const stale = first.copy('KeyringContract/1.0 (Copy)')

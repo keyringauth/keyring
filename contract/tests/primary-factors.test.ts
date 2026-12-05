@@ -11,9 +11,15 @@ import { addTotp, createUser, partnerToken, securityLog } from '../src/hooks'
 
 const WRONG = 'These credentials do not match our records.'
 
+// A refusal says why, as a wrong password's does: a field that fails its
+// rules is ordinary validation, which says nothing more.
 function expectRefused(answer: { status: number, body: any }, message = WRONG) {
   expect(answer.status).toBe(422)
-  expect(answer.body).toEqual({ message: expect.any(String), errors: { token: [message] } })
+  expect(answer.body).toEqual({
+    message: expect.any(String),
+    errors: { token: [message] },
+    ...(message === WRONG ? { reason: 'invalid_credentials' } : {}),
+  })
 }
 
 describe('a primary factor of the app\'s own', () => {

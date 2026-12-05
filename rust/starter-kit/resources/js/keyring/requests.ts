@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react'
 import { KeyringRequestError, errorMessage, isAbort } from '@keyringjs/keyring/react'
+import { KeyRound, Link2, LockKeyhole, Mail, ShieldCheck, Smartphone, Usb, type LucideIcon } from 'lucide-react'
 
 /** What went wrong, by field, with `message` for the rest. */
 export type Errors = Record<string, string>
@@ -56,4 +57,18 @@ export const factorNames: Record<string, string> = {
   'email-code': 'Emailed codes',
   recovery: 'Recovery codes',
   sso: 'Linked account',
+}
+
+/** A factor's icon on the settings pages and the challenge page's alternatives. */
+export function factorIcon(factor: string): LucideIcon {
+  return factorIcons[factor] ?? ShieldCheck
+}
+
+const factorIcons: Record<string, LucideIcon> = {
+  passkey: KeyRound,
+  'security-key': Usb,
+  totp: Smartphone,
+  'email-code': Mail,
+  recovery: LockKeyhole,
+  sso: Link2,
 }

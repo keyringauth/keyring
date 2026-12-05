@@ -123,7 +123,7 @@ where
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     rate_limit::hit(&key, limit).await?;
@@ -332,7 +332,11 @@ where
     // Only one this user began: what it remembers was given by them.
     let Some(enrollment) = enrollment::get(&session, &factor, &enrollment::owner(&user, &config)?)
     else {
-        return Err(invalid(factor.field(&config.username), enrollment::EXPIRED));
+        return Err(changes::invalid_because(
+            crate::http::RefusalReason::Expired,
+            factor.field(&config.username),
+            enrollment::EXPIRED,
+        ));
     };
 
     let input = input(&request);
@@ -359,7 +363,11 @@ where
         Ok(None) => {
             changes::refuse_enrollment(&user, &factor, "invalid").await?;
 
-            return Err(invalid(factor.field(&config.username), enrollment::INVALID));
+            return Err(changes::invalid_because(
+                crate::http::RefusalReason::InvalidProof,
+                factor.field(&config.username),
+                enrollment::INVALID,
+            ));
         }
         Err(error) => {
             if error.is::<InvalidInput>() {
@@ -373,7 +381,11 @@ where
     // Each enrollment adds its authenticator once, whichever copy of the
     // session it comes back in.
     if !enrollment::claim(&enrollment).await? {
-        return Err(invalid(factor.field(&config.username), enrollment::EXPIRED));
+        return Err(changes::invalid_because(
+            crate::http::RefusalReason::Expired,
+            factor.field(&config.username),
+            enrollment::EXPIRED,
+        ));
     }
 
     let added = changes::add(

@@ -123,6 +123,7 @@ async fn a_guest_is_sent_to_the_login_page(app: Application) -> laravel::Result<
         "/settings/password",
         "/settings/security",
         "/settings/sessions",
+        "/settings/appearance",
     ] {
         app.get(path).await.assert_redirect_to("/login");
     }
@@ -175,7 +176,7 @@ async fn a_user_who_hasnt_verified_their_address_is_sent_to_verify_it(
 }
 
 #[laravel::test(app = app)]
-async fn a_verified_user_reaches_the_dashboard_and_profile(
+async fn a_verified_user_reaches_the_dashboard_profile_and_appearance(
     app: Application,
 ) -> laravel::Result<()> {
     let user = user("verified@example.com", true).await?;
@@ -184,12 +185,65 @@ async fn a_verified_user_reaches_the_dashboard_and_profile(
     for (path, component) in [
         ("/dashboard", "dashboard"),
         ("/settings/profile", "settings/profile"),
+        ("/settings/appearance", "settings/appearance"),
     ] {
         visit(&app, path, &user)
             .await
             .assert_ok()
             .assert_json_path("component", component)
             .assert_json_path("props.auth.user.email", "verified@example.com");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_page_is_dark_from_its_first_paint_when_the_user_chose_dark(
+    app: Application,
+) -> laravel::Result<()> {
+    // The appearance settings page keeps the choice in a cookie the
+    // browser writes, which the root view reads. It's sent as the browser
+    // does, a plain header, so it only gets through while `EncryptCookies`
+    // leaves it out.
+    app.get("/")
+        .header("cookie", "appearance=dark")
+        .await
+        .assert_ok()
+        .assert_see(r#"<html lang="en" class="dark">"#);
+
+    // Light, the system's, or anything else: the inline script follows the
+    // system's preference for "system".
+    for appearance in ["light", "system", "'</script>"] {
+        app.get("/")
+            .header("cookie", format!("appearance={appearance}"))
+            .await
+            .assert_ok()
+            .assert_see(r#"<html lang="en">"#)
+            .assert_dont_see("</script>'");
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_sidebar_stays_as_the_user_left_it(app: Application) -> laravel::Result<()> {
+    let user = user("verified@example.com", true).await?;
+    enrolled(&user).await?;
+
+    for (state, open) in [(None, true), (Some("true"), true), (Some("false"), false)] {
+        let mut request = app.get("/dashboard").acting_as(&user);
+        if let Some(state) = state {
+            // As the browser sends the sidebar's cookie, a plain header
+            // value, so it only gets through while `EncryptCookies` leaves
+            // it out.
+            request = request.header("cookie", format!("sidebar_state={state}"));
+        }
+
+        request.await.assert_ok().assert_see(if open {
+            r#""sidebarOpen":true"#
+        } else {
+            r#""sidebarOpen":false"#
+        });
     }
 
     Ok(())

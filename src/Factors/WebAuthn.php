@@ -14,7 +14,9 @@ use Keyring\Contracts\PrimaryFactor;
 use Keyring\Enrollment\Enrollment;
 use Keyring\Enrollment\EnrollmentStore;
 use Keyring\Enums\Category;
+use Keyring\Enums\RefusalReason;
 use Keyring\Events\CloneSuspected;
+use Keyring\Exceptions\Refused;
 use Keyring\Facades\Keyring;
 use Keyring\Login\Attempt;
 use Keyring\Login\Verification;
@@ -351,7 +353,7 @@ class WebAuthn extends Factor implements DiscoverableFactor, Enrollable, Primary
         // Answered before, in another copy of the session. With the session
         // kept on the server the enrollment would be gone, so say the same.
         if (! is_string($options) || $this->once($options, $enrollment->expiresAt) === null) {
-            throw ValidationException::withMessages([
+            throw Refused::because(RefusalReason::Expired, [
                 $this->errorKey() => __('keyring::keyring.enrollment_expired'),
             ]);
         }
