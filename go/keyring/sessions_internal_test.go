@@ -5,8 +5,10 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	laravel "go.laravel.com"
+	"go.laravel.com/cache"
 	"go.laravel.com/laraveltest"
 )
 
@@ -60,6 +62,58 @@ func TestAChangeNestedFromAnotherGoroutineDoesntRaceTheOneHoldingTheLock(t *test
 	slices.Sort(ids)
 	if !slices.Equal(ids, []string{"a", "b", "c"}) {
 		t.Errorf("the outer change has %v to announce, want a, b and c", ids)
+	}
+}
+
+// An outer change that runs past its hold has lost the lock, and someone
+// else may have it by now, as a password action that ignores its context's
+// deadline can: a change nested in it waits for them rather than taking the
+// lock to be its own still. On SQLite nothing else would keep the two apart.
+func TestAChangeNestedInOneThatRanPastItsHoldTakesTheLockAgain(t *testing.T) {
+	client := laraveltest.New(t, laravel.Options{}).FreezeSecond()
+	ctx := client.Context()
+	owner := account{id: 1, kind: "users", sessionKind: "users"}
+	previous := waitForOwner
+	waitForOwner = 300 * time.Millisecond
+	t.Cleanup(func() { waitForOwner = previous })
+	nothing := func(context.Context, *[]endedRecord) error { return nil }
+
+	err := holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
+		client.Travel(holdOwnerFor + time.Second)
+		other := cache.Lock(ctx, ownerLockName(owner), holdOwnerFor)
+		if taken, err := other.Acquire(ctx); err != nil || !taken {
+			t.Fatalf("the outer change's lock didn't lapse: %v", err)
+		}
+
+		if holding(ctx, owner, nothing) == nil {
+			t.Error("the nested change ran while someone else held the lock")
+		}
+
+		if _, err := other.Release(ctx); err != nil {
+			return err
+		}
+
+		return holding(ctx, owner, nothing)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A change nested in one still holding the lock runs under it, without
+// waiting.
+func TestAChangeNestedInOneStillHoldingTheLockRunsUnderIt(t *testing.T) {
+	ctx := laraveltest.New(t, laravel.Options{}).FreezeSecond().Context()
+	owner := account{id: 1, kind: "users", sessionKind: "users"}
+	previous := waitForOwner
+	waitForOwner = 300 * time.Millisecond
+	t.Cleanup(func() { waitForOwner = previous })
+
+	err := holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
+		return holding(ctx, owner, func(context.Context, *[]endedRecord) error { return nil })
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
