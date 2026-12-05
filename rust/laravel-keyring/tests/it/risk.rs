@@ -463,7 +463,9 @@ async fn a_header_locator_only_trusts_headers_that_came_through_a_trusted_proxy(
     let devices = stranger.get("/user/devices").await.json();
     assert_eq!(devices["devices"][0]["location"], Value::Null);
 
-    // From the trusted proxy, they do.
+    // From the trusted proxy, they do. Later, so its device is listed
+    // first.
+    app.travel(1.minutes());
     let mut proxied = Browser::new(&app, "Browser 2");
     sign_in_from(&mut proxied, &app, &LONDON).await.assert_ok();
     let devices = proxied.get("/user/devices").await.json();

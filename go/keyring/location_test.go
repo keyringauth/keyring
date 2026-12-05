@@ -393,7 +393,9 @@ func TestAHeaderLocatorOnlyTrustsHeadersThatCameThroughATrustedProxy(t *testing.
 	signIn(stranger, "taylor@example.test", password).AssertOK()
 	stranger.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location", nil)
 
-	// From the trusted proxy, they do.
+	// From the trusted proxy, they do. Later, so its device is listed
+	// first.
+	client.Travel(time.Minute)
 	proxied := from(browser(client, "Browser 2"), london)
 	signIn(proxied, "taylor@example.test", password).AssertOK()
 	proxied.GetJSON("/user/devices").AssertOK().AssertJSONPath("devices.0.location.city", "London")
