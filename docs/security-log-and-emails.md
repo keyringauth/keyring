@@ -221,7 +221,7 @@ SecurityEvent::query()->where('severity', Severity::Critical)->where('created_at
 | `account_locked` | warning | Failed attempts got the password or a passkey refused until a password reset. | |
 | `signed_out` | info | The user signed out. | |
 | `authenticator_added`, `authenticator_removed` | notice | A sign-in method was added or removed. | `name` |
-| `provider_unlinked` | notice | An identity provider said the user stopped using it with your app, or deleted their account there, and Keyring removed the link. See [When a User Leaves](sso-providers.md#when-a-user-leaves). | `name`, `provider`, `reason` |
+| `provider_unlinked` | notice | An identity provider said the user deleted their account there, and Keyring removed the link. See [When a User Leaves](sso-providers.md#when-a-user-leaves). | `name`, `provider`, `reason` |
 | `recovery_codes_generated` | info | New recovery codes were made. | |
 | `recovery_code_used` | notice | A recovery code was used. | `remaining` |
 | `new_device` | notice | A sign in from a new device. | `device` |

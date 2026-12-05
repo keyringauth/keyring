@@ -112,6 +112,7 @@ Laravel stops calling listeners at the first that throws or returns `false`, so 
 | `device_limit` | Its device was forgotten to keep the account within [`devices.limit`](devices-and-sessions.md#devices). |
 | `session_limit` | A new sign in took the account past [`sessions.max`](devices-and-sessions.md#how-many-sessions), and this session had gone unused longest. |
 | `account_deleted` | The user was deleted, soft deleted or for good. |
+| `provider_signed_out` | An identity provider told your app the user stopped using it with your app, or deleted their account there: Apple's [`consent-revoked` and `account-delete`](sso-providers.md#when-a-user-leaves). |
 | `password_changed` | The password was changed, and other sessions were signed out. |
 | `password_reset` | The password was reset from a reset link. |
 | `email_changed` | The email address changed, and other sessions were signed out (`email_changes.sign_out_others`). |
@@ -133,7 +134,7 @@ When one action ends sessions for several reasons, each session gets the reason 
 
 | Event | When | Properties |
 |---|---|---|
-| `ProviderNotified` | An identity provider such as Apple told the app, server to server, that a user stopped using it with the app or deleted their account there (the link is already gone), or turned their relay address's forwarding off or on. See [When a User Leaves](sso-providers.md#when-a-user-leaves). | `user`, `authenticator`, `notification` (`Keyring\Sso\ProviderNotification`) |
+| `ProviderNotified` | An identity provider such as Apple told the app, server to server, that a user stopped using it with the app (the user is signed out and the link's refresh token forgotten) or deleted their account there (signed out, and the link is already gone), or turned their relay address's forwarding off or on. See [When a User Leaves](sso-providers.md#when-a-user-leaves). | `user`, `authenticator`, `notification` (`Keyring\Sso\ProviderNotification`) |
 | `AuthenticatorAdded` | The user added a sign-in method. | `user`, `authenticator` |
 | `AuthenticatorRemoved` | The user removed one. | `user`, `authenticator` |
 | `RecoveryCodesGenerated` | New recovery codes were made, and the old ones stopped working. | `user`, `authenticator` |
