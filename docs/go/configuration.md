@@ -80,7 +80,7 @@ Signing in and out, challenges and step-up are always on. Everything else is a `
 
 | Feature | Needs |
 |---|---|
-| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. With `Factors.Password` off, emailed codes that sign in too (`EmailCodesAsSignIn()`). |
+| `Registration` | `CreateUsersWith()`, a `CreatesNewUsers`. And `EmailVerification` unless `Registration.RevealTaken` is on. With `Factors.Password` off, emailed codes that sign in too (`EmailCodesAsSignIn()`): without them `POST /register` answers `500` before saving anything, as the PHP package throws `EmailSignInRequired` and the Rust crate answers, since a new account would have no way in. |
 | `ResetPasswords` | `ResetPasswordsWith()`, a `ResetsUserPasswords`. Its routes are a `404` while `Factors.Password` is off, and it needs nothing then. |
 | `UpdatePasswords` | `UpdatePasswordsWith()`, an `UpdatesUserPasswords`. Its routes, `PUT` and `DELETE /user/password`, are a `404` while `Factors.Password` is off, and it needs nothing then. |
 | `EmailVerification` | A user type with an `EmailVerifiedAt` field or `EmailVerified bool`, found by an `auth.EmailVerifier` (`auth.ModelUsers` is one). |

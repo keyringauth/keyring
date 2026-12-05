@@ -2,7 +2,6 @@ package keyring_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
@@ -79,12 +78,9 @@ func TestWithoutPasswordsAStoredOneDoesntCountAndNobodyIsHeld(t *testing.T) {
 }
 
 func TestRegistrationWithoutPasswordsNeedsEmailSignIn(t *testing.T) {
-	k := registering(registrar{}, func(cfg *keyring.Config) { cfg.Factors.Password = false })
+	client := newApp(t, quick(hidingRegistration, func(cfg *keyring.Config) { cfg.Factors.Password = false }).CreateUsersWith(noPasswordRegistrar{}))
 
-	err := registerError(t, k)
-	if err == nil || !strings.Contains(err.Error(), "keyring.EmailCodesAsSignIn()") {
-		t.Fatalf("Register gave %v", err)
-	}
+	browser(client, "Browser 1").PostJSON("/register", map[string]any{"name": "Ada", "email": "ada@example.test"}).AssertStatus(500)
 }
 
 // noPasswordRegistrar registers users with a name and an address alone.

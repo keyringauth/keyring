@@ -1044,11 +1044,6 @@ func (c Config) check() error {
 		if strings.TrimSpace(c.Email) == "" {
 			refuse("Email is %q, but registration reads the address from it: set the field and column the address is in, such as \"email\"", c.Email)
 		}
-		// As the PHP package's EmailSignInRequired: a new account would
-		// have no password and no other way in.
-		if !c.Factors.Password && !c.emailSignsIn() {
-			refuse("registration is on and Factors.Password is off, so a new account would have no way to sign in: turn email sign-in on with Factors.EmailCodes = keyring.EmailCodesAsSignIn(), or turn Features.Registration off")
-		}
 		if c.hidesRegisteredAddresses() {
 			if !c.Features.EmailVerification {
 				refuse("registration answers the same whether or not an address has an account, and new users sign in once they've verified theirs, which needs Features.EmailVerification: turn it on, or turn Registration.RevealTaken on to say when an address is taken and sign new users in straight away")

@@ -253,7 +253,7 @@ public function create(array $input): User
 }
 ```
 
-Everything else is as above: the same answer for every address, a verification email for a new account, and `already_registered` for a taken one, which then has no reset link. The new user signs in with an [emailed code](#signing-in-with-an-emailed-code), which proves the address and verifies it, and is fresh enough to add a passkey straight away. So registration without passwords needs [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): without it `POST /register` throws `Keyring\Exceptions\EmailSignInRequired` before saving anything, since a new account would have no way in.
+Everything else is as above: the same answer for every address, a verification email for a new account, and `already_registered` for a taken one, which then has no reset link. The new user signs in with an [emailed code](#signing-in-with-an-emailed-code), which proves the address and verifies it, and is fresh enough to add a passkey straight away. So registration without passwords needs [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): without it `POST /register` throws `Keyring\Exceptions\EmailSignInRequired` before saving anything, since a new account would have no way in. Every port does the same at `POST /register` (a `500`) rather than refusing to boot, since factors are registered after the app's routes.
 
 An email sign-in only verifies an account that has no password stored, whatever `registration.reveal_taken` says. One registered with a password still verifies with its link, or a reset, since whoever registered the address chose that password. Verifying signs out the account's other sessions, such as one whoever registered the address was left with.
 
