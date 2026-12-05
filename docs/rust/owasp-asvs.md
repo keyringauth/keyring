@@ -78,7 +78,7 @@ The rows are the PHP page's, with these differences:
 
 ### The Other Chapters
 
-As the [PHP page](../owasp-asvs.md#the-other-chapters) says. The cryptography the crate uses is in [Cryptography](security.md#cryptography). RS256 for passkeys stays off by default, as in the PHP package.
+As the [PHP page](../owasp-asvs.md#the-other-chapters) says. The cryptography the crate uses is in [Cryptography](security.md#cryptography). RS256 and ML-DSA for passkeys stay off by default, as in the PHP package.
 
 ## NIST SP 800-63B-4
 

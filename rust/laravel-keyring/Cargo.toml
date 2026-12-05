@@ -45,6 +45,7 @@ tracing.workspace = true
 rsa.workspace = true
 p256.workspace = true
 ed25519-dalek.workspace = true
+ml-dsa.workspace = true
 unicode-normalization.workspace = true
 regex.workspace = true
 # The system's randomness as a `rand_core` generator, which RSA's key

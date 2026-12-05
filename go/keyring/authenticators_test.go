@@ -310,6 +310,42 @@ func creationOptions(t testing.TB, b *laraveltest.Client, body map[string]any) m
 	}]().Enrollment.Options
 }
 
+func TestMLDSAIsOfferedOnlyWhereItsListedInTheListsOrder(t *testing.T) {
+	for algorithms, want := range map[string]string{
+		"":                              `[{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"}]`,
+		"ML-DSA-65,ES256,EdDSA":         `[{"alg":-49,"type":"public-key"},{"alg":-7,"type":"public-key"},{"alg":-8,"type":"public-key"}]`,
+		"ES256,ML-DSA-44,ML-DSA-87":     `[{"alg":-7,"type":"public-key"},{"alg":-48,"type":"public-key"},{"alg":-50,"type":"public-key"}]`,
+		"ML-DSA-87,ML-DSA-65,ML-DSA-44": `[{"alg":-50,"type":"public-key"},{"alg":-49,"type":"public-key"},{"alg":-48,"type":"public-key"}]`,
+	} {
+		t.Run(algorithms, func(t *testing.T) {
+			client := managing(t, func(cfg *keyring.Config) {
+				if algorithms != "" {
+					cfg.WebAuthn.Algorithms = strings.Split(algorithms, ",")
+				}
+			})
+			createUser(t, client, "taylor@example.test")
+			options := creationOptions(t, withPassword(t, client), map[string]any{"password": password})
+
+			if params, _ := json.Marshal(options["pubKeyCredParams"]); string(params) != want {
+				t.Errorf("%s, want %s", params, want)
+			}
+		})
+	}
+}
+
+func TestMLDSAIsntOfferedWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+	client := managing(t, func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ML-DSA-65", "ES256"}
+	})
+	createUser(t, client, "taylor@example.test")
+	options := creationOptions(t, withPassword(t, client), map[string]any{"password": password})
+
+	if params, _ := json.Marshal(options["pubKeyCredParams"]); string(params) != `[{"alg":-7,"type":"public-key"}]` {
+		t.Errorf("%s, want ES256 alone", params)
+	}
+}
+
 func TestAPasswordOnlyAccountGivesItsPasswordToBeginAddingAnApp(t *testing.T) {
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")

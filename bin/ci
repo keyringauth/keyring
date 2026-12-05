@@ -220,6 +220,8 @@ go() {
     # The race detector finds everything the plain run does, and the data
     # races besides.
     (cd go/keyring && step command go vet ./... && step command go test -race ./...) &&
+    # ML-DSA left out for real, against the FIPS module that has none.
+    (cd go/keyring && step env GOFIPS140=v1.0.0 KEYRING_EXPECT_NO_MLDSA=1 go test ./webauthn/ -run '^TestMLDSAOnThisBuild$' -count=1) &&
     (cd go/contract-app && step command go vet ./... && step command go test ./...) &&
     (cd go/starter-kit && step command go vet ./... && step command go test ./...) &&
     (cd contract && step bun install --frozen-lockfile) &&

@@ -1067,10 +1067,13 @@ pub struct WebAuthn {
     /// date, say. `None` trusts `attestation_roots` for every model.
     pub trusts: Option<std::sync::Arc<dyn TrustsAuthenticators>>,
     /// The signatures keys may use, in order of preference: `ES256` and
-    /// `RS256`. The PHP package's default also lists `EdDSA`, which this
-    /// crate can't check, so it's left out of what browsers are offered
-    /// and an Ed25519 key is refused. With `RS256`, an RSA key shorter than
-    /// `minimum_rsa_bits` is refused.
+    /// `RS256`, and the post-quantum `ML-DSA-44`, `ML-DSA-65` and
+    /// `ML-DSA-87` (FIPS 204), each offered only once it's listed. The PHP
+    /// package's default also lists `EdDSA`, which this crate can't check,
+    /// so it's left out of what browsers are offered and an Ed25519 key is
+    /// refused. With `RS256`, an RSA key shorter than `minimum_rsa_bits` is
+    /// refused, and an ML-DSA key whose public key isn't as long as its
+    /// algorithm's is refused always.
     pub algorithms: Vec<String>,
     /// The shortest RSA key RS256 takes, in bits: never under 2048.
     pub minimum_rsa_bits: usize,

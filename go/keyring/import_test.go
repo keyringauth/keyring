@@ -3,6 +3,7 @@ package keyring_test
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -525,6 +526,28 @@ func TestAPasskeyWhoseAlgorithmIsntTakenComesAcrossAndIsSaidToBeRefused(t *testi
 	}
 }
 
+func TestAFIDOU2FPasskeyComesAcrossAndIsSaidToNeedTheAppIDExtension(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	key := newPasskey(t)
+	point, err := key.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	laravelPasskey(t, client, 1, id, "Security key", key.credentialID(), key.recordFor(t, client, id, func(record *keyring.PasskeyRecord) {
+		record.PublicKey = point
+	}))
+
+	ran := client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User %d.", id))
+	if countOf(ran.Stdout, "Passkeys refused at sign in") != 1 || strings.Contains(ran.Stderr, `Add "ES256"`) {
+		t.Errorf("the import said %q and %q", ran.Stdout, ran.Stderr)
+	}
+	if rows := importedFactors(t, client, id); len(rows) != 1 {
+		t.Errorf("the refused passkey didn't come across: %+v", rows)
+	}
+}
+
 func TestNothingComesAcrossWhileTheApplicationHasNoPasskeys(t *testing.T) {
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.Passkeys = false }))
 	id := createUser(t, client, consoleEmail)
@@ -698,6 +721,67 @@ func TestAnRSAKeyShorterThanTheAppAllowsIsSaidToBeRefused(t *testing.T) {
 	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 1 {
 		t.Errorf("the refused passkey didn't come across: %+v", passkeys)
 	}
+}
+
+// mldsaKey is a new ML-DSA public key at the level as COSE: kty AKP, its
+// algorithm (-48, -49 or -50), and pub.
+func mldsaKey(t testing.TB, params mldsa.Parameters) []byte {
+	t.Helper()
+
+	key, err := mldsa.GenerateKey(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	algorithm, _ := webauthn.AlgorithmNamed(params.String())
+	pub := key.PublicKey().Bytes()
+
+	return slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x38, byte(-1 - algorithm), 0x20, 0x59, byte(len(pub) >> 8), byte(len(pub))}, pub)
+}
+
+func TestAnMLDSAKeyComesAcrossAndIsSaidToBeRefusedUnlessItsLevelIsListed(t *testing.T) {
+	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-65"}
+	}))
+	id := createUser(t, client, consoleEmail)
+	for row, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		madeByLaravelPasskeys(t, client, int64(row+1), id, func(record *keyring.PasskeyRecord) { record.PublicKey = mldsaKey(t, params) })
+	}
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf(`1 imported passkey signing with ML-DSA-44 will be refused at sign in: ML-DSA-44 isn't in WebAuthn.Algorithms. Add "ML-DSA-44" to that list to keep them working, or their users will need to add a new passkey. User %d.`, id)).
+		AssertErrorOutputContains(fmt.Sprintf(`1 imported passkey signing with ML-DSA-87 will be refused at sign in: ML-DSA-87 isn't in WebAuthn.Algorithms. Add "ML-DSA-87" to that list to keep them working, or their users will need to add a new passkey. User %d.`, id)).
+		AssertErrorOutputMissing("signing with ML-DSA-65")
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 3 {
+		t.Errorf("the import stored %d passkeys, want all 3", len(passkeys))
+	}
+}
+
+func TestAnMLDSAKeyIsSaidToBeRefusedEvenListedWhereThisBuildHasNoMLDSA(t *testing.T) {
+	keyring.WithoutMLDSAForTest(t.Cleanup)
+	client := fortifyApp(t, quick(func(cfg *keyring.Config) {
+		cfg.WebAuthn.Algorithms = []string{"ES256", "EdDSA", "ML-DSA-65"}
+	}))
+	id := createUser(t, client, consoleEmail)
+	madeByLaravelPasskeys(t, client, 1, id, func(record *keyring.PasskeyRecord) { record.PublicKey = mldsaKey(t, mldsa.MLDSA65()) })
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf(`1 imported passkey signing with ML-DSA-65 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User %d.`, id))
+	if passkeys := importedPasskeys(t, client, id); len(passkeys) != 1 {
+		t.Errorf("the import stored %d passkeys, want 1", len(passkeys))
+	}
+}
+
+func TestAnAKPKeyOfAnotherAlgorithmComesAcrossAndIsSaidToBeRefusedByItsAlgorithm(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	// kty 7 (AKP) with algorithm -35, which nothing here checks.
+	madeByLaravelPasskeys(t, client, 1, id, func(record *keyring.PasskeyRecord) {
+		record.PublicKey = []byte{0xa2, 0x01, 0x07, 0x03, 0x38, 0x22}
+	})
+
+	client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("1 imported passkey signing with COSE algorithm -35 will be refused at sign in: this server can't check those signatures, so their users will need to add a new passkey. User %d.", id)).
+		AssertErrorOutputMissing("can't be read")
 }
 
 func TestAPasskeyWhoseKeyCantBeReadComesAcrossAndIsSaidToBeRefused(t *testing.T) {

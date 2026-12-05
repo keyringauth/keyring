@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -45,6 +46,8 @@ func newKey(t *testing.T, algorithm int64) *virtualKey {
 		_, signer, err = ed25519.GenerateKey(rand.Reader)
 	case RS256:
 		signer, err = rsa.GenerateKey(rand.Reader, 2048)
+	case MLDSA44, MLDSA65, MLDSA87:
+		signer, err = mldsa.GenerateKey(mldsaParameters(algorithm))
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +78,8 @@ func (k *virtualKey) cose(t *testing.T) []byte {
 		key = append(key, 0x21, 0x40|byte(len(e)))
 
 		return append(key, e...)
+	case *mldsa.PublicKey:
+		return mldsaKey(public.Parameters(), public.Bytes())
 	}
 
 	t.Fatal("no such key")
@@ -94,6 +99,9 @@ func (k *virtualKey) sign(t *testing.T, data []byte) []byte {
 	switch signer := k.signer.(type) {
 	case ed25519.PrivateKey:
 		signature = ed25519.Sign(signer, data)
+	case *mldsa.PrivateKey:
+		// Pure ML-DSA, over the data itself, with an empty context.
+		signature, err = signer.Sign(rand.Reader, data, nil)
 	case *ecdsa.PrivateKey:
 		digest := sha256.Sum256(data)
 		if k.rawSignature {
@@ -170,4 +178,24 @@ func parsed(t *testing.T, answer any) *Assertion {
 	}
 
 	return a
+}
+
+// mldsaParameters are the FIPS 204 parameters of an ML-DSA algorithm.
+func mldsaParameters(algorithm int64) mldsa.Parameters {
+	switch algorithm {
+	case MLDSA65:
+		return mldsa.MLDSA65()
+	case MLDSA87:
+		return mldsa.MLDSA87()
+	}
+
+	return mldsa.MLDSA44()
+}
+
+// mldsaKey is an ML-DSA public key as COSE: kty AKP, its algorithm, and
+// pub, whatever its length.
+func mldsaKey(params mldsa.Parameters, pub []byte) []byte {
+	algorithm := map[string]int64{"ML-DSA-44": MLDSA44, "ML-DSA-65": MLDSA65, "ML-DSA-87": MLDSA87}[params.String()]
+
+	return slices.Concat([]byte{0xa3, 0x01, 0x07, 0x03, 0x38, byte(-1 - algorithm), 0x20, 0x59, byte(len(pub) >> 8), byte(len(pub))}, pub)
 }
