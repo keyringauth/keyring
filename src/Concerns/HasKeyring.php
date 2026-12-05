@@ -68,10 +68,10 @@ trait HasKeyring
 
             $sessions->because(SessionEndReason::AccountDeleted, fn () => $sessions->registry()->revokeAll($user));
             // Deleted in one query, so without each one's deleted event: a
-            // link's refresh token is revoked here instead.
-            $user->authenticators()->where('factor', SingleSignOn::KEY)->whereNotNull('secret')->get()
-                ->each(fn (Authenticator $link) => app(TokenRevocations::class)->revoke($link));
+            // link's refresh token is revoked here instead, once it's gone.
+            $links = $user->authenticators()->where('factor', SingleSignOn::KEY)->whereNotNull('secret')->get();
             $user->authenticators()->delete();
+            $links->each(fn (Authenticator $link) => app(TokenRevocations::class)->revoke($link));
             $user->devices()->delete();
             Keyring::pendingChangeModel()::query()->ownedBy($user)->delete();
             Keyring::failureCountModel()::query()->ownedBy($user)->delete();

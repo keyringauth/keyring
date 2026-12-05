@@ -15,8 +15,10 @@ use Keyring\Models\Authenticator;
  * a sign in on its link, as the link's secret, encrypted with the app's key
  * and never shown, and revokes it when the link goes: unlinked, removed by
  * the app, or deleted with the account. The revocation is queued
- * (RevokeProviderToken), and a failure to queue it is reported, so removing
- * a link never waits on, or fails with, the provider.
+ * (RevokeProviderToken) once the transaction the link went in commits, so
+ * a link that stays because it rolled back keeps working, and a failure to
+ * queue it is reported, so removing a link never waits on, or fails with,
+ * the provider.
  */
 class TokenRevocations
 {
@@ -43,9 +45,12 @@ class TokenRevocations
             return;
         }
 
-        // Dispatched there and then, not as the pending dispatch is
-        // destroyed, so a failure on the sync queue is caught here too.
-        rescue(fn () => app(Dispatcher::class)->dispatch(new RevokeProviderToken($provider, $token)));
+        $job = new RevokeProviderToken($provider, $token, $authenticator->credential_id);
+
+        // Dispatched once committed, or there and then outside a
+        // transaction, and not as a pending dispatch is destroyed, so a
+        // failure on the sync queue is caught here too.
+        $authenticator->getConnection()->afterCommit(fn () => rescue(fn () => app(Dispatcher::class)->dispatch($job)));
     }
 
     protected function revoker(string $provider): ?RevokesTokens

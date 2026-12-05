@@ -147,3 +147,45 @@ it('says when Apple refuses a revocation signed with another key', function () {
 
     expect(fn () => Keyring::sso()->provider('apple')->revoke('fake-refresh'))->toThrow(SsoFailed::class, 'refused to revoke');
 });
+
+it('revokes only once the transaction the link went in commits, and not at all when it rolls back', function () {
+    signInWithApple($this->apple);
+
+    DB::transaction(function () {
+        $this->link->fresh()->delete();
+
+        expect($this->apple->revoked)->toBe([]);
+    });
+
+    expect($this->apple->revoked)->toBe([$this->apple->refreshTokens[0]]);
+
+    $again = Authenticator::factory()->sso('apple', 'someone-else', AppleProvider::ISSUER)->for($this->user, 'authenticatable')->create(['secret' => 'fake-refresh-kept']);
+
+    try {
+        DB::transaction(function () use ($again) {
+            $again->delete();
+
+            throw new RuntimeException('Rolled back.');
+        });
+    } catch (RuntimeException) {
+    }
+
+    expect($this->apple->revoked)->toBe([$this->apple->refreshTokens[0]])
+        ->and(Authenticator::find($again->id))->not->toBeNull();
+});
+
+it('leaves the token alone once the user has linked the same Apple account again', function () {
+    Queue::fake();
+    signInWithApple($this->apple);
+    $credential = $this->link->fresh()->credential_id;
+    $this->link->fresh()->delete();
+
+    $job = Queue::pushed(RevokeProviderToken::class)->first();
+    expect($job->credentialId)->toBe($credential);
+
+    // The user links it again before a retry of the job runs.
+    Authenticator::factory()->sso('apple', '001234.8f2b1c9e0d7a4b6c.0921', AppleProvider::ISSUER)->for($this->user, 'authenticatable')->create();
+    $job->handle();
+
+    expect($this->apple->revoked)->toBe([]);
+});
