@@ -23,6 +23,7 @@ use Keyring\Exceptions\UnregisteredFactor;
 use Keyring\Facades\Keyring;
 use Keyring\Factors\Password;
 use Keyring\Factors\RecoveryCodes;
+use Keyring\Factors\SingleSignOn;
 use Keyring\Factors\Totp;
 use Keyring\Factors\WebAuthn;
 use Keyring\Login\AttemptStore;
@@ -731,4 +732,13 @@ describe('authenticators for a factor that isn\'t registered', function () {
                 'reason' => 'unavailable',
             ]);
     });
+});
+
+it('signs nobody in with a password where the app leaves the password factor out, as authenticators.md shows', function () {
+    taylor();
+    Keyring::factors([WebAuthn::passkeys(), SingleSignOn::class, RecoveryCodes::class]);
+
+    $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertNotFound();
+
+    $this->assertGuest();
 });
