@@ -232,7 +232,8 @@ func opening(greeting string) (text, htmlLines []string) {
 // and the bare address for the emails sent to one (the PHP package's
 // AnonymousNotifiable), and returns the name, or "" for no greeting, which
 // is also what every email has until it's given one. A later one replaces
-// it.
+// it. Give no name until the user's address is verified: anyone can
+// register with someone else's address, and a name of their own.
 //
 // It covers the security notices and the emails a flow needs alike:
 // verification_code, confirm_email_change, email_change_notice,
@@ -252,7 +253,8 @@ func (k *Keyring[U]) GreetUsing(greet func(ctx context.Context, user *U, address
 // "" without a name, as the PHP package's Keyring::greeting(): user is nil
 // for a bare address. The name is the application's text, often typed by
 // the user, so it's cut to one line of 100 characters, which any real name
-// fits: plain text, to escape wherever it's shown. A greet that panics is
+// fits, without control or format characters: plain text, to escape
+// wherever it's shown. A greet that panics is
 // reported and gives no greeting, so the email still goes.
 func (k *Keyring[U]) Greeting(ctx context.Context, user *U, address string) string {
 	if k.greeter == nil {
@@ -284,12 +286,32 @@ var errGreetingPanicked = errors.New("keyring: the GreetUsing function panicked,
 // Str::limit(Str::squish(mb_scrub($name)), 100), so its spaces are
 // squished before it's counted, and a name cut short ends in "...".
 func greetingName(name string) string {
-	name = squished(scrubbed(name))
+	name = squished(withoutControls(scrubbed(name)))
 	if cut := limited(name, 100); cut != name {
 		return cut + "..."
 	}
 
 	return name
+}
+
+// withoutControls is a name without control or format characters, such
+// as a bidi override that would make the greeting read backwards, or an
+// invisible space: whitespace becomes a space first, and the zero-width
+// joiner and non-joiner stay, as Persian and Indic names and emoji need
+// them.
+func withoutControls(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case r == '\u200C' || r == '\u200D':
+			return r
+		case unicode.In(r, unicode.Cc, unicode.Cf):
+			return -1
+		}
+
+		return r
+	}, name)
 }
 
 // squished is text as Laravel's Str::squish() leaves it: trimmed as

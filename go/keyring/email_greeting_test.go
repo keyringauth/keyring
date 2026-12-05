@@ -246,6 +246,13 @@ func TestTheNameIsOnePlainLineInEveryEmailSoItCantAddALinkOrMarkup(t *testing.T)
 			t.Errorf("%s's text is %q", kind, built.Text)
 		}
 	}
+
+	// Control and format characters go, such as a bidi override that would
+	// make the line read backwards, but not the joiners names and emoji need.
+	controls := "Tay\u202Elor\x00 \u200BSmith \U0001F469\u200D\U0001F4BB"
+	if greeting := greetingFor(t, quick().GreetUsing(func(context.Context, *user, string) string { return controls }), &user{}, ""); greeting != "Hello Taylor Smith \U0001F469\u200D\U0001F4BB," {
+		t.Errorf("the greeting is %q", greeting)
+	}
 }
 
 func TestANameIsCutTo100Characters(t *testing.T) {
