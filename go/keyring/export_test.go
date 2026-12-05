@@ -306,6 +306,10 @@ var ErrNoticeMailForTest = errNoticeMail
 // among the errors reported.
 var ErrNoticePanickedForTest = errNoticePanicked
 
+// ErrUnknownTimezoneForTest is reported when TimezoneUsing gives a
+// timezone that doesn't exist.
+var ErrUnknownTimezoneForTest = errUnknownTimezone
+
 // SpendChallengeForTest spends a challenge's options as an answer to them
 // does, and reports whether this was the first.
 func SpendChallengeForTest(ctx context.Context, options string, expiresAt int64) (bool, error) {

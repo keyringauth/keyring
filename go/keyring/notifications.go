@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -56,9 +57,13 @@ var notificationTypes = []string{
 type SecurityNotice struct {
 	Type string
 	// When is At as text, such as "Mon, Nov 30, 2026 3:04 PM", in UTC, as
-	// the PHP package's toDayDateTimeString() writes it.
+	// the PHP package's toDayDateTimeString() writes it. WhenShown is the
+	// time as the email shows it.
 	When string
 	At   time.Time
+	// Timezone is the one the email shows At in: the user's, as
+	// [Keyring.TimezoneUsing] gives it, or nil for UTC.
+	Timezone *time.Location
 	// Device is what the browser of the request it happened in is, such
 	// as "Firefox on Windows", or "" for one Keyring couldn't name.
 	Device string
@@ -157,6 +162,23 @@ func (n SecurityNotice) IfNotYou() string {
 	return noticeTexts[n.Type].ifNotYou
 }
 
+// WhenShown is At as the email shows it, as the PHP package's
+// SecurityNotice::whenFor() with an English locale: Carbon's llll, such as
+// "Thu, Dec 3, 2026 7:41 PM", in Timezone, or UTC without one. Each notice
+// is made for the one person it goes to, so it takes no notifiable. A
+// notice with no At shows When.
+func (n SecurityNotice) WhenShown() string {
+	if n.At.IsZero() {
+		return n.When
+	}
+
+	return n.At.In(cmp.Or(n.Timezone, time.UTC)).Format(noticeTimeLayout)
+}
+
+// noticeTimeLayout is Carbon's llll in English, which is also the PHP
+// package's toDayDateTimeString().
+const noticeTimeLayout = "Mon, Jan 2, 2006 3:04 PM"
+
 // Build returns Keyring's own email for the notice, as the PHP package's
 // SecurityNotice::toMail() builds its lines: the intro, when, the device
 // and the IP address (those it has), the button when it has one, what to
@@ -169,7 +191,7 @@ func (n SecurityNotice) Build() mail.Message {
 	text := []string{n.Intro()}
 	htmlLines := []string{paragraph(n.Intro())}
 
-	for _, detail := range [][2]string{{"When", n.When}, {"Device", n.Device}, {"IP address", n.IP}} {
+	for _, detail := range [][2]string{{"When", n.WhenShown()}, {"Device", n.Device}, {"IP address", n.IP}} {
 		if detail[1] == "" {
 			continue
 		}
@@ -263,8 +285,59 @@ func (k *Keyring[U]) notify(ctx context.Context, user *U, notice SecurityNotice)
 		return
 	}
 
+	notice.Timezone = k.timezoneOf(ctx, user)
 	k.sendNotice(ctx, to, noticeKey(notice.Type, accountOf(k.config, user)), notice, true)
 }
+
+// TimezoneUsing shows the time in each user's security emails in the
+// timezone timezone gives for them, such as their own, as the PHP
+// package's SecurityNotice::timezoneUsing(). It's asked as the notice is
+// queued, in the request, since the email is made there. A blank answer
+// means UTC, the timezone the notices are made in, and so does one that
+// isn't a timezone, which is reported, and the email still goes. The
+// copies sent to an address the account no longer has aren't for a user,
+// so they're in UTC, as the PHP package's AnonymousNotifiable has no
+// timezone.
+func (k *Keyring[U]) TimezoneUsing(timezone func(ctx context.Context, user *U) string) *Keyring[U] {
+	k.noticeTimezone = timezone
+
+	return k
+}
+
+// timezoneOf is the timezone the user's notices show their time in:
+// TimezoneUsing's answer, or nil for UTC. One that isn't a timezone, or a
+// callback that panics, is reported, as the PHP package's rescue() does.
+func (k *Keyring[U]) timezoneOf(ctx context.Context, user *U) (location *time.Location) {
+	if k.noticeTimezone == nil {
+		return nil
+	}
+
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			laravel.Report(ctx, fmt.Errorf("%w: the timezone from TimezoneUsing: %v", errNoticePanicked, recovered))
+			location = nil
+		}
+	}()
+
+	name := strings.TrimSpace(k.noticeTimezone(ctx, user))
+	if name == "" {
+		return nil
+	}
+
+	// LoadLocation reads "Local" as the server's own, which PHP doesn't know.
+	location, err := time.LoadLocation(name)
+	if err != nil || name == "Local" {
+		laravel.Report(ctx, fmt.Errorf("%w: %q", errUnknownTimezone, name))
+
+		return nil
+	}
+
+	return location
+}
+
+// errUnknownTimezone is reported when TimezoneUsing gives a timezone that
+// doesn't exist, and the email goes in UTC.
+var errUnknownTimezone = errors.New("keyring: TimezoneUsing gave a timezone that doesn't exist")
 
 // notifyAddress sends a security notice to a bare address rather than a
 // user, as the PHP package's Notification::route('mail', ...): the old
