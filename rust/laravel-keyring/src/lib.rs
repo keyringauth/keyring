@@ -97,7 +97,7 @@ pub use self::actions::{
 };
 pub use self::api::{
     Assurance, KeyringAuthenticator, RegisteredSession, SessionAssurance, Sessions, StepUp,
-    UserKeyring, describe_device, has_factor, registered_factors,
+    UserKeyring, client_ip, describe_device, has_factor, registered_factors,
 };
 pub use self::changes::{SignInMethods, sign_in_methods};
 pub use self::codes::Category;

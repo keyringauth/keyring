@@ -773,7 +773,7 @@ where
             factor,
             aimed: candidates.first().map(|candidate| candidate.id.as_str()),
             input,
-            ip: request.ip(),
+            ip: config.client_ip(request),
             encrypter: request.encrypter()?,
             known,
             identity: None,

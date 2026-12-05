@@ -1321,3 +1321,63 @@ async fn the_address_kept_is_what_the_application_records(app: Application) -> l
 
     Ok(())
 }
+
+/// The visitor's address read from a header the host sets, as an
+/// application behind a proxy the framework can't trust that way does.
+fn client_ip_from_a_header() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.client_ip_using = Some(|request| {
+            request
+                .header("fly-client-ip")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or_else(|| request.ip())
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = client_ip_from_a_header)]
+async fn the_address_kept_is_the_client_ip_the_application_works_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user(EMAIL).await?;
+    let notifications = notification::fake();
+    let mut browser = Browser::new(&app, "Browser 1");
+
+    browser
+        .send(
+            app.post("/login")
+                .header("fly-client-ip", "198.51.100.7")
+                .json(serde_json::json!({ "email": EMAIL, "password": PASSWORD })),
+        )
+        .await
+        .assert_ok();
+
+    assert!(
+        rows()
+            .await?
+            .iter()
+            .all(|row| row.ip.as_deref() == Some("198.51.100.7"))
+    );
+    let kept: Vec<Option<String>> =
+        db::query!("SELECT ip FROM keyring_sessions UNION ALL SELECT ip FROM keyring_devices")
+            .select()
+            .await?
+            .iter()
+            .map(|row| row.try_get::<Option<String>>("ip"))
+            .collect::<laravel::Result<_>>()?;
+    assert_eq!(
+        kept,
+        [
+            Some("198.51.100.7".to_owned()),
+            Some("198.51.100.7".to_owned())
+        ]
+    );
+    notifications.assert_sent_where::<SecurityNotice>(|sent| {
+        sent.notification().ip.as_deref() == Some("198.51.100.7")
+    });
+
+    Ok(())
+}

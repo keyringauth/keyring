@@ -712,7 +712,7 @@ where
         &config,
         &credentials,
         request,
-        request.ip(),
+        config.client_ip(request),
         device.as_deref(),
         session,
     )

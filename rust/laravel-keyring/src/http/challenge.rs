@@ -519,7 +519,7 @@ where
             factor,
             aimed,
             input,
-            ip: request.ip(),
+            ip: config.client_ip(request),
             encrypter: request.encrypter()?,
             known,
             identity,

@@ -16,6 +16,15 @@ pub fn describe_device(user_agent: Option<&str>) -> Option<String> {
     crate::sessions::describe_device(user_agent)
 }
 
+/// The visitor's IP address as Keyring sees it: what
+/// [`KeyringConfig::client_ip_using`] gives, or `Request::ip()`. A
+/// `record_ips_using` of your own shortens this one.
+pub fn client_ip(request: &laravel::http::Request) -> std::net::IpAddr {
+    laravel::config()
+        .section::<KeyringConfig>()
+        .client_ip(request)
+}
+
 /// Whether the application has the factor with this key, such as `totp`,
 /// as the PHP package's `Keyring::hasFactor()`: the crate's own that
 /// [`KeyringConfig::factors`] keeps, security keys once

@@ -7,6 +7,7 @@ use std::time::Duration;
 use laravel::Application;
 use laravel::auth::UserProvider;
 use laravel::db;
+use laravel::testing::prelude::*;
 
 use self::support::{Browser, MORPH_CLASS, PASSWORD, Users, user};
 
@@ -138,6 +139,52 @@ async fn an_attempt_the_address_refuses_isnt_counted_against_the_account(
         .await
         .assert_status(429);
     assert_eq!(failures().await?, Some(3));
+
+    Ok(())
+}
+
+/// [`tight`], with the visitor's address read from a header the host sets.
+fn tight_behind_a_proxy() -> Application {
+    let app = support::configure(|keyring| {
+        keyring.limits.per_ip = Some(3);
+        keyring.limits.per_account = 100;
+        keyring.limits.consecutive = Some(4);
+        keyring.client_ip_using = Some(|request| {
+            request
+                .header("fly-client-ip")
+                .and_then(|ip| ip.parse().ok())
+                .unwrap_or_else(|| request.ip())
+        });
+    })
+    .create();
+    app.freeze_second();
+    app
+}
+
+#[laravel::test(app = tight_behind_a_proxy)]
+async fn the_limit_for_an_address_goes_by_the_client_ip_the_application_works_out(
+    app: Application,
+) -> laravel::Result<()> {
+    user("taylor@example.test").await?;
+    let mut browser = Browser::new(&app, "Browser 1");
+    let from = |ip: &str| {
+        app.post("/login")
+            .header("fly-client-ip", ip)
+            .json(serde_json::json!({ "email": "taylor@example.test", "password": WRONG }))
+    };
+
+    for _ in 0..3 {
+        browser
+            .send(from("198.51.100.7"))
+            .await
+            .assert_unprocessable();
+    }
+
+    browser.send(from("198.51.100.7")).await.assert_status(429);
+    browser
+        .send(from("203.0.113.9"))
+        .await
+        .assert_unprocessable();
 
     Ok(())
 }
