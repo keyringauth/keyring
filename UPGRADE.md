@@ -8,9 +8,17 @@ What counts as a change you'd need to act on is in the README's [What's Stable](
 
 ### Drivers Built on `OAuth2Provider`
 
-`OAuth2Provider` has three new protected methods a driver can override: `responseMode()` (public, `'query'` or `'form_post'`), `usesPkce(): bool` and `clientSecret(): ?string`. A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
+`OAuth2Provider` has three new methods a driver can override: `postsBack(): bool` (public), and `usesPkce(): bool` and `clientSecret(): ?string` (protected). A driver of your own that already has a method by one of those names, such as an Apple driver that signs its own `clientSecret()`, has to match the new signature and visibility, or PHP refuses to load it. Keyring now ships an [Apple driver](docs/sso-providers.md#sign-in-with-apple), so a driver of your own for Apple can go. Its links stay valid, as long as its issuer was `https://appleid.apple.com`.
 
-The exchange now asks `clientSecret()` for the secret rather than reading the config's `client_secret` itself, so an override of `exchange()` that read it directly still works, and one of `clientSecret()` is what the default exchange sends.
+The default `exchange()` now asks `clientSecret()` for the secret rather than reading the config's `client_secret` itself. An override of `exchange()` that reads the config still works.
+
+### New Routes Under `/auth/{provider}/`
+
+With a provider configured, Keyring now registers `POST /auth/{provider}/callback` (`keyring.sso.hold`) and `POST /auth/{provider}/notifications` (`keyring.sso.notifications`). They only match the names in `sso.providers`, so a `POST` route of your own there, for a provider Keyring doesn't configure, keeps answering. One for a name you do configure in Keyring is caught by Keyring's first: move it. A CORS list or firewall that names Keyring's paths needs `auth/*/notifications` open to Apple's servers.
+
+### Links Keep a Refresh Token
+
+There's no migration. A link at a provider that revokes, Apple's, keeps the provider's refresh token in the `secret` column `keyring_authenticators` already has, encrypted with `APP_KEY` as an authenticator app's secret is. Links made before you upgrade have none until their next sign-in, and nothing is revoked for them. If you delete links in bulk with a query, revoke each first with `app(Keyring\Sso\TokenRevocations::class)->revoke($link)`, since a bulk delete skips the model's events.
 
 ## From 0.5.0 to 0.5.1
 
