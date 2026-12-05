@@ -55,7 +55,6 @@ These have nothing in the way, and aren't done yet:
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
-- **Sign in with Apple**, the PHP package's `apple` driver, with its `POST` callback (`POST /auth/{provider}/callback`) and the cookie that ties it to the browser. See [Sign in with Apple](sso-providers.md#sign-in-with-apple).
 - **Second factors of your own** other than code factors. See [Factors of Your Own](#factors-of-your-own).
 - **The PHP package's `fixIncorrectEdDSAKey`** for registrations.
 - **Reading and ending sessions from your own code**: `Sessions::signOutEverywhere()`, `stillSignedIn()` and the rest of `Sessions` and `SessionRegistry`. Run `keyring:sign-out`, or answer `false` from `AllowSignInWhen`. See [Services for Your Own Code](#services-for-your-own-code).
@@ -212,7 +211,11 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 ### Single Sign-On
 
-- **All four of the PHP package's drivers** are there: `oidc`, `google`, `microsoft` and `github`, so links any of them made in PHP sign in here.
+- **All five of the PHP package's drivers** are there: `oidc`, `google`, `microsoft`, `github` and `apple`, so links any of them made in PHP sign in here.
+- **Sign in with Apple's binding cookie isn't encrypted.** It's a random value only whose hash is kept, sent as it is in its own `Set-Cookie`, as Laravel for Go gives a cookie without a domain the session cookie's, and the cookie has to be this host's alone. The PHP package's goes through `EncryptCookies`. A `POST` for a provider that isn't configured is a `405`, as in the PHP package, since the `POST` routes are registered for each configured provider by name, without a name of their own.
+- **A provider that posts back** is an `oidc` one with `PostsBack: true`, or a driver of your own implementing `PostsBack`, where the PHP package's drivers override `postsBack()`. Revoking and notifications are the `TokenRevoker` and `NotificationReceiver` interfaces, the PHP package's `RevokesTokens` and `ReceivesNotifications`.
+- **Account deletion doesn't revoke for you**, as Keyring for Go doesn't tidy up after a deleted user: call `RevokeLinks`. Revocation is a queued job of Keyring's whose token is the link's encrypted secret, where the PHP package's job is queued encrypted whole.
+- **An application's own route for a provider that posts back** starts with `StartSSO` on a route with Keyring's session middleware, which gives the browser the cookie, and leaves `SessionlessMiddleware[U]()` off its `POST` route, which calls `HoldSSO`. The PHP package's `Sso::received()` has no counterpart: `CompleteSSO` reads what was held.
 - **Providers are a slice** of `SSOProvider` in `SSO.Providers`, built with `OIDCProvider`, `GoogleProvider`, `MicrosoftProvider` and `GitHubProvider`. A name given twice stops `Register`. Anything else wrong with one is found when it's built, reported and left off the login page.
 - **A driver of your own** implements `IdentityProvider` and is registered with `SSO.Extend`. Its identity is held to the provider and request Keyring knows, and refused without an issuer or subject, where the PHP package takes what its driver says.
 - **ID tokens** are checked by Keyring's own `jose` package, and where a provider's URLs point by its own `hosts` package, each ported from the PHP package. Go's `crypto/rsa` refuses an RSA exponent over 2³¹−1, which OpenSSL takes. No provider publishes one.

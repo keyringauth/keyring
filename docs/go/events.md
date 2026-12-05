@@ -37,7 +37,7 @@ Events carry plain values where the PHP package's carry models, and never the re
 
 `laravel.Listen` runs a listener in the request, after the outermost transaction it was dispatched in commits. `laravel.ListenAtDispatch` runs it at once, inside that transaction. For slow work, `laravel.ListenQueued` turns the event into a job of your own and pushes it onto the queue, as a queued listener does in Laravel.
 
-No event carries a password, code or token, but for the registry IDs in the `Handle` and `Handles` of `SessionResumed`, `RememberMeReused` and `SessionContested`. `ProviderIdentityAccepted`'s identity has its request's state, nonce and code verifier left out already. Keep the handles out of your logs and jobs.
+No event carries a password, code or token, but for the registry IDs in the `Handle` and `Handles` of `SessionResumed`, `RememberMeReused` and `SessionContested`. `ProviderIdentityAccepted`'s identity has its request's state, nonce and code verifier, and the refresh token, left out already. Keep the handles out of your logs and jobs.
 
 ## Signing In and Confirming
 
@@ -47,6 +47,7 @@ No event carries a password, code or token, but for the registry IDs in the `Han
 | `FactorChallenged[U]` | The challenge or confirm page showed a factor. | `User`, `Purpose`, `Factor`, `AuthenticatorID` |
 | `FactorVerified[U]` | A factor's proof was right. | `User`, `Factor` |
 | `ProviderIdentityAccepted[U]` | An [identity provider](sso.md#hearing-about-accepted-identities) account was accepted as the user's link. | `User`, `AuthenticatorID`, `Identity`, `Purpose` |
+| `ProviderNotified[U]` | A provider's [server-to-server notification](sso-providers.md#apples-notifications) unlinked the user, or said whether their relay address forwards mail. | `User`, `AuthenticatorID`, `Name`, `Notification` |
 | `FactorFailed[U]` | A factor's proof was wrong, or the user wasn't found. | `User` (nil when not found), `Factor`, `Username` (what was typed), `Purpose`, `AuthenticatorID`, `FirstFactor`, `Identifying` |
 | `Lockout` | A rate limit refused a sign in. It fires for every refused request. | `Factor`, `RetryAfter` |
 | `AccountLocked[U]` | Failed attempts got a sign-in factor refused until a reset or `Keyring.Unlock`. | `User`, `Factor` |
@@ -118,7 +119,7 @@ Two differences: your own `auth.Logout` always gives `logged_out`, as there's no
 | Event | When |
 |---|---|
 | `AccessRefused[U]` | A session handle, device or authenticator that isn't the user's, or a verification link that's someone else's. `Resource` says which, and `ID` what the request named it by. |
-| `RateLimited[U]` | The `keyring-login-options`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. `Limiter`, `Route` and `RetryAfter` say which, where and for how long. |
+| `RateLimited[U]` | The `keyring-login-options`, `keyring-provider-notifications`, `keyring-session-changes`, `keyring` or `keyring-pages` limiter refused a request. `Limiter`, `Route` and `RetryAfter` say which, where and for how long. |
 | `EnrollmentRefused[U]` | A sign-in method wasn't added: `invalid`, `not_allowed`, `frozen` or `password`. |
 | `AuthenticatorRemovalRefused[U]` | A sign-in method was kept: `last_factor` or `frozen`. |
 | `LinkRefused[U]` | An emailed link was refused. `Link` is the link's route name, or `password_reset`, `email_change_confirm`, `email_change_revert` or `sign_in_link`, and `Reason` why, such as `signature`, `expired` or `token`. |

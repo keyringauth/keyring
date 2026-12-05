@@ -170,9 +170,10 @@ Attestation, security keys, more key factors, `attestation_roots` and your own `
 | Setting | Default | Notes |
 |---|---|---|
 | `Factors.SingleSignOn` | `false` | Whether users can sign in with, link and confirm through identity providers. |
-| `SSO.Providers` | Empty | The identity providers, as `SSOProvider` values (`keyring.OIDCProvider()`, `GoogleProvider()`, `MicrosoftProvider()`, `GitHubProvider()`), in the order the login page lists them. A name given twice stops `Register`. |
+| `SSO.Providers` | Empty | The identity providers, as `SSOProvider` values (`keyring.OIDCProvider()`, `GoogleProvider()`, `MicrosoftProvider()`, `GitHubProvider()`, `AppleProvider()`), in the order the login page lists them. A name given twice stops `Register`. |
 | `SSO.RequestFor` | 10 minutes | How long a user sent to a provider has to come back. |
 | `SSO.CacheFor`, `SSO.Store` | One hour, the default store | How long providers' discovery documents and keys are cached, and in which cache store. |
+| `SSO.Cookie` | `sso_binding` | The name, before part of the state's hash, of the cookie a provider that posts back, such as Apple, has a browser hold for each sign-in. |
 | `SSO.ResolveHosts` | `nil` | Every address a host has, for telling whether an endpoint points inside your network. `nil` asks DNS. For tests. |
 | `cfg.SSO.Extend(driver, resolve)` | | Adds a driver of your own. |
 
@@ -311,7 +312,8 @@ There's no `security_log.channel`, `security_log.unlisted` or `recordIpsUsing` y
 | `Limits.LongestLock`, `LongestIPLock` | One day, 15 minutes | The longest a doubling lock lasts, for an account and for an address. |
 | `Limits.LockAfter` | 0 | Locks in a day after which an account is held as if its failures in a row were used up. Zero never does. |
 | `Limits.RememberNamesFor` | 30 days | How long the failures under a name as it was typed are kept. |
-| `Limits.LoginOptions` | 60 | The `keyring-login-options` limiter: passkey options, a primary factor's of your own and single sign-on redirects a minute from an address. |
+| `Limits.LoginOptions` | 60 | The `keyring-login-options` limiter: passkey options, a primary factor's of your own, single sign-on redirects and a provider's posted callbacks a minute from an address. |
+| `Limits.ProviderNotifications` | 600 | The `keyring-provider-notifications` limiter: a provider's server-to-server notifications a minute from an address. |
 | `Limits.SessionChanges`, `SessionChangesPerUser` | 6, 30 | The `keyring-session-changes` limiter: a minute from one session, and from all the user's together. |
 | `Limits.Codes`, `CodesPer` | 3, ten minutes | How many codes an account is sent for one factor in each of three buckets. |
 | `Limits.Notices`, `NoticesPer` | 5, one hour | How many security emails of one kind an account gets. |
