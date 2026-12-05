@@ -29,7 +29,7 @@ use std::process::ExitCode;
 
 use laravel::Application;
 use laravel_keyring::http::RequireEnrollment;
-use laravel_keyring::sso::{Oidc, SsoProvider};
+use laravel_keyring::sso::{AppleKey, Oidc, SsoProvider};
 use laravel_keyring::{KeyringConfig, KeyringServiceProvider, Requirement};
 
 use crate::actions::{ChangeEmail, CreateNewUser, ResetUserPassword, UpdateUserPassword};
@@ -204,8 +204,9 @@ fn main() -> ExitCode {
 
             // The fake identity provider the suite serves
             // (contract/src/idp.ts), as an OpenID Connect provider named
-            // "contract", and again as "contract-post", which posts the user
-            // back as Apple does, as the PHP app has them.
+            // "contract", again as "contract-post", which posts the user back
+            // as Apple does, and its stand-in for Apple as "contract-apple",
+            // as the PHP app has them.
             keyring.features.sso = true;
             if let Some(idp) = idp.clone() {
                 keyring.sso.providers.push(SsoProvider {
@@ -222,7 +223,7 @@ fn main() -> ExitCode {
                 });
                 keyring.sso.providers.push(SsoProvider {
                     label: Some("Contract (post)".to_owned()),
-                    issuer: Some(idp),
+                    issuer: Some(idp.clone()),
                     ..SsoProvider::custom(
                         "contract-post",
                         "contract-form-post",
@@ -230,6 +231,29 @@ fn main() -> ExitCode {
                         Some("contract-secret".to_owned()),
                     )
                 });
+
+                // Its stand-in for Apple, with Keyring's own driver,
+                // signing its client secrets with the key bin/run-rust made.
+                if let Some(key) = std::env::var("KEYRING_CONTRACT_APPLE_KEY")
+                    .ok()
+                    .filter(|key| !key.is_empty())
+                {
+                    let mut apple = SsoProvider::apple(
+                        "contract-apple",
+                        "com.keyring.contract.web",
+                        AppleKey {
+                            team_id: "CONTRACT01".to_owned(),
+                            key_id: "CONTRACTK1".to_owned(),
+                            private_key: key,
+                        },
+                    );
+                    apple.issuer = Some(format!("{idp}/apple"));
+                    apple.options.insert(
+                        "notification_audiences".to_owned(),
+                        serde_json::json!(["com.keyring.contract"]),
+                    );
+                    keyring.sso.providers.push(apple);
+                }
             }
 
             config
