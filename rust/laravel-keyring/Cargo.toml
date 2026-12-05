@@ -1,6 +1,6 @@
 [package]
 name = "laravel-keyring"
-version = "0.2.1"
+version = "0.6.0"
 description = "Keyring for Laravel for Rust: passwords, passkeys and second factors, tracked sessions and step-up"
 edition.workspace = true
 rust-version.workspace = true
