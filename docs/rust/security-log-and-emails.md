@@ -120,7 +120,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes.
 
 ## "Was This You?" Alerts
 
@@ -165,7 +165,7 @@ Laravel for Rust builds an email as it queues it, where Laravel builds it in the
 
 ### Email Types
 
-The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The kinds are the PHP package's types, as `NoticeKind`: `NewDevice`, `PasswordChanged`, `AuthenticatorAdded`, `AuthenticatorRemoved`, `SecondFactorFailed`, `RecoveryCodeUsed`, `RecoveryCodesGenerated`, `AccountLocked`, `SuspiciousActivity`, `CloneSuspected` (which starts off), `EmailChanged` and `EmailChangeReverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). There's one more of the crate's own, `PasswordOutcomeUnknown` ("Your password may have been changed"), sent when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
 The `SecurityNotice` has `kind`, `when` (the time as text, in UTC), `at`, `device`, `ip`, `name`, `remaining`, `reasons`, `url` and `contact`, and `subject()`, `intro()`, `action()`, `if_not_you()` and `message()`, Keyring's own email. The account-locked email has its reset button while password resets are on, and is sent in the background, off the refused sign in's answer.
 

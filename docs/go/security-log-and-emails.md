@@ -108,7 +108,7 @@ The table's addresses and user agents are the request's, which [Trusted Proxies]
 
 ### Entry Types
 
-The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
+The entry types are the PHP package's, with the same names and `meta`, as its [list](../security-log-and-emails.md#entry-types) describes, and `password_outcome_unknown` (notice, `meta.via`), for a reset or change stopped at its deadline, which the PHP package never writes. `keyring.SecurityLogTypes` lists them. Any other type is your application's own.
 
 ## "Was This You?" Alerts
 
@@ -144,11 +144,11 @@ keyring.New[models.User](func(cfg *keyring.Config) {
 })
 ```
 
-`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
+`Off` is the PHP package's `null` for a type, and `Register` refuses a type the PHP package doesn't have, but for `password_outcome_unknown`. An email that can't be built or queued is reported, and the request carries on. An account gets each type `Limits.Notices` times every `Limits.NoticesPer` at most (5 an hour). With `Features.EmailVerification` on, a user gets none until their address is verified, but for `password_changed` after a reset, as in the PHP package. The emails have the PHP package's lines, without Laravel's notification layout, which Laravel for Go hasn't got.
 
 ### Email Types
 
-The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
+The types are the PHP package's names. Keyring for Go sends `new_device`, `password_changed`, `authenticator_added`, `authenticator_removed`, `recovery_codes_generated`, `suspicious_activity`, `email_changed` and `email_change_reverted`. When each is sent is in the [PHP table](../security-log-and-emails.md#email-types). It also sends one of its own, `password_outcome_unknown` ("Your password may have been changed"), when a reset's or change's action was stopped at its deadline, to an address that isn't verified too after a reset. `email_changed` and `email_change_reverted` also go to the other address, without the device and address.
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 
