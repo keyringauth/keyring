@@ -92,7 +92,7 @@ describe('ML-DSA passkeys', () => {
       const options = await creationOptions(browser, await createUser())
       const passkey = await VirtualPasskey.create('ML-DSA-44')
 
-      const refused = await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, undefined, change), name: 'ML-DSA-44' })
+      const refused = await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, undefined, { key: change }), name: 'ML-DSA-44' })
 
       expect(refused.status).toBe(422)
       expect(refused.body.errors.credential).toEqual([expect.any(String)])

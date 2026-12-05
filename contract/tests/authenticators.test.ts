@@ -231,6 +231,30 @@ describe('adding a passkey', () => {
     await signInWithPasskey(new Browser(), passkey)
   })
 
+  // Each a key in a CBOR map twice, which every implementation refuses,
+  // though a reader that keeps the last of a key would take it.
+  const twice: Record<string, Parameters<VirtualPasskey['attest']>[2]> = {
+    // The ES256 key's five labels (0xa5), then its algorithm (03, -7) again.
+    'a label twice in its COSE key': { key: cose => new Uint8Array([0xa6, ...cose.slice(1), 0x03, 0x26]) },
+    // The attestation object's three keys (0xa3), then "fmt": "none" again.
+    'a key twice in its attestation object': {
+      attestationObject: object => new Uint8Array([0xa4, ...object.slice(1), 0x63, ...new TextEncoder().encode('fmt'), 0x64, ...new TextEncoder().encode('none')]),
+    },
+  }
+
+  for (const [what, change] of Object.entries(twice)) {
+    test(`an answer with ${what} is refused`, async () => {
+      const user = await createUser()
+      const browser = new Browser()
+      await signInWithPassword(browser, user)
+
+      const options = (await browser.post('/user/authenticators/passkey', { password: user.password })).body.enrollment.options
+      const passkey = await VirtualPasskey.create()
+
+      expectError(await browser.post('/user/authenticators/passkey/confirm', { credential: await passkey.attest(options, undefined, change) }), 'credential', 'That didn\'t work. Check it and try again.')
+    })
+  }
+
   test('an answer from another origin is refused, and the options are spent', async () => {
     const user = await createUser()
     const browser = new Browser()
