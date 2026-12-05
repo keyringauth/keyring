@@ -1150,7 +1150,7 @@ async fn take(
 /// backed it up go with it, the user's devices stop being trusted, the
 /// freeze starts over when it was established, and
 /// [`AuthenticatorRemoved`](events::AuthenticatorRemoved) is dispatched for
-/// each, which writes the security log and emails the user.
+/// it, once, which writes the security log and emails the user.
 ///
 /// For your own code once it knows who it's dealing with, such as after a
 /// password reset that should take away every other sign-in method. Never
@@ -1194,13 +1194,19 @@ where
     U::Id: IntegerId,
 {
     let config = laravel::config().section::<KeyringConfig>().clone();
-    let ids: Vec<String> = load(user, &config)
+    let mut chosen: Vec<Authenticator> = load(user, &config)
         .await?
         .into_iter()
         .filter(|authenticator| {
             !authenticator.is_virtual()
                 && factor.is_none_or(|factor| authenticator.factor.key() == factor)
         })
+        .collect();
+    // Recovery codes last, so they go with the last factor they back up, as
+    // they would if the user removed it, rather than on their own.
+    chosen.sort_by_key(|authenticator| authenticator.factor == Factor::Recovery);
+    let ids: Vec<String> = chosen
+        .into_iter()
         .map(|authenticator| authenticator.id)
         .collect();
     let mut removed = Vec::new();
@@ -1251,8 +1257,10 @@ where
     })
     .await?;
 
-    // Announced once the lock is let go, as any removal.
-    for authenticator in &removed {
+    // Announced once the lock is let go, and once, as any removal is: the
+    // recovery codes that went with it go unannounced, as they do when the
+    // user removes it.
+    if let Some(authenticator) = removed.first() {
         events::dispatch(events::AuthenticatorRemoved {
             user: user.clone(),
             authenticator: authenticator.clone(),

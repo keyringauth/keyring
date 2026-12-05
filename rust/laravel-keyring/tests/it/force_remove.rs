@@ -103,10 +103,9 @@ async fn removing_one_does_what_keyrings_own_removal_does(app: Application) -> l
             .await?,
         Some(0)
     );
-    assert_eq!(
-        logged().await?,
-        ["authenticator_removed", "authenticator_removed"]
-    );
+    // Announced once, as the user's own removal of it is.
+    assert_eq!(logged().await?, ["authenticator_removed"]);
+    assert_eq!(notifications.sent::<SecurityNotice>().len(), 1);
     notifications.assert_sent_where::<SecurityNotice>(|sent| {
         sent.notification().kind == NoticeKind::AuthenticatorRemoved
     });
@@ -157,7 +156,8 @@ async fn every_one_of_a_factor_goes_or_every_one_the_user_has(
     assert_eq!(rest.len(), 2);
     assert!(left(id).await?.is_empty());
     assert_eq!(left(other).await?, ["sso"]);
-    assert_eq!(logged().await?.len(), 4);
+    // One for each link and one for the app, whose recovery codes went with it.
+    assert_eq!(logged().await?.len(), 3);
 
     Ok(())
 }
@@ -193,6 +193,37 @@ async fn one_of_a_factor_the_application_doesnt_have_goes_as_one_it_counts_on(
             .scalar::<laravel::time::Timestamp>()
             .await?
             .is_some()
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
+async fn the_users_devices_stop_being_trusted(_app: Application) -> laravel::Result<()> {
+    let (id, user) = taylor().await?;
+    let _notifications = notification::fake();
+    let app_id = totp(id, MORPH_CLASS).await?;
+    let (device, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    let until = now.timestamp().as_second() + 86_400;
+    db::query!(
+        "INSERT INTO keyring_devices
+            (id, authenticatable_type, authenticatable_id, token_hash, trusted_until, created_at, updated_at)
+        VALUES ({device}, {MORPH_CLASS}, {id}, 'hash', {until}, {now}, {now})"
+    )
+    .insert()
+    .await?;
+
+    force_remove_authenticator(&user, &app_id).await?;
+
+    assert!(
+        db::query!("SELECT trusted_until FROM keyring_devices WHERE id = {device}")
+            .scalar::<Option<i64>>()
+            .await?
+            .flatten()
+            .is_none()
     );
 
     Ok(())
