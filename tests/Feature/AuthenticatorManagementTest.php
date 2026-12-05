@@ -220,6 +220,8 @@ describe('a sign-in method removed while a sign in that proved it is under way',
             app(AuthenticatorChanges::class)->remove($totp->user(), $totp->id);
         }],
         'however it went' => [fn (Authenticator $totp) => $totp->delete()],
+        // Still a row, but nothing that signs in, as Rust and Go read it.
+        'unconfirmed' => [fn (Authenticator $totp) => $totp->forceFill(['confirmed_at' => null])->save()],
     ]);
 
     it('ends a sign in it is removed in the middle of finishing', function () {
@@ -238,6 +240,21 @@ describe('a sign-in method removed while a sign in that proved it is under way',
         $this->assertGuest();
         expect(app(SessionRegistry::class)->forUser($this->user))->toBeEmpty();
         $this->get('/home')->assertRedirect('/login');
+    });
+
+    it('ends a sign in whose method is unconfirmed in the middle of finishing', function () {
+        $this->post('/login', ['email' => 'taylor@example.com', 'password' => 'password'])->assertRedirect(route('keyring.login.challenge'));
+
+        Event::listen(function (FactorVerified $event) {
+            if ($event->verification->factor === 'totp') {
+                $this->totp->forceFill(['confirmed_at' => null])->save();
+            }
+        });
+
+        $this->post(route('keyring.login.verify', 'totp'), ['code' => totpCode($this->totp->secret)])
+            ->assertSessionHasErrors(['email' => __('auth.failed')]);
+
+        $this->assertGuest();
     });
 
     it('still finishes a sign in whose methods are all there', function () {
