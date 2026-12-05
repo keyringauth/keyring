@@ -8,6 +8,7 @@
     - [Email Codes](#email-codes)
         - [Signing In From the Email](#signing-in-from-the-email)
         - [What Turning Email Codes On Means](#what-turning-email-codes-on-means)
+        - [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
     - [Recovery Codes](#recovery-codes)
     - [Passkeys and Security Keys](#passkeys-and-security-keys)
     - [Single Sign-On](#single-sign-on)
@@ -167,6 +168,28 @@ An emailed code is a step at sign in, not a second factor. Its category is `Cate
 - It gets no recovery codes.
 
 If routes need `keyring:aal2`, or your app tells users they have two-factor authentication, offer an authenticator app or passkeys alongside email codes.
+
+#### Signing In With an Emailed Code
+
+To let users sign in with a code sent to their address instead of a password, register `asSignIn()` in place of `asExtraStep()`. It takes the same arguments, and `withLink()` adds the same button:
+
+```php
+Keyring::factors([WebAuthn::passkeys(), EmailCode::asSignIn()->withLink(), RecoveryCodes::class]);
+```
+
+Every user can then sign in with one, without adding anything. The user posts their address to `POST /login/email-code/send`, then the code to `POST /login/email-code`. The answers are the same whether or not the address has an account. See [Signing In With an Emailed Code](sign-in-flow.md#signing-in-with-an-emailed-code). A step-up can be confirmed with a code too.
+
+NIST SP 800-63B-4 doesn't accept email as an authenticator at any level (Sec. 3.1.3.1). An email sign-in is AAL1, and Keyring says so. It counts as knowledge, as the password it stands in for does, because whoever reads the inbox can already reset the password and get past the same checks. So it's no weaker than a password with resets on. With resets off, it's a way in that wasn't there before. Keep that in mind when you turn it on.
+
+What follows:
+
+- Codes keep the limits above: eight digits by default, ten minutes at most, five wrong guesses, one use, stored as a keyed hash.
+- A policy still asks for a second factor after it. With an established authenticator app, a user signs in with a code and then the app, and that session is AAL2, as a password and the app would be.
+- It's never a second factor, never comes with recovery codes, and doesn't count when adding a second factor.
+- Users can't add or remove it. `POST /user/authenticators/email-code` answers `404`, and every user has one `email-code` authenticator with no ID, as they have the password.
+- A first email sign-in verifies the address, since the code went there. An unverified account that has a password can't sign in this way, because whoever registered the address chose that password. See [Registration Without a Password](sign-in-flow.md#registration-without-a-password).
+
+`asSignIn()` and `asExtraStep()` are two ways of registering the same factor, so an app has one or the other. When you switch to `asSignIn()`, email code rows users added before are ignored.
 
 ### Recovery Codes
 
@@ -363,6 +386,7 @@ Keyring::useAuthenticatorModel(Authenticator::class);
 | `password` | `Password` | knowledge | yes | no | 40 |
 | `totp` | `Totp` | possession | no | yes | 60 |
 | `email-code` | `EmailCode::asExtraStep()`, with `->withLink()` for a [sign-in link](#signing-in-from-the-email) | address (not a factor) | no | yes, one | 30 |
+| `email-code` | [`EmailCode::asSignIn()`](#signing-in-with-an-emailed-code), with `->withLink()` | knowledge | yes | no, every user has one | 35 |
 | `recovery` | `RecoveryCodes` | possession | no | yes, one set | 0 |
 | `passkey` | `WebAuthn::passkeys()` | possession, plus inherence when the user was verified | yes | yes | 100 |
 | `security-key` | `WebAuthn::securityKeys()` | possession, plus inherence when the user was verified | no | yes | 90 |

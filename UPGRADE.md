@@ -17,7 +17,15 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
-### Forced Removal in the Rust Crate
+### Passwordless Sign-In
+
+Nothing changes unless you use it, but a few things are new to code that matches on Keyring's values:
+
+- The login page has two more props, `canSignInWithPassword` and `emailSignIn`. A test that matches its props exactly, such as one with `assertExactJson()`, needs them.
+- `SessionEndReason` has a new case, `PasswordRemoved`. A `match` on it without a `default` arm needs one for it.
+- `EmailCode` now implements `PrimaryFactor`, for `asSignIn()`. A factor of your own that extends it gets its `startsLogin()`, which is `false` for `asExtraStep()`, so nothing changes for it.
+- The security log has two more types, `password_removed` and `password_removal_refused`, and the emails one more, `password_removed`.
+
 
 `laravel_keyring::force_remove_authenticators()` no longer takes an `Option`: a `None` passed by mistake removed every sign-in method. It takes the factor itself, and refuses an empty one with an error. To remove every one, call `force_remove_all_authenticators()`:
 

@@ -47,6 +47,7 @@ Keyring works out a level from what the user proved in their session, following 
 | Proved | Level |
 |---|---|
 | A password, or a password and an email code ([`EmailCode::asExtraStep()`](factors.md#email-codes)) | AAL1 |
+| An emailed code alone ([`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code)) | AAL1 |
 | A password and a TOTP or recovery code | AAL2 |
 | A passkey that syncs (iCloud Keychain, Google Password Manager...) | AAL2 |
 | A passkey or security key that stays on its device, added without attestation, alone or with a password | AAL2 |
@@ -54,7 +55,7 @@ Keyring works out a level from what the user proved in their session, following 
 | A password and an attested security key, without user verification | AAL3 |
 | An attested security key or passkey that stays on its device and verified the user (PIN or biometric) | AAL3 |
 
-A user-verified passkey proves possession and inherence in one step, so it reaches AAL2 alone. Email codes never reach AAL2, because NIST doesn't accept email as an authenticator.
+A user-verified passkey proves possession and inherence in one step, so it reaches AAL2 alone. Email codes never reach AAL2, because NIST doesn't accept email as an authenticator. An [email sign-in](factors.md#signing-in-with-an-emailed-code) counts as knowledge, in place of the password, so a second factor after it makes AAL2 as it would after a password.
 
 AAL2 needs two categories, one of them possession. NIST accepts a password or a biometric only with a physical authenticator (Sec. 2.2.1), and never a biometric alone (Sec. 3.2.3). A factor of your own that reports `Inherence` alone, or `Knowledge` and `Inherence`, stays at AAL1. See [categories](factors.md#categories).
 

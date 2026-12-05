@@ -5,6 +5,7 @@
     - [Finding the User](#finding-the-user)
     - [Who May Sign In](#who-may-sign-in)
 - [Signing In With a Passkey](#signing-in-with-a-passkey)
+- [Signing In With an Emailed Code](#signing-in-with-an-emailed-code)
 - [Starting a Sign In Yourself](#starting-a-sign-in-yourself)
 - [The Challenge Page](#the-challenge-page)
     - [Page Props](#page-props)
@@ -16,6 +17,7 @@
 - [Registration](#registration)
     - [Without Revealing Who Has an Account](#without-revealing-who-has-an-account)
     - [Saying When an Address Is Taken](#saying-when-an-address-is-taken)
+    - [Registration Without a Password](#registration-without-a-password)
 - [Signing Out](#signing-out)
 - [The Verification Pipeline](#the-verification-pipeline)
     - [Customising the Steps](#customising-the-steps)
@@ -94,6 +96,20 @@ A passkey signs in without a username, in two requests. `GET /login/passkey/opti
 ```
 
 The same options power autofill when the email field has `autocomplete="username webauthn"`. The browser package's `usePasskeyLogin` handles both (see [Frontend](frontend.md#signing-in-with-a-passkey)). The passkey still goes through the policy, and [Laravel's Passkeys Client](passkeys.md#laravels-passkeys-client) can use these routes too. Security keys can't start a sign-in, so their routes return `404`.
+
+## Signing In With an Emailed Code
+
+With [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code), users can sign in with a code sent to their address. It takes two requests. First post the address as `email` (or your `username` attribute) to `POST /login/email-code/send`:
+
+```json
+{ "status": "code-sent", "message": "We sent you a new code." }
+```
+
+The answer is the same, in the same time (`timebox`), whether or not the address has an account, and the session remembers the request either way. Only an account that may sign in is sent a code, with a "Sign in" button when `withLink()` is on. Keyring finds the account with your [finder](#finding-the-user), as for a password. Asking again for the same address sends a new code and keeps the guesses made so far. An address is sent three codes every 10 minutes (`limits.codes` and `limits.codes_per`), counted by the address as typed, with a separate count for browsers that have signed in to the account before. A fourth request gets a `429` on `email`. A page visit is sent back to the login page with the `code-sent` status, and the login page's `emailSignIn` prop then has `sent: true` (see [Pages](#pages)).
+
+Then post the code as `code` to `POST /login/email-code`, with `remember` and `trust` as for any sign-in. It goes through the [pipeline](#the-verification-pipeline) as a password does, so a policy that wants a second factor sends the user to the challenge page after it. A wrong code, and a code for an address with no account, get the same `auth.failed` error on `code`. After five wrong guesses, either way, the next request is sent back to the login page with `keyring::keyring.too_many_codes`, and without a request for a code first, or once it's [timed out](#introduction), with `keyring::keyring.expired`. JSON gets these as a `422` with `page`, `redirect` and `reason`, as a [sign-in that ran out](#responses) does.
+
+A code only works in the browser that asked for it, and only while the account's address and password are the ones it had then. The sign-in link's page treats a request for a code like a pending sign-in, so its button finishes the sign-in in that browser.
 
 ## Starting a Sign In Yourself
 
@@ -215,6 +231,31 @@ Verifying takes the emailed link and the password together. Following the link, 
 Email verification must be on. With registration on and `Features::emailVerification()` off, the app won't boot (`Keyring\Exceptions\EmailVerificationRequired`). A user model without `MustVerifyEmail`, or no `already_registered` notification, makes `POST /register` throw before saving.
 
 An unverified account can't sign in, and a session whose user loses `email_verified_at` is signed out on its next request. Mark accounts you create yourself, through an import, a seeder or a social login, as verified.
+
+### Registration Without a Password
+
+An app without the `Password` factor (see [Apps Without Passwords](authenticators.md#apps-without-passwords)) registers people without one. Your `CreatesNewUsers` action takes a name and an address and saves no password:
+
+```php
+public function validate(array $input): array
+{
+    $input['email'] = is_string($input['email'] ?? null) ? Keyring::normalizeUsername($input['email']) : null;
+
+    return Validator::make($input, [
+        'name' => ['required', 'string', 'max:255'],
+        'email' => ['required', 'string', 'email', 'max:255'],
+    ])->validate();
+}
+
+public function create(array $input): User
+{
+    return User::create(['name' => $input['name'], 'email' => $input['email'], 'password' => null]);
+}
+```
+
+Everything else is as above: the same answer for every address, a verification email for a new account, and `already_registered` for a taken one, which then has no reset link. The new user signs in with an [emailed code](#signing-in-with-an-emailed-code), which proves the address and verifies it, and is fresh enough to add a passkey straight away. So registration without passwords needs [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): without it `POST /register` throws `Keyring\Exceptions\EmailSignInRequired` before saving anything, since a new account would have no way in.
+
+An email sign-in only verifies an account that has no password. One registered with a password still verifies with its link, or a reset, since whoever registered the address chose that password.
 
 ### Saying When an Address Is Taken
 
@@ -423,7 +464,7 @@ Keyring renders these pages:
 
 | Name | Props |
 |---|---|
-| `login` | `canResetPassword`, `canRegister`, `status` (a translated message), `providers` (once `SingleSignOn` is registered: each with `name`, `label` and `url`). |
+| `login` | `canResetPassword`, `canRegister`, `canSignInWithPassword` (whether the `Password` factor is registered), `emailSignIn` (with [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code): `length`, `sent`, whether this browser asked for a code, and `expiresAt`, when it stops working, otherwise `null`), `status` (a translated message), `providers` (once `SingleSignOn` is registered: each with `name`, `label` and `url`). |
 | `challenge` | See [Page Props](#page-props). Sign-ins. |
 | `confirm` | As `challenge`, with `purpose: "confirm"`. Step-up. |
 | `register` | None. The action expects `name`, `email`, `password` and `password_confirmation`. |
@@ -464,7 +505,9 @@ The login and registration routes are for guests only, apart from the sign-in li
 | Method | URI | Name | Purpose |
 |---|---|---|---|
 | `GET` | `/login` | `login` | The login page. |
-| `POST` | `/login` | `login.store` | Sign in with a password. |
+| `POST` | `/login` | `login.store` | Sign in with a password. `404` without the `Password` factor. |
+| `POST` | `/login/email-code/send` | `keyring.login.email.send` | Sends a code to sign in with. `404` unless [`EmailCode::asSignIn()`](factors.md#signing-in-with-an-emailed-code) is registered. |
+| `POST` | `/login/email-code` | `keyring.login.email` | Signs in with that code. `404` likewise. |
 | `GET` | `/login/{factor}/options` | `keyring.login.options` | Passkey options, for a sign-in without a username. |
 | `POST` | `/login/{factor}` | `keyring.login.factor` | Sign in with another primary factor. |
 | `GET` | `/auth/{provider}/redirect` | `keyring.sso.redirect` | Sends the user to an identity provider. Registered only when `sso.providers` lists one. See [Single Sign-On](sso.md). |
