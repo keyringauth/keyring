@@ -1059,8 +1059,13 @@ where
     let removed =
         holding(&account, || async {
             let all = load(user, config).await?;
+            // An unconfirmed one is the user's to remove too, as the PHP
+            // package's remove() finds any they own, gauged against the
+            // confirmed ones.
+            let unconfirmed = load_unconfirmed(user, config).await?;
             let Some(authenticator) = all
                 .iter()
+                .chain(&unconfirmed)
                 .find(|authenticator| !authenticator.is_virtual() && authenticator.id == id)
                 .cloned()
             else {

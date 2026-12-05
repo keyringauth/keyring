@@ -764,6 +764,41 @@ async fn keeps_the_default_the_default_when_it_is_picked_again(
 }
 
 #[laravel::test(app = app)]
+async fn an_unconfirmed_one_is_the_users_to_remove_too(app: Application) -> laravel::Result<()> {
+    let id = user(EMAIL).await?;
+    let (row, now) = (
+        laravel::str::ulid().to_string().to_lowercase(),
+        laravel::now(),
+    );
+    db::query!(
+        "INSERT INTO keyring_authenticators
+            (id, authenticatable_type, authenticatable_id, factor, name, created_at, updated_at)
+        VALUES ({row}, {MORPH_CLASS}, {id}, 'totp', 'Unconfirmed', {now}, {now})"
+    )
+    .insert()
+    .await?;
+    let mut browser = signed_in(&app).await;
+
+    delete(
+        &mut browser,
+        &app,
+        &format!("/user/authenticators/{row}"),
+        json!({}),
+    )
+    .await
+    .assert_ok();
+
+    assert!(factors(id).await?.is_empty());
+    assert!(
+        logged()
+            .await?
+            .contains(&"authenticator_removed".to_owned())
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = app)]
 async fn someone_elses_authenticator_is_a_404_on_record(app: Application) -> laravel::Result<()> {
     user(EMAIL).await?;
     let other = user("other@example.test").await?;

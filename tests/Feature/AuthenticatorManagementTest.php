@@ -290,6 +290,15 @@ it('cannot touch someone else\'s authenticators', function () {
     $this->deleteJson(route('keyring.authenticators.destroy', $theirs->id))->assertNotFound();
 });
 
+it('removes an unconfirmed authenticator of the user\'s, as any other', function () {
+    $unconfirmed = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create(['confirmed_at' => null]);
+
+    $this->deleteJson(route('keyring.authenticators.destroy', $unconfirmed->id))->assertOk();
+
+    expect(Authenticator::query()->count())->toBe(0)
+        ->and(loggedTypes())->toBe(['authenticator_removed']);
+});
+
 it('removes an authenticator and drops recovery codes once nothing is left to recover', function () {
     Event::fake([AuthenticatorRemoved::class]);
     $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();

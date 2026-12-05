@@ -855,7 +855,14 @@ func (k *Keyring[U]) removeAuthenticator(r *web.Request, user *U, id, password s
 		if err != nil {
 			return err
 		}
-		found, ok := find(all, id)
+		// An unconfirmed one is the user's to remove too, as the PHP
+		// package's remove() finds any they own, gauged against the
+		// confirmed ones.
+		unconfirmed, err := loadUnconfirmed(ctx, k.config, owner)
+		if err != nil {
+			return err
+		}
+		found, ok := find(slices.Concat(all, managedOf(unconfirmed)), id)
 		if !ok {
 			outcome = notOwned
 

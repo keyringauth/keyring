@@ -847,6 +847,21 @@ func TestTheOnlyWayToSignInIsKept(t *testing.T) {
 	}
 }
 
+func TestAnUnconfirmedOneIsTheUsersToRemoveToo(t *testing.T) {
+	client := managing(t)
+	id := createUser(t, client, "taylor@example.test")
+	unconfirmed := addAuthenticator(t, client, id, db.Values{"factor": "totp", "name": "Unconfirmed", "confirmed_at": nil})
+	b := withPassword(t, client)
+
+	b.DeleteJSON("/user/authenticators/"+unconfirmed, map[string]any{}).AssertOK()
+	if left := factorsOf(t, client, id); len(left) != 0 {
+		t.Errorf("the user has %v left", left)
+	}
+	if removed := loggedOf(t, client, "authenticator_removed"); len(removed) != 1 {
+		t.Errorf("the log has %d removals", len(removed))
+	}
+}
+
 func TestRemovingWithSignOutOthersEndsTheOtherSessions(t *testing.T) {
 	client := managing(t)
 	id := createUser(t, client, "taylor@example.test")
