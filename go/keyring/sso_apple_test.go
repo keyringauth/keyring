@@ -344,6 +344,16 @@ func TestApplesPostRoutes(t *testing.T) {
 			t.Errorf("set %v", set)
 		}
 	})
+	t.Run("limiting the post by the client IP the application works out", func(t *testing.T) {
+		client, _, _ := appleApp(t, fromFlyClientIP, func(cfg *keyring.Config) { cfg.Limits.LoginOptions = 1 })
+		post := func(ip string) *webtest.Response {
+			return client.NewBrowser().WithoutRedirects().WithHeader("Fly-Client-IP", ip).Post("/auth/apple/callback", url.Values{"state": {"x"}})
+		}
+
+		post("198.51.100.7").AssertStatus(http.StatusSeeOther)
+		post("198.51.100.7").AssertStatus(429)
+		post("203.0.113.9").AssertStatus(http.StatusSeeOther)
+	})
 	t.Run("leaving out a StartSession the application gave a config of its own", func(t *testing.T) {
 		apple := keyringtest.AppleIdentityProvider()
 		client := newApp(t, quick(apple.Register("apple")), laraveltest.OptionFunc(func(_ testing.TB, options *laravel.Options) {

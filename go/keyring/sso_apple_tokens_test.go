@@ -632,6 +632,19 @@ func TestAppleNotifications(t *testing.T) {
 		}
 		notify(client, apple.Notification(keyring.NotificationEmailEnabled, nil, nil)).AssertStatus(429)
 	})
+	t.Run("limited by the client IP the application works out", func(t *testing.T) {
+		apple := keyringtest.AppleIdentityProvider()
+		client := newApp(t, quick(apple.Register("apple"), fromFlyClientIP, func(cfg *keyring.Config) { cfg.Limits.ProviderNotifications = 1 }))
+		apple.Serve(t, client)
+		from := func(ip string) *webtest.Response {
+			return client.NewBrowser().WithHeader("Accept", "application/json").WithHeader("Fly-Client-IP", ip).
+				PostJSON("/auth/apple/notifications", apple.Notification(keyring.NotificationEmailEnabled, nil, nil))
+		}
+
+		from("198.51.100.7").AssertOK()
+		from("198.51.100.7").AssertStatus(429).AssertJSONPath("reason", "throttled")
+		from("203.0.113.9").AssertOK()
+	})
 	t.Run("only for a provider that sends them", func(t *testing.T) {
 		client, _, _ := appleApp(t, keyringtest.NewFakeIdentityProvider("", "").Register("fake"))
 

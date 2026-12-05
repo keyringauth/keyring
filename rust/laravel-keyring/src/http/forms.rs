@@ -106,7 +106,10 @@ pub(super) async fn limit_provider_notifications<U: Authenticatable>(
     else {
         return Ok(());
     };
-    let key = format!("keyring-provider-notifications|{}", request.ip());
+    let key = format!(
+        "keyring-provider-notifications|{}",
+        config.client_ip(request)
+    );
 
     if let Err(refused) = rate_limit::attempt(&key, Limit::per_minute(per_minute)).await? {
         events::dispatch(events::RateLimited::<U> {
@@ -117,7 +120,7 @@ pub(super) async fn limit_provider_notifications<U: Authenticatable>(
         })
         .await?;
 
-        return Err(refused.into());
+        return Err(super::throttled(refused));
     }
 
     Ok(())

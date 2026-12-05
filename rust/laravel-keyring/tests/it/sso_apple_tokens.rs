@@ -1063,6 +1063,46 @@ async fn notifications_are_limited_per_address(app: Application) -> laravel::Res
     Ok(())
 }
 
+/// [`one_notification`], with the sender's address read from a header the
+/// host sets.
+fn one_notification_behind_a_proxy() -> Application {
+    built(
+        |_| {},
+        |keyring| {
+            keyring.limits.provider_notifications = Some(1);
+            keyring.client_ip_using = Some(|request| {
+                request
+                    .header("fly-client-ip")
+                    .and_then(|ip| ip.parse().ok())
+                    .unwrap_or_else(|| request.ip())
+            });
+        },
+        |builder| builder,
+    )
+}
+
+#[laravel::test(app = one_notification_behind_a_proxy)]
+async fn the_limit_on_notifications_goes_by_the_client_ip_the_application_works_out(
+    app: Application,
+) -> laravel::Result<()> {
+    let apple = apple();
+    let body = apple.notification(ProviderNotification::EMAIL_ENABLED, json!({}), json!({}));
+    let from = |ip: &str| {
+        app.post("/auth/apple/notifications")
+            .header("fly-client-ip", ip)
+            .json(body.clone())
+    };
+
+    from("198.51.100.7").await.assert_ok();
+    from("198.51.100.7")
+        .await
+        .assert_status(429)
+        .assert_json_path("reason", "throttled");
+    from("203.0.113.9").await.assert_ok();
+
+    Ok(())
+}
+
 #[laravel::test(app = app)]
 async fn a_provider_that_sends_none_has_no_notifications_route(
     app: Application,

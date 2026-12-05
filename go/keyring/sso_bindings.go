@@ -428,7 +428,7 @@ func (limitPostedLoginOptions[U]) Handle(r *web.Request, next web.Next) *web.Res
 		return next(r)
 	}
 
-	return throttleRequest[U](r, next, loginOptionsLimiter, nil, []sessionLimit{{key: throttleKey(loginOptionsLimiter, r.IP()), max: int64(k.config.Limits.LoginOptions)}})
+	return throttleRequest[U](r, next, loginOptionsLimiter, nil, []sessionLimit{{key: throttleKey(loginOptionsLimiter, clientIP(r)), max: int64(k.config.Limits.LoginOptions)}})
 }
 
 // limitProviderNotifications is the keyring-provider-notifications limit
@@ -442,5 +442,5 @@ func (limitProviderNotifications[U]) Handle(r *web.Request, next web.Next) *web.
 		return next(r)
 	}
 
-	return throttleRequest[U](r, next, providerNotificationsLimiter, nil, []sessionLimit{{key: throttleKey(providerNotificationsLimiter, r.IP()), max: int64(k.config.Limits.ProviderNotifications)}})
+	return throttleRequest[U](r, next, providerNotificationsLimiter, nil, []sessionLimit{{key: throttleKey(providerNotificationsLimiter, clientIP(r)), max: int64(k.config.Limits.ProviderNotifications)}})
 }
