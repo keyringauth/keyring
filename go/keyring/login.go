@@ -385,14 +385,19 @@ func (k *Keyring[U]) refusedOn(r *web.Request, factor, field string, refused sig
 
 // throttledOn is a refusal by the limits, its message on field, for the
 // reason given: a 429 for JSON, and for a page the errors a form shows, as
-// Laravel answers a ValidationException with status(429).
+// Laravel answers a ValidationException with status(429). Either way
+// RefusalReason reads its reason.
 func throttledOn(r *web.Request, field, reason, message string) error {
-	invalid := &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}}
+	status := http.StatusTooManyRequests
 	if !r.ExpectsJSON() {
-		return invalid
+		status = http.StatusUnprocessableEntity
 	}
 
-	return &refusedError{InputError: invalid, reason: reason, status: http.StatusTooManyRequests}
+	return &refusedError{
+		InputError: &web.InputError{Fields: validation.Errors{{Field: field, Messages: []string{message}}}},
+		reason:     reason,
+		status:     status,
+	}
 }
 
 // lockedOut is a lockout's reason and message for factor, as the PHP

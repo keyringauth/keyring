@@ -15,6 +15,7 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/web"
+	"go.laravel.com/webtest"
 
 	keyring "keyringauth.com/go"
 )
@@ -670,9 +671,44 @@ func TestARendererOfTheApplicationsOwnCanReadWhyKeyringRefused(t *testing.T) {
 
 			return web.JSON(map[string]any{"why": keyring.RefusalReason(err)}).WithStatus(http.StatusUnprocessableEntity)
 		}
-	}))
+	})
+	client := newApp(t, quick(), readingWhy)
+	client.FreezeSecond()
 	createUser(t, client, "taylor@example.test")
 
 	signIn(browser(client, "Browser 1"), "taylor@example.test", wrong).AssertStatus(422).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
 	browser(client, "Browser 1").PostJSON("/login", map[string]any{}).AssertStatus(422).AssertExactJSON(map[string]any{"why": ""})
+
+	// A form that doesn't ask for JSON gets a lockout back as errors on
+	// the form, and the renderer still reads why.
+	form := func(b *laraveltest.Client) *laraveltest.Client {
+		return b.WithHeader("Accept", "text/html")
+	}
+	formSignIn := func(b *laraveltest.Client, email, pass string) *webtest.Response {
+		return form(b).Post("/login", url.Values{"email": {email}, "password": {pass}})
+	}
+	for range 4 {
+		formSignIn(browser(client, "Browser 2"), "taylor@example.test", wrong).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+	}
+	formSignIn(browser(client, "Browser 2"), "taylor@example.test", password).AssertExactJSON(map[string]any{"why": "throttled"})
+
+	locks := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Limits.PerIP = 0
+		cfg.Limits.PerAccount = 100
+		cfg.Limits.Consecutive = 3
+	}), readingWhy)
+	locks.FreezeSecond()
+	createUser(t, locks, "taylor@example.test")
+	for range 3 {
+		formSignIn(browser(locks, "Browser 1"), "taylor@example.test", wrong).AssertExactJSON(map[string]any{"why": "invalid_credentials"})
+	}
+	formSignIn(browser(locks, "Browser 1"), "taylor@example.test", password).AssertExactJSON(map[string]any{"why": "account_locked"})
+
+	userWithApp(t, locks, "abigail@example.test")
+	b := browser(locks, "Browser 2")
+	passwordStep(t, b, "abigail@example.test")
+	for range 3 {
+		form(b).Post("/login/challenge/totp", url.Values{"code": {"000000"}}).AssertExactJSON(map[string]any{"why": "invalid_proof"})
+	}
+	form(b).Post("/login/challenge/totp", url.Values{"code": {code(locks, 0)}}).AssertExactJSON(map[string]any{"why": "factor_locked"})
 }
