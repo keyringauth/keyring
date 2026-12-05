@@ -1,6 +1,7 @@
 package keyring
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -955,8 +956,8 @@ func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticat
 // Keyring's own removal does: its failures in a row and the recovery codes
 // that only backed it up go with it, the user's devices stop being
 // trusted, the freeze starts over when it was established, and
-// AuthenticatorRemoved is dispatched for each, which writes the security
-// log and emails the user. One of a factor Keyring for Go can't check goes
+// AuthenticatorRemoved is dispatched for it, once, which writes the
+// security log and emails the user. One of a factor Keyring for Go can't check goes
 // too.
 //
 // It's for your own code once it knows who it's dealing with, such as
@@ -964,9 +965,9 @@ func (k *Keyring[U]) take(ctx context.Context, owner account, gone []authenticat
 // Never for a user's say-so: DELETE /user/authenticators/{authenticator}
 // is for that.
 //
-// It returns what was removed, as the events it dispatched, the recovery
-// codes that went with it included, or none for an ID that isn't one of
-// the user's.
+// It returns what was removed, recovery codes that went with it included,
+// each as the AuthenticatorRemoved that names it, of which only the first
+// is dispatched; none for an ID that isn't one of the user's.
 func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id string) ([]AuthenticatorRemoved[U], error) {
 	owner := accountOf(k.config, user)
 
@@ -998,14 +999,17 @@ func (k *Keyring[U]) ForceRemoveAuthenticator(ctx context.Context, user *U, id s
 		return nil, err
 	}
 
-	// Announced once the lock's transaction is over, as any removal.
 	removed := []AuthenticatorRemoved[U]{}
 	for _, a := range gone {
-		removal := AuthenticatorRemoved[U]{User: user, ID: a.ID, Factor: a.Factor, Name: a.Name}
-		if err := event.Dispatch(ctx, removal); err != nil {
+		removed = append(removed, AuthenticatorRemoved[U]{User: user, ID: a.ID, Factor: a.Factor, Name: a.Name})
+	}
+	// Announced once the lock's transaction is over, and once, as any
+	// removal is: the recovery codes that went with it go unannounced, as
+	// they do when the user removes it.
+	if len(removed) > 0 {
+		if err := event.Dispatch(ctx, removed[0]); err != nil {
 			return removed, err
 		}
-		removed = append(removed, removal)
 	}
 
 	return removed, nil
@@ -1020,6 +1024,12 @@ func (k *Keyring[U]) ForceRemoveAuthenticators(ctx context.Context, user *U, fac
 	if err != nil {
 		return nil, err
 	}
+
+	// Recovery codes last, so they go with the last factor they back up,
+	// as they would if the user removed it, rather than on their own.
+	slices.SortStableFunc(all, func(a, b authenticator) int {
+		return cmp.Compare(boolInt(a.Factor == "recovery"), boolInt(b.Factor == "recovery"))
+	})
 
 	removed := []AuthenticatorRemoved[U]{}
 	for _, a := range all {
@@ -1190,4 +1200,13 @@ func presentedAt(at *time.Time) any {
 	}
 
 	return iso8601(at.Unix())
+}
+
+// boolInt is 1 for true, for sorting by a condition.
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+
+	return 0
 }

@@ -2,6 +2,7 @@ package keyring_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,10 +48,11 @@ func TestForcingOneOffDoesWhatKeyringsOwnRemovalDoes(t *testing.T) {
 	if counts, _ := db.Table("keyring_failure_counts").Count(client.Context()); counts != 0 {
 		t.Error("the app's failures in a row outlived it")
 	}
-	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 2 {
+	// Announced once, as the user's own removal of it is.
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 1 {
 		t.Errorf("the log has %+v", logged)
 	}
-	if subjects := subjectsTo(fake, "taylor@example.test"); !slices.Contains(subjects, "A sign-in method was removed") {
+	if subjects := subjectsTo(fake, "taylor@example.test"); !slices.Equal(subjects, []string{"A sign-in method was removed"}) {
 		t.Errorf("the user was sent %v", subjects)
 	}
 	if changed, _ := db.Table("keyring_sign_in_changes").Count(client.Context()); changed != 1 {
@@ -112,6 +114,33 @@ func TestForcingOffEveryOneOfAFactorOrEveryOneTheUserHas(t *testing.T) {
 	}
 	if left := factorsOf(t, client, other); !slices.Equal(left, []string{"sso"}) {
 		t.Errorf("the other user has %v left", left)
+	}
+	// One for each link and one for the app, whose recovery codes went with it.
+	if logged := loggedOf(t, client, "authenticator_removed"); len(logged) != 3 {
+		t.Errorf("the log has %d removals", len(logged))
+	}
+}
+
+func TestForcingOneOffStopsTrustingTheUsersDevices(t *testing.T) {
+	client := newApp(t, quick())
+	mailtest.New(client)
+	id := createUser(t, client, "taylor@example.test")
+	app := addTotp(t, client, id, 0)
+	now := client.Now().UTC().Truncate(time.Second)
+	if err := db.Table("keyring_devices").Insert(client.Context(), db.Values{
+		"id": "01jaaaaaaaaaaaaaaaaaaaaaaa", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"token_hash": strings.Repeat("0", 64), "trusted_until": now.Add(24 * time.Hour),
+		"first_seen_at": now, "last_seen_at": now, "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := keyring.From[user](client.Context()).ForceRemoveAuthenticator(client.Context(), taylor(t, client), app); err != nil {
+		t.Fatal(err)
+	}
+
+	if trusted := trustedDevices(t, client); len(trusted) != 0 {
+		t.Errorf("%v are still trusted", trusted)
 	}
 }
 
