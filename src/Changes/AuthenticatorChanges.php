@@ -534,7 +534,10 @@ class AuthenticatorChanges
             }
 
             $keyring = $this->keyring->for($user);
-            $destructive = $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
+            // One of a factor the app doesn't have can't say whether it was
+            // counted on, so it's taken to be, as the freeze fails closed.
+            $destructive = ! $this->keyring->hasFactor($authenticator->factor)
+                || $this->ensureMayLose($user, $keyring, [$authenticator], ignoreFreeze: true);
             [, $cascade] = $this->leftAfter($keyring, $authenticator);
 
             return $this->take($user, [$authenticator, ...$cascade], $destructive);

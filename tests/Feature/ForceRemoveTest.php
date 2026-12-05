@@ -85,3 +85,21 @@ it('removes every authenticator of one factor, or every one the user has', funct
         ->and(Authenticator::query()->pluck('id')->all())->toBe([$theirs->id])
         ->and(loggedTypes())->toHaveCount(4);
 });
+
+it('removes one of a factor the app doesn\'t have, as one it counts on', function () {
+    $key = Authenticator::factory()->securityKey()->established()->for($this->user, 'authenticatable')->create();
+    $totp = Authenticator::factory()->totp()->for($this->user, 'authenticatable')->create();
+
+    $removed = app(AuthenticatorChanges::class)->forceRemove($this->user, $key->id);
+
+    expect(array_map(fn (Authenticator $authenticator) => $authenticator->id, $removed))->toBe([$key->id])
+        ->and(Authenticator::query()->pluck('id')->all())->toBe([$totp->id])
+        ->and(loggedTypes())->toBe(['authenticator_removed'])
+        ->and(SignInChange::query()->count())->toBe(1);
+
+    // And every one, the unknown among them.
+    Authenticator::factory()->securityKey()->for($this->user, 'authenticatable')->create();
+
+    expect(app(AuthenticatorChanges::class)->forceRemoveAll($this->user))->toHaveCount(2)
+        ->and(Authenticator::query()->count())->toBe(0);
+});
