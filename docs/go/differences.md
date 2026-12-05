@@ -52,7 +52,6 @@ These have nothing in the way, and aren't done yet:
 - **Security keys and attestation.** Only `none` attestation is checked. There's no `packed` or `fido-u2f`, no attestation roots, no AAGUID lists, no `requireAttestation()` or `allowOnly()`, and no second key factor (`WebAuthn::securityKeys()->as(...)`). So no key is ever attested, and nothing reaches AAL3.
 - **Four security emails.** `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` aren't sent yet. Their log entries and events are there, and `Notifications.Off` takes their names.
 - **The activity page** (`activity()` and `unlistedActivityTypes()`), and `recordIpsUsing()`.
-- **Greeting the reader by name** (`greetUsing()` and `greeting()`). Keyring's emails here have no greeting at all, since they don't have Laravel's notification layout. See [Emails](#emails).
 - **`Keyring::unlock($user, $factor)`**, which clears one second factor's limits. `Keyring.Unlock` takes the user alone.
 - **A code factor's own rate limits**, categories other than possession or address, and a `credential_id` for its row.
 - **Bases for an identity provider driver** of your own (the PHP package's OAuth 2.0 and OpenID Connect classes). A driver of your own does the whole flow itself.
@@ -279,6 +278,7 @@ Code factors and primary factors of your own are there (see [Code Factors](#code
 
 - **Keyring's own emails** have the PHP package's lines without Laravel's notification layout, which Laravel for Go hasn't got.
 - **Replacing one** is a function in `Notifications.Mail` or `Notifications.AccountMail` returning a `mail.Mailable`.
+- **Greeting the reader by name** is `GreetUsing()`, given the user, or `nil` and the address where the PHP package gives an `AnonymousNotifiable`, and returning a string, `""` for none, where the PHP callback returns a string, a `Stringable` or `null`. With no name an email has no greeting, rather than Laravel's "Hello!", which only Laravel's notification layout has. The function runs in the request, for the queued security notices too, and one that panics is reported where a PHP callback that throws is. The greeting is English only. Keyring's own reset and verification links keep Laravel's wording without a greeting, as in the PHP package; `Notifications.AccountMail` gets it as `AccountEmail.Greeting`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name).
 - **Security emails are queued** after commit. **Account emails** (the reset link, the verification link and `already_registered`) are sent with the mailer in the background, never queued, as the PHP package sends them in the request: a reset token never sits in the jobs table.
 - **Subjects** are those of the Laravel the PHP package runs on: "Reset your password" and "Verify your email address". The Rust crate uses Laravel's older wording.
 - **A taken address at registration** is mailed at the address its account has, and only when that's the address typed once both are normalised. The PHP package and the Rust crate mail the typed address, which on a collation that ignores accents tells another mailbox that an address is registered.

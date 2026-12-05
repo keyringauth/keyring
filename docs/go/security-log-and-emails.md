@@ -16,6 +16,7 @@
 - [Security Emails](#security-emails)
     - [Email Types](#email-types)
     - [A Support Contact](#a-support-contact)
+    - [Greeting the Reader by Name](#greeting-the-reader-by-name)
     - [Emails a Flow Needs](#emails-a-flow-needs)
     - [Your Own Templates](#your-own-templates)
     - [Slack, SMS and Other Channels](#slack-sms-and-other-channels)
@@ -152,7 +153,7 @@ The types are the PHP package's names. Keyring for Go sends `new_device`, `passw
 
 `second_factor_failed`, `recovery_code_used`, `account_locked` and `clone_suspected` are accepted in `Off` but aren't sent yet. See [Differences From PHP](differences.md#emails).
 
-The `SecurityNotice` has `Type`, `When` (the time as text, in UTC), `At`, `Device`, `IP`, `URL`, `Contact`, `Name` and `Reasons`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()` and `Build()`, Keyring's own email.
+The `SecurityNotice` has `Type`, `When` (the time as text, in UTC), `At`, `Device`, `IP`, `URL`, `Contact`, `Name`, `Reasons` and `Greeting`, and `Subject()`, `Intro()`, `Action()`, `IfNotYou()` and `Build()`, Keyring's own email.
 
 ### A Support Contact
 
@@ -163,6 +164,45 @@ cfg.SupportContact = "https://example.com/support"
 ```
 
 `AuthenticatorsURL` is your sign-in methods page, which `authenticator_added` and `recovery_codes_generated` link to. To send notices to another address, return it from your user's `MailAddress()`.
+
+### Greeting the Reader by Name
+
+Keyring's emails open straight with what happened: they don't have Laravel's notification layout, so there's no "Hello!". To open with "Hello Taylor," instead, tell Keyring what to call the reader, as the PHP package's `Keyring::greetUsing()`:
+
+```go
+keyring.New[models.User]().GreetUsing(func(ctx context.Context, user *models.User, address string) string {
+    if user == nil {
+        return ""
+    }
+    first, _, _ := strings.Cut(user.Name, " ")
+
+    return first
+})
+```
+
+The function receives who the email is for, and returns the name, or `""` for no greeting, which is what every email has until you give one. It applies to every email Keyring builds: the security notices and the [emails a flow needs](#emails-a-flow-needs) alike. [First Names With hosmelq/name-of-person](../recipes.md#first-names-with-hosmelqname-of-person) has the PHP side's advice on names a first space doesn't split well.
+
+The emails sent to a bare address, such as the email change emails and the note to an address registered again, give the function a `nil` user and the address, as the PHP package gives its callback an `AnonymousNotifiable`, so the function above gives them no greeting. Don't look a name up from that address: the copy of `email_change_reverted` sent to the new address may be read by whoever took over the account.
+
+The security notices are queued, but Keyring for Go builds the greeting as it queues them, so the function runs in the request, where the PHP package runs it on the queue worker. Read the name from the user all the same, so both sides greet alike.
+
+The reset and verification links have Laravel's wording, which Keyring's own emails for them keep, without a greeting, as the PHP package's Laravel notifications keep "Hello!". To greet their readers too, use the `Greeting` your `Notifications.AccountMail` is given:
+
+```go
+cfg.Notifications.AccountMail = func(ctx context.Context, email keyring.AccountEmail) mail.Mailable {
+    message := email.Build()
+    if email.Greeting != "" && (email.Type == "reset_password" || email.Type == "verify_email") {
+        message.Text = email.Greeting + "\n\n" + message.Text
+        message.HTML = "<p>" + html.EscapeString(email.Greeting) + "</p>\n" + message.HTML
+    }
+
+    return message
+}
+```
+
+The greeting is "Hello :name,", in English, as Laravel for Go has no translator. The name is your user's text: Keyring cuts it to one line of 100 characters (and "..."), which any real name fits, after squishing its whitespace, and keeps it plain text, escaped in the HTML part as everything else is. Mail apps may still turn text that looks like an address, such as `evil.example/login`, into a link, so the cap leaves little room for that. A function that panics is reported, and the email goes out without a greeting.
+
+Your own emails get the same line as `Greeting` on the value they're given (`SecurityNotice`, `AccountEmail` and `VerificationCode`), `""` without a name, or from `Greeting(ctx, user, address)`. It's plain text: escape it in HTML, and in a Markdown template keep it from being read as Markdown.
 
 ### Emails a Flow Needs
 
@@ -175,9 +215,11 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `already_registered` | `URL` (the login page), and `ResetURL` while password resets are on |
 | `confirm_email_change` | `URL`, `ExpiresAt`, `ExpiresIn` |
 | `email_change_notice` | `Email` (the new address, mostly hidden), `RevertURL`, `URL` when this address must confirm too, and `Contact` |
-| `email_address_in_use` | Nothing |
+| `email_address_in_use` | Nothing more |
 
-The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, and `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty.
+Each also has `Greeting`, the line from [Greeting the Reader by Name](#greeting-the-reader-by-name), such as "Hello Taylor,", or `""`.
+
+The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty, and `Greeting`.
 
 Keyring's `VerificationCode` puts the code in its body as one run of digits beside the word "code" (`Your verification code is 48291374`), and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same. One that uses `URL` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 

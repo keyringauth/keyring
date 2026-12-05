@@ -339,6 +339,7 @@ There's no facade. What you set in code goes on the `*Keyring` or in the config,
 | `Keyring::page($name, $component)` | `Page(name, component)` in the config, or `RenderPage(name, render)` for a closure. See [Pages](sign-in-flow.md#pages). |
 | `Keyring::risk()->signals([...])->respond(...)` | `RiskSignals()` and `RespondToRisk()`. See [Risk](risk.md). |
 | `Keyring::notifications([...])` | `Notifications` in the config: `Off`, `Mail` and `AccountMail`. |
+| `Keyring::greetUsing($callback)`, `greeting($notifiable)` | `GreetUsing()` and `Greeting()`. See [Greeting the Reader by Name](security-log-and-emails.md#greeting-the-reader-by-name). |
 | `Keyring::createUsersUsing()`, `resetUserPasswordsUsing()`, `updateUserPasswordsUsing()`, `validateEmailChangesUsing()` | `CreateUsersWith()`, `ResetPasswordsWith()`, `UpdatePasswordsWith()` and `ValidateEmailChangesWith()`. |
 | `Keyring::routes()` | `Routes()`, with `Config.Routes` off. |
 | `Keyring::useAuthenticatorModel()` and the rest | Not available: there are no models. |

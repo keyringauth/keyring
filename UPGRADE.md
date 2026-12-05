@@ -17,6 +17,10 @@ These refusals are thrown as `Keyring\Exceptions\Refused`, a `ValidationExceptio
 
 A `FailedResponse` of your own now also answers a sign in refused as it completed: a right proof for an account your app keeps out, or one a change to the account ended meanwhile, such as a password reset. Keyring threw its own refusal there before, so the two answers could differ. `$context->keptOut` is `true` for those; answer them as you answer a wrong proof. See [Responses](docs/sign-in-flow.md#responses).
 
+### A Greeting on the Rust Crate's Emails
+
+The values the Rust crate's emails are built from have a new `greeting` field, the line `notifications.greet_using()` gives (see [Greeting the Reader by Name](docs/rust/security-log-and-emails.md#greeting-the-reader-by-name)). Code of yours that builds a `SecurityNotice`, `VerificationCode`, `AlreadyRegistered`, `ConfirmEmailChange`, `EmailChangeNotice` or `EmailAddressInUse` itself, such as a code sender that sends Keyring's `VerificationCode` email, needs it, `None` for no greeting. The Go module's `SecurityNotice`, `AccountEmail` and `VerificationCode` have a `Greeting` field too, which a keyed literal leaves empty.
+
 ## From 0.5.0 to 0.5.1
 
 ### Laravel 13.44.1
