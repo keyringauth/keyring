@@ -526,6 +526,28 @@ func TestAPasskeyWhoseAlgorithmIsntTakenComesAcrossAndIsSaidToBeRefused(t *testi
 	}
 }
 
+func TestAFIDOU2FPasskeyComesAcrossAndIsSaidToNeedTheAppIDExtension(t *testing.T) {
+	client := fortifyApp(t, quick())
+	id := createUser(t, client, consoleEmail)
+	key := newPasskey(t)
+	point, err := key.key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	laravelPasskey(t, client, 1, id, "Security key", key.credentialID(), key.recordFor(t, client, id, func(record *keyring.PasskeyRecord) {
+		record.PublicKey = point
+	}))
+
+	ran := client.Command("keyring:import fortify").AssertSuccessful().
+		AssertErrorOutputContains(fmt.Sprintf("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User %d.", id))
+	if countOf(ran.Stdout, "Passkeys refused at sign in") != 1 || strings.Contains(ran.Stderr, `Add "ES256"`) {
+		t.Errorf("the import said %q and %q", ran.Stdout, ran.Stderr)
+	}
+	if rows := importedFactors(t, client, id); len(rows) != 1 {
+		t.Errorf("the refused passkey didn't come across: %+v", rows)
+	}
+}
+
 func TestNothingComesAcrossWhileTheApplicationHasNoPasskeys(t *testing.T) {
 	client := fortifyApp(t, quick(func(cfg *keyring.Config) { cfg.Factors.Passkeys = false }))
 	id := createUser(t, client, consoleEmail)

@@ -146,6 +146,7 @@ Laravel for Rust has no way to destroy another browser's session by its ID, so e
 - **The attestation type** kept is always `basic`.
 - **A 64 KB cap on answers.** The routes that take a passkey or security key's answer read a body of up to 64 KB and answer a larger one with a `413`; the PHP package has no such cap. See [Signing In Without a Username](passkeys.md#signing-in-without-a-username).
 - **U2F statements.** A `fido-u2f` statement signs neither the flags nor the AAGUID beside it, so one with a flag set or an AAGUID that isn't all zeros is refused. The PHP package refuses the flags, and takes the AAGUID, which lets a U2F key pass for a model `aaguids` lists.
+- **Keys stored as a bare U2F point.** A passkey whose public key is stored as FIDO U2F stores one, a bare 65-byte P-256 point rather than a COSE key, is refused at sign in, and `keyring:import` says the server can't check it. The PHP package and the Go module read it as an ES256 key, as webauthn-lib does, and their import warns that it's a FIDO U2F key. Such a key only signs in through the `appid` extension, which none of them send, so in practice the result is the same: its user needs to add a new passkey. Registration never stores one; only an import can bring one in.
 
 ### Devices
 

@@ -58,7 +58,7 @@ The crate's command differs in a few ways:
 - **The table.** It reads Fortify's columns from the user provider's table, as `session_user_type` names it, or the one `--table` names, and warns that it files every row under `authenticatable_type` when that's another table. It reads `passkeys.user_id` against the same table.
 - **Keys.** It decrypts with the application key, where the PHP package asks Fortify for its encrypter. If the PHP application used `Fortify::encryptUsing()`, import from the PHP side instead.
 - **Confirmation.** It can't read `config/fortify.php`, so pass `--fortify-confirm=on` or `off` when some users never confirmed their secret, or `--unconfirmed` to import them anyway.
-- **Passkeys.** One that can't sign in here, an Ed25519 key say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `KeyringConfig` where they say `config/keyring.php`. It counts as refused when the crate couldn't verify with its key. An AAGUID is taken in its 36-character form alone.
+- **Passkeys.** One that can't sign in here, an Ed25519 key say, is still imported, since it may be the user's only method, and listed with the PHP package's warnings, naming `KeyringConfig` where they say `config/keyring.php`. It counts as refused when the crate couldn't verify with its key. A key stored as a bare FIDO U2F key is one it can't read, so it gets the "can't check those signatures" warning where the PHP package gives its FIDO U2F one: see [differences](differences.md#passkeys-and-attestation). An AAGUID is taken in its 36-character form alone.
 - **Factors.** There's no "Register … first" check, as the crate has passkeys unless `factors.passkeys` is off.
 
 ## How Fortify Concepts Map

@@ -1010,7 +1010,7 @@ describe('keyring:import fortify', function () {
         'listed' => [['ES256', 'EdDSA']],
     ]);
 
-    it('imports a fido u2f passkey stored as a bare point as an es256 key', function () {
+    it('imports a fido u2f passkey stored as a bare point, and warns it needs the appid extension', function () {
         $key = u2fKey();
         $other = User::create(['name' => 'Abigail', 'email' => 'abigail@example.com', 'password' => 'password']);
         $otherKey = u2fKey();
@@ -1027,21 +1027,27 @@ describe('keyring:import fortify', function () {
         DB::table('passkeys')->insert($rows[0]);
 
         $this->artisan('keyring:import', ['source' => 'fortify'])
-            ->doesntExpectOutputToContain('refused at sign in:')
+            ->expectsOutputToContain("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User {$this->user->id}.")
             ->assertSuccessful();
 
+        expect(Authenticator::query()->where('factor', 'passkey')->count())->toBe(1);
+
+        // Read as the ES256 key it is, as the library reads it: it signs in
+        // with an answer over the origin's hash, which only the appid
+        // extension gets from a browser.
         $key->overOrigin = true;
         $this->post(route('keyring.login.factor', 'passkey'), [
             'credential' => $key->assert($this->getJson(route('keyring.login.options', 'passkey'))->json('options')),
         ])->assertRedirect('/dashboard');
         $this->assertAuthenticatedAs($this->user);
 
-        // Named as the ES256 key it is when the app doesn't take that.
+        // Not told to list ES256 when the app doesn't take it: that wouldn't help.
         DB::table('passkeys')->insert($rows[1]);
         config(['keyring.webauthn.algorithms' => ['EdDSA']]);
 
         $this->artisan('keyring:import', ['source' => 'fortify'])
-            ->expectsOutputToContain("1 imported passkey signing with ES256 will be refused at sign in: ES256 isn't in webauthn.algorithms. Add 'ES256' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey. User {$other->id}.")
+            ->expectsOutputToContain("1 imported passkey stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. User {$other->id}.")
+            ->doesntExpectOutputToContain("Add 'ES256'")
             ->assertSuccessful();
     });
 

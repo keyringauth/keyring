@@ -54,6 +54,16 @@ func TestAnUnreadableKeyCannotBeChecked(t *testing.T) {
 	}
 }
 
+func TestAFIDOU2FKeyIsSaidToNeedTheAppIDExtension(t *testing.T) {
+	for _, listed := range [][]string{{"ES256", "EdDSA"}, {"EdDSA"}} {
+		cfg := Config{WebAuthn: WebAuthn{Algorithms: listed}}
+
+		if got, want := passkeyRefusal(cfg, refusedU2F, []int64{4, 9}), "2 imported passkeys stored as a FIDO U2F key will be refused at sign in: a FIDO U2F key only signs in through the appid extension, which Keyring doesn't send, so their users will need to add a new passkey. Users 4, 9."; got != want {
+			t.Errorf("with %v listed, the refusal says %q, want %q", listed, got, want)
+		}
+	}
+}
+
 // As the Rust crate's sign_out.rs has it: only digits that fit in a user's
 // integer ID could be one.
 func TestOnlyDigitsThatFitCouldBeAnID(t *testing.T) {

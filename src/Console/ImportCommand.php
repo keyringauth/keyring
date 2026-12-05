@@ -45,6 +45,12 @@ use Symfony\Component\Console\Attribute\AsCommand;
 class ImportCommand extends Command
 {
     /**
+     * Where $refused files a passkey stored as a bare FIDO U2F key, which
+     * no algorithm in the list would let sign in.
+     */
+    protected const string U2F = 'FIDO U2F';
+
+    /**
      * Whether each user already had sign-in methods in Keyring when this run
      * first came to them, keyed by morph class and key.
      *
@@ -60,7 +66,7 @@ class ImportCommand extends Command
 
     /**
      * The passkeys that came across but the app refuses at sign in: the
-     * user each belongs to, by the algorithm it signs with.
+     * user each belongs to, by the algorithm it signs with (or self::U2F).
      *
      * @var array<string, list<int|string>>
      */
@@ -357,7 +363,9 @@ class ImportCommand extends Command
         // Imported all the same. It may be all the user has, it works again
         // the moment the app takes its algorithm, and left behind it would
         // be gone for good once the passkeys table is dropped.
-        if (! $ceremonies->canVerify($record)) {
+        if ($ceremonies->storedAsU2F($record)) {
+            $this->refused[static::U2F][] = $passkey->user_id;
+        } elseif (! $ceremonies->canVerify($record)) {
             $this->refused[$ceremonies->algorithmOf($record) ?? 'a key that can\'t be read'][] = $passkey->user_id;
         }
 
@@ -385,18 +393,20 @@ class ImportCommand extends Command
      * be accepted, and whose they are: laravel/passkeys offers RS256, which
      * Keyring only takes when the app lists it. Listing an algorithm this
      * server can't check (EdDSA without sodium, ML-DSA on an OpenSSL older
-     * than 3.5) wouldn't help, so that isn't what it's told to do.
+     * than 3.5) wouldn't help, so that isn't what it's told to do. Nor
+     * would anything for a FIDO U2F key, which needs the appid extension.
      *
      * @param  list<int|string>  $users
      */
     protected function refusal(string $algorithm, array $users): string
     {
-        $passkeys = count($users).' imported '.Str::plural('passkey', count($users))." signing with {$algorithm} will be refused at sign in";
+        $passkeys = count($users).' imported '.Str::plural('passkey', count($users)).($algorithm === static::U2F ? ' stored as a FIDO U2F key' : " signing with {$algorithm}").' will be refused at sign in';
         $ceremonies = app(Ceremonies::class);
         $listed = in_array($algorithm, $ceremonies->algorithmNames(), true);
         $supported = $ceremonies->supports($algorithm);
 
         $why = match (true) {
+            $algorithm === static::U2F => 'a FIDO U2F key only signs in through the appid extension, which Keyring doesn\'t send, so their users will need to add a new passkey',
             $listed && $algorithm === 'RS256' => 'the RSA key is shorter than webauthn.minimum_rsa_bits in config/keyring.php allows. Lower that (2048 is the least Keyring takes) to keep them working, or their users will need to add a new passkey',
             ! $listed && $supported => "{$algorithm} isn't in webauthn.algorithms. Add '{$algorithm}' to that list in config/keyring.php to keep them working, or their users will need to add a new passkey",
             default => 'this server can\'t check those signatures, so their users will need to add a new passkey',

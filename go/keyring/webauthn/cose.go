@@ -119,6 +119,16 @@ type PublicKey struct {
 	u2f bool
 }
 
+// U2F reports whether the key was stored as a FIDO U2F key, a raw P-256
+// point, rather than a COSE key. It's read as ES256, but only signs in
+// through the appid extension, which Keyring doesn't send: without it the
+// browser signs over the relying party ID's hash, where a U2F key is
+// checked against the origin's. Registration never stores one; only an
+// import can bring one in.
+func (k PublicKey) U2F() bool {
+	return k.u2f
+}
+
 // ES256Key is a P-256 public key as COSE, from its coordinates, as an
 // authenticator registers one: its type (EC2), its algorithm (ES256), its
 // curve (P-256), then x and y.
