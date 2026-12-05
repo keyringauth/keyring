@@ -499,9 +499,10 @@ func (k *Keyring[U]) noticedPasswordChange(ctx context.Context, e PasswordChange
 // noticedPasswordReset tells the user their password was changed, after a
 // reset, as the PHP package's notice on PasswordReset: the link went to
 // the account's address, so whoever finished the reset reads that
-// mailbox, and it's told even if nobody verified it before.
+// mailbox, and it's told even if nobody verified it before. Not when the
+// account's address has changed since the link went out (notProven).
 func (k *Keyring[U]) noticedPasswordReset(ctx context.Context, e PasswordReset[U]) error {
-	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: true})
+	k.notify(ctx, e.User, SecurityNotice{Type: "password_changed", addressProven: e.proven != notProven})
 
 	return nil
 }

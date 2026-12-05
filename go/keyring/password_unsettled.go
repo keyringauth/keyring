@@ -20,13 +20,21 @@ import (
 // and finds another hash, it takes all of that away once more.
 //
 // The mark is kept in the cache, beside the lock on the user it's settled
-// under, rather than in a table: a late write lands within seconds, so an
-// hour covers it many times over, and a store that drops it early only
-// loses the second pass, as the first one has run. A table would be a
-// migration the PHP package, which has no deadline, would have to carry.
+// under, rather than in a table: a table would be a migration the PHP
+// package, which has no deadline, would have to carry, and a store that
+// drops a mark early only loses the second pass, as the first one has run.
+// It lasts as long as a session can (Sessions.Absolute, an hour at
+// least), so a session signed in with the old password before the late
+// write landed can't outlive it. It's looked at whenever Keyring loads the
+// user: on each of their requests, a session of theirs the guard let go
+// of, a sign in, a reset and a reset link asked for. Like the lock on the
+// user, it trusts the cache: give each application its own store, or its
+// own prefix.
 
 // unsettledFor is how long a mark waits for the password to change.
-const unsettledFor = time.Hour
+func unsettledFor(cfg Config) time.Duration {
+	return max(cfg.Sessions.Absolute, time.Hour)
+}
 
 // unsettledVia is which flow's action may still save.
 type unsettledVia string
@@ -46,16 +54,54 @@ func (v unsettledVia) reason() endReason {
 }
 
 // unsettledMark is what the cache keeps: the fingerprint of the hash the
-// password had, and which flow's it was.
+// password had, which flow's it was, and for a reset the fingerprint of
+// the address its link went to.
 type unsettledMark struct {
 	Before string       `json:"before"`
 	Via    unsettledVia `json:"via"`
+	Proven string       `json:"proven,omitempty"`
 }
 
+// notProven is the address a settled reset proves when the account's has
+// changed since its link was sent: none, as no address is this.
+const notProven = "\x00"
+
 // markUnsettled marks the account: its password, before until now, may
-// still change.
-func markUnsettled(ctx context.Context, owner account, before string, via unsettledVia) error {
-	return cache.Put(ctx, unsettledKey(owner), unsettledMark{Before: hashFingerprint(before), Via: via}, unsettledFor)
+// still change. A reset's proven is the address its link went to. Run
+// under the lock on the user, it adds to a mark the account has: the
+// oldest hash stays, so a write of either action still counts, and a
+// reset's stays a reset, so its identity providers still go.
+func (k *Keyring[U]) markUnsettled(ctx context.Context, owner account, before string, via unsettledVia, proven string) error {
+	mark := unsettledMark{Before: hashFingerprint(before), Via: via}
+	if via == viaReset {
+		mark.Proven = hashFingerprint(proven)
+	}
+	held, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+	if err != nil {
+		return err
+	}
+	if found {
+		mark.Before = held.Before
+		if held.Via == viaReset && via != viaReset {
+			mark.Via, mark.Proven = held.Via, held.Proven
+		}
+	}
+
+	return cache.Put(ctx, unsettledKey(owner), mark, unsettledFor(k.config))
+}
+
+// settledBy points the account's mark, if it has one, at the hash a reset
+// or change that went through just saved, under the lock on the user: it
+// took away all a saved password does, so only a late write of the action
+// stopped before it, which would replace that hash, still counts.
+func (k *Keyring[U]) settledBy(ctx context.Context, owner account, saved string) error {
+	mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
+	if err != nil || !found {
+		return err
+	}
+	mark.Before = hashFingerprint(saved)
+
+	return cache.Put(ctx, unsettledKey(owner), mark, unsettledFor(k.config))
 }
 
 // settleUnsettled, once the password of a marked account has changed,
@@ -72,7 +118,7 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 		return "", err
 	}
 
-	var via unsettledVia
+	var settled unsettledMark
 	var saved *U
 	err = holding(ctx, owner, func(ctx context.Context, _ *[]endedRecord) error {
 		mark, found, err := cache.Get[unsettledMark](ctx, unsettledKey(owner))
@@ -86,10 +132,11 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 		if err := cache.Forget(ctx, unsettledKey(owner)); err != nil {
 			return err
 		}
-		via, saved = mark.Via, stored
+		settled, saved = mark, stored
 
 		// This request's session ends too: it may be one signed in with the
 		// old password.
+		via := mark.Via
 		var failures firstFailure
 		if via == viaReset {
 			failures.note(ctx, k.unlinkIdentityProviders(ctx, stored))
@@ -104,20 +151,26 @@ func (k *Keyring[U]) settleUnsettled(ctx context.Context, user *U) (unsettledVia
 
 		return nil
 	})
-	if err != nil || via == "" {
+	if err != nil || saved == nil {
 		return "", err
 	}
 
 	// The password did change: said as the flow that changed it would
 	// have, so its email, log entry and the application's listeners run,
-	// once.
-	if via == viaReset {
-		err = event.Dispatch(ctx, PasswordReset[U]{User: saved})
+	// once. A reset proves the address its link went to, and only while
+	// the account still has it: otherwise nothing is verified, and the
+	// email goes only to an address that already was.
+	if settled.Via == viaReset {
+		proven := notProven
+		if settled.Proven == hashFingerprint(emailOf(saved)) {
+			proven = emailOf(saved)
+		}
+		err = event.Dispatch(ctx, PasswordReset[U]{User: saved, proven: proven})
 	} else {
 		err = event.Dispatch(ctx, PasswordChanged[U]{User: saved})
 	}
 
-	return via, err
+	return settled.Via, err
 }
 
 // settleRecordsUser settles the mark of the user of the record, a session

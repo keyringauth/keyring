@@ -308,7 +308,7 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			// Stopped early, it may still save: the next time Keyring loads
 			// the user, it looks again (settleUnsettled).
 			if stopped {
-				if err := markUnsettled(ctx, owner, checked, viaChange); err != nil {
+				if err := k.markUnsettled(ctx, owner, checked, viaChange, ""); err != nil {
 					laravel.Report(ctx, err)
 				}
 			}
@@ -318,6 +318,14 @@ func (k *Keyring[U]) changeTo(r *web.Request, user *U, input map[string]any, cur
 			// fail the write with it: the password is taken as saved once
 			// the action returned (unreadable).
 			latest, unreadable = k.findUser(ctx, owner.id)
+
+			// One that went through settles a reset or change stopped
+			// before it (settledBy).
+			if wrote && unreadable == nil && latest != nil && passwordOf(latest) != checked {
+				if err := k.settledBy(ctx, owner, passwordOf(latest)); err != nil {
+					laravel.Report(ctx, err)
+				}
+			}
 
 			// Under the same hold as the password, so the two go together:
 			// a first password set from a session isn't established until

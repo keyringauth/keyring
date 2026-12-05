@@ -10,6 +10,7 @@ import (
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
+	"go.laravel.com/eventtest"
 	"go.laravel.com/hash"
 	"go.laravel.com/laraveltest"
 	"go.laravel.com/mailtest"
@@ -35,9 +36,15 @@ type lateAction struct {
 	land   chan struct{}
 	hangUp *context.CancelFunc
 	armed  *atomic.Bool
+	// once, when set, makes only the first call late: the ones after save
+	// the password they were sent at once, as a retry that goes through.
+	once *atomic.Bool
 }
 
-func (a lateAction) save(ctx context.Context, u *user) error {
+func (a lateAction) save(ctx context.Context, u *user, input map[string]any) error {
+	if a.once != nil && a.once.Swap(true) {
+		return passwordAction{saving: func(input map[string]any) string { return input["password"].(string) }}.save(ctx, u, input)
+	}
 	hashed, err := hash.Make(ctx, fresh)
 	if err != nil {
 		return err
@@ -60,12 +67,12 @@ func (a lateAction) save(ctx context.Context, u *user) error {
 	return ctx.Err()
 }
 
-func (a lateAction) Reset(ctx context.Context, u *user, _ map[string]any) error {
-	return a.save(ctx, u)
+func (a lateAction) Reset(ctx context.Context, u *user, input map[string]any) error {
+	return a.save(ctx, u, input)
 }
 
-func (a lateAction) Update(ctx context.Context, u *user, _ map[string]any) error {
-	return a.save(ctx, u)
+func (a lateAction) Update(ctx context.Context, u *user, input map[string]any) error {
+	return a.save(ctx, u, input)
 }
 
 // lateApp is Keyring whose password actions land their write late, with a
@@ -348,4 +355,198 @@ func signedInWith(t *testing.T, client *laraveltest.Client, agent, chosen string
 	if !signedIn(t, b) {
 		t.Errorf("%s isn't signed in", agent)
 	}
+}
+
+// A reset stopped early proves the address its link went to only while
+// the account still has it: one the account moved to since, unproven, is
+// neither verified nor told, once the late write lands.
+func TestAResetStoppedEarlyDoesntProveAnAddressTheAccountMovedToSince(t *testing.T) {
+	land := make(chan struct{})
+	client := newApp(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.ResetPasswords = true
+		cfg.Features.Registration = true
+		cfg.Features.EmailVerification = true
+	}).ResetPasswordsWith(lateAction{land: land}).CreateUsersWith(registrar{}))
+	deadlineForTest(t)
+	fake := mailtest.New(client)
+	events := eventtest.New(client, eventtest.Only(keyring.Verified[user]{}))
+	browser(client, "Browser 1").PostJSON("/register", registration("taylor@example.test")).AssertOK()
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 2").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	landLate(t, client, land)
+	if _, err := db.Table("users").Where("email", "=", "taylor@example.test").Update(client.Context(), db.Values{"email": "victim@example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	// Asking for a reset link loads the user.
+	browser(client, "Browser 3").PostJSON("/forgot-password", map[string]any{"email": "victim@example.test"}).AssertOK()
+	for range 250 {
+		if len(loggedOf(t, client, "password_reset")) == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if len(loggedOf(t, client, "password_reset")) != 1 {
+		t.Fatal("the reset that landed wasn't said")
+	}
+	events.AssertDispatchedTimes[keyring.Verified[user]](0)
+	if verifiedAt(t, client, "victim@example.test") != nil {
+		t.Error("an address the reset's link never went to was verified")
+	}
+	if slices.Contains(subjectsTo(fake, "victim@example.test"), "Your password was changed") {
+		t.Error("an address nobody proved was told as though the link went there")
+	}
+}
+
+// A change stopped after a reset was stopped doesn't make the account's
+// mark a change's: the reset's identity providers still go.
+func TestAChangeStoppedAfterAResetWasKeepsTheResetsSecondPass(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land})
+	id := createUser(t, client, "taylor@example.test")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Browser 1").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+
+	b := signedInBrowser(t, client, "Browser 2")
+	b.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+	linkIdentityProvider(t, client, id)
+	landLate(t, client, land)
+	signedIn(t, b)
+
+	if linked, _ := db.Table("keyring_authenticators").Where("factor", "=", "sso").Count(client.Context()); linked != 0 {
+		t.Error("the identity provider is still linked")
+	}
+}
+
+// A change that goes through after one was stopped takes away all a saved
+// password does: the next request doesn't do it again, nor say it again.
+// A late write of the stopped one still does.
+func TestARetryThatGoesThroughSettlesTheStoppedChangeUnlessItsWriteLandsLate(t *testing.T) {
+	land := make(chan struct{})
+	client := lateApp(t, lateAction{land: land, once: &atomic.Bool{}})
+	fake := mailtest.New(client)
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+	retried := "a second choice of password"
+	here.PutJSON("/user/password", changing(password, retried)).AssertOK()
+	ended := endedFor(t, client, "password_changed")
+
+	if !signedIn(t, here) {
+		t.Fatal("the retry's own session was signed out")
+	}
+	if now := endedFor(t, client, "password_changed"); now != ended {
+		t.Errorf("%d more sessions ended after the retry", now-ended)
+	}
+	if subjects := subjectsTo(fake, "taylor@example.test"); !slices.Equal(subjects, []string{"Your password may have been changed", "Your password was changed"}) {
+		t.Errorf("the user was sent %v", subjects)
+	}
+
+	landLate(t, client, land)
+	if signedIn(t, here) {
+		t.Error("the stopped change's late write didn't sign the session out")
+	}
+	if subjects := subjectsTo(fake, "taylor@example.test"); len(subjects) != 3 {
+		t.Errorf("the user was sent %v", subjects)
+	}
+}
+
+func TestAChangeWhoseClientGoesAwayEndsWhatTheOldPasswordStarted(t *testing.T) {
+	land := make(chan struct{})
+	var hangUp context.CancelFunc
+	client := lateApp(t, lateAction{land: land, hangUp: &hangUp})
+	createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	elsewhere := signedInBrowser(t, client, "Browser 2")
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+
+	here.WithContext(func(ctx context.Context) context.Context {
+		ctx, hangUp = context.WithCancel(ctx)
+
+		return ctx
+	}).PutJSON("/user/password", changing(password, fresh))
+
+	if ended := endedFor(t, client, "password_changed"); ended != 1 {
+		t.Errorf("%d sessions ended for password_changed, want 1", ended)
+	}
+	if rows := resetRows(t, client); len(rows) != 0 {
+		t.Error("the reset link outlived a change that may have saved")
+	}
+	if len(loggedOf(t, client, "password_outcome_unknown")) != 1 {
+		t.Error("the change whose client went away wasn't said as unknown")
+	}
+	if signedIn(t, elsewhere) {
+		t.Error("the other browser is still signed in")
+	}
+}
+
+// Signed out at the deadline, whoever knew the old password can sign in
+// with it again until a stopped change's late write lands. Their session's
+// next request, which the guard lets go of, takes what they started away.
+func TestWhatTheOldPasswordStartsAfterAChangeStoppedEarlyGoesOnceTheWriteLands(t *testing.T) {
+	land := make(chan struct{})
+	client, _ := changingEmails(t, quick(func(cfg *keyring.Config) {
+		cfg.Features.UpdatePasswords = true
+		cfg.Features.EmailChanges = true
+		cfg.Features.ManageAuthenticators = true
+	}).UpdatePasswordsWith(lateAction{land: land}).ValidateEmailChangesWith(emailAction{}))
+	deadlineForTest(t)
+	id := createUser(t, client, "taylor@example.test")
+	here := signedInBrowser(t, client, "Browser 1")
+	here.PutJSON("/user/password", changing(password, fresh)).AssertStatus(500)
+
+	late := signedInBrowser(t, client, "Browser 2")
+	askFor(t, late, "intruder@example.test")
+	now := client.Now().UTC().Truncate(time.Second)
+	if err := db.Table("keyring_devices").Insert(client.Context(), db.Values{
+		"id": "01kbz0000000000000000000ab", "authenticatable_type": `App\Models\User`, "authenticatable_id": id,
+		"token_hash": strings.Repeat("b", 64), "first_seen_at": now, "last_seen_at": now,
+		"trusted_until": now.Add(24 * time.Hour), "created_at": now, "updated_at": now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	landLate(t, client, land)
+	if signedIn(t, late) {
+		t.Error("the session signed in with the old password is still signed in")
+	}
+
+	for _, change := range changeRows(t, client) {
+		if change.CancelledAt == nil {
+			t.Error("the email change started meanwhile is still waiting")
+		}
+	}
+	if trusted, _ := db.Table("keyring_devices").WhereNotNull("trusted_until").Exists(client.Context()); trusted {
+		t.Error("the device trusted meanwhile is still trusted")
+	}
+	if open, _ := db.Table("keyring_sessions").WhereNull("revoked_at").Count(client.Context()); open != 0 {
+		t.Errorf("%d sessions are still open", open)
+	}
+	if changed := loggedOf(t, client, "password_changed"); len(changed) != 1 {
+		t.Errorf("the change that landed was logged %d times, want once", len(changed))
+	}
+}
+
+// Settling a mark ends every session of the user, one the user is being
+// impersonated in too: that browser goes back to the impersonator, with
+// nothing left parked.
+func TestSettlingSendsAnImpersonatorBack(t *testing.T) {
+	land := make(chan struct{})
+	client := impersonatingApp(t, impersonation(&gate{}).ResetPasswordsWith(lateAction{land: land}))
+	deadlineForTest(t)
+	b, p := started(t, client, false)
+	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
+	browser(client, "Taylor's browser").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
+	landLate(t, client, land)
+
+	assertBack(t, b.GetJSON("/user/sessions"))
+	ended := metaOfType(t, client, p.taylor, "impersonation_ended")
+	if len(ended) != 1 {
+		t.Errorf("the user's log has %v", ended)
+	}
+	if !signedIn(t, b) {
+		t.Error("the impersonator isn't back in their own session")
+	}
+	b.GetJSON("/banner").AssertJSONPath("active", false)
 }

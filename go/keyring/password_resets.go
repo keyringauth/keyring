@@ -77,6 +77,10 @@ func (k *Keyring[U]) mailResetLink(ctx context.Context, email string) error {
 	if err != nil || user == nil {
 		return err
 	}
+	// A reset or change stopped early may have saved since.
+	if _, err := k.settleUnsettled(ctx, user); err != nil {
+		laravel.Report(ctx, err)
+	}
 
 	// As the account stores it, as Laravel's broker keys a link by it.
 	address := emailOf(user)
@@ -312,6 +316,13 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 				saved, unreadable = stored, err
 			case after != nil && passwordOf(after) != before:
 				saved = after
+				// One that went through settles a reset or change stopped
+				// before it (settledBy).
+				if wrote == nil {
+					if err := k.settledBy(ctx, owner, passwordOf(after)); err != nil {
+						laravel.Report(ctx, err)
+					}
+				}
 			default:
 				return wrote
 			}
@@ -338,7 +349,7 @@ func (k *Keyring[U]) resetWith(ctx context.Context, user *U, token string, input
 			if forgot := forgetResetToken(settle, address); forgot != nil {
 				laravel.Report(settle, forgot)
 			}
-			if err := markUnsettled(settle, owner, before, viaReset); err != nil {
+			if err := k.markUnsettled(settle, owner, before, viaReset, address); err != nil {
 				laravel.Report(settle, err)
 			}
 		}

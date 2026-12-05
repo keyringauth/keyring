@@ -299,13 +299,12 @@ func (AuthenticateSession[U]) handle(r *web.Request, next web.Next, recorded str
 	}
 
 	// A reset or change stopped early may have saved since: if so, what the
-	// old password started goes, this session with it. A failure is
-	// reported, not answered: a cache that can't be read doesn't sign
-	// anyone out.
-	if via, err := k.settleUnsettled(r, user); err != nil {
+	// old password started goes, this session's record with it, which the
+	// rest of this signs the browser out for, back to the impersonator for
+	// one impersonating the user. A failure is reported, not answered: a
+	// cache that can't be read doesn't sign anyone out.
+	if _, err := k.settleUnsettled(r, user); err != nil {
 		laravel.Report(r, err)
-	} else if via != "" {
-		return k.signedOutBy(r, via.reason())
 	}
 
 	id := recordOf(r)
