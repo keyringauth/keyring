@@ -530,23 +530,30 @@ func TestWhatTheOldPasswordStartsAfterAChangeStoppedEarlyGoesOnceTheWriteLands(t
 
 // Settling a mark ends every session of the user, one the user is being
 // impersonated in too: that browser goes back to the impersonator, with
-// nothing left parked.
+// nothing left parked. The impersonation starts once the late write has
+// landed, so only settling the mark ends it.
 func TestSettlingSendsAnImpersonatorBack(t *testing.T) {
 	land := make(chan struct{})
 	client := impersonatingApp(t, impersonation(&gate{}).ResetPasswordsWith(lateAction{land: land}))
 	deadlineForTest(t)
-	b, p := started(t, client, false)
+	taylor := createUser(t, client, "taylor@example.test")
 	storeResetLink(t, client, "taylor@example.test", resetToken, 0)
 	browser(client, "Taylor's browser").PostJSON("/reset-password", resetting("taylor@example.test", resetToken, fresh)).AssertStatus(500)
 	landLate(t, client, land)
 
+	admin := createUser(t, client, "admin@example.test")
+	named(t, client, admin, "Admin Ada")
+	app := addTotp(t, client, admin, 30)
+	b := browser(client, "Admin's browser")
+	b.PostJSON("/admin-in?totp="+app, map[string]any{}).AssertNoContent()
+	b.PostJSON("/impersonate/"+itoa(taylor), map[string]any{}).AssertOK()
+
 	assertBack(t, b.GetJSON("/user/sessions"))
-	ended := metaOfType(t, client, p.taylor, "impersonation_ended")
-	if len(ended) != 1 {
+	b.GetJSON("/banner").AssertJSONPath("active", false)
+	if len(loggedOf(t, client, "password_reset")) != 1 {
+		t.Error("the mark wasn't settled")
+	}
+	if ended := metaOfType(t, client, taylor, "impersonation_ended"); len(ended) != 1 || ended[0]["returned"] != true {
 		t.Errorf("the user's log has %v", ended)
 	}
-	if !signedIn(t, b) {
-		t.Error("the impersonator isn't back in their own session")
-	}
-	b.GetJSON("/banner").AssertJSONPath("active", false)
 }
