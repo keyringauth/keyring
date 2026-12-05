@@ -177,7 +177,7 @@ The emails a flow needs, and the reset and verification links, are Keyring's own
 | `email_change_notice` | `Email` (the new address, mostly hidden), `RevertURL`, `URL` when this address must confirm too, and `Contact` |
 | `email_address_in_use` | Nothing |
 
-The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, and `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty.
+The code an [emailed code](factors.md#email-codes) sends is a `keyring.VerificationCode`, given to `EmailCodes.Mail` instead. It has `Code`, `Minutes`, `Enrolling`, `Contact`, `URL`, the [sign-in link](factors.md#signing-in-from-the-email) when emailed codes send one, else empty, and `SigningIn`, `true` for a code that signs in on its own ([`EmailCodesAsSignIn()`](factors.md#signing-in-with-an-emailed-code)), which anyone can ask for with the address, so it shouldn't tell the user to change their password.
 
 Keyring's `VerificationCode` puts the code in its body as one run of digits beside the word "code" (`Your verification code is 48291374`), and not in its subject, so mail apps can offer to copy it without the code reaching mail logs. A replacement should do the same. One that uses `URL` should show it as a button beside the code, and say it only signs in from the browser where the sign in started.
 
